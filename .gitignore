@@ -1,0 +1,55 @@
+# --- 运行时状态（geini 运行后生成） ---
+.geini/
+**/.geini/
+.worktrees/
+.tmp/
+.tmp-live/
+
+# --- 性能采样 / 基准产物（fast-anything） ---
+.fast/
+
+# --- 工具生成物（IDE / Agent 宿主 / 界面评审） ---
+.impeccable/
+.office-claw/
+.qoder-input-images/
+.merkle-snapshot.json
+.backup/
+.workspace
+AGENT.md
+BACKLOG.md
+HEARTBEAT.md
+IDENTITY.md
+SOUL.md
+USER.md
+
+# --- Agent 工作区数据（会话、记忆、待办、消息、上下文） ---
+agents/
+coding_memory/
+context/
+memory/
+messages/
+todo/
+.screenshots/
+
+
+# --- 构建 / 依赖 / 打包产物 ---
+node_modules/
+dist/
+build/
+out/
+coverage/
+*.cpuprofile
+
+# --- 可选加速产物：ripgrep 二进制由 start.js 按用户当前平台下载 ---
+# 任意平台的二进制都不入库；缺失时 CLI / Web 回退到纯 JS Grep。
+vendor/rg/*
+
+# --- 日志、备份与临时文件 ---
+*.log
+*.bak
+*.orig
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

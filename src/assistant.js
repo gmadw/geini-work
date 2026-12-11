@@ -1,0 +1,439 @@
+
+// 助理模式：把一个 Agent 变成只做编排的 Router，并把任务派发给项目/子 Agent。
+// Router 自己不写代码：工具白名单里只有编排类工具；执行 Agent 拿到的是按任务切片后的上下文。
+
+import { Agent } from './agent.js'
+import { registerTool, TOOL_BY_NAME } from './tools.js'
+import { assertModeForHost } from './permissions.js'
+import { Session } from './session.js'
+import { loadAssistantRegistry } from './assistant-config.js'
+import { createPerceiveTool, createRouteTool } from './assistant-tools.js'
+import { createCronTool } from './cron-tool.js'
+import { createVersionTools } from './versions.js'
+import { loadMemory } from './memory.js'
+import { ROUTER_PROMPT, routerAutonomyBlock, routerRegistryBlock } from '../core/assistant/prompt.js'
+import { describeRegistry } from '../core/assistant/registry.js'
+import { buildTaskBrief, taskMemoryBlock, workerSystemBlock } from '../core/assistant/context.js'
+import { addEntry, badge, createTimeline } from '../core/assistant/timeline.js'
+import { resolveWorkerTools } from './worker-tools.js'
+import { createSubagentTrace } from './subagent-trace.js'
+import {
+  DEFAULT_MAX_CYCLES,
+  carryCycle,
+  createCycle,
+  openTodos,
+  recordRound,
+  renderPerception,
+  restoreCycle,
+  serializeCycle,
+  shouldContinue,
+  stopReport,
+} from '../core/assistant/loop.js'
+
+export const ROUTER_TOOLS = [
+  'Perceive',
+  'Route',
+  'CronCreate',
+  'TodoWrite',
+  'Memory',
+  'Recall',
+  'AskUserQuestion',
+  'VersionTrace',
+  'VersionRollback',
+]
+
+// 助理模式装进全局注册表的工具：普通模式的 Agent 不该看见它们。
+export const ROUTER_ONLY_TOOLS = new Set(['Perceive', 'Route', 'CronCreate', 'VersionTrace', 'VersionRollback'])
+
+let installed = null
+
+export function installAssistantTools() {
+  if (installed) return installed
+  const tools = [createPerceiveTool(), createRouteTool(), createCronTool(), ...createVersionTools()]
+  for (const tool of tools) registerTool(tool)
+  installed = tools
+  return tools
+}
+
+export function uninstallAssistantTools() {
+  if (!installed) return
+  for (const tool of installed) {
+    if (TOOL_BY_NAME.get(tool.name) === tool) TOOL_BY_NAME.delete(tool.name)
+  }
+  installed = null
+}
+
+// 多个 Agent 的输出汇进同一条时间线：换来源时打一次标识，同一来源内保持流式连续。
+// 宿主自己渲染时间线时（浏览器）传 onEntry：条目直接交给宿主，不再往 agent 的输出通道里写，
+// 否则同一条输出会在正文和时间线里各出现一次。
+function createSink(agent, timeline, onEntry = null) {
+  let current = null
+  let buffered = null
+
+  const persist = (source, kind, text) => {
+    agent.session?.append({ type: 'assistant_timeline', source, kind, text }).catch(() => {
+      // 时间线落盘是旁路：会话写不进去不该打断正在执行的任务。
+    })
+  }
+
+  // 宿主渲染时把同一来源的流式碎片合并成一条再落盘：否则一次回答会在会话文件里留下几百条事件。
+  const flush = () => {
+    if (!buffered) return
+    const { source, text } = buffered
+    buffered = null
+    if (text.trim()) persist(source, 'output', text)
+  }
+
+  const push = (source, kind, text, write) => {
+    if (!text) return
+    addEntry(timeline, { source, kind, text, at: Date.now() })
+    if (onEntry) {
+      onEntry({ source, kind, text })
+      if (buffered && buffered.source !== source) flush()
+      buffered = { source, text: (buffered?.source === source ? buffered.text : '') + text }
+      return
+    }
+    if (current !== source) {
+      current = source
+      write(`\n${badge(source)} `)
+    }
+    write(text)
+    if (kind === 'output') persist(source, kind, text)
+  }
+
+  return {
+    line: (source, text) => push(source, 'output', text.endsWith('\n') ? text : `${text}\n`, agent.output),
+    delta: (source, text) => push(source, 'stream', text, agent.rawOutput),
+    reset: () => {
+      flush()
+      current = null
+    },
+  }
+}
+
+function workerEvents(agent, source) {
+  const host = agent.events ?? {}
+  return {
+    onToolStart: (name, input, id) => host.onToolStart?.(name, input, `${source}:${id ?? name}`),
+    onToolEnd: (id, result) => host.onToolEnd?.(`${source}:${id}`, result),
+  }
+}
+
+function assistantText(agent) {
+  return agent.messages
+    .filter(message => message.role === 'assistant' && Array.isArray(message.content))
+    .flatMap(message => message.content)
+    .filter(block => block.type === 'text')
+    .map(block => block.text)
+    .join('\n')
+    .trim()
+}
+
+// 并行的执行 Agent 会同时撞上权限确认：排队，让宿主一次只处理一个提问。
+function createAskGate(agent) {
+  let gate = Promise.resolve()
+  return question => {
+    const run = gate.then(() => agent.ask(question))
+    gate = run.catch(() => {})
+    return run
+  }
+}
+
+async function spawnWorker(state, task, { project, agent: profile, results = {}, todos = [], memory: providedMemory = null }) {
+  const router = state.agent
+  const source = `agent:${task.id}`
+  // Route 已经按项目读过一遍记忆就复用：同一批任务并发时各读一次只是重复 IO。
+  const memory = providedMemory ?? (await loadMemory(project.path).catch(() => []))
+  // 执行 Agent 只拿"这个任务用得上的记忆"：全量记忆既稀释注意力又烧 token。
+  // 任务级筛选结果作为提示补丁下发，Agent 自己的记忆块留空，避免同一份记忆出现两次。
+  const taskMemory = taskMemoryBlock(memory, task, { now: Date.now() })
+  // 执行 Agent 用自己的记忆与技能视图：别的项目的扩展状态不该渗进来。
+  const runtime = { ...router.runtime, memory: [], extensions: undefined, skills: new Map() }
+  const allowed = resolveWorkerTools(profile)
+  // 执行 Agent 是 Router 的子代理：权限只能继承，不能自己扩大。
+  // 无人值守宿主下必须再过一道闸，否则 Router 拿到的自动批准会在子代理里悄悄生效且不留痕。
+  const mode = assertModeForHost(router.mode, {
+    interactive: !router.unattended,
+    host: 'Route 执行 Agent（子代理）',
+    allow: router.unattendedGrant,
+  })
+  const { trace, sink: traceSink } = createSubagentTrace()
+  const worker = new Agent({
+    config: router.config,
+    cwd: project.path,
+    session: null,
+    ledgerSink: traceSink,
+    runtime,
+    mode,
+    unattended: router.unattended,
+    unattendedGrant: router.unattendedGrant,
+    allowedTools: allowed,
+    artifactsDir: router.artifactsDir,
+    output: text => state.sink.line(source, text),
+    rawOutput: text => state.sink.delta(source, text),
+    ask: state.askGate,
+    events: workerEvents(router, source),
+    signal: router.signal,
+    promptOverrides: {
+      extraBlocks: [
+        {
+          name: 'Dispatched task',
+          // 画像限制了工具时把边界写进提示：执行 Agent 不该规划自己拿不到的能力。
+          content: workerSystemBlock({
+            project,
+            agent: profile,
+            tools: profile?.tools?.length ? [...allowed] : [],
+          }),
+        },
+        ...(taskMemory ? [{ name: 'Task memory', content: taskMemory }] : []),
+      ],
+    },
+  })
+  // 单个任务也要有上限：卡死的执行 Agent 会把整批派发拖成永远等不到结果。
+  const timeoutMs = Number(state.workerTimeoutMs) || 0
+  let timedOut = false
+  const timer = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true
+        worker.abort()
+      }, timeoutMs)
+    : null
+  // 执行 Agent 没有自己的会话：授权在它里面生效时，Router 的账本是唯一证据。
+  const startedAt = Date.now()
+  await router.logLedger('subagent_start', {
+    kind: 'route',
+    id: task.id,
+    project: project.name,
+    agent: profile?.name ?? null,
+    mode,
+    unattended: router.unattended,
+    unattendedGrant: router.unattended ? router.unattendedGrant : [],
+  })
+  let ok = false
+  try {
+    await worker.init()
+    await worker.send(buildTaskBrief(task, { project, agent: profile, todos, results }))
+    const text = assistantText(worker)
+    const turn = worker.lastTurn
+    const open = openTodos(worker.ctx.todos)
+    const stopped = turn?.status !== 'completed' || turn?.endReason !== 'completed'
+    if (stopped || open.length) {
+      const reason = open.length
+        ? `执行 Agent 仍有 ${open.length} 项未完成待办：${open.map(todo => todo.content).join('；')}`
+        : `执行 Agent 未正常完成（${turn?.endReason ?? 'unknown'}）`
+      return {
+        ok: false,
+        text,
+        error: reason,
+        status: turn?.status ?? 'unknown',
+        endReason: turn?.endReason ?? 'unknown',
+        openTodos: open.map(todo => todo.content),
+      }
+    }
+    ok = true
+    return { ok: true, text, status: turn.status, endReason: turn.endReason, openTodos: [] }
+  } catch (error) {
+    if (router.signal.aborted) throw error
+    if (timedOut) {
+      return { ok: false, text: '', error: `执行超过 ${timeoutMs}ms 上限，已中止` }
+    }
+    return { ok: false, text: '', error: error.message }
+  } finally {
+    if (timer) clearTimeout(timer)
+    state.sink.reset()
+    const result = {
+      kind: 'route',
+      id: task.id,
+      ok,
+      endReason: worker.lastTurn?.endReason ?? (timedOut ? 'timeout' : null),
+      rounds: worker.lastTurn?.rounds ?? null,
+      usage: worker.turnUsage,
+      cost: worker.turnCost,
+      durationMs: Date.now() - startedAt,
+      trace,
+    }
+    router.subagentResults.set(task.id, result)
+    await router.logLedger('subagent_end', result)
+  }
+}
+
+function createState(agent, registry, { maxCycles, onTimeline = null } = {}) {
+  const timeline = createTimeline()
+  const config = agent.config ?? {}
+  const state = {
+    agent,
+    registry,
+    timeline,
+    cycle: null,
+    // 上一轮没跑完时留在这里：下一条用户消息接着同一个闭环继续，而不是从第 1 轮重来。
+    pendingCycle: null,
+    round: { dispatched: 0, results: [] },
+    maxCycles: maxCycles ?? config.assistantMaxCycles ?? DEFAULT_MAX_CYCLES,
+    maxParallel: config.assistantMaxParallel ?? 3,
+    workerTimeoutMs: config.assistantWorkerTimeoutMs ?? 0,
+    autonomy: config.assistantAutonomy === true,
+    sink: createSink(agent, timeline, onTimeline),
+    askGate: createAskGate(agent),
+    previous: { allowedTools: agent.allowedTools, promptOverrides: agent.promptOverrides ?? null },
+  }
+  state.spawnWorker = (task, options) => spawnWorker(state, task, options)
+  return state
+}
+
+// 闭环落盘：只记"还有没有未完成的闭环"和当时的待办。
+// 会话恢复后（--resume / 浏览器切回会话）靠它把长任务接上，而不是从第 1 轮重来。
+async function persistCycle(agent, cycle) {
+  if (!agent.session?.append) return
+  try {
+    await agent.session.append({
+      type: 'assistant_cycle',
+      cycle: cycle ? serializeCycle(cycle) : null,
+      todos: (agent.ctx.todos ?? []).map(todo => ({
+        content: String(todo?.content ?? ''),
+        status: String(todo?.status ?? 'pending'),
+        activeForm: String(todo?.activeForm ?? ''),
+      })),
+    })
+  } catch {
+    // 落盘是尽力而为：写不进去只影响跨会话续跑，不能因此打断这一轮。
+  }
+}
+
+async function restorePendingCycle(agent) {
+  const session = agent.session
+  if (!session?.id || !session?.cwd) return null
+  try {
+    const { events } = await Session.load(session.cwd, session.id)
+    const last = [...events].reverse().find(event => event.type === 'assistant_cycle')
+    if (!last?.cycle) return null
+    const cycle = restoreCycle(last.cycle)
+    if (!cycle) return null
+    return { cycle, todos: Array.isArray(last.todos) ? last.todos : [] }
+  } catch {
+    // 会话文件读不到或没有闭环事件：按全新闭环处理。
+    return null
+  }
+}
+
+export async function enterAssistant(agent, { registry = null, maxCycles, onTimeline = null } = {}) {
+  installAssistantTools()
+  const resolved = registry ?? (await loadAssistantRegistry({ cwd: agent.cwd }))
+  const state = createState(agent, resolved, { maxCycles, onTimeline })
+  const restored = await restorePendingCycle(agent)
+  if (restored) {
+    state.pendingCycle = restored.cycle
+    // 待办跟着闭环一起回来：没有待办的话"继续"就没有依据，跨会话续跑会立刻收尾。
+    if (!(agent.ctx.todos ?? []).length) agent.ctx.todos = restored.todos
+  }
+  agent.ctx.assistant = state
+  agent.role = 'router'
+  agent.allowedTools = new Set(ROUTER_TOOLS)
+  agent.promptOverrides = {
+    extraBlocks: [
+      { name: 'Assistant (router)', content: ROUTER_PROMPT },
+      { name: 'Delegated authority', content: routerAutonomyBlock(state.autonomy) },
+      { name: 'Routing table', content: routerRegistryBlock(describeRegistry(resolved)) },
+    ],
+  }
+  await agent.syncSystem(true)
+  return state
+}
+
+export async function leaveAssistant(agent) {
+  const state = agent.ctx.assistant
+  uninstallAssistantTools()
+  agent.ctx.assistant = null
+  agent.role = 'coder'
+  agent.allowedTools = state?.previous.allowedTools ?? null
+  agent.promptOverrides = state?.previous.promptOverrides ?? null
+  await agent.syncSystem(true)
+}
+
+export async function setAssistantAutonomy(agent, { enabled } = {}) {
+  const next = enabled === true
+  agent.config.assistantAutonomy = next
+  const state = agent.ctx.assistant
+  if (state) {
+    state.autonomy = next
+    const blocks = (agent.promptOverrides?.extraBlocks ?? []).filter(block => block.name !== 'Delegated authority')
+    agent.promptOverrides = {
+      extraBlocks: [...blocks, { name: 'Delegated authority', content: routerAutonomyBlock(next) }],
+    }
+    await agent.syncSystem(true)
+  }
+  return {
+    enabled: next,
+    text: next
+      ? '全权代理已开启：我会自主选方案并做安全审查；工具权限与高危操作授权不变。'
+      : '全权代理已关闭：需求或方案不明确时，我会给你 2–3 个建议再选择。',
+  }
+}
+
+export async function toggleAssistant(agent, { on } = {}) {
+  const active = agent.role === 'router'
+  const next = on === undefined ? !active : on === true
+  if (next === active) {
+    return { on: active, changed: false, text: active ? '已经在助理模式。' : '当前是普通模式。' }
+  }
+  if (next) {
+    const state = await enterAssistant(agent)
+    const projects = state.registry.projects.length
+    const agents = state.registry.agents.length
+    return {
+      on: true,
+      changed: true,
+      text: `助理模式已开启：${projects} 个项目、${agents} 个画像可路由。我只做编排，写代码交给执行 Agent。`,
+    }
+  }
+  await leaveAssistant(agent)
+  return { on: false, changed: true, text: '已回到普通模式。' }
+}
+
+export async function runAssistantTurn(agent, input, { maxCycles, onStop = null } = {}) {
+  const state = agent.ctx.assistant
+  if (!state) return agent.send(input)
+
+  // 上一轮因为提问、停滞或轮次上限停下、待办却没清空时，接着跑同一个闭环：
+  // 轮次、失败计数与历史都带过来，长任务不会因为用户多说一句话就从零开始。
+  const budget = maxCycles ?? state.maxCycles
+  const carried = state.pendingCycle && openTodos(agent.ctx.todos).length > 0
+  const cycle = carried
+    ? carryCycle(state.pendingCycle, { goal: input, maxCycles: budget })
+    : createCycle({ goal: input, maxCycles: budget })
+  state.pendingCycle = null
+  state.cycle = cycle
+  let next = input
+  for (;;) {
+    state.round = { dispatched: 0, results: [] }
+    // 一轮里 Router 可能反复 Perceive：git 状态与记忆按项目缓存到本轮结束。
+    state.perceiveCache = new Map()
+    state.globalMemoryCache = null
+    await agent.send(next)
+    const open = openTodos(agent.ctx.todos).length
+    recordRound(cycle, {
+      dispatched: state.round.dispatched,
+      results: state.round.results,
+      askedUser: agent.questionsAsked > 0,
+      openTodoCount: open,
+    })
+    const verdict = shouldContinue(cycle, { openTodoCount: open })
+    if (verdict.done) {
+      // 只有"还有活没干完"才留交接：正常收尾的闭环不该在下一条消息里复活。
+      state.pendingCycle = open > 0 && !['goal_met', 'nothing_to_do'].includes(verdict.reason) ? cycle : null
+      await persistCycle(agent, state.pendingCycle)
+      const text = stopReport(cycle, verdict, { todos: agent.ctx.todos })
+      // 宿主自己渲染收尾原因时（浏览器）不要再往输出通道里打一遍。
+      if (text) {
+        if (onStop) onStop({ reason: verdict.reason, text })
+        else agent.print(`\n\x1b[33m${text}\x1b[0m`)
+      }
+      break
+    }
+    next = renderPerception(cycle, { todos: agent.ctx.todos })
+  }
+  return agent.messages
+}
+
+export function sendTurn(agent, input) {
+  return agent.role === 'router' ? runAssistantTurn(agent, input) : agent.send(input)
+}

@@ -1,0 +1,624 @@
+
+import { spawn } from 'node:child_process'
+import { createReadStream } from 'node:fs'
+import { readFile, writeFile, mkdir } from 'node:fs/promises'
+import { readdir } from 'node:fs/promises'
+import path from 'node:path'
+import readline from 'node:readline'
+import { resolveRgPath, runRipgrep } from './ripgrep.js'
+import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from './process-utils.js'
+import { WEB_TOOLS } from './web-tools.js'
+import { DB_TOOLS } from './db-tools.js'
+import { createMemoryTool } from './memory-tool.js'
+import { createQuestionTool } from './question-tool.js'
+import { createRecallTool } from './session-recall.js'
+import { createDigestTool } from './digest.js'
+import { projectProfile } from './project-profile.js'
+import { checkPort, findFreePort, findPidByPort, killPid, listListeningPorts } from './ports.js'
+import { createAdvisorTool } from './advisor.js'
+import { normalizeShellCommand } from './shell-command.js'
+import { selectShell } from './shell-runtime.js'
+import { mediaReferencesFromPaths } from './media.js'
+
+const MAX_OUTPUT = 30_000
+const READ_LINE_LIMIT = 2000
+const SKIP_DIRS = new Set(['node_modules', '.git', '.geini', '.backup', 'dist', 'build', '.next', '__pycache__'])
+
+function truncate(text, limit = MAX_OUTPUT) {
+  if (text.length <= limit) return text
+  return (
+    text.slice(0, limit) +
+    `\n\n[... truncated ${text.length - limit} of ${text.length} chars ...]`
+  )
+}
+
+function resolvePath(cwd, p) {
+  return path.isAbsolute(p) ? p : path.resolve(cwd, p)
+}
+
+function globToRegExp(pattern) {
+  let out = ''
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        i++
+        if (pattern[i + 1] === '/') {
+          i++
+          out += '(?:.*/)?'
+        } else {
+          out += '.*'
+        }
+      } else {
+        out += '[^/]*'
+      }
+    } else if (ch === '?') {
+      out += '[^/]'
+    } else if ('.+^${}()|[]\\'.includes(ch)) {
+      out += '\\' + ch
+    } else {
+      out += ch
+    }
+  }
+  return new RegExp(`^${out}$`)
+}
+
+async function walk(root, onFile) {
+  const entries = await readdir(root, { withFileTypes: true })
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue
+      await walk(path.join(root, entry.name), onFile)
+    } else if (entry.isFile()) {
+      await onFile(path.join(root, entry.name))
+    }
+  }
+}
+
+async function readTool(input, ctx) {
+  const file = resolvePath(ctx.cwd, input.file_path)
+  const offset = Math.max(0, Math.floor((input.offset ?? 1) - 1))
+  const limit = Math.max(0, Math.floor(input.limit ?? READ_LINE_LIMIT))
+  const selected = []
+  let total = 0
+  const lines = readline.createInterface({
+    input: createReadStream(file, { encoding: 'utf8' }),
+    crlfDelay: Infinity,
+  })
+
+  for await (const line of lines) {
+    const lineNumber = total + 1
+    total = lineNumber
+    if (lineNumber > offset && selected.length < limit) selected.push(`${lineNumber}\t${line}`)
+  }
+
+  const numbered = selected.join('\n')
+  const note =
+    total > offset + limit
+      ? `\n\n[... ${total - offset - limit} more lines; use offset=${offset + limit + 1} ...]`
+      : ''
+  return truncate(numbered + note)
+}
+
+async function writeTool(input, ctx) {
+  const file = resolvePath(ctx.cwd, input.file_path)
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(file, input.content, 'utf8')
+  return `Wrote ${input.content.length} bytes to ${file}`
+}
+
+async function editTool(input, ctx) {
+  const file = resolvePath(ctx.cwd, input.file_path)
+  const { old_string: oldStr, new_string: newStr, replace_all: replaceAll } = input
+  if (typeof oldStr !== 'string' || oldStr.length === 0) {
+    throw new Error('old_string must be a non-empty string')
+  }
+  if (oldStr === newStr) throw new Error('old_string and new_string are identical')
+
+  const original = await readFile(file, 'utf8')
+  const count = original.split(oldStr).length - 1
+  if (count === 0) throw new Error(`old_string not found in ${file}`)
+  if (count > 1 && !replaceAll) {
+    throw new Error(`old_string matched ${count} times; add context or set replace_all`)
+  }
+
+  const next = original.split(oldStr).join(newStr)
+  await writeFile(file, next, 'utf8')
+  return `Updated ${file} (${replaceAll ? count : 1} replacement(s))`
+}
+
+async function globTool(input, ctx) {
+  const root = resolvePath(ctx.cwd, input.path ?? '.')
+  const re = globToRegExp(input.pattern)
+  const matches = []
+  await walk(root, async file => {
+    const rel = path.relative(ctx.cwd, file).split(path.sep).join('/')
+    const rootRel = path.relative(root, file).split(path.sep).join('/')
+    if (re.test(rel) || re.test(rootRel)) matches.push(rel)
+  })
+  matches.sort()
+  if (matches.length === 0) return `No files matched ${input.pattern} under ${root}`
+  return truncate(matches.join('\n'))
+}
+
+async function grepBuiltin(input, ctx) {
+  const root = resolvePath(ctx.cwd, input.path ?? '.')
+  const flags = input['-i'] ? 'i' : ''
+  const re = new RegExp(input.pattern, flags)
+  const globRe = input.glob ? globToRegExp(input.glob) : null
+  const mode = input.output_mode ?? 'content'
+  const headLimit = input.head_limit ?? 100
+  const hits = []
+
+  await walk(root, async file => {
+    const rel = path.relative(ctx.cwd, file).split(path.sep).join('/')
+    const rootRel = path.relative(root, file).split(path.sep).join('/')
+    if (globRe && !globRe.test(rel) && !globRe.test(rootRel)) return
+    let text
+    try {
+      text = await readFile(file, 'utf8')
+    } catch {
+      return
+    }
+    if (text.includes('\0')) return
+
+    let fileCount = 0
+    if (input.multiline) {
+      const multiRe = new RegExp(input.pattern, `${flags}gs`)
+      for (const match of text.matchAll(multiRe)) {
+        fileCount++
+        if (mode === 'content' && hits.length < headLimit) {
+          const startLine = text.slice(0, match.index).split('\n').length
+          const snippet = match[0].replace(/\s+/g, ' ').trim().slice(0, 200)
+          hits.push(`${rel}:${startLine}:${snippet}`)
+        }
+        if (mode === 'content' && hits.length >= headLimit) break
+      }
+    } else {
+      const lines = text.split('\n')
+      for (let i = 0; i < lines.length; i++) {
+        if (!re.test(lines[i])) continue
+        fileCount++
+        if (mode === 'content' && hits.length < headLimit) {
+          hits.push(`${rel}:${i + 1}:${lines[i]}`)
+        }
+      }
+    }
+    if (mode === 'files_with_matches' && fileCount > 0 && hits.length < headLimit) {
+      hits.push(rel)
+    } else if (mode === 'count' && fileCount > 0) {
+      hits.push(`${rel}:${fileCount}`)
+    }
+  })
+
+  if (hits.length === 0) return `No matches for /${input.pattern}/ under ${root}`
+  return truncate(hits.join('\n'))
+}
+
+async function grepTool(input, ctx) {
+  const rgPath = await resolveRgPath()
+  if (rgPath && !(input.path !== undefined && input.glob)) {
+    try {
+      return await runRipgrep(input, { cwd: ctx.cwd, rgPath })
+    } catch {
+    }
+  }
+  return grepBuiltin(input, ctx)
+}
+
+function runBash(command, { cwd, timeout, shell: requestedShell = 'auto' }) {
+  return new Promise(resolve => {
+    const shell = selectShell(command, { requested: requestedShell })
+    const child = shell.kind === 'cmd'
+      ? spawn(normalizeShellCommand(command), { cwd, env: process.env, windowsHide: true, shell: true })
+      : spawn(shell.command, ['-c', command], {
+          cwd,
+          env: process.env,
+          windowsHide: true,
+          detached: shell.kind === 'posix',
+        })
+
+    // 按字节收集，等子进程结束后再逐行判断 UTF-8 / GBK：cmd 与 javac 的中文
+    // 报错是 GBK，而多数现代 CLI 是 UTF-8，只在开头猜编码会把其中一种弄成乱码。
+    const stdout = createBoundedBytes(MAX_OUTPUT * 4)
+    const stderr = createBoundedBytes(MAX_OUTPUT * 4)
+    child.stdout?.on('data', chunk => stdout.add(chunk))
+    child.stderr?.on('data', chunk => stderr.add(chunk))
+    const timeoutMs = timeout ?? 120_000
+    let killed = false
+    let settled = false
+    let forcedFinish = null
+
+    const decoded = buffer => {
+      const text = decodeProcessOutput(buffer.buffer)
+      return buffer.truncated ? `${text}\n[... output truncated ...]` : text
+    }
+
+    const finish = (code, error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (forcedFinish) clearTimeout(forcedFinish)
+      const parts = []
+      if (error) parts.push(`[spawn error] ${error.message}`)
+      const outText = decoded(stdout)
+      const errText = decoded(stderr)
+      if (outText.trim()) parts.push(outText.trimEnd())
+      if (errText.trim()) parts.push(`[stderr]\n${errText.trimEnd()}`)
+      if (killed) parts.push(`[killed after ${timeoutMs}ms]`)
+      if (!error) parts.push(`[exit code: ${code}]`)
+      resolve(truncate(parts.join('\n')))
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      killed = true
+      terminateProcessTree(child)
+      child.stdin?.destroy()
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      // close 会在进程树及其 stdio 真正退出后触发；立即 finish 会让调用方在进程仍持有 cwd 时继续。
+      forcedFinish = setTimeout(() => finish(null), 1_000)
+      forcedFinish.unref?.()
+    }, timeoutMs)
+
+    child.on('close', code => finish(code))
+    child.on('error', error => finish(null, error))
+  })
+}
+
+async function bashTool(input, ctx) {
+  const deadline = Number(ctx.deadline) || 0
+  const remaining = deadline > 0 ? deadline - Date.now() : null
+  if (remaining !== null && remaining <= 0) throw new Error('本轮墙钟预算已用尽，不再启动新的 Bash 命令')
+  const timeout = remaining === null ? input.timeout : Math.max(1, Math.min(input.timeout ?? 120_000, remaining))
+  const output = await runBash(input.command, { cwd: ctx.cwd, timeout, shell: input.shell })
+  if (remaining !== null && Date.now() >= deadline && output.includes('[killed after')) {
+    throw new Error(`Bash 超过本轮墙钟预算，已在剩余 ${timeout}ms 额度内中止`)
+  }
+  return output
+}
+
+// 媒体工具不能把几 MB 的 base64 塞进 tool_result 文本里：那会烧掉上下文，模型也读不懂。
+// 用独立的标记把引用交给 Agent，由消息装配阶段展开成 provider 原生的媒体块。
+const MEDIA_RESULT = Symbol('geini.mediaResult')
+
+export function mediaToolResult(refs, text) {
+  return { [MEDIA_RESULT]: true, text, media: refs }
+}
+
+export function isMediaToolResult(value) {
+  return Boolean(value && value[MEDIA_RESULT] === true)
+}
+
+async function viewMediaTool(input, ctx) {
+  const file = String(input?.file_path ?? '').trim()
+  if (!file) throw new Error('file_path 不能为空：请给出要查看的图片、视频或音频文件路径')
+  const refs = await mediaReferencesFromPaths([file], ctx?.cwd ?? process.cwd())
+  const ref = refs[0]
+  return mediaToolResult(
+    refs,
+    `已加载 ${ref.kind} 附件 ${ref.name}（${ref.mediaType}，${ref.size} 字节），模型可以直接分析其内容。`,
+  )
+}
+
+const TODO_STATUSES = new Set(['pending', 'in_progress', 'completed'])
+
+async function todoTool(input, ctx) {
+  const todos = Array.isArray(input.todos) ? input.todos : []
+  ctx.todos = todos
+  const lines = todos.map(t => {
+    const mark = t.status === 'completed' ? 'x' : t.status === 'in_progress' ? '~' : ' '
+    return `[${mark}] ${t.content}`
+  })
+  // 不写 status 的清单在界面上只能全按「未开始」显示，进度条和计数永远停在 0。
+  // 清单照常生效（否则用户连计划都看不到），但要把缺口明确告诉模型，让它下次补上。
+  const missing = todos.filter(t => !TODO_STATUSES.has(t?.status)).length
+  const note = missing
+    ? `\n\n注意：${missing} 项没有写 status（必须是 pending / in_progress / completed 之一）。缺了它，界面只能把这些项显示成「未开始」，用户看到的是 0/${todos.length}。下次调用请给每一项都写上 status。`
+    : ''
+  return `Todos (${todos.length}):\n${lines.join('\n')}${note}`
+}
+
+async function projectProfileTool(input, ctx) {
+  const dir = resolvePath(ctx.cwd, input.path ?? '.')
+  return (await projectProfile(dir)).text
+}
+
+async function portCheckTool(input, ctx) {
+  const host = String(input.host ?? '127.0.0.1').trim() || '127.0.0.1'
+  const action = String(input.action ?? (input.port === undefined ? 'list' : 'check')).toLowerCase()
+  if (action === 'list') {
+    const rows = (await listListeningPorts()).sort((a, b) => a.port - b.port)
+    if (rows.length === 0) return '没有读到监听中的 TCP 端口（netstat/lsof/ss 均不可用或确实为空）'
+    return rows.slice(0, 200)
+      .map(row => `tcp  ${row.address}:${row.port}  pid=${Number.isInteger(row.pid) ? row.pid : '?'}${row.process ? `  ${row.process}` : ''}`)
+      .join('\n')
+  }
+  if (action === 'free') {
+    const port = await findFreePort({ host })
+    return `空闲端口：${port}（${host}）`
+  }
+  if (action !== 'check') throw new Error(`未知 action "${input.action}"：只支持 check、free、list`)
+  const port = Number(input.port)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('port 必须是 1–65535 的整数')
+  const timeoutMs = Math.min(Math.max(Number(input.timeoutMs) || 3000, 100), 30_000)
+  const result = await checkPort({ host, port, timeoutMs })
+  return `${host}:${port}  ${result.open ? 'OPEN' : 'CLOSED'}  (${result.elapsedMs}ms)${result.detail ? `  ${result.detail}` : ''}`
+}
+
+async function portKillTool(input) {
+  let pid = Number(input.pid)
+  if (!Number.isInteger(pid) || pid <= 0) {
+    const port = Number(input.port)
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('需要 port 或 pid 之一')
+    const found = await findPidByPort(port)
+    if (!found) throw new Error(`端口 ${port} 没有找到监听进程`)
+    pid = found.pid
+  }
+  return killPid(pid)
+}
+
+function toolSearchTool({ names }, ctx) {
+  const list = Array.isArray(names) ? names.map(name => String(name ?? '').trim()).filter(Boolean) : []
+  if (list.length === 0) return '没有要查询的工具名。'
+  const out = []
+  for (const name of list) {
+    const tool = TOOL_BY_NAME.get(name)
+    if (!tool) {
+      out.push(`## ${name}\n未注册。`)
+      continue
+    }
+    // 子代理的工具集是收窄过的：查得到定义不等于调得动，不能从这里把 Task / Verify 漏出去。
+    if (ctx?.allowedTools && !ctx.allowedTools.has(name)) {
+      out.push(`## ${name}\n当前会话不可用。`)
+      continue
+    }
+    out.push(`## ${name}\n${tool.description}\n\`\`\`json\n${JSON.stringify(tool.input_schema ?? {}, null, 2)}\n\`\`\``)
+  }
+  return out.join('\n\n')
+}
+
+export const TOOLS = [
+  {
+    name: 'Read',
+    readOnly: true,
+    description:
+      'Read a text file. Returns numbered lines. Use offset/limit for large files.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        file_path: { type: 'string', description: 'Absolute or relative path' },
+        offset: { type: 'number', description: '1-based first line' },
+        limit: { type: 'number', description: 'Lines to return (default 2000)' },
+      },
+      required: ['file_path'],
+    },
+    run: readTool,
+  },
+  {
+    name: 'ViewMedia',
+    readOnly: true,
+    description:
+      'Load an image, video or audio file into the conversation so you can inspect it. The file is encoded as base64 and sent as native media blocks. Video is sampled into frames; audio needs an OpenAI-compatible model (Anthropic Messages has no audio input). Max 25 MiB per file.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        file_path: { type: 'string', description: 'Absolute or workspace-relative path to a media file' },
+      },
+      required: ['file_path'],
+    },
+    run: viewMediaTool,
+  },
+  {
+    name: 'Write',
+    description: 'Write a file, creating parent directories. Overwrites existing files.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        file_path: { type: 'string' },
+        content: { type: 'string' },
+      },
+      required: ['file_path', 'content'],
+    },
+    run: writeTool,
+  },
+  {
+    name: 'Edit',
+    description:
+      'Replace an exact string in a file. old_string must match exactly once unless replace_all is set.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        file_path: { type: 'string' },
+        old_string: { type: 'string' },
+        new_string: { type: 'string' },
+        replace_all: { type: 'boolean' },
+      },
+      required: ['file_path', 'old_string', 'new_string'],
+    },
+    run: editTool,
+  },
+  {
+    name: 'Glob',
+    readOnly: true,
+    description: 'Find files by glob pattern (supports *, **, ?). Returns relative paths.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string' },
+        path: { type: 'string', description: 'Directory to search (default cwd)' },
+      },
+      required: ['pattern'],
+    },
+    run: globTool,
+  },
+  {
+    name: 'Grep',
+    readOnly: true,
+    description:
+      'Search file contents by regular expression. output_mode: content | files_with_matches | count.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        pattern: { type: 'string' },
+        path: { type: 'string' },
+        glob: { type: 'string', description: 'Only search files matching this glob' },
+        output_mode: { type: 'string', enum: ['content', 'files_with_matches', 'count'] },
+        '-i': { type: 'boolean', description: 'Case-insensitive' },
+        head_limit: { type: 'number' },
+      },
+      required: ['pattern'],
+    },
+    run: grepTool,
+  },
+  {
+    name: 'Bash',
+    description: 'Run a shell command in the working directory. Windows auto-detects Git Bash for POSIX commands and cmd.exe for Windows syntax. Returns stdout, stderr and exit code.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string' },
+        description: { type: 'string' },
+        shell: { type: 'string', enum: ['auto', 'git-bash', 'cmd'], description: 'Shell selection (default auto)' },
+        timeout: { type: 'number', description: 'Milliseconds (default 120000)' },
+      },
+      required: ['command'],
+    },
+    run: bashTool,
+  },
+  {
+    name: 'TodoWrite',
+    readOnly: true,
+    description:
+      'Replace the task list. Every item MUST carry all three fields: content, status (pending|in_progress|completed) and activeForm. status is what drives the progress display — items without it are shown as not started, so the user sees 0 progress.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        todos: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              content: { type: 'string' },
+              status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
+              activeForm: { type: 'string' },
+            },
+            required: ['content', 'status', 'activeForm'],
+          },
+        },
+      },
+      required: ['todos'],
+    },
+    run: todoTool,
+  },
+  {
+    name: 'ProjectProfile',
+    readOnly: true,
+    description:
+      '读取工作区清单，返回项目类型与真实的构建/测试/Lint 命令。动手前先调用，别猜 package.json / Maven 命令。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: '目录，默认当前工作区' },
+      },
+      required: [],
+    },
+    run: projectProfileTool,
+  },
+  {
+    name: 'PortCheck',
+    readOnly: true,
+    description:
+      '本地端口：check 探测某端口是否监听；free 找一个空闲端口；list 列出所有监听端口与 PID。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['check', 'free', 'list'], description: '默认：给了 port 就是 check，否则 list' },
+        host: { type: 'string', description: '主机，默认 127.0.0.1' },
+        port: { type: 'number', description: '端口号 1–65535' },
+        timeoutMs: { type: 'number', description: 'check 超时毫秒，默认 3000' },
+      },
+      required: [],
+    },
+    run: portCheckTool,
+  },
+  {
+    name: 'PortKill',
+    readOnly: false,
+    description: '结束占用端口的进程：给 port 或 pid。会触发权限确认。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        port: { type: 'number', description: '按端口找监听进程' },
+        pid: { type: 'number', description: '直接指定进程号' },
+      },
+      required: [],
+    },
+    run: portKillTool,
+  },
+  createMemoryTool(),
+  createAdvisorTool(),
+  createQuestionTool(),
+  createRecallTool(),
+  createDigestTool(),
+  {
+    name: 'ToolSearch',
+    readOnly: true,
+    description:
+      '取回工具的完整参数定义。MCP 工具在清单里只有名称和一句话说明，调用前先用它查参数；一次可以查多个。',
+    input_schema: {
+      type: 'object',
+      properties: {
+        names: { type: 'array', items: { type: 'string' }, description: '工具名列表' },
+      },
+      required: ['names'],
+    },
+    run: toolSearchTool,
+  },
+  ...WEB_TOOLS,
+  ...DB_TOOLS,
+]
+
+export const TOOL_BY_NAME = new Map(TOOLS.map(t => [t.name, t]))
+
+export function registerTool(def) {
+  if (!def || !def.name) throw new Error('tool definition needs a name')
+  const existing = TOOL_BY_NAME.get(def.name)
+  if (existing && existing !== def) {
+    throw new Error(`Tool already registered with a different definition: ${def.name}`)
+  }
+  TOOL_BY_NAME.set(def.name, def)
+  return def
+}
+
+export function toolDefinitions() {
+  return [...TOOL_BY_NAME.values()].map(t => ({
+    name: t.name,
+    description: t.description,
+    input_schema: t.input_schema,
+    readOnly: t.readOnly === true,
+  }))
+}
+
+// MCP 工具的完整 schema 动辄几千 token，而一次任务里绝大多数从没被调用过。清单里只留名称和
+// 一句话说明，模型要用时用 ToolSearch 取回完整定义——工具本身不增不减，前缀缓存不会被打爆，
+// 模型也不会引用到一个已经不在清单里的工具。
+export function toolIndexForm(tool) {
+  if (!tool.name.startsWith('mcp__')) return tool
+  const short = String(tool.description ?? '').split('\n')[0].slice(0, 200)
+  return {
+    name: tool.name,
+    description: `${short}（完整参数用 ToolSearch 按工具名取回）`,
+    input_schema: { type: 'object', properties: {}, additionalProperties: true },
+    readOnly: tool.readOnly,
+  }
+}
+
+export async function executeTool(name, input, ctx) {
+  const tool = TOOL_BY_NAME.get(name)
+  if (!tool) throw new Error(`Unknown tool: ${name}`)
+  const result = await tool.run(input ?? {}, ctx)
+  if (isMediaToolResult(result)) return result
+  return typeof result === 'string' ? result : JSON.stringify(result)
+}

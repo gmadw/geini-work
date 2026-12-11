@@ -1,0 +1,301 @@
+import { mkdir, appendFile, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import path from 'node:path'
+import { repairInterruptedToolUses } from '../core/session/repair.js'
+import { summarizeEvents } from '../core/session/events.js'
+import { CONFIG_DIR, projectStateDir, sessionArtifactsDir, sessionsDir } from './config.js'
+import { readState, readWorkspace } from './workspace-state.js'
+import { producedFromEvents, pruneProducedFiles } from './produced-files.js'
+import { buildTurnMeta } from '../core/ledger.js'
+
+const SAFE_ID = /^[A-Za-z0-9._-]+$/
+
+export function assertSessionId(id) {
+  if (!SAFE_ID.test(id) || id === '.' || id === '..') {
+    throw new Error(`会话 id 无效：${id}（只允许字母、数字、. _ -）`)
+  }
+}
+
+async function ensureWorkspaceFile(cwd) {
+  const file = path.join(projectStateDir(cwd), 'workspace.json')
+  try {
+    await writeFile(
+      file,
+      JSON.stringify({ workspace: path.resolve(cwd), updatedAt: new Date().toISOString() }) + '\n',
+      { encoding: 'utf8', flag: 'wx' },
+    )
+  } catch (error) {
+    if (error.code !== 'EEXIST') return
+  }
+}
+
+function sessionMeta(state, id) {
+  return state?.sessions?.[id] ?? {}
+}
+
+// "停在第 turn 轮结束处"：第 turn+1 个 turn_start 之前的事件全部保留。
+function cutAtTurn(events, turn) {
+  let seen = 0
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index]
+    if (event?.type !== 'ledger' || event.event !== 'turn_start') continue
+    seen += 1
+    if (seen > turn) return events.slice(0, index)
+  }
+  return events
+}
+
+async function summariesInDir(dir, { limit = 30, state = null, includeArchived = false } = {}) {
+  let names
+  try {
+    names = (await readdir(dir)).filter(name => name.endsWith('.jsonl'))
+  } catch {
+    return []
+  }
+
+  const files = await Promise.all(
+    names.map(async name => {
+      const file = path.join(dir, name)
+      try {
+        const info = await stat(file)
+        return { id: name.slice(0, -'.jsonl'.length), file, updatedAt: info.mtime }
+      } catch {
+        return null
+      }
+    }),
+  )
+
+  const picked = files
+    .filter(Boolean)
+    .filter(item => includeArchived || sessionMeta(state, item.id).archived !== true)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, Math.max(1, limit))
+
+  return Promise.all(
+    picked.map(async item => {
+      const meta = sessionMeta(state, item.id)
+      try {
+        const summary = summarizeEvents(await readFile(item.file, 'utf8'))
+        return {
+          ...item,
+          ...summary,
+          title: meta.title || summary.title || '',
+          archived: meta.archived === true,
+        }
+      } catch {
+        return { ...item, messages: 0, title: meta.title || '', archived: meta.archived === true }
+      }
+    }),
+  )
+}
+
+export class Session {
+  constructor(cwd, { id } = {}) {
+    if (id !== undefined) assertSessionId(String(id))
+    this.cwd = cwd
+    this.id = id ?? `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
+    this.dir = sessionsDir(cwd)
+    this.file = path.join(this.dir, `${this.id}.jsonl`)
+    this.artifactsDir = sessionArtifactsDir(cwd, this.id)
+    this.ready = mkdir(this.dir, { recursive: true }).then(() => ensureWorkspaceFile(this.cwd))
+  }
+
+  async append(event) {
+    await this.ready
+    await appendFile(
+      this.file,
+      JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n',
+      'utf8',
+    )
+  }
+
+  async appendMessage(message) {
+    return this.append({ type: 'message', message })
+  }
+
+  static async load(cwd, id) {
+    const file = path.join(sessionsDir(cwd), `${id}.jsonl`)
+    const raw = await readFile(file, 'utf8')
+    const events = raw
+      .split('\n')
+      .filter(Boolean)
+      .map(line => {
+        try {
+          return JSON.parse(line)
+        } catch {
+          return null
+        }
+      })
+      .filter(Boolean)
+    const session = new Session(cwd, { id })
+    session.file = file
+    return { session, events }
+  }
+
+  // 会话分叉：从某一段历史另起一个会话，原会话一个字节都不动。
+  // turn 按账本里的 turn_start 计数，不按消息下标——压缩会改下标，事件流不会。
+  static async fork(cwd, id, { turn = null } = {}) {
+    assertSessionId(String(id))
+    const cut = turn === null || turn === undefined ? null : Number(turn)
+    if (cut !== null && (!Number.isInteger(cut) || cut < 1)) {
+      throw new Error(`--turn 需要正整数，收到 "${turn}"`)
+    }
+    const { events } = await Session.load(cwd, id)
+    const kept = cut === null ? events : cutAtTurn(events, cut)
+    const next = new Session(cwd)
+    await next.ready
+    const body = kept.map(event => JSON.stringify(event)).join('\n')
+    await writeFile(next.file, kept.length ? `${body}\n` : '', 'utf8')
+    return { id: next.id, events: kept.length, total: events.length, turn: cut }
+  }
+
+  static async producedFiles(cwd, id) {
+    assertSessionId(String(id))
+    try {
+      const { events } = await Session.load(cwd, id)
+      return await producedFromEvents(events, { cwd })
+    } catch {
+      return []
+    }
+  }
+
+  // 恢复历史时把每轮产出按消息位置一起带出来：会话文件里的 produced 事件记的是
+  // “这一轮改了哪些文件”，只给扁平列表的话，中间栏就再也画不出分轮的改动汇总。
+  static async resumeWithProduced(cwd, id, { allowArchived = false } = {}) {
+    assertSessionId(String(id))
+    if (!allowArchived) {
+      const state = await readState(projectStateDir(cwd))
+      if (state.archived === true || state.sessions[id]?.archived === true) {
+        throw new Error('会话已归档，不能继续交互；请先恢复该会话或工作区')
+      }
+    }
+    const { events } = await Session.load(cwd, id)
+    const raw = []
+    const turns = []
+    // 回答末尾那一行的原料：账本里记的模型、每个 model_response 的生成耗时、费用与收尾时间。
+    const metas = []
+    let model = ''
+    let modelMs = 0
+    for (const event of events) {
+      if (event.type === 'ledger') {
+        if (event.event === 'turn_start') {
+          model = event.model ?? ''
+          modelMs = 0
+        } else if (event.event === 'model_response') {
+          modelMs += Number(event.durationMs) || 0
+        } else if (event.event === 'turn_end') {
+          metas.push({
+            // 用“这一轮最后一条消息”当锚点：压缩会改动下标，对象身份不会。
+            anchor: raw[raw.length - 1] ?? null,
+            meta: buildTurnMeta({
+              model,
+              output: event.usage?.output,
+              ms: modelMs,
+              cost: event.cost ?? null,
+              at: event.ts ?? null,
+            }),
+          })
+        }
+        continue
+      }
+      if (event.type === 'message') raw.push(event.message)
+      else if (event.type === 'compact' && Array.isArray(event.messages)) raw.splice(0, raw.length, ...event.messages)
+      else if (event.type === 'produced' && Array.isArray(event.files)) {
+        // 历史清单同样要过一遍：临时文件本来就不该出现，删掉的文件也不能凭空复活。
+        const files = await pruneProducedFiles(event.files.filter(file => file?.path), { cwd })
+        if (files.length) turns.push({ at: raw.length, files })
+      }
+    }
+    const messages = repairInterruptedToolUses(raw)
+    // 修复会插入合成的工具结果，按对象身份把每轮产出对回新下标。
+    const index = new Map(messages.map((message, i) => [message, i]))
+    const produced = turns.map(turn => {
+      for (let i = turn.at - 1; i >= 0; i--) {
+        if (index.has(raw[i])) return { after: index.get(raw[i]), files: turn.files }
+      }
+      return { after: -1, files: turn.files }
+    })
+    const turnMeta = []
+    for (const item of metas) {
+      if (!item.anchor) continue
+      const after = index.get(item.anchor)
+      if (after !== undefined) turnMeta.push({ after, meta: item.meta })
+    }
+    return { messages, produced, turns: turnMeta }
+  }
+
+  static async resumeMessages(cwd, id, { allowArchived = false } = {}) {
+    return (await Session.resumeWithProduced(cwd, id, { allowArchived })).messages
+  }
+
+  static async list(cwd) {
+    const dir = sessionsDir(cwd)
+    try {
+      const files = await readdir(dir)
+      return files.filter(f => f.endsWith('.jsonl')).sort().reverse()
+    } catch {
+      return []
+    }
+  }
+
+  static async summaries(cwd, { limit = 20, includeArchived = false } = {}) {
+    const projectDir = projectStateDir(cwd)
+    const state = await readState(projectDir)
+    return summariesInDir(sessionsDir(cwd), { limit, state, includeArchived })
+  }
+
+  static async summariesInProject(projectDir, { limit = 20, includeArchived = false, state = null } = {}) {
+    const meta = state ?? (await readState(projectDir))
+    return summariesInDir(path.join(projectDir, 'sessions'), { limit, state: meta, includeArchived })
+  }
+
+  static async summariesAll({ limit = 40, includeArchived = false } = {}) {
+    const root = path.join(CONFIG_DIR, 'projects')
+    let entries
+    try {
+      entries = await readdir(root, { withFileTypes: true })
+    } catch {
+      return []
+    }
+    const groups = await Promise.all(
+      entries
+        .filter(entry => entry.isDirectory())
+        .map(async entry => {
+          const projectDir = path.join(root, entry.name)
+          const [workspace, state] = await Promise.all([readWorkspace(projectDir), readState(projectDir)])
+          const items = await Session.summariesInProject(projectDir, { limit, state, includeArchived })
+          return items.map(item => ({ ...item, workspace, projectDir }))
+        }),
+    )
+    return groups
+      .flat()
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, Math.max(1, limit))
+  }
+
+  static async findWorkspace(id, { currentCwd = null, current = null } = {}) {
+    assertSessionId(String(id))
+    const root = path.join(CONFIG_DIR, 'projects')
+    let entries
+    try {
+      entries = await readdir(root, { withFileTypes: true })
+    } catch {
+      return null
+    }
+    const dirs = entries.filter(entry => entry.isDirectory()).map(entry => path.join(root, entry.name))
+    const hits = []
+    for (const projectDir of dirs) {
+      const file = path.join(projectDir, 'sessions', `${id}.jsonl`)
+      try {
+        await stat(file)
+      } catch {
+        continue
+      }
+      hits.push({ projectDir, workspace: await readWorkspace(projectDir) })
+    }
+    if (hits.length === 0) return null
+    const currentPath = current ?? (currentCwd ? projectStateDir(currentCwd) : null)
+    const same = currentPath ? hits.find(hit => hit.projectDir === currentPath) : null
+    return same ?? hits[0]
+  }
+}

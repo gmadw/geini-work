@@ -1,0 +1,142 @@
+
+// 派发计划：把 Router 给的任务列表归一化，并按依赖切成可并行的批次。
+// Router 只描述"要做什么"和"谁先谁后"，具体怎么并行由这里算出来。
+
+const ID_SAFE = /[^A-Za-z0-9._-]+/g
+
+export function normalizeTaskId(value, index) {
+  const id = String(value ?? '').trim().replace(ID_SAFE, '-').replace(/^[.-]+|[.-]+$/g, '')
+  return id || `t${index + 1}`
+}
+
+function stringList(value) {
+  if (!Array.isArray(value)) return []
+  return value.map(item => String(item ?? '').trim()).filter(Boolean)
+}
+
+export function normalizeTask(raw, index, { defaultProject = '', defaultAgent = '' } = {}) {
+  if (!raw || typeof raw !== 'object') return null
+  const goal = String(raw.goal ?? raw.prompt ?? '').trim()
+  if (!goal) return null
+  return {
+    id: normalizeTaskId(raw.id, index),
+    project: String(raw.project ?? defaultProject).trim(),
+    agent: String(raw.agent ?? defaultAgent).trim(),
+    goal,
+    context: String(raw.context ?? '').trim(),
+    acceptance: String(raw.acceptance ?? '').trim(),
+    constraints: stringList(raw.constraints),
+    notes: String(raw.notes ?? '').trim(),
+    files: stringList(raw.files),
+    dependsOn: stringList(raw.depends_on ?? raw.dependsOn),
+  }
+}
+
+// 校验交给调用方：Router 看得见错误才能自己改计划，而不是让整轮派发静默失败。
+export function normalizeTasks(input, options = {}) {
+  const list = Array.isArray(input) ? input : Array.isArray(input?.tasks) ? input.tasks : []
+  const tasks = []
+  const errors = []
+  list.forEach((raw, index) => {
+    const task = normalizeTask(raw, index, options)
+    if (!task) {
+      errors.push(`第 ${index + 1} 个任务缺少 goal（或 prompt）：每个任务都要写清要做什么`)
+      return
+    }
+    if (tasks.some(existing => existing.id === task.id)) {
+      errors.push(`任务 id "${task.id}" 重复：id 用来表达依赖，必须唯一`)
+      return
+    }
+    tasks.push(task)
+  })
+
+  const ids = new Set(tasks.map(task => task.id))
+  for (const task of tasks) {
+    for (const dependency of task.dependsOn) {
+      if (dependency === task.id) errors.push(`任务 "${task.id}" 不能依赖自己`)
+      else if (!ids.has(dependency)) errors.push(`任务 "${task.id}" 依赖的 "${dependency}" 不在这次派发里`)
+    }
+  }
+  return { tasks, errors }
+}
+
+// 依赖成环时没有合法的执行顺序：整批拒绝，让 Router 拆掉环再派发。
+function findCycle(tasks) {
+  const byId = new Map(tasks.map(task => [task.id, task]))
+  const state = new Map()
+  const stack = []
+  let cycle = null
+
+  const visit = id => {
+    if (cycle) return
+    const current = state.get(id)
+    if (current === 'done') return
+    if (current === 'open') {
+      cycle = [...stack.slice(stack.indexOf(id)), id]
+      return
+    }
+    state.set(id, 'open')
+    stack.push(id)
+    for (const dependency of byId.get(id)?.dependsOn ?? []) {
+      if (byId.has(dependency)) visit(dependency)
+    }
+    stack.pop()
+    state.set(id, 'done')
+  }
+
+  for (const task of tasks) visit(task.id)
+  return cycle
+}
+
+// 上游任务失败时，下游硬跑只会把错误放大（改了上游没做好的东西、或者在坏基础上继续写）。
+// 返回这次派发里被失败的上游挡住的任务 id；没有就返回空数组。
+export function failedDependencies(task, failed) {
+  const ids = task?.dependsOn ?? []
+  if (!failed || typeof failed.has !== 'function') return []
+  return ids.filter(id => failed.has(id))
+}
+
+// 同一批任务并行跑，但并发数有上限：一次 Route 派 10 个任务就同时开 10 个执行 Agent，
+// 每个都在发模型请求，费用、限流与本机负载一起失控。返回顺序与输入一致。
+export async function mapWithLimit(items, limit, worker) {
+  const list = [...(items ?? [])]
+  const size = Math.max(1, Math.floor(Number(limit) || 1))
+  const results = new Array(list.length)
+  let next = 0
+  const runners = Array.from({ length: Math.min(size, list.length) }, async () => {
+    for (;;) {
+      const index = next
+      next += 1
+      if (index >= list.length) return
+      results[index] = await worker(list[index], index)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
+
+// levels[0] 是没有任何依赖的任务：同一层并行跑，层与层之间串行。
+export function taskLevels(tasks) {
+  const cycle = findCycle(tasks)
+  if (cycle) {
+    return { levels: [], errors: [`任务依赖成环：${cycle.join(' → ')}`] }
+  }
+  const byId = new Map(tasks.map(task => [task.id, task]))
+  const depth = new Map()
+  const resolve = task => {
+    if (depth.has(task.id)) return depth.get(task.id)
+    let value = 0
+    for (const dependency of task.dependsOn) {
+      const parent = byId.get(dependency)
+      if (parent) value = Math.max(value, resolve(parent) + 1)
+    }
+    depth.set(task.id, value)
+    return value
+  }
+  const levels = []
+  for (const task of tasks) {
+    const index = resolve(task)
+    levels[index] = [...(levels[index] ?? []), task]
+  }
+  return { levels, errors: [] }
+}

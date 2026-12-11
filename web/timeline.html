@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>geini · 决策账本</title>
+  <link rel="stylesheet" href="/timeline.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">geini<span> / 决策账本</span></div>
+    <div class="ids">
+      <h1 id="title">读取中…</h1>
+      <p id="sub">—</p>
+    </div>
+    <div class="actions">
+      <a id="export-md" class="btn" href="#" download>Markdown</a>
+      <a id="export-patch" class="btn" href="#" download>补丁</a>
+      <a id="export-json" class="btn" href="#" download>JSON</a>
+      <button id="reload" class="btn ghost" type="button">刷新</button>
+    </div>
+  </header>
+
+  <section id="totals" class="totals" aria-label="总览"></section>
+
+  <div class="toolbar">
+    <div class="tabs" role="tablist" aria-label="视图">
+      <button class="tab is-on" type="button" data-mode="turns" role="tab" aria-selected="true">轮次</button>
+      <button class="tab" type="button" data-mode="frames" role="tab" aria-selected="false">逐帧</button>
+    </div>
+    <label class="field">轮次
+      <select id="turn-filter"><option value="all">全部</option></select>
+    </label>
+    <label class="field grow">
+      <input id="search" type="search" placeholder="搜索工具、参数、结果…" autocomplete="off" aria-label="搜索账本">
+    </label>
+    <label class="check"><input id="only-errors" type="checkbox"> 只看失败</label>
+    <span id="note" class="note"></span>
+  </div>
+
+  <main id="frames" class="frames" aria-live="polite"></main>
+  <footer class="foot">
+    <span>账本随会话以 JSONL 追加写入；这里是同一份数据的只读视图。</span>
+    <span id="source">—</span>
+  </footer>
+
+  <script type="module" src="/timeline.js"></script>
+</body>
+</html>

@@ -1,0 +1,655 @@
+# geini work
+
+geini work 是一个零运行时依赖的编程智能体，提供终端和浏览器两种使用方式。它支持工具调用、权限审批、长期记忆、技能与 MCP 扩展、子代理编排、会话恢复和决策账本，目标是在明确的安全边界内把任务真正执行完。
+
+## 目录
+
+- [环境要求与快速开始](#环境要求与快速开始)
+- [常用命令](#常用命令)
+- [配置](#配置)
+- [Shell 与命令执行](#shell-与命令执行)
+- [Agent 执行机制](#agent-执行机制)
+- [助理模式](#助理模式)
+- [工具与权限](#工具与权限)
+- [模型协议](#模型协议)
+- [浏览器工作台](#浏览器工作台)
+- [扩展能力](#扩展能力)
+- [ACP、验证与顾问](#acp验证与顾问)
+- [Worktree 与定时任务](#worktree-与定时任务)
+- [安装与构建](#安装与构建)
+- [项目结构](#项目结构)
+- [验证与排障](#验证与排障)
+- [当前边界](#当前边界)
+
+## 环境要求与快速开始
+
+- Node.js 22 或更高版本。
+- 无需安装 npm 第三方依赖。
+- Windows 检测到 Git Bash 时会优先用于 POSIX 命令；没有 Git Bash 时使用 `cmd.exe`。
+
+```bash
+# 配置模型密钥
+export ANTHROPIC_API_KEY=sk-...
+# OpenAI 兼容协议使用 OPENAI_API_KEY
+
+# 交互会话
+node bin/geini.js
+
+# 单次执行
+node bin/geini.js -p "解释 src/cli.js"
+
+# 离线 mock，不请求模型
+node bin/geini.js --mock -p "inspect"
+
+# 浏览器工作台
+npm run web
+```
+
+启动脚本可以把 `geini` 安装为终端命令：
+
+```bash
+node start.js 或
+node start.js install 或
+geini install
+# Windows可双击 start.cmd
+```
+
+只选择 PATH 中当前用户可写的目录，不修改系统 PATH、不自动提权。跳过自动安装可使用 `--no-install` 或 `GEINI_NO_INSTALL=1`。
+
+## 常用命令
+
+```bash
+# 模型与协议
+geini config
+geini --provider openai --api-key sk-... -p "hi"
+geini --provider responses --api-key sk-... -p "hi"
+geini --provider anthropic --api-key sk-... -p "hi"
+
+# 会话与上下文
+geini --resume <session-id>
+geini fork <session-id> --turn 2
+geini --max-context 60000
+
+# 助理模式
+geini assistant
+geini -ast -p "给 alpha 项目补限流"
+geini assistant --assistant-autonomy
+
+# 浏览器
+geini web --open
+geini web --port 8899 --mock
+geini web --host 0.0.0.0 --token s3cret
+
+# 记忆
+geini memory add "回答统一使用中文 #style"
+geini memory list
+geini memory search style
+
+# 用户档案
+geini profile
+geini profile --show
+geini profile --dry-run
+
+# 定时任务
+geini cron list
+geini cron add --schedule "every 1h" --prompt "检查构建"
+geini cron add --schedule "daily 03:00" --kind memory-consolidate
+geini cron add --schedule "every 30m" --prompt "继续" --session <id> --assistant
+geini cron run-due
+
+# ACP
+geini acp serve --port 8765 --acp-token s3cret
+geini acp stdio
+geini acp call http://127.0.0.1:8765 "列出组件"
+
+# 账本
+geini why
+geini why --turn 2 --json
+geini why --format md --out review.md
+geini why --format patch --out changes.diff
+geini replay
+
+# 大文件消化
+geini digest big.log --question "限流怎么做的"
+geini digest big.log --only c3,c7 --parallel 4
+geini digest big.log --ranges 1-400
+geini digest big.log --manifest --out chunks.json
+```
+
+会话内常用斜杠命令：
+
+| 命令 | 作用 |
+| --- | --- |
+| `/help` | 查看命令 |
+| `/mode` | 切换权限模式 |
+| `/cd <dir>` | 切换工作区并新建会话；旧会话留在原工作区，切回时恢复该工作区上次用的模型 |
+| `/todos` | 查看任务清单 |
+| `/compact` | 压缩上下文 |
+| `/assistant [on\|off]` | 切换助理模式 |
+| `/assistant auto on\|off` | 切换全权代理 |
+| `/advisor on\|off` | 切换只读顾问 |
+| `/skills`、`/mcp`、`/plugins` | 管理扩展 |
+| `/memory`、`/profile` | 查看或维护记忆与档案 |
+| `/worktree` | 管理工作树 |
+| `/why`、`/replay` | 查看决策账本 |
+| `/sessions`、`/resume` | 列出或恢复会话 |
+| `/clear`、`/exit` | 新建会话或退出 |
+
+## 配置
+
+主配置文件为 `~/.geini/config.json`。可用 `GEINI_HOME` 改变配置目录，或用 `GEINI_CONFIG_FILE` 指定配置文件。
+
+### 模型与上下文示例
+
+```json
+{
+  "provider": "openai",
+  "baseUrl": "https://api.siliconflow.cn/v1",
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash",
+  "maxTokens": 393000,
+  "maxContextTokens": 1024000,
+  "thinkingMode": "auto",
+  "reasoningEffort": "medium"
+}
+```
+
+`geini config`、`/model` 与 Web 的「模型设置」共用 `~/.geini/models.json` 作为模型目录；`config.json` 只保存当前生效的那一条。终端用 `geini config` 保存的模型也会同步登记到目录，之后用 `/models` 切到别的模型时，原来的端点、密钥与参数仍可切回来。
+
+每个工作区会在 `~/.geini/projects/<workspace>-<hash>/workspace-state.json` 里记住最近使用的模型条目名，密钥仍只存在 `models.json`。用 `/cd` 进入另一个工作区时会新建会话并恢复该工作区上次用的模型；切回来时再恢复原来的模型。`/models` 只改当前标签的工作区，新标签继承当前标签的目录与模型。
+
+环境变量：
+
+| 变量 | 作用 |
+| --- | --- |
+| `GEINI_PROVIDER` | 覆盖协议：`anthropic` / `openai` / `responses` |
+| `GEINI_API_KEY` | 覆盖模型密钥 |
+| `GEINI_BASE_URL` | 覆盖接口地址 |
+| `GEINI_MODEL` | 覆盖模型 |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` | Anthropic 协议配置：配置文件里没写端点/密钥时的兜底 |
+| `OPENAI_API_KEY` / `OPENAI_BASE_URL` | OpenAI 与 Responses 协议配置：同样只是兜底 |
+| `GEINI_GIT_BASH` | 显式指定 Git Bash 的 `bash.exe` 路径 |
+| `GEINI_RG` | 显式指定 ripgrep 可执行文件 |
+
+`GEINI_*` 是显式覆盖，永远优先；配置文件里写过的 `apiKey` / `baseUrl` 优先于 `ANTHROPIC_*` / `OPENAI_*`
+这类厂商变量——它们常被别的工具长期设在系统里，若让它们盖过配置，网页里切换的模型到命令行会悄悄用回旧端点。
+
+密钥不会通过 `/api/state` 返回。
+
+### 长任务与轮次
+
+```json
+{
+  "maxRounds": 40,
+  "maxRoundWindows": 3,
+  "maxOutputContinuations": 8
+}
+```
+
+- `maxRounds`：单个工作窗口的工具往返预算，默认 40。
+- `maxRoundWindows`：窗口数量，默认 3；显式设为 `0` 表示不限窗口数。
+- `maxOutputContinuations`：连续 `max_tokens` 截断的续跑上限，默认 8，不占用工具轮次。
+- `turnTokenBudget` / `turnCostBudget` / `turnTimeBudgetMs`：交互任务默认 0（不限）；墙钟预算同时约束模型请求与 Bash 长工具，撞墙后执行有界收尾并提供宿主兜底交接。
+- `compactThresholdRatio`：默认 0.5。压缩摘要使用结构化宿主/模型边界，旧模型分区只增量合并；resume 会从账本重建工件、失败、子代理与驱逐消息记录。
+
+只有出现新的工具批次且至少一个结果成功，才会自动进入下一窗口。连续重复、交替重复会提前停止；`0` 只允许有真实进展的长任务持续执行，不会放开无效循环。
+
+续窗过程提示使用中文，例如：
+
+```text
+[第 1 个窗口已用满 40 轮；任务仍有进展，自动进入第 2/3 个窗口；还剩 5 项待办]
+```
+
+### 助理与顾问
+
+```json
+{
+  "assistantMaxCycles": 6,
+  "assistantMaxParallel": 3,
+  "assistantWorkerTimeoutMs": 0,
+  "assistantAutonomy": false,
+  "advisorModel": "",
+  "advisorMaxCallsPerTurn": 2,
+  "advisorEvidenceMaxChars": 30000,
+  "advisorTimeoutMs": 120000
+}
+```
+
+`assistantWorkerTimeoutMs: 0` 表示不限制单个子任务时间。顾问默认关闭，模型配置保存在 `~/.geini/models.json`。
+
+## Shell 与命令执行
+
+Windows 启动时会检测 Git Bash 的真实路径，并写入智能体的环境上下文。检测来源包括常见安装目录、`git.exe` 位置和 `GEINI_GIT_BASH`。`System32\bash.exe` 会被排除，避免误用 WSL。
+
+`Bash` 工具支持：
+
+```json
+{
+  "command": "ls -la .",
+  "shell": "auto",
+  "timeout": 120000
+}
+```
+
+| `shell` | 行为 |
+| --- | --- |
+| `auto` | POSIX 命令优先使用 Git Bash；Windows 专用语法使用 `cmd.exe` |
+| `git-bash` | 强制使用检测到的 Git Bash |
+| `cmd` | 强制使用 `cmd.exe` |
+
+`dir`、`type`、`findstr`、`2>nul`、`.cmd`、`.bat` 等命令会继续走 `cmd.exe`。没有 Git Bash 时保留窄范围兼容：`ls` 转换为 `dir`，管道末尾的 `tail` 由当前 Node 运行时处理。非 Windows 系统使用 `/bin/sh`。
+
+## Agent 执行机制
+
+1. 处理用户输入和 `UserPromptSubmit` 钩子。
+2. 按完整请求预算检查上下文，包括 system、运行时上下文、工具 schema 和消息。
+3. 流式请求模型并解析工具调用。
+4. 执行工具，将结果按原顺序追加到会话。
+5. 检查任务是否完成、是否有新进展，以及是否需要压缩或续窗。
+6. 写入会话和账本，结束时运行 `Stop` 钩子。
+
+### 中断与续跑
+
+- `max_tokens` 是输出截断，不是任务完成；会自动续跑且不占工具轮次。
+- 流式传输中断会重试，持续失败会显式报错。
+- 上游返回上下文溢出时，会压缩旧消息并在同一轮重试。
+- 旧消息采用“摘要 + 最近消息”滚动保留，工具调用与结果保持配对。
+- 没有更多可压缩内容时明确失败，不静默收尾。
+- 会话目标是首条用户消息：每隔几轮由宿主把它重新推回上下文近端，并要求以环境验证（测试 / lint / 构建）判定完成，而不是凭自述。
+- `geini fork <session-id> [--turn <n>]` 从某一段历史另起一个会话，原会话不动；`--turn` 按账本里的 `turn_start` 计数停在指定轮结束处。
+
+### 无效循环保护
+
+系统在整个回合内记录“工具调用 + 工具结果”签名：
+
+- 第一次出现历史重复批次，提醒模型改变动作。
+- 连续第二次没有新信息，判定为 `stalled` 并停止。
+- 同一命令的结果持续变化时属于正常轮询，不会误判。
+- 窗口上限只负责兜住其他失控形式，不是主要的循环判断依据。
+
+### 子代理
+
+`Task { description, prompt }` 创建独立子代理。同一轮里的多个 `Task` 并发执行，其他工具保持串行；每个子代理都会在本轮继续前被等完，没有后台子代理。子代理不能继续创建 `Task`，权限只能继承或收窄，消息上下文与父会话隔离。
+
+## 助理模式
+
+`geini assistant`、`-ast`、`--assistant` 或 `/assistant` 会把主 Agent 切换为 Router。Router 负责理解需求、拆分任务和汇总结果，不直接编写代码或执行普通工具。
+
+### 任务分派
+
+Router 使用 `Route` 下发任务详单：
+
+| 字段 | 含义 |
+| --- | --- |
+| `goal` | 脱离对话也能理解的完整目标 |
+| `context` | 用户意图、背景和已确认事实 |
+| `acceptance` | 可验证的完成条件，必填 |
+| `constraints` | 范围、非目标和安全约束 |
+| `files` | 建议优先读取的文件 |
+| `depends_on` | 上游任务依赖 |
+
+执行 Agent 只收到当前任务需要的上下文和记忆。互不依赖的任务并行执行，默认并发上限为 3；上游失败时，下游任务会跳过。
+
+子代理达到轮次上限、停滞、异常结束或仍有未完成待办时，不会被误记为成功。结果包含真实 `status`、`endReason` 和 `openTodos`。
+
+### Router 工具与配置
+
+- `Perceive`：查看项目、画像、工作区状态、相关记忆和待办。
+- `Route`：按依赖派发任务并汇总结果。
+- `TodoWrite`、`Memory`、`Recall`、`AskUserQuestion`。
+- `VersionTrace`、`VersionRollback`。
+
+路由表位于 `<cwd>/assistant.json` 和 `~/.geini/assistant.json`，用户级覆盖项目级。`projects[]` 配置 `name/path/description`，`agents[]` 配置 `name/description/prompt/tools`。
+
+全权代理只扩展方案选择和安全审查，不提升工具权限，不自动批准高风险操作。未完成的助理闭环会保存，后续消息可以接续。
+
+## 工具与权限
+
+### 内置工具
+
+| 工具 | 作用 |
+| --- | --- |
+| `Read` / `Write` / `Edit` | 文件读取、写入与精确替换 |
+| `ViewMedia` | 把工作区里的图片、视频或音频加载成 base64 媒体块，让模型直接看图、抽帧看视频、听音频 |
+| `Glob` / `Grep` | 文件查找与内容搜索，优先使用 ripgrep |
+| `Bash` | 按自动或指定 shell 执行命令 |
+| `TodoWrite` | 维护任务清单 |
+| `Task` | 创建子代理 |
+| `Skill` | 按需加载技能正文 |
+| `Memory` / `Recall` | 维护长期记忆、回取历史内容 |
+| `WebSearch` / `WebFetch` | 搜索和读取网页，默认限制内网访问；搜索后端可选 bing / so360 / sogou / baidu / shenma / searxng |
+| `DbQuery` / `DbSchema` / `DbFind` | 只读查看 SQLite：查数据、看表结构、找库文件 |
+| `DbExecute` | 写入 SQLite（INSERT/UPDATE/DDL），会触发权限确认 |
+| `EnterWorktree` / `ExitWorktree` | 创建或退出工作树 |
+| `Extensions` | 查看和启停技能与 MCP |
+| `AcpCall` | 调用远端或本机 ACP agent |
+| `Verify` | 委派只读独立验证 |
+| `Digest` | 切块并行消化大文件，合并结论、证据与冲突 |
+| `Advisor` | 调用只读顾问模型 |
+| `mcp__<server>__<tool>` | 调用 MCP 工具 |
+
+### 权限模式
+
+| 模式 | 行为 |
+| --- | --- |
+| `default` | 写入和命令执行需要确认 |
+| `acceptEdits` | 文件编辑自动放行，命令仍需确认 |
+| `bypassPermissions` | 全部放行，谨慎使用 |
+| `plan` | 只读，拒绝写入和普通命令执行 |
+
+非交互环境不会自动批准写操作或命令。子代理不能借委派扩大权限。
+
+### 大文件消化（Digest）
+
+读不进上下文的大文件交给 `Digest` 工具或 `geini digest`：按行与 token 预算确定性切块（默认 2500 token / 1500 行，不重叠），每块派一个只读子代理自己 `Read(offset, limit)` 取自己的行范围，主上下文一个字节的原文都不读。子代理只输出结构化结论（结论、置信度、证据行号、跨块依赖），合并由宿主确定性完成：
+
+| 情况 | 处理 |
+| --- | --- |
+| 同一结论多块支持 | 合并证据，置信度 `+0.15 × (支持块数 − 1)`，上限 1 |
+| 没有证据 | 置信度减半 |
+| 同主题、极性相反 | 标为冲突并减半，不替人裁决 |
+| 依赖没参与本次 map 的分块 | 列进"未覆盖的依赖"，不猜 |
+| 某块失败 | 列进"失败块"，其余块照常汇总 |
+
+语义检索由外部 MCP 负责，geini 只提供确定性的分块清单与选块映射：
+
+```bash
+geini digest big.log --manifest --out chunks.json   # 不调模型、不需要 API key
+geini digest big.log --only c3,c7                   # 只消化外部检索选中的块
+geini digest big.log --ranges 1-400                 # 或按行号范围选块
+```
+
+超过 `max_chunks`（默认 32）不会启动任何子代理，只回清单与缩小范围的办法。分块子代理只有只读工具，且不能再派 `Task` / `Verify` / `Digest`。有失败块或超限拒绝时退出码非 0。
+
+## 模型协议
+
+内部统一使用 `{ role, content: [blocks] }` 表示消息。
+
+| provider | 端点 | 说明 |
+| --- | --- | --- |
+| `anthropic` | `POST /v1/messages` | Messages、system、tool_use/tool_result、图片 |
+| `openai` | `POST /v1/chat/completions` | Chat Completions、function calling、图片与音频输入 |
+| `responses` | `POST /v1/responses` | Responses input items、function_call_output、图片与音频输入 |
+| `dashscope` | `POST /services/aigc/text-generation/generation`<br>`POST /services/aigc/multimodal-generation/generation` | 千问 MaaS / 阿里云百炼 DashScope 原生协议，按是否带媒体自动选端点 |
+| `zai-agent` | `POST /api/v1/agents` | Z.AI / 智谱 Agent Chat，`agent_id` + `messages` + `custom_variables`，不支持工具调用 |
+
+默认 provider 为 `openai`。前三种协议都支持流式文本、工具参数累积、终止原因归一和断流检测。Responses 目前只覆盖 function calling，不使用 `previous_response_id`。
+
+Web 上传图片、音频或视频，或在 CLI 单次提问时使用可重复的 `--attach <file>`。普通会话也可以让只读 `ViewMedia` 工具载入工作区中的媒体文件。每条消息最多 5 个媒体文件、每个不超过 25 MiB。常见图片、音频和视频格式均可选；HEIC/HEIF、TIFF、AVIF、BMP 图片会由 ffmpeg 转成 JPEG。视频由本机 `ffmpeg` 每 2 秒抽帧（最多 12 帧），再作为图片发送；视频音轨暂不处理。音频由 OpenAI Chat Completions / Responses / DashScope 多模态协议传入，模型本身也必须支持音频输入；MP3/WAV 直接发送，其他已识别音频格式通过 ffmpeg 转成 WAV。Anthropic Messages 支持图片，不支持音频；不支持的协议会明确报错，不会退回成只传文件路径。`--mock` 离线模式不处理媒体。需要 ffmpeg 的场景请先安装并确保它在 `PATH` 中。多媒体目前不能在 Web 助理路由模式下使用，也不能排队或插话；等当前任务结束后直接发送。
+
+Agent 不需要用户上传也能看媒体：调用只读工具 `ViewMedia` 并给出工作区里的文件路径即可。工具只传回轻量引用，发送前由同一条管线编码成 base64 媒体块；视频抽帧、非标准图片转码和音频转 WAV 的规则与附件完全一致。`ViewMedia` 在 `default` / `plan` 模式下免确认。
+
+```bash
+geini -p "描述这张图" --attach ./diagram.png
+geini -p "总结这段录音" --attach ./meeting.mp3
+```
+
+### DashScope 与 Agent Chat 原生接口
+
+`dashscope` 同时服务于千问 AI 平台和阿里云百炼：两者共用同一套 DashScope 原生协议，只是 host 不同。把 `baseUrl` 指到 `/api/v1` 即可，适配器会按本轮是否带媒体自动选择 `text-generation` 或 `multimodal-generation` 端点；带图片的 `ViewMedia` / `--attach` 会自动走多模态端点。多业务空间可以填 `workspaceId`，它会作为 `X-DashScope-WorkSpace` 请求头发出。
+
+```bash
+geini config --set provider=dashscope
+geini config --set baseUrl=https://maas.qianwenaiapi.com/api/v1
+geini config --set model=qwen-plus
+# 百炼：把 {WorkspaceId} 换成业务空间 ID
+geini config --set baseUrl=https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/api/v1
+```
+
+`zai-agent` 走 Z.AI / 智谱的私有 Agent Chat 接口 `POST /api/v1/agents`。这个接口靠 `agent_id` 选预置智能体，没有 `tools` 或 `model` 字段：接入后按纯对话运行，工具循环不再下发；`model` 仍必填，但只用于本机标注与计费匹配。`custom_variables` 会原样透传给智能体。该接口不接受音频输入。
+
+```bash
+geini config --set provider=zai-agent
+geini config --set baseUrl=https://api.z.ai/api/v1/agents
+geini config --set agentId=general_translation
+geini config --set 'customVariables={"source_lang":"en","target_lang":"zh-CN"}'
+```
+
+两种原生协议都不提供 `/v1/models`，配置面板会提示手动填写模型 ID。
+
+## 浏览器工作台
+
+```bash
+geini web --open
+geini web --port 8899 --mock
+geini web --host 0.0.0.0 --token s3cret
+```
+
+- 默认监听 `127.0.0.1`；非 loopback 监听必须配置 token。
+- 支持会话搜索、工作目录切换、工具事件、权限确认和账本时间线。
+- 任务在宿主后台执行，切换会话或断开 SSE 不会自动中止任务。
+- 可通过 `/api/events` 和 `/api/task` 恢复进行中的画面。
+- 支持 PWA 安装和移动端布局。
+- `core/` 不引用 Node 内置模块，浏览器与 Node 宿主共享协议、渲染和状态逻辑。
+
+主要接口：
+
+| 接口 | 作用 |
+| --- | --- |
+| `GET /api/state` | 当前配置、工具、会话与后台任务状态 |
+| `POST /api/chat` | 发起一个 Agent 回合 |
+| `GET /api/events` | 重放并订阅会话事件 |
+| `GET /api/task` | 获取后台任务快照 |
+| `POST /api/permission` | 处理权限确认 |
+| `POST /api/abort` | 中止任务 |
+| `GET /api/sessions` / `POST /api/resume` | 列出或恢复会话 |
+| `GET /api/ledger` | 导出决策账本 |
+| `GET /health` | 存活检查 |
+
+## 扩展能力
+
+### 技能与 MCP
+
+技能和 MCP 默认关闭，启动时只做发现，不读取全部技能正文或预连服务器。可通过 `$技能名`、`@服务器名`、`Extensions` 工具、`/skills`、`/mcp` 或浏览器面板开启。
+
+MCP 配置位于 `~/.geini/mcp.json`：
+
+```json
+{
+  "mcpServers": {
+    "local": { "command": "node", "args": ["server.mjs"] },
+    "remote": { "type": "http", "url": "http://127.0.0.1:3001/mcp" },
+    "remoteSse": { "type": "sse", "url": "http://127.0.0.1:3001/sse" }
+  }
+}
+```
+
+支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` 也会注册为内置服务器，但默认不启动。配置层叠顺序为：项目内置、插件、用户级；后层可用 `null` 或 `disabled:true` 禁用同名服务器。
+
+### 插件与钩子
+
+插件位于 `~/.geini/plugins/<name>/plugin.json`，可组合技能、钩子、MCP 和自定义命令：
+
+```bash
+geini plugin list
+geini plugin install ./my-plugin
+geini plugin update <name>
+geini plugin remove <name>
+```
+
+支持目录、压缩包和 Git 来源。安装前会校验内容并确认，非交互环境默认拒绝；确认后可使用 `--yes`，预览使用 `--dry-run`。
+
+`~/.geini/hooks.json` 支持 `SessionStart`、`UserPromptSubmit`、`PreToolUse`、`PostToolUse`、`Stop`。钩子通过 stdin 接收 JSON，退出码 2 表示阻止，也可追加上下文或开启扩展。
+
+### 长期记忆与用户档案
+
+| 内容 | 位置 |
+| --- | --- |
+| 项目约定 | 工作区的 `AGENTS.md` 或 `GEINI.md` |
+| 用户档案 | `~/.geini/USER.md` |
+| 项目长期记忆 | `~/.geini/projects/<workspace>-<hash>/memory.md` |
+| 冷层记忆 | 同目录的 `memory.cold.md` |
+
+`geini profile` 会采集可验证的本机与使用信息，不采集凭据。自动生成的内容放在标记段内，保留段外手写内容。
+
+上下文压缩时被驱逐的消息原文仍保存在会话账本中，可用 `Recall` 按关键词回取。
+
+记忆注入时头部会写明优先级：本轮会话指令与项目指令（`AGENTS.md` / `GEINI.md`）永远压过存储记忆，冲突时按指令执行并说明这条记忆可能过期。
+
+跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。
+
+## ACP、验证与顾问
+
+### ACP
+
+geini 同时支持两种角色：
+
+- 被调者：`geini acp serve` 提供 HTTP 服务，`geini acp stdio` 供支持 ACP 的宿主拉起。
+- 调用者：`geini acp call` 或 `AcpCall` 调用其他 agent。
+
+本机 runner 配置位于 `~/.geini/acp_runners.json`：
+
+```bash
+geini acp import
+geini acp agents
+geini acp run opencode "解释 src/cli.js"
+geini acp remove opencode
+```
+
+`autoApprove` 默认关闭。只有显式开启后，远端 agent 的写操作或命令请求才会被批准。
+
+### Verify
+
+`Verify` 将独立检查项交给 ACP runner 或 Task 子代理，返回 `pass / fail / unknown`：
+
+- ACP 通道强制 `autoApprove:false`，Task 使用 `plan`。
+- 文件读取限制在检查目录内，写请求会被拒绝。
+- 验证前后比对工作区状态，发生污染时结论降为 `unknown`。
+- 它只做静态查证，不代替真实测试。
+
+### Advisor
+
+`Advisor` 用于方案评审、失败恢复和 diff 复核：
+
+```text
+/advisor on
+/advisor off
+/advisor model
+/advisor model Flagship
+/advisor 审查这个实施路线
+```
+
+顾问没有工具，不能批准权限或代替验证。证据包有大小、次数和超时限制；开启即表示允许把证据发送到当前顾问端点。
+
+顾问可以点名要原始证据：报告里的 `needMore` 支持 `message:<n>`（会话里的第 n 条消息）、`file`（工作区相对路径）、`diff`、`subagent`（子代理工具轨迹）和 `evicted`（被驱逐消息原文）五种。宿主补齐后最多再问一次，补证那一轮与首轮共用 `advisorMaxCallsPerTurn` 额度——额度用尽就不再下钻，并在报告里注明裁决建立在未满足的证据上。取不到的证据（例如越界路径）会如实告诉顾问而不是静默省略。裁决的 `confidence` 与 `evidence` 证据 ID 会写进账本的 `advisor_response`，评审导出可以查到每条建议的依据。
+
+## Worktree 与定时任务
+
+### Worktree
+
+`EnterWorktree` 在 `<repo>/.worktrees/<name>` 创建 `geini/<name>` 分支的工作树并切换目录；`ExitWorktree` 返回仓库根目录。路径必须位于 `.worktrees/` 内，非 Git 仓库会明确报错。
+
+### Cron
+
+配置位于 `~/.geini/cron.json`，支持：
+
+- `every 30m` / `every 2h` / `every 1d`
+- `daily 09:00`
+- `weekly 5 08:30`（周一 = 1 … 周日 = 7）
+- `monthly 31 09:00`（没有 31 日的月份按当月最后一天跑）
+- `at 2026-12-01T09:00:00Z`
+
+```bash
+geini cron list
+geini cron add --schedule "every 1h" --prompt "检查构建状态"
+geini cron run <id>
+geini cron run-due
+geini cron daemon --interval 60
+```
+
+Web 的右侧检视栏有「定时任务」页：手动创建走一张表单（名称、触发时间、可选截止日期、任务内容、每次新会话开关），助理创建把三段骨架预填进输入坞并打开助理模式。表单里可以给任务钉一条登记表里的模型；不钉则运行时跟随当前 `config.json`。
+
+网页创建的任务写进同一份 `cron.json`，但**不会自己触发**：仍要在终端跑 `geini cron daemon`。
+
+无人值守授权跟着任务走：网页创建的任务写入 `permissionMode: "bypassPermissions"` 与 `unattendedApproval: ["bypassPermissions"]`（界面写作 always allow）。它只对这一条任务生效，不改全局配置，也不代表「全部允许」——任务能用到哪些工具，仍取决于你启用了哪些技能与 MCP。反过来说，`acceptEdits` 只放行写文件，`Bash` 等工具在无人值守下仍会被拒绝；需要命令执行时只能用这档 always allow。
+
+## 安装与构建
+
+### 终端命令
+
+```bash
+node start.js
+node start.js install
+geini install
+```
+
+Windows 安装为 `start.cmd`，macOS/Linux 使用软链。目标位置已有其他文件时不会覆盖。
+
+### 可执行产物
+
+```bash
+node scripts/build-cli.mjs
+node scripts/build-cli.mjs --all
+```
+
+- Windows 可生成内嵌运行时的 `dist/geini.exe`。
+- 其他平台生成使用本机 Node.js 的启动器。
+- `bin/geini.js` 保持可直接运行，构建不改变源码入口。
+- `geini web` 需要源码目录中的 `web/` 静态资源。
+
+## 项目结构
+
+| 路径 | 职责 |
+| --- | --- |
+| `bin/` | 命令行入口 |
+| `src/agent.js` | 主执行循环、上下文、轮次与循环守卫 |
+| `src/assistant*.js` | 助理模式与任务分派 |
+| `src/tools.js` | 内置工具与工具注册表 |
+| `src/shell-*.js` | Git Bash 检测、shell 选择与 cmd 兼容 |
+| `src/llm.js`、`core/providers/` | 模型协议适配 |
+| `core/` | 平台无关内核，禁止引用 Node 内置模块 |
+| `web/` | 浏览器/PWA 工作台 |
+| `mcp/` | 项目内置 MCP 与共享库 |
+| `skills/` | 项目技能 |
+| `test/` | 主验证套件、专项回归与 fixtures |
+| `scripts/` | 构建、基准与依赖检查 |
+| `docs/` | 架构决策与专题文档 |
+| `vendor/` | 多平台 ripgrep |
+
+## 验证与排障
+
+```bash
+# 全部验证
+npm run verify
+
+# 主套件与专项回归
+node test/verify.js
+node test/context-overflow.js
+node test/assistant-routing.js
+node test/round-continuation.js
+node test/shell-compat.js
+
+# 基准与依赖检查
+node test/bench.mjs
+node scripts/dep-health.mjs --out docs/dependency-health.md
+```
+
+专项测试覆盖：
+
+- 截断续跑、断流重试、上下文溢出压缩。
+- 工作窗口、无限窗口配置、相邻和交替无效循环、正常轮询。
+- 真实账本形状的 40+ 轮长任务。
+- 助理任务详单、子代理真实完成状态与汇总。
+- Git Bash 检测、WSL 排除、双 shell 和精简 PATH。
+- 工具、权限、会话、MCP、插件、ACP、Web 与账本。
+
+排查问题时优先查看：
+
+```bash
+geini why
+geini why --turn <n> --json
+geini replay <session-id> --full
+```
+
+`turn_end.endReason` 可区分 `completed`、`round_cap`、`stalled`、`continuation_cap`、`budget`、`aborted` 和 `error`。`round_window_continue` 记录续窗依据，`no_progress` 记录重复批次，`workspace_stall` 记录工作区连续多轮无变化，`context_overflow` 记录上下文溢出恢复，`budget_wrap_up` 记录撞预算墙后的收尾轮。
+
+单轮预算墙由 `turnTokenBudget` / `turnCostBudget` / `turnTimeBudgetMs` 控制（默认 0 = 不限）。撞墙不硬停：宿主注入收尾指令并只保留 `TodoWrite`，让模型记下剩余步骤并输出交接总结，然后以 `endReason: "budget"` 结束。
+
+## 当前边界
+
+- `Task` 子代理采用同步等待，不是后台任务系统。
+- `Verify` 的只读限制是合作式门禁；严格隔离仍需一次性副本、容器或低权限账号。
+- Responses 不支持 `previous_response_id` 和内置工具，仅覆盖 function calling。
+- 多媒体输入通过模型协议原生能力实现；同一模型名称不代表一定启用了图片/音频能力。
+- ACP stdio 未实现全部宿主扩展方法，具体以当前协议表为准。
+- 单文件可执行程序不内嵌 `web/` 静态资源。
+- Shell 自动选择针对常见命令形态；复杂或混合语法应显式使用 `shell:"git-bash"` 或 `shell:"cmd"`。

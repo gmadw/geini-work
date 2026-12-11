@@ -1,0 +1,1196 @@
+
+import { loadConfig, PROVIDERS } from './config.js'
+import { validateMemoryText } from '../core/insights/guards.js'
+import { runConfigCommand } from './config-command.js'
+import { runRepl } from './repl.js'
+import { runTui } from './tui.js'
+import { Agent } from './agent.js'
+import { Session } from './session.js'
+import {
+  MODES,
+  UNATTENDED_UNSAFE_MODES,
+  assertModeForHost,
+  parseUnattendedGrant,
+  formatUnattendedNotice,
+} from './permissions.js'
+import { createRuntime, shutdownRuntime } from './runtime.js'
+import { addJob, loadCron, runDueJobs, runJobById, CRON_DEFAULT_BUDGETS } from './cron.js'
+import { loadModelRegistry } from './model-registry.js'
+import { entryConfigPatch } from '../core/model-registry.js'
+import { createAcpServer, AcpClient } from './acp.js'
+import { createStdioAcpAgent } from './acp-stdio.js'
+import {
+  acpRunnersFile,
+  defaultOctopRunnersFile,
+  findRunner,
+  importAcpRunners,
+  loadAcpRunners,
+  removeAcpRunner,
+} from './acp-runners.js'
+import { runAcpRunner } from './acp-stdio-client.js'
+import {
+  addMemory,
+  compactMemory,
+  loadGlobalMemory,
+  loadProjectMemory,
+  removeMemory,
+  searchMemory,
+} from './memory.js'
+import { startWebServer } from './web-server.js'
+import { hyperlink, openBrowser } from './browser.js'
+import { isInteractiveHost } from './host-tty.js'
+import { COLORS } from './tui-render.js'
+import { mediaReferencesFromPaths } from './media.js'
+import { fileURLToPath } from 'node:url'
+import path from 'node:path'
+import { writeFile } from 'node:fs/promises'
+
+const HELP = `geini work — a minimal CLI coding agent
+
+Usage:
+  geini                        start interactive session
+  geini -p "<prompt>" [--attach <file>]  run one prompt and exit
+  geini assistant              assistant mode: route tasks to projects and sub-agents
+  geini -ast                   same as "geini assistant"
+  geini --mock                 use the offline backend (no API key needed)
+  geini --resume <session-id>  resume a saved session
+  geini sessions               list saved sessions
+  geini fork <session-id> [--turn <n>]
+                               branch a session into a new one (original untouched);
+                               --turn stops after turn n, then resumes the fork
+  geini plugin list [--json]   list installed plugins, versions and where they came from
+  geini plugin install <src>   install from a directory, .tar/.tar.gz/.tgz/.zip archive or git repo
+                               (GitHub/GitLab URL, https://…git, git+ssh://…); prints plugin.json
+                               and asks to confirm (--yes skips, --dry-run shows only, --force overwrites)
+  geini plugin update <name>   reinstall from that plugin's recorded source; --all updates every plugin
+  geini plugin remove <name>   delete an installed plugin (a linked dev directory keeps its target)
+  geini config                 configure provider/model interactively
+  geini config --provider <name> --base-url <url> --api-key <key> --model <id>
+  geini install                link geini into a bin directory on PATH
+  geini cron list              list scheduled jobs
+  geini cron add --schedule "every 1h" --prompt "<text>" [--id name]
+  geini cron add --schedule "daily 03:00" --kind memory-consolidate
+                               offline memory consolidation: distil sessions into
+                               review candidates, never writes memory.md
+  geini cron add --schedule "every 30m" --prompt "<text>" --session <id> [--assistant]
+                               resume one session every run; --assistant re-enters the
+                               router so an unfinished closed loop carries over
+  geini cron run <id>          run one job now
+  geini cron run-due           run every job that is due
+  geini cron daemon [--interval 60]   poll and run due jobs continuously
+  geini digest <file> [--question "<text>"] [--only c1,c3] [--ranges 1-400]
+                               digest a file too large for the context: chunk it, fan out
+                               read-only sub-agents, merge findings with evidence, conflicts
+                               and calibrated confidence. --manifest [--out <file>] exports the
+                               chunk table for an external retriever without calling a model
+  geini acp serve [--port 8765] [--host 127.0.0.1] [--acp-token <t>]
+  geini acp stdio              ACP agent over stdin/stdout (for Octop/Zed/opencode)
+  geini acp call <url> "<prompt>" [--acp-token <t>]
+  geini acp agents             list local ACP runners that AcpCall can dispatch to
+  geini acp import [--from <file>] [<name>...]
+                               import runners (Octop acp_runners.json by default)
+  geini acp run <name> "<prompt>" [--timeout <ms>]
+                               call one local ACP runner over stdio
+  geini acp remove <name>      delete one runner from the local registry
+  geini web [--port 8787] [--host 127.0.0.1] [--token <t>] [--open]
+                               browser UI sharing the same core and tools
+  geini memory list [--global]  list project and global memory entries
+  geini memory add "<text>" [--global]  append an entry (project by default)
+  geini memory remove <index> [--global]  delete one entry in that scope
+  geini memory search <kw> [--global]  search entries by text or tag
+  geini memory compress [--global|--all]  dedupe/expire/trim memory (backs up first)
+  geini memory review          list derived lessons waiting for a decision
+  geini memory review --accept <id>   write one reviewed lesson into memory
+  geini memory review --reject <id>   suppress a lesson and stop injecting it
+  geini insights               cross-session metrics, trends and derived lessons
+  geini insights --json        machine-readable report
+  geini insights --days 30     compare the last N days against the N before them
+  geini profile                regenerate ~/.geini/USER.md from this machine
+  geini profile --show         print the current user profile
+  geini profile --dry-run      print what would be written, change nothing
+  geini profile --json         machine-readable facts (never includes credentials)
+  geini why [session-id]       explain the latest turn: injected context, why each
+                               tool ran, token use and cost
+  geini why --turn 2 --json    machine-readable ledger for one turn
+  geini why --format md|patch  export review material (markdown or unified diff)
+                               combine with --out <file> to save it
+  geini replay [session-id]    replay the ledger frame by frame, including the
+                               messages that compaction removed
+
+Ledger options:
+  --turn <n>               limit to one turn (1-based)
+  --json                   print the ledger as JSON
+  --full                   include full tool input and evicted message text
+  --format <why|md|patch>  output format (default: why)
+  --out <file>             write the export to a file instead of stdout
+
+Options:
+  -p, --print <text>       single-shot prompt
+  -ast, --assistant        start in assistant mode (pure router: plan, dispatch, summarize)
+  --assistant-autonomy     let the assistant choose plans and review safety itself;
+                           never elevates tool permissions or approves risky actions
+  -m, --model <name>       model name
+  --provider <name>        anthropic | openai | responses
+  --base-url <url>         API base URL (with or without /v1)
+  --api-key <key>          API key (prefer ANTHROPIC_API_KEY / OPENAI_API_KEY)
+  --max-context <n>        compact above this token budget
+  --thinking <mode>        auto | off | on
+  --reasoning-effort <n>  low | medium | high
+  --thinking-budget <n>   Anthropic thinking token budget
+  --mode <name>            permission mode: ${MODES.join(' | ')}
+  --allow-unattended <m>   unattended hosts (pipe / CI / cron / subagent) may run with
+                           <m> = acceptEdits | bypassPermissions; repeatable / comma-separated.
+                           Never applies to geini acp. Every grant is printed and logged.
+  --mock                   offline backend backed by a scripted scenario
+  --no-mcp                 skip connecting MCP servers
+  --no-plugins             skip loading plugins
+  --resume <id>            resume session by id
+  --attach <file>          attach an image, audio or video file to -p (repeatable)
+  --tui / --no-tui         enable/disable the terminal UI
+  --fullscreen / -fs     alt-screen UI (own scrollbar, in-app selection);
+                           default is document mode (terminal owns scrolling)
+  --cwd <dir>              working directory (default: process.cwd())
+  -h, --help               show this help
+
+Extensions (all optional, shared across every workspace):
+  skills/<name>/SKILL.md   progressive-disclosure skills (workspace-local)
+  ./mcp/*.mjs              built-in MCP servers shipped with the workspace
+  ~/.geini/hooks.json      lifecycle hooks
+  ~/.geini/mcp.json        MCP servers (stdio) — overrides ./mcp and plugins
+  ~/.geini/plugins/<name>/ plugins contributing skills/hooks/mcp/commands (manage with
+                           geini plugin list|install|update|remove; install source is kept
+                           in .geini-plugin.json next to plugin.json)
+
+  Skills and MCP servers start disabled in every session. Turn them on with
+  /skills on|off <name>, /mcp on|off <name>, or name them in a prompt
+  ($skill or @server) and the agent enables just that one for the turn.
+  A SessionStart/UserPromptSubmit hook can also enable them by name via
+  hookSpecificOutput.enableMcp / enableSkills.
+  ~/.geini/cron.json       scheduled jobs
+  ~/.geini/USER.md         user profile shared by every workspace
+  ~/.geini/projects/       per-workspace sessions and memory
+  .worktrees/<name>/       git worktree created by EnterWorktree
+
+Environment:
+  ANTHROPIC_API_KEY        Anthropic API key
+  OPENAI_API_KEY           OpenAI-compatible API key
+  GEINI_PROVIDER             anthropic | openai
+  GEINI_MODEL                default model
+`
+
+export function parseArgs(argv) {
+  // tui 不设默认值：undefined 表示"命令行没表态"，由 loadConfig 落回配置文件 / DEFAULTS。
+  // 若在这里默认 true，`geini config` 会把它当成显式补丁，导致永远跳过交互向导直接保存。
+  const opts = { _: [] }
+  const takesValue = new Set([
+    '-p', '--print', '-m', '--model', '--base-url', '--api-key',
+    '--mode', '--resume', '--cwd', '--set', '--attach',
+    '--provider', '--max-context', '--schedule', '--prompt', '--interval', '--id',
+    '--token-budget', '--cost-budget', '--time-budget-ms',
+    '--port', '--host', '--acp-token', '--token', '--thinking', '--reasoning-effort', '--thinking-budget',
+    '--turn', '--out', '--format', '--from', '--timeout',
+    '--days', '--sessions', '--accept', '--reject', '--reopen',
+    '--kind', '--session',
+    '--question', '--chunk-tokens', '--parallel', '--max-chunks', '--only', '--ranges',
+    '--allow-unattended',
+  ])
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '-h' || arg === '--help') opts.help = true
+    else if (arg === '--mock') opts.mock = true
+    else if (arg === '-ast' || arg === '--assistant') opts.assistant = true
+    else if (arg === '--assistant-autonomy') opts.assistantAutonomy = true
+    else if (arg === '--tui') opts.tui = true
+    else if (arg === '--no-tui') opts.tui = false
+    else if (arg === '--fullscreen' || arg === '-fs') opts.fullscreen = true
+    else if (arg === '--no-mcp') opts.noMcp = true
+    else if (arg === '--no-plugins') opts.noPlugins = true
+    else if (arg === '--open') opts.open = true
+    else if (arg === '--show') opts.show = true
+    else if (arg === '--dry-run') opts.dryRun = true
+    else if (arg === '--force') opts.force = true
+    else if (arg === '--replace') opts.replace = true
+    else if (arg === '--yes') opts.yes = true
+    else if (arg === '--json') opts.json = true
+    else if (arg === '--full') opts.full = true
+    else if (arg === '--all') opts.all = true
+    else if (arg === '--global') opts.global = true
+    else if (arg === '--no-cache') opts.noCache = true
+    else if (arg === '--manifest') opts.manifest = true
+    else if (takesValue.has(arg)) {
+      const value = argv[++i]
+      if (value === undefined) throw new Error(`${arg} needs a value`)
+      if (arg === '-p' || arg === '--print') opts.print = value
+      else if (arg === '-m' || arg === '--model') opts.model = value
+      else if (arg === '--base-url') opts.baseUrl = value
+      else if (arg === '--api-key') opts.apiKey = value
+      else if (arg === '--mode') opts.permissionMode = value
+      else if (arg === '--resume') opts.resume = value
+      else if (arg === '--cwd') opts.cwd = value
+      else if (arg === '--set') opts.set = value
+      else if (arg === '--provider') opts.provider = value
+      else if (arg === '--max-context') opts.maxContextTokens = Number(value)
+      else if (arg === '--thinking') opts.thinkingMode = value
+      else if (arg === '--reasoning-effort') opts.reasoningEffort = value
+      else if (arg === '--thinking-budget') opts.thinkingBudgetTokens = Number(value)
+      else if (arg === '--schedule') opts.schedule = value
+      else if (arg === '--prompt') opts.prompt = value
+      else if (arg === '--interval') opts.interval = Number(value)
+      else if (arg === '--id') opts.id = value
+      else if (arg === '--port') opts.port = Number(value)
+      else if (arg === '--host') opts.host = value
+      else if (arg === '--acp-token') opts.acpToken = value
+      else if (arg === '--token') opts.token = value
+      else if (arg === '--from') opts.from = value
+      else if (arg === '--timeout') opts.timeout = Number(value)
+      else if (arg === '--turn') opts.turn = value
+      else if (arg === '--out') opts.out = value
+      else if (arg === '--format') opts.format = value
+      else if (arg === '--days') opts.days = value
+      else if (arg === '--sessions') opts.sessions = value
+      else if (arg === '--accept') opts.accept = value
+      else if (arg === '--reject') opts.reject = value
+      else if (arg === '--reopen') opts.reopen = value
+      else if (arg === '--kind') opts.kind = value
+      else if (arg === '--session') opts.session = value
+      else if (arg === '--question') opts.question = value
+      else if (arg === '--chunk-tokens') opts.chunkTokens = Number(value)
+      else if (arg === '--parallel') opts.parallel = Number(value)
+      else if (arg === '--max-chunks') opts.maxChunks = Number(value)
+      else if (arg === '--only') opts.only = value
+      else if (arg === '--ranges') opts.ranges = value
+      else if (arg === '--attach') opts.attachments = [...(opts.attachments ?? []), value]
+      else if (arg === '--allow-unattended') {
+        // 允许重复传或逗号分隔：--allow-unattended acceptEdits --allow-unattended bypassPermissions
+        opts.allowUnattended = [...(opts.allowUnattended ?? []), value]
+      }
+    } else if (arg.startsWith('-')) {
+      throw new Error(`Unknown option: ${arg}`)
+    } else {
+      opts._.push(arg)
+    }
+  }
+  return opts
+}
+
+function printAsk(question) {
+  if (!isInteractiveHost()) {
+    process.stdout.write(`${question} > (non-interactive input: denied)\n`)
+    return Promise.resolve('n')
+  }
+  process.stdout.write(`${COLORS.permission}${question}${COLORS.reset} > `)
+  return readOneLine()
+}
+
+// 无人值守授权只来自显式开关，不读配置文件：配置里的 permissionMode 是全局的，
+// 一旦在里面写"允许 bypass"，cron / 管道 / 子代理会一起变成全自动，没人看得见。
+function grantFromOpts(opts) {
+  return parseUnattendedGrant(opts.allowUnattended ?? [])
+}
+
+// 一次性运行（-p / --resume）的模式闸门：授权来自本次命令行的 --allow-unattended。
+// 授权必须原样交给 Agent：账本要按它留痕，子代理也只能从 Agent 继承它。
+function gateOneShotMode(mode, host, allow) {
+  const interactive = isInteractiveHost()
+  const resolved = assertModeForHost(mode, { interactive, host, allow })
+  if (!interactive && UNATTENDED_UNSAFE_MODES.includes(resolved)) {
+    announceGrant({ host, mode: resolved, source: '--allow-unattended' })
+  }
+  return resolved
+}
+
+// 授权生效必须留痕：无人看着的时候自动批准是有人担责的决定，不能悄悄发生。
+function announceGrant({ host, mode, source }) {
+  process.stderr.write(`${formatUnattendedNotice({ host, mode, source })}\n`)
+}
+
+function buildConfigFrom(opts) {
+  return loadConfig({
+    model: opts.model,
+    provider: opts.provider,
+    baseUrl: opts.baseUrl,
+    apiKey: opts.apiKey,
+    permissionMode: opts.permissionMode,
+    maxContextTokens: opts.maxContextTokens,
+    thinkingMode: opts.thinkingMode,
+    reasoningEffort: opts.reasoningEffort,
+    thinkingBudgetTokens: opts.thinkingBudgetTokens,
+    tui: opts.tui,
+    mock: opts.mock,
+    assistantAutonomy: opts.assistantAutonomy,
+  })
+}
+
+// 内置任务不建 Agent、不发请求：只做确定性的副作用，所以没有权限闸门也没有授权面。
+async function runBuiltinJob(job, { cwd }) {
+  if (job.kind === 'memory-consolidate') {
+    const { consolidateMemory } = await import('./insights.js')
+    const result = await consolidateMemory({ cwd })
+    process.stdout.write(
+      `[cron ${job.id}] 记忆整固：扫描 ${result.sessions} 个会话，蒸馏 ${result.lessons} 条经验，` +
+        `新增候选 ${result.added} 条，待审 ${result.pending} 条（memory.md 未改动）\n`,
+    )
+    return 'ok'
+  }
+  throw new Error(`未知的 cron 任务类型 "${job.kind}"`)
+}
+
+// cron 的授权粒度是「每个任务」而不是整个 daemon：一个 daemon 会跑很多任务，
+// 用全局开关等于把所有任务一起变成全自动。授权写在 job 上（cron.json），可审计、可逐个撤销。
+// 模型同理：任务里只存登记名，端点、密钥与长度在运行时从 models.json 现取，
+// 换密钥不用回头改每一条任务。
+async function configForJob(base, job) {
+  const name = String(job?.model ?? '').trim()
+  if (!name) return base
+  const loaded = await loadModelRegistry()
+  const entry = loaded.models.find(item => item.name === name || item.model === name)
+  if (!entry) {
+    throw new Error(`cron 任务 ${job.id} 指定的模型「${name}」不在模型登记表里：先在模型设置里登记它，或删掉任务的 model 字段`)
+  }
+  return {
+    ...base,
+    ...entryConfigPatch(entry),
+    maxContextTokens: entry.maxContextTokens ?? base.maxContextTokens,
+    maxTokens: entry.maxTokens ?? base.maxTokens,
+    // 账本按 config.pricing[model] 记账；任务钉了模型就把那条单价一起带过去。
+    pricing: entry.pricing
+      ? { ...(base.pricing ?? {}), [entry.model]: entry.pricing }
+      : base.pricing,
+  }
+}
+
+function makeAgentRunner({ config, cwd, runtime }) {
+  return async (prompt, { job } = {}) => {
+    if (job?.kind) return runBuiltinJob(job, { cwd })
+    const allow = parseUnattendedGrant(job?.unattendedApproval ?? [])
+    const jobConfig = await configForJob(config, job)
+    Object.assign(jobConfig, {
+      turnTokenBudget: job?.turnTokenBudget ?? CRON_DEFAULT_BUDGETS.turnTokenBudget,
+      turnCostBudget: job?.turnCostBudget ?? CRON_DEFAULT_BUDGETS.turnCostBudget,
+      turnTimeBudgetMs: job?.turnTimeBudgetMs ?? CRON_DEFAULT_BUDGETS.turnTimeBudgetMs,
+    })
+    // 任务可以带自己的权限档位（网页创建的定时任务固定为 always allow）。
+    // 档位与授权都跟着任务走，不写回全局 config.json。
+    const desiredMode = job?.permissionMode ?? jobConfig.permissionMode ?? 'default'
+    const mode = assertModeForHost(desiredMode, {
+      interactive: false,
+      host: `geini cron（任务 ${job?.id ?? '未知'}）`,
+      allow,
+    })
+    if (UNATTENDED_UNSAFE_MODES.includes(mode)) {
+      announceGrant({
+        host: `geini cron（任务 ${job?.id ?? '未知'}）`,
+        mode,
+        source: 'cron.json 里的 unattendedApproval',
+      })
+    }
+    // 绑定会话的任务才能续跑：历史、待办与 Assistant 的闭环状态都落在会话文件里。
+    const sessionId = job?.sessionId ?? null
+    const session = sessionId ? new Session(cwd, { id: sessionId }) : new Session(cwd, { id: `cron-${Date.now().toString(36)}` })
+    const agent = new Agent({
+      config: jobConfig,
+      cwd,
+      session,
+      runtime,
+      mode,
+      unattended: true,
+      // job 级授权要跟着 Agent 走：账本按它留痕，Task 子代理也只能从这里继承。
+      unattendedGrant: allow,
+      output: text => process.stdout.write(text + '\n'),
+      rawOutput: text => process.stdout.write(text),
+      ask: async () => 'n',
+    })
+    await agent.init()
+    if (sessionId) {
+      let messages
+      try {
+        messages = await Session.resumeMessages(cwd, sessionId)
+      } catch (error) {
+        throw new Error(`cron 任务 ${job?.id ?? '未知'} 绑定的会话 ${sessionId} 无法续跑：${error.message}`)
+      }
+      if (messages.length) agent.restoreMessages(messages)
+    }
+    if (job?.assistant) {
+      const { enterAssistant, runAssistantTurn } = await import('./assistant.js')
+      await enterAssistant(agent)
+      await runAssistantTurn(agent, prompt)
+    } else {
+      await agent.send(prompt)
+    }
+    return 'ok'
+  }
+}
+
+async function runCronCommand(opts) {
+  const cwd = opts.cwd ? opts.cwd : process.cwd()
+  const action = opts._[1] ?? 'list'
+
+  if (action === 'list') {
+    const { jobs } = await loadCron()
+    if (jobs.length === 0) {
+      process.stdout.write('(no cron jobs)\n')
+      return 0
+    }
+    for (const job of jobs) {
+      const next = job.nextRun ? new Date(job.nextRun).toISOString() : '-'
+      const grant = (job.unattendedApproval ?? []).length
+        ? `\n  unattendedApproval: ${JSON.stringify(job.unattendedApproval)}`
+        : ''
+      const kind = job.kind ? `\n  kind: ${job.kind}` : ''
+      const bound = job.sessionId ? `\n  session: ${job.sessionId}${job.assistant ? '（助理模式续跑闭环）' : ''}` : ''
+      const deadline = job.deadline ? `\n  deadline: ${new Date(job.deadline).toISOString()}` : ''
+      const model = job.model ? `\n  model: ${job.model}` : ''
+      const permission = job.permissionMode ? `\n  permissionMode: ${job.permissionMode}` : ''
+      process.stdout.write(
+        `${job.id}${job.name ? `  ${job.name}` : ''}  enabled=${job.enabled !== false}  next=${next}\n  schedule: ${JSON.stringify(job.schedule)}\n  prompt: ${job.prompt ?? '(内置任务，无 prompt)'}${kind}${bound}${deadline}${model}${permission}${grant}\n`,
+      )
+    }
+    return 0
+  }
+
+  if (action === 'add') {
+    if (!opts.schedule) throw new Error('cron add needs --schedule')
+    if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate)')
+    // 授权跟着任务走：写在 cron.json 里，list 能看见，改任务就能撤销。
+    const unattendedApproval = grantFromOpts(opts)
+    const job = await addJob({
+      id: opts.id,
+      schedule: opts.schedule,
+      prompt: opts.prompt,
+      kind: opts.kind ?? null,
+      sessionId: opts.session ?? null,
+      assistant: opts.assistant === true,
+      unattendedApproval,
+      turnTokenBudget: opts.tokenBudget ?? null,
+      turnCostBudget: opts.costBudget ?? null,
+      turnTimeBudgetMs: opts.timeBudgetMs ?? null,
+    })
+    process.stdout.write(`Added ${job.id}, next run ${new Date(job.nextRun).toISOString()}\n`)
+    if (job.kind) process.stdout.write(`  内置任务：${job.kind}（不跑模型，只产出候选，不写 memory.md）\n`)
+    if (job.sessionId) {
+      process.stdout.write(
+        `  绑定会话：${job.sessionId}${job.assistant ? '（助理模式，下一次触发会 carryCycle 接上未完成的闭环）' : ''}\n`,
+      )
+    }
+    if (unattendedApproval.length) {
+      process.stdout.write(
+        `  无人值守授权：${unattendedApproval.join(', ')}（仅对该任务生效，permissionMode 为对应模式时才会放行）\n`,
+      )
+    }
+    return 0
+  }
+
+  if (!['run', 'run-due', 'daemon'].includes(action)) {
+    throw new Error(`unknown cron action "${action}"`)
+  }
+
+  const config = await buildConfigFrom(opts)
+  const runtime = await createRuntime({ cwd, enableMcp: !opts.noMcp, enablePlugins: !opts.noPlugins })
+  const run = makeAgentRunner({ config, cwd, runtime })
+
+  try {
+    if (action === 'run') {
+      const id = opts._[2]
+      if (!id) throw new Error('cron run needs a job id')
+      const result = await runJobById({ id, run })
+      process.stdout.write(`[cron ${id}] done in ${result.durationMs}ms\n`)
+      return 0
+    }
+
+    if (action === 'run-due') {
+      const results = await runDueJobs({ run })
+      if (results.length === 0) process.stdout.write('(nothing due)\n')
+      else process.stdout.write(results.map(r => `[cron ${r.id}] ${r.ok ? 'ok' : 'failed'}`).join('\n') + '\n')
+      return 0
+    }
+
+    const interval = Math.max(5, opts.interval ?? 60) * 1000
+    process.stdout.write(`cron daemon polling every ${interval}ms (Ctrl+C to stop)\n`)
+    for (;;) {
+      const results = await runDueJobs({ run })
+      for (const result of results) {
+        process.stdout.write(`[cron ${result.id}] ${result.ok ? 'ok' : 'failed'}\n`)
+      }
+      await new Promise(resolve => setTimeout(resolve, interval))
+    }
+  } finally {
+    await shutdownRuntime(runtime)
+  }
+}
+
+function parseChunkOnly(value) {
+  if (!value) return null
+  const ids = String(value).split(',').map(item => item.trim()).filter(Boolean)
+  return ids.length > 0 ? ids : null
+}
+
+function parseLineRanges(value) {
+  if (!value) return null
+  const ranges = []
+  for (const raw of String(value).split(',')) {
+    const item = raw.trim()
+    if (!item) continue
+    const match = item.match(/^(\d+)\s*-\s*(\d+)$/)
+    if (!match) throw new Error(`--ranges 需要"起-止"形式（如 1-400），收到 "${item}"`)
+    ranges.push({ start: Number(match[1]), end: Number(match[2]) })
+  }
+  return ranges.length > 0 ? ranges : null
+}
+
+async function runDigestCommand(opts) {
+  const target = opts._[1]
+  if (!target) throw new Error('geini digest needs a file path (geini digest <file> [--question "..."])')
+  const cwd = opts.cwd ? opts.cwd : process.cwd()
+  const file = path.resolve(cwd, target)
+  const { runDigest } = await import('./digest.js')
+  const options = {
+    file,
+    question: opts.question ?? '',
+    chunkTokens: Number(opts.chunkTokens) > 0 ? Number(opts.chunkTokens) : undefined,
+    parallel: Number(opts.parallel) > 0 ? Number(opts.parallel) : undefined,
+    maxChunks: Number(opts.maxChunks) > 0 ? Number(opts.maxChunks) : undefined,
+    only: parseChunkOnly(opts.only),
+    ranges: parseLineRanges(opts.ranges),
+  }
+
+  // 清单不需要模型：导出分块表给外部检索时不该要求 API key。
+  if (opts.manifest) {
+    const outcome = await runDigest({ ...options, manifestOnly: true })
+    const text = `${JSON.stringify(outcome.manifest, null, 2)}\n`
+    if (opts.out) {
+      const outFile = path.resolve(cwd, opts.out)
+      await writeFile(outFile, text, 'utf8')
+      process.stdout.write(`分块清单已写入 ${outFile}（${outcome.manifest.chunks.length} 块）\n`)
+    } else {
+      process.stdout.write(text)
+    }
+    return 0
+  }
+
+  const config = await buildConfigFrom(opts)
+  const runtime = await createRuntime({ cwd, enableMcp: !opts.noMcp, enablePlugins: !opts.noPlugins })
+  const allow = grantFromOpts(opts)
+  const mode = assertModeForHost(config.permissionMode ?? 'default', {
+    interactive: isInteractiveHost(),
+    host: 'geini digest',
+    allow,
+  })
+  if (UNATTENDED_UNSAFE_MODES.includes(mode)) {
+    announceGrant({ host: 'geini digest', mode, source: '本次命令行的 --allow-unattended' })
+  }
+
+  try {
+    const agent = new Agent({
+      config,
+      cwd,
+      session: new Session(cwd),
+      runtime,
+      mode,
+      unattended: !isInteractiveHost(),
+      unattendedGrant: allow,
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+    })
+    await agent.init()
+    const outcome = await runDigest({
+      ...options,
+      spawn: spawnOptions => agent.spawnSubAgent(spawnOptions),
+      logLedger: (event, data) => agent.logLedger(event, data),
+    })
+    process.stdout.write(opts.json ? `${JSON.stringify(outcome, null, 2)}\n` : `${outcome.text}\n`)
+    // 退出码要如实反映"有没有真的消化完"：失败块或超限拒绝都算没完成，
+    // 脚本里 geini digest ... && 下一步 不能在什么都没读的情况下继续。
+    if (outcome.status !== 'ok') process.exitCode = 1
+    return outcome.status === 'ok' ? 0 : 1
+  } finally {
+    await shutdownRuntime(runtime)
+  }
+}
+
+async function runAcpCommand(opts) {
+  const cwd = opts.cwd ? opts.cwd : process.cwd()
+  const action = opts._[1]
+  const acpToken = opts.acpToken ?? process.env.GEINI_ACP_TOKEN ?? null
+
+  if (action === 'call') {
+    const url = opts._[2]
+    const prompt = opts._[3] ?? opts.prompt
+    if (!url || !prompt) throw new Error('acp call needs <url> "<prompt>"')
+
+    const client = new AcpClient({ url, token: acpToken })
+    let streamed = false
+    const result = await client.run(prompt, {
+      stream: true,
+      onUpdate: text => {
+        streamed = true
+        process.stdout.write(text)
+      },
+    })
+    if (!streamed && result.text) process.stdout.write(result.text)
+    process.stdout.write('\n')
+    return 0
+  }
+
+  if (action === 'agents' || action === 'list') {
+    const loaded = await loadAcpRunners()
+    if (opts.json) {
+      process.stdout.write(JSON.stringify({ file: loaded.file, runners: loaded.runners }, null, 2) + '\n')
+      return 0
+    }
+    if (loaded.runners.length === 0) {
+      process.stdout.write(`(no local runners) 配置位置：${loaded.file}\n`)
+      process.stdout.write(`可先导入：geini acp import（默认读 ${defaultOctopRunnersFile()}）\n`)
+      return 0
+    }
+    const lines = loaded.runners.map(runner => {
+      const state = runner.enabled ? 'enabled ' : 'disabled'
+      const approve = runner.autoApprove ? 'autoApprove' : 'ask'
+      const shownArgs = runner.args.length ? ` ${runner.args.join(' ')}` : ''
+      return `${state}  ${runner.name.padEnd(12)} ${runner.command}${shownArgs}  [${approve}]`
+    })
+    process.stdout.write(`${lines.join('\n')}\n配置文件：${loaded.file}\n`)
+    return 0
+  }
+
+  if (action === 'import') {
+    const names = opts._.slice(2)
+    const result = await importAcpRunners({
+      source: opts.from ?? defaultOctopRunnersFile(),
+      target: acpRunnersFile(),
+      names: names.length ? names : null,
+      merge: opts.replace !== true,
+    })
+    process.stdout.write(`从 ${result.source} 导入 ${result.imported.length} 个 runner → ${result.target}\n`)
+    for (const runner of result.imported) {
+      process.stdout.write(`  ${runner.name}${runner.enabled ? '' : '（disabled，导入后仍保持禁用）'}${runner.autoApprove ? '（autoApprove）' : ''}\n`)
+    }
+    for (const skip of result.skipped) process.stdout.write(`  跳过 ${skip.name}：${skip.reason}\n`)
+    process.stdout.write(`现有 runner：${result.runners.map(runner => runner.name).join(', ') || '(none)'}\n`)
+    process.stdout.write('提示：远端 agent 需要改文件时，在该 runner 上设 "autoApprove": true，否则写操作会被拒绝。\n')
+    return 0
+  }
+
+  if (action === 'run') {
+    const name = opts._[2]
+    const prompt = opts._[3] ?? opts.prompt
+    if (!name || !prompt) throw new Error('acp run needs <name> "<prompt>"')
+    const loaded = await loadAcpRunners()
+    const runner = findRunner(loaded.runners, name)
+    let streamed = false
+    const result = await runAcpRunner(runner, prompt, {
+      cwd: opts.cwd,
+      timeoutMs: opts.timeout,
+      onUpdate: text => {
+        streamed = true
+        process.stdout.write(text)
+      },
+      onTool: update => {
+        process.stderr.write(`  [${update.kind ?? 'tool'}] ${update.title ?? ''} ${update.status ?? ''}\n`)
+      },
+    }).catch(error => {
+      // 远端 agent 的 stderr 往往是唯一能看懂的失败原因（登录过期、进入 TUI 等）。
+      if (error.stderr?.trim()) process.stderr.write(`runner "${name}" stderr：\n${error.stderr.trim()}\n`)
+      throw error
+    })
+    if (!streamed && result.text) process.stdout.write(result.text)
+    process.stdout.write(`\n[${result.agent}] ${result.stopReason}\n`)
+    return 0
+  }
+
+  if (action === 'remove') {
+    const name = opts._[2]
+    if (!name) throw new Error('acp remove needs <name>')
+    const result = await removeAcpRunner(name)
+    process.stdout.write(`已删除 ${result.removed}，配置：${result.file}\n`)
+    return 0
+  }
+
+  if (action === 'serve') {
+    // 静默忽略会让使用者以为授权生效了；ACP 是远程执行面，这里明确拒绝。
+    if ((opts.allowUnattended ?? []).length) {
+      throw new Error(
+        'geini acp 不接受 --allow-unattended：ACP 服务的提问通道恒为拒绝，' +
+          '授权它等于把任意命令执行交给 token 持有者。需要无人值守自动批准请用 cron 任务或 -p。',
+      )
+    }
+    const config = await buildConfigFrom(opts)
+    const runtime = await createRuntime({
+      cwd,
+      enableMcp: !opts.noMcp,
+      enablePlugins: !opts.noPlugins,
+    })
+    try {
+      const server = await createAcpServer({
+        cwd,
+        config,
+        runtime,
+        mode: config.permissionMode ?? 'default',
+        host: opts.host ?? '127.0.0.1',
+        port: opts.port ?? 8765,
+        token: acpToken,
+      })
+      process.stdout.write(`ACP agent listening on ${server.url}${acpToken ? ' (token required)' : ''}\n`)
+      await new Promise(resolve => {
+        const done = () => {
+          process.off('SIGINT', stop)
+          process.off('SIGTERM', stop)
+          resolve()
+        }
+        const stop = () => {
+          server.close().then(done, error => {
+            process.stderr.write(`ACP shutdown failed: ${error.message}\n`)
+            done()
+          })
+        }
+        process.once('SIGINT', stop)
+        process.once('SIGTERM', stop)
+      })
+      return 0
+    } finally {
+      await shutdownRuntime(runtime)
+    }
+  }
+
+  if (action === 'stdio') {
+    const config = await buildConfigFrom(opts)
+    const runtime = await createRuntime({
+      cwd,
+      enableMcp: !opts.noMcp,
+      enablePlugins: !opts.noPlugins,
+    })
+    try {
+      const agent = createStdioAcpAgent({
+        cwd,
+        config,
+        runtime,
+        mode: config.permissionMode ?? 'default',
+      })
+      const onSignal = () => agent.close()
+      process.once('SIGINT', onSignal)
+      process.once('SIGTERM', onSignal)
+      try {
+        process.stderr.write('geini ACP agent ready on stdio\n')
+        await agent.closed
+      } finally {
+        process.off('SIGINT', onSignal)
+        process.off('SIGTERM', onSignal)
+      }
+      return 0
+    } finally {
+      await shutdownRuntime(runtime)
+    }
+  }
+
+  throw new Error(`unknown acp action "${action ?? ''}" (use serve, stdio, call, agents, import, run or remove)`)
+}
+
+function memoryEntryLine(entry, index) {
+  return `${index}. ${entry.date ? `[${entry.date}] ` : ''}${entry.text}`
+}
+
+function compactMemoryLine(result) {
+  const label = result.scope === 'global' ? '全局记忆' : '项目记忆'
+  if (result.error) return `${label}：压缩失败：${result.error}`
+  const backup = result.changed && result.backup ? result.backup : '无改动'
+  return `${label}：${result.before} → ${result.after} 条，备份 ${backup}`
+}
+
+export async function runMemoryCommand(opts, write = chunk => process.stdout.write(chunk)) {
+  const cwd = opts.cwd ? opts.cwd : process.cwd()
+  const action = opts._[1] ?? 'list'
+  const globalOnly = opts.global === true
+
+  if (action === 'list') {
+    const project = await loadProjectMemory(cwd)
+    const global = await loadGlobalMemory()
+    const groups = globalOnly ? [['Global', global]] : [['Project', project], ['Global', global]]
+    if (groups.every(([, entries]) => entries.length === 0)) {
+      write('(no memory entries)\n')
+      return 0
+    }
+    const lines = []
+    for (const [label, entries] of groups) {
+      lines.push(`${label} (${entries.length}):`)
+      lines.push(...entries.map((entry, index) => memoryEntryLine(entry, index + 1)))
+    }
+    write(`${lines.join('\n')}\n`)
+    return 0
+  }
+
+  if (action === 'add') {
+    const text = opts._.slice(2).join(' ') || opts.prompt
+    if (!text) throw new Error('memory add needs text')
+    const check = validateMemoryText(text)
+    if (!check.ok) throw new Error(`记忆写入被拒绝（${check.reason}）：${check.hint}`)
+    const scope = globalOnly ? 'global' : 'project'
+    const before = scope === 'global' ? await loadGlobalMemory() : await loadProjectMemory(cwd)
+    await addMemory(cwd, check.text, { scope })
+    write(`Added ${scope} memory #${before.length + 1}\n`)
+    return 0
+  }
+
+  if (action === 'remove') {
+    const index = opts._[2]
+    if (!index) throw new Error('memory remove needs an index')
+    const removed = await removeMemory(cwd, index, { scope: globalOnly ? 'global' : 'project' })
+    write(`Removed: ${removed.text}\n`)
+    return 0
+  }
+
+  if (action === 'search') {
+    const keyword = opts._.slice(2).join(' ')
+    const groups = globalOnly
+      ? [['global', await loadGlobalMemory()]]
+      : [['project', await loadProjectMemory(cwd)], ['global', await loadGlobalMemory()]]
+    const rows = []
+    for (const [scope, entries] of groups) {
+      for (const entry of searchMemory(entries, keyword)) {
+        rows.push(`[${scope}] ${entry.date ? `[${entry.date}] ` : ''}${entry.text}`)
+      }
+    }
+    if (rows.length === 0) write('(no matches)\n')
+    else write(`${rows.join('\n')}\n`)
+    return 0
+  }
+
+  if (action === 'compress') {
+    const scope = opts.all ? 'all' : globalOnly ? 'global' : 'project'
+    const result = await compactMemory(cwd, { scope })
+    if (scope === 'all') result.results.forEach(item => write(`${compactMemoryLine(item)}\n`))
+    else write(`${compactMemoryLine(result)}\n`)
+    return 0
+  }
+
+  if (action === 'review') {
+    const { runMemoryReviewCommand } = await import('./memory-candidates.js')
+    return runMemoryReviewCommand({ ...opts, cwd })
+  }
+
+  throw new Error(`unknown memory action "${action}" (use list, add, remove, search, compress, review)`)
+}
+
+async function runProfileCommand(opts) {
+  const { regenerateUserProfile, previewUserProfile, loadUserProfile, userProfilePath } = await import('./user-profile.js')
+  const cwd = opts.cwd ? opts.cwd : process.cwd()
+  const file = userProfilePath()
+
+  if (opts.show || opts._[1] === 'show') {
+    const content = await loadUserProfile(file)
+    process.stdout.write(content ? `${content}\n` : `(no user profile at ${file}; run "geini profile")\n`)
+    return 0
+  }
+
+  if (opts.json) {
+    const preview = await previewUserProfile({ cwd })
+    process.stdout.write(`${JSON.stringify(preview.facts, null, 2)}\n`)
+    return 0
+  }
+  if (opts.dryRun) {
+    const preview = await previewUserProfile({ cwd })
+    process.stdout.write(`${preview.content}\n`)
+    return 0
+  }
+
+  const result = await regenerateUserProfile({ cwd })
+  const facts = result.facts
+  process.stdout.write(
+    [
+      `profile: ${result.file}`,
+      `tools: ${facts.toolchain.found.length} detected, ${facts.toolchain.missing.length} missing`,
+      `workspaces: ${facts.workspaces.length}, sessions: ${facts.totalSessions}`,
+      `skills: ${facts.geini.skills.length}, mcp: ${facts.geini.servers.length}, plugins: ${facts.geini.plugins.length}`,
+      result.keptManual ? 'kept hand-written text outside the auto block' : 'created a new file',
+      '',
+    ].join('\n'),
+  )
+  return 0
+}
+
+function waitForServerStop(server) {
+  return new Promise(resolve => {
+    const stop = () => {
+      process.off('SIGINT', stop)
+      process.off('SIGTERM', stop)
+      server.close().then(resolve, resolve)
+    }
+    process.once('SIGINT', stop)
+    process.once('SIGTERM', stop)
+  })
+}
+
+async function runWebCommand(opts) {
+  const cwd = opts.cwd ? opts.cwd : process.cwd()
+  const config = await buildConfigFrom(opts)
+  const token = opts.token ?? process.env.GEINI_WEB_TOKEN ?? null
+  let runtime = null
+  const host = opts.host ?? '127.0.0.1'
+  const port = opts.port ?? 8787
+
+  const ready = createRuntime({
+    cwd,
+    enableMcp: !opts.noMcp,
+    enablePlugins: !opts.noPlugins,
+  }).then(value => {
+    runtime = value
+    return value
+  })
+
+  try {
+    let server
+    try {
+      server = await startWebServer({
+        cwd,
+        config,
+        runtime: null,
+        runtimeReady: ready,
+        host,
+        port,
+        token,
+      })
+    } catch (error) {
+      if (error?.code !== 'EADDRINUSE') throw error
+      const url = `http://${host}:${port}`
+      process.stderr.write(`端口 ${port} 已被占用（EADDRINUSE）：${hyperlink(url)}\n`)
+      process.stderr.write('  已经有 geini web 在这个端口上。想开新的：geini web --port ' + (port + 1) + '\n')
+      if (opts.open) openBrowser(url)
+      return 1
+    }
+    const browserUrl = token ? `${server.url}/?token=${encodeURIComponent(token)}` : server.url
+    process.stdout.write(
+      `geini web listening on ${hyperlink(browserUrl)}${token ? ' (token required)' : ''}\n`,
+    )
+    process.stdout.write('页面已可打开；工具与 MCP 在后台加载。按 Ctrl+C 停止。\n')
+    if (opts.open) openBrowser(browserUrl)
+    await waitForServerStop(server)
+    return 0
+  } finally {
+    try {
+      await shutdownRuntime(await ready)
+    } catch {
+    }
+  }
+}
+
+export async function main(argv) {
+  const opts = parseArgs(argv)
+  if (opts.help) {
+    process.stdout.write(HELP)
+    return 0
+  }
+  if (opts.attachments?.length && (
+    !opts.print ||
+    opts.assistant ||
+    (opts._[0] && opts._[0] !== 'fork')
+  )) {
+    throw new Error('--attach 目前只能与普通 -p/--print 一起使用，助理路由与其他子命令暂不支持')
+  }
+
+  if (opts.permissionMode && !MODES.includes(opts.permissionMode)) {
+    throw new Error(`--mode must be one of: ${MODES.join(', ')}`)
+  }
+  if (opts.provider && !PROVIDERS.includes(opts.provider)) {
+    throw new Error(`--provider must be one of: ${PROVIDERS.join(', ')}`)
+  }
+
+  const sub = opts._[0]
+
+  // -ast 只在"没有子命令"时是助理模式开关：cron add --assistant 指的是"这个任务跑助理模式"，
+  // 不该把整个进程变成 Router。
+  if (sub === 'assistant' || (opts.assistant && !sub)) {
+    const { runAssistantCommand } = await import('./assistant-cli.js')
+    return runAssistantCommand({ opts, buildConfig: buildConfigFrom })
+  }
+
+  if (sub === 'install') {
+    const { installGeiniCommand } = await import('./install.js')
+    const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+    const result = await installGeiniCommand({
+      repoRoot,
+      entry: fileURLToPath(new URL('../bin/geini.js', import.meta.url)),
+      log: text => process.stdout.write(text + '\n'),
+      force: true,
+    })
+    if (!result.ok) process.exitCode = 1
+    return result.ok ? 0 : 1
+  }
+
+  if (sub === 'config') {
+    return runConfigCommand(opts)
+  }
+
+  if (sub === 'sessions') {
+    const cwd = opts.cwd ? opts.cwd : process.cwd()
+    const list = await Session.list(cwd)
+    process.stdout.write(list.length ? list.join('\n') + '\n' : '(no sessions)\n')
+    return 0
+  }
+
+  // 分叉只写一个新会话文件然后落到普通 --resume 流程：原会话不动，回滚就是删掉新 id。
+  if (sub === 'fork') {
+    const source = opts._[1]
+    if (!source) throw new Error('geini fork needs a session id (geini sessions to list them)')
+    const cwd = opts.cwd ? opts.cwd : process.cwd()
+    const forked = await Session.fork(cwd, source, { turn: opts.turn ?? null })
+    const cut = forked.turn === null ? '完整历史' : `停在第 ${forked.turn} 轮结束处`
+    process.stdout.write(`Forked ${source} → ${forked.id}（${cut}，${forked.events}/${forked.total} 条事件）\n`)
+    opts.resume = forked.id
+  }
+
+  if (sub === 'plugin' || sub === 'plugins') {
+    const { runPluginCommand } = await import('./plugin-command.js')
+    return runPluginCommand(opts)
+  }
+
+  if (sub === 'cron') {
+    return runCronCommand(opts)
+  }
+
+  if (sub === 'digest') {
+    return runDigestCommand(opts)
+  }
+
+  if (sub === 'acp') {
+    return runAcpCommand(opts)
+  }
+
+  if (sub === 'web') {
+    return runWebCommand(opts)
+  }
+
+  if (sub === 'memory') {
+    return runMemoryCommand(opts)
+  }
+
+  if (sub === 'profile') {
+    return runProfileCommand(opts)
+  }
+
+  if (sub === 'insights') {
+    const { runInsightsCommand } = await import('./insights.js')
+    return runInsightsCommand(opts._[1] ?? 'show', opts)
+  }
+
+  if (sub === 'why' || sub === 'replay') {
+    if (opts.format && !['why', 'md', 'patch', 'json'].includes(opts.format)) {
+      throw new Error('--format must be one of: why, md, patch, json')
+    }
+    const { runLedgerCommand } = await import('./ledger.js')
+    return runLedgerCommand(sub, opts)
+  }
+
+  const config = await buildConfigFrom(opts)
+  const cwd = opts.cwd ? opts.cwd : process.cwd()
+
+  const runtime = await createRuntime({
+    cwd,
+    enableMcp: !opts.noMcp,
+    enablePlugins: !opts.noPlugins,
+  })
+
+  try {
+    // 大多数用户不会自己写档案：首次交互启动时按本机实测补一份。
+    if (!opts.print) {
+      try {
+        const { ensureUserProfile } = await import('./user-profile.js')
+        const ensured = await ensureUserProfile({ cwd, runtime })
+        if (ensured.created) {
+          process.stdout.write(`[profile] generated ${ensured.file} from this machine (geini profile to refresh)\n`)
+        }
+      } catch (error) {
+        process.stdout.write(`[profile] auto-generate failed: ${error.message} (run geini profile to retry)\n`)
+      }
+    }
+
+    const runInteractive = () =>
+      config.tui && isInteractiveHost()
+        ? runTui({ config, cwd, runtime, resumeSessionId: opts.resume, fullscreen: opts.fullscreen === true })
+        : runRepl({ config, cwd, runtime, resumeSessionId: opts.resume })
+
+    if (opts.resume) {
+      const messages = await Session.resumeMessages(cwd, opts.resume)
+      if (messages.length === 0) throw new Error(`No messages in session ${opts.resume}`)
+      const session = new Session(cwd, { id: opts.resume })
+      const allow = grantFromOpts(opts)
+      const agent = new Agent({
+        config,
+        cwd,
+        session,
+        runtime,
+        mode: gateOneShotMode(config.permissionMode ?? 'default', 'geini -p', allow),
+        unattended: !isInteractiveHost(),
+        unattendedGrant: allow,
+        output: text => process.stdout.write(text + '\n'),
+        rawOutput: text => process.stdout.write(text),
+        ask: printAsk,
+      })
+      await agent.init()
+      agent.restoreMessages(messages)
+      process.stdout.write(`Resumed session ${opts.resume} (${messages.length} messages)\n`)
+      if (opts.print) {
+        const media = opts.attachments?.length
+          ? await mediaReferencesFromPaths(opts.attachments, cwd)
+          : []
+        await agent.send(opts.print, { media })
+        return 0
+      }
+      return await runInteractive()
+    }
+
+    if (opts.print) {
+      const session = new Session(cwd)
+      const allow = grantFromOpts(opts)
+      const agent = new Agent({
+        config,
+        cwd,
+        session,
+        runtime,
+        mode: gateOneShotMode(config.permissionMode ?? 'default', 'geini -p', allow),
+        unattended: !isInteractiveHost(),
+        unattendedGrant: allow,
+        output: text => process.stdout.write(text + '\n'),
+        rawOutput: text => process.stdout.write(text),
+        ask: printAsk,
+      })
+      await agent.init()
+      const media = opts.attachments?.length
+        ? await mediaReferencesFromPaths(opts.attachments, cwd)
+        : []
+      await agent.send(opts.print, { media })
+      return 0
+    }
+
+    return await runInteractive()
+  } finally {
+    // 会话结束顺手刷新一次经验缓存（尽力而为）：下一轮才可能用上这次学到的教训。
+    try {
+      const { refreshInsights } = await import('./insights.js')
+      await refreshInsights({ cwd })
+    } catch {
+      // 刷新失败不影响退出：经验缓存只是加速手段，不是主链路。
+    }
+    await shutdownRuntime(runtime)
+  }
+}
+
+function readOneLine() {
+  return new Promise(resolve => {
+    const cleanup = () => {
+      process.stdin.off('data', onData)
+      process.stdin.off('end', onEnd)
+      process.stdin.pause()
+    }
+    const onData = chunk => {
+      cleanup()
+      resolve(chunk.toString().trim())
+    }
+    const onEnd = () => {
+      cleanup()
+      resolve('n')
+    }
+    process.stdin.resume()
+    process.stdin.once('data', onData)
+    process.stdin.once('end', onEnd)
+  })
+}

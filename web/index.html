@@ -1,0 +1,897 @@
+<!-- AI生成 -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>geini work</title>
+  <meta name="description" content="geini work — 零依赖终端 coding agent 的浏览器界面">
+  <meta name="theme-color" content="#f4f5f6" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0c0f0e" media="(prefers-color-scheme: dark)">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></symbol>
+    <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M15 4.5v15"/></symbol>
+    <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9 4.5v15"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.4A8.4 8.4 0 0 1 9.6 4a8.4 8.4 0 1 0 10.4 10.4Z"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.6"/><path d="M15 6.4V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h.4"/></symbol>
+    <symbol id="i-lines" viewBox="0 0 24 24"><path d="M5 8.5h14M5 12h9M5 15.5h6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.8 4.4 4.2L19 6.6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4.6 3.4 19.4h17.2Z"/><path d="M12 10v4.2M12 17.2v.2"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2.4"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 8a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="i-disk" viewBox="0 0 24 24"><rect x="3.6" y="5.8" width="16.8" height="12.4" rx="3"/><path d="M3.6 13.2h16.8M16.6 15.7h.2"/></symbol>
+    <symbol id="i-skill" viewBox="0 0 24 24"><path d="M12 3.6 13.9 9l5.5 1.9-5.5 1.9L12 18.3l-1.9-5.5L4.6 10.9 10.1 9 12 3.6Z"/><path d="M18.6 16.2v3.2M17 17.8h3.2"/></symbol>
+    <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 4v4M15 4v4M6.5 8h11v2.2a5.5 5.5 0 0 1-11 0V8ZM12 15.7V21"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="M12 16V5M8 8.8 12 4.8l4 4"/><path d="M4.6 14.5V18a2 2 0 0 0 2 2h10.8a2 2 0 0 0 2-2v-3.5"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.6"/><path d="m4.5 17 4.6-4.2 3.1 2.8 3-2.6 4.3 4"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M9 3.5h6l-1 5.2 3.2 3.1H6.8L10 8.7 9 3.5ZM12 11.8V20.5"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4" rx="1.2"/><path d="M5 8.5v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-10M9.5 12.5h5"/></symbol>
+    <symbol id="i-restore" viewBox="0 0 24 24"><path d="M4.5 10a8 8 0 1 1 1.6 6.4M4.5 5.5V10H9"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M9.5 7V4.8h5V7M6.5 7l.8 12a1.8 1.8 0 0 0 1.8 1.7h6a1.8 1.8 0 0 0 1.8-1.7L17.5 7M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="m13.6 5.6 4.8 4.8M4.5 19.5h4l10-10a2.1 2.1 0 0 0-3-3l-10 10v3Z"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.08a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></symbol>
+    <symbol id="i-route" viewBox="0 0 24 24"><circle cx="5.5" cy="6" r="2"/><circle cx="5.5" cy="18" r="2"/><circle cx="18.5" cy="12" r="2"/><path d="M7.5 6.6c4.2 0 4.2 5.4 9 5.4M7.5 17.4c4.2 0 4.2-5.4 9-5.4"/></symbol>
+    <symbol id="i-agent" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.4"/><path d="M5.4 19.6a6.6 6.6 0 0 1 13.2 0"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13"/><path d="M18 14.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3.5"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4V20a.5.5 0 0 1-.5.5H6.5A.5.5 0 0 1 6 20V4a.5.5 0 0 1 .5-.5Z"/><path d="M13.5 3.5V8h4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.4V12l3.1 1.9"/></symbol>
+  </svg>
+
+  <div class="shell" id="shell">
+    <aside id="sidebar" class="sidebar" aria-label="会话">
+      <div class="sidebar-top">
+        <a class="brand" href="/" aria-label="geini work 首页">
+          <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+            <rect x="1" y="1" width="30" height="30" rx="8" class="brand-plate"/>
+            <path d="M9 11.5h14M9 16h9M9 20.5h6" class="brand-lines"/>
+            <circle cx="23" cy="20.5" r="2.2" class="brand-dot"/>
+          </svg>
+          <span class="brand-name">geini work</span>
+        </a>
+        <button id="sidebar-close" class="icon-btn narrow-only" type="button" aria-label="收起会话栏">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+
+      <button id="new-chat" class="new-chat" type="button">
+        <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+        <span>新会话</span>
+        <kbd>Ctrl K</kbd>
+      </button>
+
+      <button id="workspace-open" class="workspace-btn" type="button" title="点击新建工作区">
+        <svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>
+        <span id="workspace-label" class="workspace-label">—</span>
+        <svg class="ico workspace-new" aria-hidden="true"><use href="#i-plus"/></svg>
+      </button>
+
+      <div class="field">
+        <svg class="ico field-ico" aria-hidden="true"><use href="#i-search"/></svg>
+        <input id="session-filter" type="search" placeholder="搜索会话" aria-label="搜索会话" autocomplete="off">
+      </div>
+
+      <nav id="session-list" class="session-list" aria-label="历史会话"></nav>
+
+      <div class="sidebar-foot">
+        <button id="archived-toggle" class="archived-toggle" type="button" aria-expanded="false"
+                title="查看只读归档记录">
+          <svg class="ico" aria-hidden="true"><use href="#i-archive"/></svg>
+          <span>已归档</span>
+          <span id="archived-count" class="archived-count">0</span>
+        </button>
+        <span id="badge" class="status">连接中</span>
+        <span class="foot-actions">
+          <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换主题" title="切换主题">
+            <svg class="ico ico-sun" aria-hidden="true"><use href="#i-sun"/></svg>
+            <svg class="ico ico-moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          </button>
+          <button id="sidebar-collapse" class="icon-btn wide-only" type="button" aria-label="收起会话栏" title="收起会话栏">
+            <svg class="ico" aria-hidden="true"><use href="#i-sidebar"/></svg>
+          </button>
+        </span>
+      </div>
+    </aside>
+
+    <div id="split-sidebar" class="splitter splitter-sidebar" role="separator" tabindex="0"
+         aria-orientation="vertical" aria-controls="sidebar" aria-label="调整会话栏宽度"
+         aria-valuemin="232" aria-valuemax="420" aria-valuenow="272" title="拖动调整宽度 · 双击复位"></div>
+
+    <main class="thread-pane">
+      <header class="thread-head">
+        <button id="sidebar-open" class="icon-btn narrow-only" type="button" aria-label="打开会话栏">
+          <svg class="ico" aria-hidden="true"><use href="#i-menu"/></svg>
+        </button>
+        <button id="sidebar-reopen" class="icon-btn wide-only hidden" type="button" aria-label="展开会话栏" title="展开会话栏">
+          <svg class="ico" aria-hidden="true"><use href="#i-sidebar"/></svg>
+        </button>
+        <div class="thread-id">
+          <h1 id="session-title">新会话</h1>
+          <button id="thread-path" class="thread-path" type="button" disabled>
+            <svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>
+            <span id="session-sub" class="thread-sub">正在读取工作区…</span>
+          </button>
+        </div>
+        <div class="head-tools">
+          <button id="acp" class="chip chip-toggle" type="button" aria-haspopup="dialog" aria-expanded="false"
+                  title="ACP 协作：查看已有 runner，或添加一条">
+            <svg class="ico" aria-hidden="true"><use href="#i-plug"/></svg>
+            <span>ACP</span>
+          </button>
+          <button id="model" class="chip chip-model" type="button" aria-haspopup="dialog" aria-expanded="false"
+                  title="模型设置：点击查看现有模型，或添加一个">
+            <svg class="ico" aria-hidden="true"><use href="#i-gear"/></svg>
+            <span>模型设置</span>
+          </button>
+          <span class="chip chip-field mode-field">
+            <button id="mode" class="mode-button" type="button" aria-haspopup="listbox" aria-expanded="false"
+                    aria-label="权限模式" title="权限模式：默认权限">
+              <span id="mode-label">默认权限</span>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </button>
+            <div id="mode-menu" class="mode-menu hidden" role="listbox" aria-label="权限模式"></div>
+          </span>
+          <button id="assistant-toggle" class="chip chip-toggle" type="button" aria-pressed="false"
+                  title="助理模式：只做编排，把任务派发给项目与子 Agent">
+            <svg class="ico" aria-hidden="true"><use href="#i-route"/></svg>
+            <span>助理</span>
+          </button>
+          <button id="assistant-autonomy" class="chip chip-toggle" type="button" aria-pressed="false"
+                  title="全权代理：助理自主选方案并做安全审查，不提升工具权限" hidden>
+            <span>全权</span>
+          </button>
+          <button id="panel-toggle" class="icon-btn" type="button" aria-label="检视栏" aria-pressed="true" title="检视栏">
+            <svg class="ico" aria-hidden="true"><use href="#i-panel"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="log" class="thread" role="region" aria-label="对话记录">
+        <section id="intro" class="intro">
+          <h2 class="intro-title">在这个目录里开始</h2>
+          <p class="intro-path">
+            <button id="intro-open" class="intro-open" type="button" title="点击新建工作区">
+              <code id="intro-cwd">—</code>
+              <svg class="ico intro-open-ico" aria-hidden="true"><use href="#i-plus"/></svg>
+            </button>
+          </p>
+          <div class="starters">
+            <button class="starter" type="button" data-prompt="列出当前目录的文件，挑三个说清各自的作用">看看工作区里有什么</button>
+            <button class="starter" type="button" data-prompt="读 package.json 和 README，用一段话说明这个项目怎么跑起来">这个项目怎么跑起来</button>
+            <button class="starter" type="button" data-prompt="运行 node test/verify.js，把失败项按原因分组告诉我">跑一遍测试</button>
+          </div>
+        </section>
+      </div>
+
+      <nav id="qnav" class="qnav" aria-label="问题导航" hidden>
+        <div id="qnav-rail" class="qnav-rail"></div>
+        <div class="qnav-pop">
+          <p class="qnav-head">问题<span id="qnav-count" class="qnav-count"></span></p>
+          <ol id="qnav-list" class="qnav-list"></ol>
+        </div>
+      </nav>
+
+      <div id="permission" class="permission hidden" role="alertdialog" aria-modal="false" aria-labelledby="permission-title">
+        <div class="permission-body">
+          <p id="permission-title" class="permission-title">需要你确认</p>
+          <p id="permission-question" class="permission-question"></p>
+        </div>
+        <div class="permission-actions">
+          <button data-answer="n" class="btn quiet" type="button">拒绝</button>
+          <button data-answer="a" class="btn quiet" type="button">始终允许</button>
+          <button data-answer="y" class="btn solid" type="button">允许</button>
+        </div>
+      </div>
+
+      <div id="question" class="question hidden" role="dialog" aria-modal="false" aria-labelledby="question-title"></div>
+
+      <footer class="dock">
+        <div id="attach" class="attach hidden" role="dialog" aria-label="添加内容" aria-modal="false">
+          <div class="attach-body">
+            <div class="attach-menu" role="menu" aria-label="添加方式">
+              <p class="attach-head">添加到这条消息</p>
+              <button class="attach-item" type="button" role="menuitem" data-panel="skills" aria-expanded="false" aria-controls="attach-panel">
+                <svg class="ico" aria-hidden="true"><use href="#i-skill"/></svg>
+                <span class="attach-item-text">
+                  <span class="attach-item-name">技能</span>
+                  <span class="attach-item-note">按名称载入 SKILL.md</span>
+                </span>
+                <svg class="ico attach-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+              <button class="attach-item" type="button" role="menuitem" data-panel="mcp" aria-expanded="false" aria-controls="attach-panel">
+                <svg class="ico" aria-hidden="true"><use href="#i-plug"/></svg>
+                <span class="attach-item-text">
+                  <span class="attach-item-name">连接器 MCP</span>
+                  <span class="attach-item-note">指定这次用哪台服务器</span>
+                </span>
+                <svg class="ico attach-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+              <button class="attach-item" type="button" role="menuitem" data-panel="recall" aria-expanded="false" aria-controls="attach-panel">
+                <svg class="ico" aria-hidden="true"><use href="#i-archive"/></svg>
+                <span class="attach-item-text">
+                  <span class="attach-item-name">读取会话</span>
+                  <span class="attach-item-note">把一份 jsonl 读进当前对话</span>
+                </span>
+                <svg class="ico attach-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+              <button class="attach-item" type="button" role="menuitem" data-panel="upload">
+                <svg class="ico" aria-hidden="true"><use href="#i-clip"/></svg>
+                <span class="attach-item-text">
+                  <span class="attach-item-name">上传文件</span>
+                  <span class="attach-item-note">存进工作区再交给 agent</span>
+                </span>
+                <svg class="ico attach-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+              <button class="attach-item" type="button" role="menuitem" data-panel="folder">
+                <svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>
+                <span class="attach-item-text">
+                  <span class="attach-item-name">上传文件夹</span>
+                  <span class="attach-item-note">原地引用，或复制一份</span>
+                </span>
+                <svg class="ico attach-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+            </div>
+            <div id="attach-panel" class="attach-panel" aria-live="polite">
+              <p class="attach-placeholder">技能、MCP、会话档案、文件与文件夹都在这里进入对话。</p>
+            </div>
+          </div>
+          <input id="attach-file" class="sr-only" type="file" multiple aria-label="选择要上传的文件">
+          <div id="attach-resize" class="attach-resize" role="separator" aria-label="调节菜单大小：向上加高，向右加宽" aria-orientation="vertical" tabindex="0" title="拖动：向上加高，向右加宽"></div>
+        </div>
+        <div id="attachments" class="attach-chips" aria-label="本条消息的附件"></div>
+        <div id="send-queue" class="queue-chips hidden" aria-label="排队中的消息" aria-live="polite"></div>
+        <div id="palette" class="palette hidden">
+          <p class="palette-head">
+            <span id="palette-title" class="palette-title">命令</span>
+            <span id="palette-note" class="palette-note"></span>
+          </p>
+          <ul id="palette-list" class="palette-list" role="listbox" aria-label="命令与目录"></ul>
+        </div>
+        <div class="dock-box">
+          <div class="dock-row">
+            <button id="attach-hint" class="attach-hint" type="button" aria-label="添加技能、MCP 连接器、会话档案、文件或文件夹" aria-expanded="false" aria-controls="attach" title="添加技能 · MCP · 会话 · 文件 · 文件夹">
+              <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+            </button>
+            <button id="slash-hint" class="slash-hint" type="button" aria-label="打开命令列表" aria-expanded="false" title="斜杠命令">/</button>
+            <textarea id="input" rows="1" placeholder="问点什么，或输入 / 查看命令…" autocomplete="off" aria-label="输入消息"></textarea>
+          </div>
+          <div class="dock-bar">
+            <span class="dock-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
+            <span class="dock-actions">
+              <span class="dock-switch-field">
+                <button id="dock-model" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
+                        aria-label="切换模型" title="模型：点击切换">
+                  <span id="dock-model-label" class="dock-switch-val">—</span>
+                  <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <div id="dock-model-menu" class="dock-menu hidden" role="listbox" aria-label="已登记的模型"></div>
+              </span>
+              <span class="dock-switch-field">
+                <button id="dock-thinking" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
+                        aria-label="切换思考强度" title="思考强度：点击切换">
+                  <span class="dock-switch-key">思考</span>
+                  <span id="dock-thinking-label" class="dock-switch-val">默认</span>
+                  <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <div id="dock-thinking-menu" class="dock-menu hidden" role="listbox" aria-label="思考强度"></div>
+              </span>
+              <span class="dock-switch-field">
+                <button id="dock-advisor" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
+                        aria-label="切换顾问协作" title="顾问协作：默认关闭">
+                  <span class="dock-switch-key">顾问</span>
+                  <span id="dock-advisor-label" class="dock-switch-val">关</span>
+                  <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <div id="dock-advisor-menu" class="dock-menu hidden" role="listbox" aria-label="顾问协作"></div>
+              </span>
+              <button id="interject" class="btn quiet interject hidden" type="button" title="插队：立即送达正在运行的任务（Ctrl+Enter）">
+                <span>插队</span>
+              </button>
+              <button id="stop" class="btn solid stop hidden" type="button">
+                <svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg>
+                <span>停止</span>
+              </button>
+              <button id="send" class="btn solid send" type="button">
+                <span>发送</span>
+                <svg class="ico" aria-hidden="true"><use href="#i-arrow"/></svg>
+              </button>
+            </span>
+          </div>
+        </div>
+      </footer>
+
+      <div id="status" class="status-bar" role="group" aria-label="上下文与词元">
+        <span id="status-context-cell" class="status-cell has-tip" tabindex="0" aria-describedby="status-tip">
+          上下文占比：<span id="status-context" class="status-num">—</span>
+          <span id="status-tip" class="status-tip" role="tooltip"></span>
+        </span>
+        <span class="status-cell">输入词元：<span id="status-input" class="status-num">—</span></span>
+        <span class="status-cell">输出词元：<span id="status-output" class="status-num">—</span></span>
+        <span class="status-cell">缓存命中率：<span id="status-cache" class="status-num">—</span></span>
+        <span class="status-cell">总费用：<span id="status-cost" class="status-num">—</span></span>
+      </div>
+    </main>
+
+    <div id="split-panel" class="splitter splitter-panel" role="separator" tabindex="0"
+         aria-orientation="vertical" aria-controls="panel" aria-label="调整检视栏宽度"
+         aria-valuemin="264" aria-valuemax="620" aria-valuenow="320" title="拖动调整宽度 · 双击复位"></div>
+
+    <aside id="panel" class="panel" aria-label="产出、定时任务与扩展" data-tab="output">
+      <div class="panel-head">
+        <div class="panel-tabs" role="tablist" aria-label="检视栏">
+          <button id="panel-tab-output" class="panel-tab" type="button" role="tab"
+                  aria-selected="true" aria-controls="panel-body">产出</button>
+          <button id="panel-tab-cron" class="panel-tab" type="button" role="tab"
+                  aria-selected="false" aria-controls="panel-cron">定时任务</button>
+        </div>
+        <button id="timeline-open" class="icon-btn" type="button" aria-label="决策账本" title="决策账本：逐帧回看这次任务">
+          <svg class="ico" aria-hidden="true"><use href="#i-lines"/></svg>
+        </button>
+        <button id="panel-close" class="icon-btn" type="button" aria-label="收起检视栏" title="收起检视栏">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+
+      <div id="panel-body" class="panel-body" role="tabpanel" aria-labelledby="panel-tab-output">
+        <section class="panel-block tasks" id="tasks" aria-label="待办与进度">
+          <div class="panel-block-head">
+            <h3 class="panel-subtitle">待办 <span id="todo-count" class="count">0</span></h3>
+            <span id="task-elapsed" class="task-elapsed" aria-live="off"></span>
+          </div>
+          <div class="task-progress" role="progressbar" aria-label="任务进度" aria-valuemin="0"
+               aria-valuemax="100" aria-valuenow="0" id="task-bar">
+            <span id="task-fill" class="task-fill" style="width:0%"></span>
+          </div>
+          <p id="task-status" class="task-status">空闲</p>
+          <ol id="todo-list" class="todo-list" aria-live="polite"></ol>
+        </section>
+
+        <section class="panel-block outputs" aria-label="产出文件">
+          <div class="panel-block-head">
+            <h3 class="panel-subtitle">产出文件 <span id="file-count" class="count">0</span></h3>
+          </div>
+          <ul id="file-list" class="file-list"></ul>
+        </section>
+
+        <div id="split-files" class="splitter splitter-files" role="separator" tabindex="0"
+             aria-orientation="horizontal" aria-controls="panel-lower" aria-label="调整产出文件与扩展区高度"
+             aria-valuemin="88" aria-valuemax="520" aria-valuenow="240" title="拖动调整高度 · 双击复位"></div>
+
+        <section id="panel-lower" class="panel-block lower" aria-label="技能与 MCP">
+          <div id="extras" class="extras">
+            <section class="extras-col" aria-label="技能">
+              <div class="extras-head">
+                <h3 class="panel-subtitle">技能 <span id="skill-count" class="count">0</span></h3>
+                <button id="skill-add" class="extras-add" type="button" aria-label="添加技能" title="添加技能：从目录或 .zip 导入">
+                  <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+                  <span>添加</span>
+                </button>
+              </div>
+              <ul id="skill-list" class="extras-list"></ul>
+            </section>
+            <section class="extras-col" aria-label="MCP">
+              <div class="extras-head">
+                <h3 class="panel-subtitle">MCP <span id="mcp-count" class="count">0</span></h3>
+                <button id="mcp-add" class="extras-add" type="button" aria-label="添加 MCP" title="添加 MCP：写进 mcp.json 的服务器清单">
+                  <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+                  <span>添加</span>
+                </button>
+              </div>
+              <ul id="mcp-list" class="extras-list"></ul>
+            </section>
+          </div>
+
+          <form id="ext-add" class="ext-add hidden" aria-label="添加技能或 MCP" novalidate>
+            <div class="ext-add-head">
+              <button id="ext-add-back" class="preview-back" type="button" aria-label="返回技能与 MCP">
+                <svg class="ico" aria-hidden="true"><use href="#i-back"/></svg>
+                <span>返回</span>
+              </button>
+              <span id="ext-add-title" class="ext-add-title">添加技能</span>
+            </div>
+            <div id="ext-add-fields" class="ext-add-fields"></div>
+            <div id="ext-add-stage" class="ext-add-stage hidden">
+              <svg class="ico" aria-hidden="true"><use href="#i-file"/></svg>
+              <span id="ext-add-stage-name" class="ext-add-stage-name"></span>
+              <button id="ext-add-stage-clear" class="ext-add-stage-clear" type="button" aria-label="清除已拖入的技能">
+                <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+              </button>
+            </div>
+            <p id="ext-add-note" class="ext-add-note"></p>
+            <ul id="ext-add-findings" class="ext-add-findings hidden" aria-label="安全审查结果"></ul>
+            <p id="ext-add-status" class="ext-add-status" role="status" aria-live="polite"></p>
+            <div class="ext-add-foot">
+              <label id="ext-add-review-wrap" class="ext-add-check" title="安装前扫描 SKILL.md 与脚本里的危险命令">
+                <input id="ext-add-review" type="checkbox" checked>
+                <span>安全审查</span>
+              </label>
+              <label class="ext-add-check">
+                <input id="ext-add-overwrite" type="checkbox">
+                <span>覆盖同名</span>
+              </label>
+              <button id="ext-add-submit" class="btn solid" type="submit">确定安装</button>
+            </div>
+            <div id="ext-add-drop" class="ext-drop hidden" aria-hidden="true"><span>松手导入文件夹或 .zip</span></div>
+            <input id="ext-pick-dir" class="sr-only" type="file" webkitdirectory directory multiple aria-label="选择技能文件夹">
+            <input id="ext-pick-file" class="sr-only" type="file" accept=".zip" aria-label="选择技能压缩包">
+          </form>
+
+          <div id="preview" class="preview hidden" aria-live="polite">
+            <div class="preview-head">
+              <button id="preview-back" class="preview-back" type="button" aria-label="返回技能与 MCP">
+                <svg class="ico" aria-hidden="true"><use href="#i-back"/></svg>
+                <span>技能与 MCP</span>
+              </button>
+              <span id="preview-name" class="preview-name"></span>
+              <span id="preview-note" class="preview-note"></span>
+            </div>
+            <div id="preview-body" class="preview-body"></div>
+          </div>
+        </section>
+      </div>
+
+      <section id="panel-cron" class="panel-cron" role="tabpanel" aria-labelledby="panel-tab-cron">
+        <div class="cron-create">
+          <button id="cron-manual" class="cron-create-btn" type="button">
+            <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+            <span class="cron-create-text">
+              <span class="cron-create-name">手动创建</span>
+              <span class="cron-create-note">填好时间、内容与模型</span>
+            </span>
+            <svg class="ico cron-create-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+          <button id="cron-assistant" class="cron-create-btn" type="button">
+            <svg class="ico" aria-hidden="true"><use href="#i-route"/></svg>
+            <span class="cron-create-text">
+              <span class="cron-create-name">助理创建</span>
+              <span class="cron-create-note">说一句话，让助理排期</span>
+            </span>
+            <svg class="ico cron-create-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+        </div>
+
+        <div class="panel-block-head cron-list-head">
+          <h3 class="panel-subtitle">定时任务 <span id="cron-count" class="count">0</span></h3>
+          <button id="cron-refresh" class="icon-btn cron-refresh" type="button" aria-label="刷新定时任务" title="刷新定时任务">
+            <svg class="ico" aria-hidden="true"><use href="#i-restore"/></svg>
+          </button>
+        </div>
+        <ul id="cron-list" class="cron-list" aria-label="已有的定时任务" aria-live="polite"></ul>
+        <p class="cron-daemon">任务写在 cron.json；触发由 <code>geini cron daemon</code> 负责。</p>
+      </section>
+    </aside>
+  </div>
+
+  <div id="scrim" class="scrim hidden"></div>
+
+  <div id="workspace" class="workspace hidden" role="dialog" aria-modal="true" aria-labelledby="workspace-title">
+    <div class="workspace-box">
+      <div class="workspace-head">
+        <h2 id="workspace-title" class="workspace-title">新建工作区</h2>
+        <button id="workspace-close" class="icon-btn" type="button" aria-label="关闭">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <form id="workspace-form" class="workspace-form">
+        <svg class="ico field-ico" aria-hidden="true"><use href="#i-folder"/></svg>
+        <input id="workspace-input" type="text" spellcheck="false" autocomplete="off" aria-label="目录路径" placeholder="输入路径，回车前往">
+        <button class="btn quiet" type="submit">前往</button>
+      </form>
+      <div class="workspace-nav">
+        <button id="workspace-up" class="btn quiet" type="button">上一级</button>
+        <button id="workspace-home" class="btn quiet" type="button">主目录</button>
+        <button id="workspace-here" class="btn quiet" type="button">当前会话目录</button>
+      </div>
+      <ul id="workspace-list" class="workspace-list" aria-label="子目录"></ul>
+      <div class="workspace-foot">
+        <p id="workspace-note" class="workspace-note"></p>
+        <span class="workspace-actions">
+          <button id="workspace-cancel" class="btn quiet" type="button">取消</button>
+          <button id="workspace-go" class="btn solid" type="button">在这里新建会话</button>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <p id="toast" class="toast" role="status" aria-live="polite"></p>
+
+  <div id="acp-panel" class="provider hidden" role="dialog" aria-modal="true" aria-labelledby="acp-title">
+    <div class="provider-box">
+      <div class="provider-head">
+        <h2 id="acp-title" class="provider-title">ACP 协作</h2>
+        <button id="acp-x" class="icon-btn" type="button" aria-label="关闭">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div class="acp-tabs" role="tablist" aria-label="ACP 设置">
+        <button id="acp-tab-list" class="acp-tab" type="button" role="tab" aria-selected="true"
+                aria-controls="acp-pane-list">现有 ACP</button>
+        <button id="acp-tab-add" class="acp-tab" type="button" role="tab" aria-selected="false"
+                aria-controls="acp-pane-add">添加 ACP</button>
+      </div>
+
+      <div id="acp-pane-list" class="acp-body" role="tabpanel" aria-labelledby="acp-tab-list">
+        <p id="acp-status" class="provider-status" role="status" aria-live="polite">读取中…</p>
+        <div id="acp-runners" class="acp-list" aria-label="已有的 ACP runner"></div>
+      </div>
+
+      <form id="acp-pane-add" class="acp-body hidden" role="tabpanel" aria-labelledby="acp-tab-add" novalidate>
+        <p class="provider-tip">同名的会覆盖已有那条；填完点「保存这条」。</p>
+        <div class="provider-row">
+          <label class="provider-field">
+            <span class="provider-label">名称 <span class="provider-hint">必填</span></span>
+            <input id="acp-name" class="provider-input mono" type="text" spellcheck="false" autocomplete="off"
+                   placeholder="claude-code">
+          </label>
+          <label class="provider-field">
+            <span class="provider-label">超时 <span class="provider-hint">MS</span></span>
+            <input id="acp-timeout" class="provider-input mono" type="number" min="1000" step="1000"
+                   inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="180000">
+          </label>
+        </div>
+        <label class="provider-field">
+          <span class="provider-label">命令 <span class="provider-hint">必填</span></span>
+          <input id="acp-command" class="provider-input mono" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="npx">
+        </label>
+        <label class="provider-field">
+          <span class="provider-label">参数 <span class="provider-hint">每行一个</span></span>
+          <textarea id="acp-args" class="provider-input mono acp-textarea" rows="2" spellcheck="false"
+                    placeholder="-y&#10;@zed-industries/claude-code-acp"></textarea>
+        </label>
+        <label class="provider-field">
+          <span class="provider-label">工作目录 <span class="provider-hint">可留空</span></span>
+          <input id="acp-cwd" class="provider-input mono" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="留空 = 运行 ACP 任务时的工作区">
+        </label>
+        <label class="provider-field">
+          <span class="provider-label">环境变量 <span class="provider-hint">KEY=VALUE，每行一个</span></span>
+          <textarea id="acp-env" class="provider-input mono acp-textarea" rows="2" spellcheck="false"
+                    placeholder="ANTHROPIC_API_KEY=sk-..."></textarea>
+        </label>
+        <div class="provider-group-head">
+          <h3 class="provider-group-title">自动批准</h3>
+          <button id="acp-approve" class="ext-switch" type="button" role="switch" aria-checked="false"
+                  aria-label="自动批准远端操作"></button>
+        </div>
+        <p class="provider-tip">开启后远端 agent 写文件、执行命令不再逐条询问；默认关闭，只给信得过的 runner 开。</p>
+        <label class="provider-field">
+          <span class="provider-label">说明 <span class="provider-hint">可留空</span></span>
+          <input id="acp-desc" class="provider-input" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="例如：本机 claude-code，只读审查用">
+        </label>
+      </form>
+
+      <div class="provider-foot">
+        <p id="acp-note" class="provider-note">写入 acp_runners.json，终端共用。</p>
+        <span id="acp-foot-list" class="workspace-actions">
+          <button id="acp-close" class="btn quiet" type="button">关闭</button>
+          <button id="acp-new" class="btn solid" type="button">添加一条</button>
+        </span>
+        <span id="acp-foot-add" class="workspace-actions hidden">
+          <button id="acp-back" class="btn quiet" type="button">返回列表</button>
+          <button id="acp-save" class="btn solid" type="submit" form="acp-pane-add">保存这条</button>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <div id="provider" class="provider hidden" role="dialog" aria-modal="true" aria-labelledby="provider-title">
+    <div class="provider-box">
+      <div class="provider-head">
+        <h2 id="provider-title" class="provider-title">模型</h2>
+        <button id="provider-close" class="icon-btn" type="button" aria-label="关闭">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <div class="pane-tabs" role="tablist" aria-label="模型设置">
+        <button id="provider-tab-list" class="pane-tab" type="button" role="tab" aria-selected="true"
+                aria-controls="provider-pane-list">现有模型</button>
+        <button id="provider-tab-add" class="pane-tab" type="button" role="tab" aria-selected="false"
+                aria-controls="provider-form">添加模型</button>
+      </div>
+
+      <div id="provider-pane-list" class="pane-body" role="tabpanel" aria-labelledby="provider-tab-list">
+        <p id="provider-list-status" class="provider-status" role="status" aria-live="polite"></p>
+        <div id="provider-registry" class="model-list" aria-label="已登记的模型"></div>
+      </div>
+
+      <form id="provider-form" class="pane-body hidden" role="tabpanel" aria-labelledby="provider-tab-add" novalidate>
+        <label class="provider-field">
+          <span class="provider-label">显示名称 <span class="provider-hint">顶栏与输入坞显示它</span></span>
+          <input id="provider-name" class="provider-input" type="text" spellcheck="false" autocomplete="off"
+                 placeholder="选完模型自动填写，例如 qwen4-max">
+        </label>
+        <label class="provider-field">
+          <span class="provider-label">API 类型</span>
+          <span class="provider-select">
+            <select id="provider-type" class="provider-input" aria-label="API 类型"></select>
+            <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </span>
+        </label>
+        <div class="provider-field">
+          <label class="provider-label" for="provider-baseurl">接口地址 <span class="provider-hint">BASE URL</span></label>
+          <div class="provider-url-row">
+            <input id="provider-baseurl" class="provider-input mono" type="url" spellcheck="false" autocomplete="off"
+                   placeholder="https://api.siliconflow.cn/v1">
+            <button id="provider-baseurl-pick" class="provider-url-pick" type="button" aria-haspopup="listbox"
+                    aria-expanded="false" aria-controls="provider-baseurl-menu"
+                    aria-label="选择厂商预设地址" title="厂商预设地址">
+              <svg class="ico" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </button>
+          </div>
+          <div id="provider-baseurl-menu" class="url-menu hidden" role="listbox" aria-label="厂商预设地址"></div>
+        </div>
+        <label class="provider-field">
+          <span class="provider-label">API Key</span>
+          <input id="provider-apikey" class="provider-input mono" type="password" spellcheck="false" autocomplete="off"
+                 placeholder="粘贴 API Key">
+        </label>
+        <div class="provider-field">
+          <label class="provider-label" for="provider-model">模型 ID</label>
+          <div class="provider-model-row">
+            <input id="provider-model" class="provider-input mono" type="text" spellcheck="false" autocomplete="off"
+                   placeholder="例如 deepseek-ai/DeepSeek-V4.1-Flash">
+            <button id="provider-detect" class="btn quiet" type="button">自动探测</button>
+          </div>
+          <div id="provider-models" class="provider-models hidden" aria-label="探测到的模型"></div>
+          <p id="provider-status" class="provider-status" role="status" aria-live="polite"></p>
+        </div>
+
+        <section class="provider-group">
+          <div class="provider-group-head">
+            <h3 class="provider-group-title">长度</h3>
+            <span class="provider-hint">留空用默认值</span>
+          </div>
+          <div class="provider-row">
+            <label class="provider-field">
+              <span class="provider-label">上下文长度 <span class="provider-hint">tokens</span></span>
+              <input id="provider-context" class="provider-input mono" type="number" min="1" step="1" inputmode="numeric"
+                     spellcheck="false" autocomplete="off" placeholder="1024000">
+            </label>
+            <label class="provider-field">
+              <span class="provider-label">输出长度 <span class="provider-hint">tokens</span></span>
+              <input id="provider-output" class="provider-input mono" type="number" min="1" step="1" inputmode="numeric"
+                     spellcheck="false" autocomplete="off" placeholder="128000">
+            </label>
+          </div>
+        </section>
+
+        <section class="provider-group">
+          <div class="provider-group-head">
+            <h3 class="provider-group-title">思考强度</h3>
+            <span class="provider-hint">与输入坞那颗按钮同一份</span>
+          </div>
+          <div id="provider-thinking-body" class="provider-thinking">
+            <div class="provider-segment" role="radiogroup" aria-label="思考强度">
+              <label class="provider-seg">
+                <input type="radio" name="provider-thinking" value="auto" checked>
+                <span>默认</span>
+              </label>
+              <label class="provider-seg">
+                <input type="radio" name="provider-thinking" value="off">
+                <span>关闭</span>
+              </label>
+              <label class="provider-seg">
+                <input type="radio" name="provider-thinking" value="medium">
+                <span>中</span>
+              </label>
+              <label class="provider-seg">
+                <input type="radio" name="provider-thinking" value="high">
+                <span>高</span>
+              </label>
+              <label class="provider-seg">
+                <input type="radio" name="provider-thinking" value="max">
+                <span>最高</span>
+              </label>
+            </div>
+            <p id="provider-thinking-note" class="provider-tip">默认：不发送思考参数，模型按自己的默认行为走。</p>
+          </div>
+        </section>
+
+        <section class="provider-group">
+          <div class="provider-group-head">
+            <h3 class="provider-group-title">单价 <span class="provider-hint">每 1M token</span></h3>
+            <span class="provider-select provider-currency">
+              <select id="provider-currency" class="provider-input mono" aria-label="计价币种">
+                <option value="CNY">CNY</option>
+                <option value="USD">USD</option>
+              </select>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </span>
+          </div>
+          <div class="provider-row three">
+            <label class="provider-field">
+              <span class="provider-label">输入价</span>
+              <input id="provider-price-input" class="provider-input mono" type="number" min="0" step="any"
+                     inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="0">
+            </label>
+            <label class="provider-field">
+              <span class="provider-label">输出价</span>
+              <input id="provider-price-output" class="provider-input mono" type="number" min="0" step="any"
+                     inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="0">
+            </label>
+            <label class="provider-field">
+              <span class="provider-label">缓存价</span>
+              <input id="provider-price-cache" class="provider-input mono" type="number" min="0" step="any"
+                     inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="0">
+            </label>
+          </div>
+          <p class="provider-tip">只记在当前模型名下；输入价与输出价都空着时不计算费用。</p>
+        </section>
+
+        <section class="provider-group">
+          <div class="provider-group-head">
+            <h3 class="provider-group-title">空闲时段价</h3>
+            <button id="provider-offpeak-toggle" class="ext-switch" type="button" role="switch"
+                    aria-checked="false" aria-label="开启空闲时段价"></button>
+          </div>
+          <div id="provider-offpeak-body" class="provider-offpeak hidden">
+            <div class="provider-row">
+              <label class="provider-field">
+                <span class="provider-label">开始</span>
+                <input id="provider-offpeak-from" class="provider-input mono" type="time" value="00:30">
+              </label>
+              <label class="provider-field">
+                <span class="provider-label">结束</span>
+                <input id="provider-offpeak-to" class="provider-input mono" type="time" value="08:30">
+              </label>
+            </div>
+            <div class="provider-row three">
+              <label class="provider-field">
+                <span class="provider-label">输入价</span>
+                <input id="provider-offpeak-input" class="provider-input mono" type="number" min="0" step="any"
+                       inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="同正常价">
+              </label>
+              <label class="provider-field">
+                <span class="provider-label">输出价</span>
+                <input id="provider-offpeak-output" class="provider-input mono" type="number" min="0" step="any"
+                       inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="同正常价">
+              </label>
+              <label class="provider-field">
+                <span class="provider-label">缓存价</span>
+                <input id="provider-offpeak-cache" class="provider-input mono" type="number" min="0" step="any"
+                       inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="同正常价">
+              </label>
+            </div>
+            <p class="provider-tip">按本机时钟判断；留空的档位回落正常价，跨零点写 22:00–06:00。</p>
+          </div>
+        </section>
+      </form>
+
+      <div class="provider-foot">
+        <p id="provider-note" class="provider-note">密钥只写入本机配置文件，不会回传到浏览器。</p>
+        <span id="provider-foot-list" class="workspace-actions">
+          <button id="provider-cancel" class="btn quiet" type="button">关闭</button>
+          <button id="provider-new" class="btn solid" type="button">添加模型</button>
+        </span>
+        <span id="provider-foot-add" class="workspace-actions hidden">
+          <button id="provider-back" class="btn quiet" type="button">返回列表</button>
+          <button id="provider-save" class="btn solid" type="submit" form="provider-form">保存并应用</button>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <div id="cron-modal" class="cron hidden" role="dialog" aria-modal="true" aria-labelledby="cron-modal-title">
+    <form id="cron-form" class="cron-box" novalidate>
+      <div class="cron-modal-head">
+        <h2 id="cron-modal-title" class="cron-modal-title">新建定时任务</h2>
+        <button id="cron-close" class="icon-btn" type="button" aria-label="关闭">
+          <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+
+      <div class="cron-modal-body">
+        <label class="cron-field">
+          <span class="cron-label">任务名称</span>
+          <input id="cron-name" class="cron-input" type="text" maxlength="80" spellcheck="false" autocomplete="off"
+                 placeholder="例如：每天早上整理下载目录">
+        </label>
+
+        <div class="cron-field">
+          <span class="cron-label">触发时间</span>
+          <div class="cron-row">
+            <span class="provider-select cron-pick">
+              <select id="cron-kind" class="provider-input" aria-label="触发方式">
+                <option value="monthly">每月第几天</option>
+                <option value="weekly">每周星期几</option>
+                <option value="daily">每天</option>
+                <option value="every">间隔触发</option>
+                <option value="at">不重复</option>
+              </select>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </span>
+            <span id="cron-anchor-field" class="provider-select cron-pick">
+              <select id="cron-anchor" class="provider-input" aria-label="每月第几天"></select>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </span>
+            <input id="cron-date" class="cron-input cron-date hidden" type="date" aria-label="运行日期">
+            <span id="cron-time-field" class="provider-select cron-pick">
+              <select id="cron-time" class="provider-input" aria-label="运行时间"></select>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </span>
+          </div>
+          <p id="cron-timing" class="cron-hint">按本机时钟计算；每月 31 日在没有 31 日的月份按当月最后一天跑。</p>
+        </div>
+
+        <div class="cron-field">
+          <span class="cron-label">截止日期 <span class="cron-opt">可选</span></span>
+          <div class="cron-row">
+            <span class="provider-select cron-pick">
+              <select id="cron-deadline-mode" class="provider-input" aria-label="截止日期">
+                <option value="none">无截止日期</option>
+                <option value="date">选择日期</option>
+              </select>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </span>
+            <input id="cron-deadline-date" class="cron-input cron-date hidden" type="date" aria-label="截止日期">
+            <span id="cron-deadline-time-field" class="provider-select cron-pick hidden">
+              <select id="cron-deadline-time" class="provider-input" aria-label="截止时间"></select>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </span>
+          </div>
+        </div>
+
+        <div class="cron-field">
+          <label class="cron-label" for="cron-prompt">你希望 geini work 做什么？</label>
+          <div class="cron-composer">
+            <textarea id="cron-prompt" class="cron-text" rows="4" spellcheck="false"
+                      placeholder="例如：把下载目录里今天新增的 PDF 按主题归档，并写一份摘要。"></textarea>
+            <div id="cron-attachments" class="attach-chips" aria-label="这个任务的附件"></div>
+            <div class="cron-composer-bar">
+              <button id="cron-attach-hint" class="attach-hint" type="button" aria-expanded="false" aria-controls="attach"
+                      aria-label="添加技能、MCP、文件或文件夹" title="添加技能 · MCP · 文件 · 文件夹">
+                <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>
+              </button>
+              <span class="cron-composer-note">附件与技能会写进任务内容</span>
+              <span class="cron-model-field">
+                <button id="cron-model" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
+                        aria-label="选择模型" title="这个任务用哪个模型">
+                  <span id="cron-model-label" class="dock-switch-val">跟随当前配置</span>
+                  <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+                </button>
+                <div id="cron-model-menu" class="dock-menu hidden" role="listbox" aria-label="任务使用的模型"></div>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="cron-toggle">
+          <span class="cron-toggle-text">
+            <span class="cron-toggle-title">每次运行时都开启新会话</span>
+            <span class="cron-toggle-note">开启：每次触发都从一条新会话开始；关闭：在当前会话上续跑。</span>
+          </span>
+          <button id="cron-new-session" class="ext-switch" type="button" role="switch" aria-checked="true"
+                  aria-label="每次运行时都开启新会话"></button>
+        </div>
+
+        <p id="cron-perm" class="cron-perm">无人值守授权：<b>always allow</b>（只写在这一条任务上）。写文件与命令不再等人批准，
+          但仍受限于你为 geini 启用了哪些工具。</p>
+        <p id="cron-status" class="cron-status" role="status" aria-live="polite"></p>
+      </div>
+
+      <div class="cron-modal-foot">
+        <p id="cron-note" class="cron-note">创建后写入 cron.json，由 geini cron daemon 触发。</p>
+        <span class="workspace-actions">
+          <button id="cron-cancel" class="btn quiet" type="button">取消</button>
+          <button id="cron-submit" class="btn solid" type="submit">创建任务</button>
+        </span>
+      </div>
+    </form>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+import { loadHooks, mergeHooks } from './hooks.js'
+import { loadSharedHooks } from './shared-agents.js'
+import { loadPlugins } from './plugins.js'
+import { createExtensionRegistry } from './extensions.js'
+import { loadMcpConfig, loadProjectMcpServers, mergeMcpServers } from './mcp.js'
+import { registerTool, TOOL_BY_NAME } from './tools.js'
+import { createWorktreeTools } from './worktree.js'
+import { createTaskTool } from './subagent.js'
+import { createAcpTool } from './acp.js'
+import { createVerifyTool } from './verify.js'
+import { loadAcpRunners } from './acp-runners.js'
+import { loadMemory } from './memory.js'
+
+// runner 配置写错不该拖垮整个会话：读不出来就当没配，但必须让人看见原因。
+async function readAcpRunners() {
+  try {
+    const loaded = await loadAcpRunners()
+    return loaded.runners
+  } catch (error) {
+    process.stderr.write(`ACP runner 配置已忽略：${error.message}\n`)
+    return []
+  }
+}
+
+export async function createRuntime({ cwd, enableMcp = true, enablePlugins = true, agentsHome } = {}) {
+  const plugin = enablePlugins
+    ? await loadPlugins()
+    : { plugins: [], extraSkillDirs: [], hooks: {}, mcpServers: {}, commands: {} }
+
+  // 优先级：项目级内置 < 插件 < 用户级 mcp.json。同名时后者覆盖前者，
+  // 后者写 null / { "disabled": true } 还能把前面的同名服务器整个屏蔽掉。
+  const projectMcp = enableMcp ? await loadProjectMcpServers(cwd) : {}
+  const servers = mergeMcpServers(projectMcp, plugin.mcpServers, await loadMcpConfig())
+
+  // 技能与 MCP 默认全部关闭：这里只建立目录清单，不读 SKILL.md 正文、不拉起任何 MCP 进程。
+  const extensions = await createExtensionRegistry({
+    cwd,
+    extraSkillDirs: plugin.extraSkillDirs,
+    agentsHome,
+    mcpServers: enableMcp ? servers : {},
+  })
+
+  const sharedHooks = await loadSharedHooks(agentsHome ? { home: agentsHome } : undefined)
+  const hooks = mergeHooks(sharedHooks, await loadHooks(), plugin.hooks)
+  const memory = await loadMemory(cwd)
+
+  const extraTools = []
+  extensions.bindTools(extraTools)
+  extraTools.push(...createWorktreeTools())
+  extraTools.push(createTaskTool())
+  const acpRunners = await readAcpRunners()
+  extraTools.push(createAcpTool({ runners: acpRunners }))
+  extraTools.push(createVerifyTool({ runners: acpRunners }))
+  const registered = []
+  try {
+    for (const tool of extraTools) {
+      registerTool(tool)
+      registered.push(tool)
+    }
+  } catch (error) {
+    for (const tool of registered) {
+      if (TOOL_BY_NAME.get(tool.name) === tool) TOOL_BY_NAME.delete(tool.name)
+    }
+    for (const client of extensions.mcp.clients) {
+      try {
+        await client.close()
+      } catch {
+      }
+    }
+    throw error
+  }
+
+  return {
+    skills: extensions.skills,
+    extensions,
+    hooks,
+    plugins: plugin.plugins,
+    commands: plugin.commands,
+    mcp: extensions.mcp,
+    extraTools,
+    memory,
+  }
+}
+
+export async function shutdownRuntime(runtime) {
+  for (const client of runtime?.mcp?.clients ?? []) {
+    try {
+      await client.close()
+    } catch {
+    }
+  }
+  for (const tool of runtime?.extraTools ?? []) {
+    if (TOOL_BY_NAME.get(tool.name) === tool) TOOL_BY_NAME.delete(tool.name)
+  }
+}

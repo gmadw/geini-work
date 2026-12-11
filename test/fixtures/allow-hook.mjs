@@ -1,0 +1,1 @@
+process.stdout.write(JSON.stringify({ additionalContext: 'hook: Bash call observed' }))

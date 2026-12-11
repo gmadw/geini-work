@@ -1,0 +1,37 @@
+export const ESC = '\x1b['
+
+export const COLORS = {
+  user: '\x1b[38;5;110m',
+  input: '\x1b[38;5;110m',
+  assistant: '\x1b[0m',
+  tool: '\x1b[38;5;109m',
+  ok: '\x1b[38;5;108m',
+  error: '\x1b[38;5;174m',
+  dim: '\x1b[2;38;5;244m',
+  diagram: '\x1b[38;5;109m',
+  accent: '\x1b[38;5;110m',
+  wordmarkTop: '\x1b[1;38;5;117m',
+  wordmarkMid: '\x1b[1;38;5;110m',
+  wordmarkLow: '\x1b[1;38;5;104m',
+  warn: '\x1b[38;5;180m',
+  permission: '\x1b[1;38;5;220m',
+  border: '\x1b[38;5;240m',
+  model: '\x1b[0m',
+  provider: '\x1b[38;5;109m',
+  mode: '\x1b[38;5;180m',
+  cwd: '\x1b[2;38;5;244m',
+  scroll: '\x1b[38;5;241m',
+  reset: '\x1b[0m',
+  // 代码 token：与 Web 预览的语义一一对应，但改用 256 色，兼容常见终端主题。
+  code: {
+    comment: '\x1b[2;38;5;243m',
+    string: '\x1b[38;5;114m',
+    number: '\x1b[38;5;180m',
+    keyword: '\x1b[38;5;110m',
+    literal: '\x1b[38;5;174m',
+    function: '\x1b[38;5;73m',
+    tag: '\x1b[38;5;110m',
+    attr: '\x1b[38;5;180m',
+    meta: '\x1b[38;5;141m',
+  },
+}

@@ -1,0 +1,35 @@
+{
+  "name": "geini work",
+  "version": "0.1.0",
+  "description": "A minimal, dependency-free CLI coding agent architecture: tool-use loop, permission gate, session transcript.",
+  "type": "module",
+  "bin": {
+    "geini": "bin/geini.js"
+  },
+  "main": "src/cli.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node start.js",
+    "web": "node bin/geini.js web",
+    "verify": "node test/verify.js && node test/context-overflow.js && node test/assistant-routing.js && node test/round-continuation.js && node test/long-task-p0.js && node test/long-task-p1.js && node test/shell-compat.js && node test/model-provider-keys.js",
+    "bench": "node test/bench.mjs",
+    "bench:long-task": "node scripts/long-task-quality.mjs --out docs/long-task-quality.md",
+    "dep-health": "node scripts/dep-health.mjs",
+    "insights": "node scripts/insights-report.mjs",
+    "build:cli": "node scripts/build-cli.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "core",
+    "web",
+    "mcp",
+    "start.js",
+    "start.cmd",
+    "README.md"
+  ],
+  "dependencies": {},
+  "license": "MIT"
+}

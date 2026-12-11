@@ -1,0 +1,24 @@
+#!/bin/sh
+# macOS / Linux 启动器：用本机 node (>=22) 跑仓库里的 ESM 入口。
+# dist/ 里有对应平台的原生单文件时优先用原生二进制，没有再回落到这里。
+#
+# 安装成命令：ln -s "$PWD/dist/geini" /usr/local/bin/geini
+set -e
+
+self=$0
+# 软链到 PATH 上时先解析出真实路径，否则 dirname 指到 /usr/local/bin
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in
+    /*) self=$target ;;
+    *) self=$(dirname "$self")/$target ;;
+  esac
+done
+root=$(cd "$(dirname "$self")/" && pwd)
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "geini work: 需要 Node.js >= 22（或用对应平台的原生单文件 dist/geini-*）" >&2
+  exit 1
+fi
+
+exec node "$root/bin/geini.js" "$@"

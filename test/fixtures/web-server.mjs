@@ -1,0 +1,78 @@
+import http from 'node:http'
+
+const PAGE = `<!doctype html><html><head><title>Geini 测试页</title>
+<style>.x { color: red }</style><script>window.SECRET = 'do-not-show'</script></head>
+<body><h1>你好，网络工具</h1><p>第一段正文。</p><p>第二段 &amp; 实体。</p>
+<a href="https://example.com/a">示例链接</a><a href="/relative">相对链接</a></body></html>`
+
+const BING = `<html><body><ul>
+<li class="b_algo"><h2><a href="https://example.com/one">第一个结果</a></h2><div class="b_caption"><p>摘要一 &amp; 更多</p></div></li>
+<li class="b_algo"><h2><a href="https://example.org/two">第二个结果</a></h2><p>摘要二</p></li>
+<li class="b_algo"><h2><a href="https://example.com/one">重复结果</a></h2><p>应被去重</p></li>
+</ul></body></html>`
+
+const SO360 = `<html><body>
+<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=abc" data-mdurl="https://360.example/1">360 结果一</a></h3><span class="res-list-summary" data-result-summary>来自 360 的摘要 &amp; 更多</span></li>
+<li class="res-list"><h3 class="res-title"><a href="https://www.so.com/link?m=def" data-mdurl="https://360.example/2">360 结果二</a></h3><span class="res-list-summary" data-result-summary>第二个摘要</span></li>
+</body></html>`
+
+const SEARXNG = {
+  results: [{ title: 'SearXNG 结果', url: 'https://searx.example/1', content: '自建实例摘要' }],
+}
+
+const SOGOU = `<html><body>
+<div class="vrwrap"><h3 class="vr-title"><a href="/link?url=abc" url="https://sogou.example/1">搜狗结果一</a></h3>
+<div class="text-layout"><p>来自搜狗的摘要 &amp; 更多</p></div></div>
+<div class="vrwrap"><h3 class="pt"><a href="https://sogou.example/2">搜狗结果二</a></h3>
+<span class="space-txt">第二个搜狗摘要</span></div>
+</body></html>`
+
+const BAIDU = `<html><body>
+<div class="result c-container new-pmd" id="1" mu="https://baidu.example/1"><h3 class="t"><a href="https://www.baidu.com/link?url=abc">百度结果一</a></h3><div class="c-abstract">百度摘要 &amp; 内容</div></div>
+<div class="result-op c-container" id="2" mu="http://nourl.ubs.baidu.com/2"><h3><a href="https://baidu.example/2">百度结果二</a></h3><span class="content-right_x">第二段百度摘要</span></div>
+<div class="result c-container" id="3" mu="https://image.baidu.com/search/index?word=x"><h3><a href="https://image.baidu.com/x">百度图片卡片</a></h3></div>
+</body></html>`
+
+const SHENMA = `<html><body>
+<div class="sc sc_natural_result result js-nature-result" data-sc="{&quot;sc&quot;:&quot;nature_result&quot;,&quot;u&quot;:&quot;https://shenma.example/1&quot;}"><a href="https://m.sm.cn/redirect?u=1"><div class="qk-title-text qk-font-bold"><em>神马</em>结果一</div><div class="qk-paragraph-text">神马摘要 &amp; 更多</div></a></div>
+<div class="sc sc_natural_result result" data-recotitle="神马结果二"><a href="https://shenma.example/2"><div class="qk-title-text">神马结果二</div></a></div>
+</body></html>`
+
+export function startWebServer() {
+  return new Promise(resolve => {
+    const server = http.createServer((req, res) => {
+      const path = new URL(req.url, 'http://127.0.0.1').pathname
+      const send = (status, body, type = 'text/html; charset=utf-8', headers = {}) => {
+        res.writeHead(status, { 'content-type': type, ...headers })
+        res.end(body)
+      }
+      if (path === '/page') return send(200, PAGE)
+      if (path === '/bing') return send(200, BING)
+      if (path === '/so360') return send(200, SO360)
+      if (path === '/sogou') return send(200, SOGOU)
+      if (path === '/baidu') return send(200, BAIDU)
+      if (path === '/shenma') return send(200, SHENMA)
+      if (path === '/captcha') return send(200, '<html><body><div id="captcha">请输入验证码</div></body></html>')
+      if (path === '/searxng' || path === '/searxng/search') {
+        return send(200, JSON.stringify(SEARXNG), 'application/json')
+      }
+      if (path === '/v1/models') {
+        return send(
+          200,
+          JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-model-2' }] }),
+          'application/json',
+        )
+      }
+      if (path === '/redirect') return send(302, '', 'text/plain', { location: '/page' })
+      if (path === '/big') return send(200, 'x'.repeat(5000))
+      if (path === '/no-json' || path === '/no-json/search') return send(200, 'not json', 'text/plain')
+      return send(404, 'not found', 'text/plain')
+    })
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: server.address().port,
+        close: () => new Promise(done => server.close(done)),
+      })
+    })
+  })
+}
