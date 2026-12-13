@@ -58,6 +58,7 @@ import {
 } from './assistant.js'
 import { loadAssistantRegistry } from './assistant-config.js'
 import { resolveAdvisorEntry } from './advisor.js'
+import { advisorIdentity, advisorIdentityMatches } from '../core/advisor.js'
 import { createUsageMeter } from './usage-meter.js'
 import { addJob, computeNextRun, loadCron, normalizeSchedule, removeJob, updateJob } from './cron.js'
 import { MODES, assertModeForHost } from '../core/permissions.js'
@@ -718,6 +719,8 @@ export async function startWebServer({
     const loaded = await loadModelRegistry()
     let selected = null
     if (liveConfig.advisorModel) selected = loaded.models.find(entry => entry.name === liveConfig.advisorModel) ?? null
+    const pinned = Boolean(liveConfig.advisorModelKey)
+    const changed = Boolean(selected && pinned && !advisorIdentityMatches(liveConfig.advisorModelKey, selected))
     return {
       enabled: state.advisor === true,
       modelName: liveConfig.advisorModel || '',
@@ -725,6 +728,8 @@ export async function startWebServer({
       provider: selected?.provider ?? '',
       baseUrl: selected?.baseUrl ?? '',
       missing: Boolean(liveConfig.advisorModel && !selected),
+      changed,
+      pinned,
       maxCallsPerTurn: liveConfig.advisorMaxCallsPerTurn ?? DEFAULTS.advisorMaxCallsPerTurn,
       ...(includeModels ? { models: loaded.models.map(redactEntry) } : {}),
     }
@@ -1941,13 +1946,21 @@ export async function startWebServer({
         const enabled = typeof body.on === 'boolean' ? body.on : state.advisor === true
         const model = body.model === undefined ? liveConfig.advisorModel : String(body.model ?? '').trim()
         try {
+          let selected = null
           if (enabled || body.model !== undefined) {
             const registry = await loadModelRegistry()
-            resolveAdvisorEntry({ advisorModel: model }, registry.models)
+            // 显式点选模型才允许重钉身份；单纯开启必须校验已保存身份。
+            selected = resolveAdvisorEntry({ advisorModel: model, advisorModelKey: liveConfig.advisorModelKey }, registry.models, {
+              checkIdentity: body.model === undefined,
+            })
           }
-          if (model !== liveConfig.advisorModel) {
-            const saved = await saveConfig({ advisorModel: model })
-            liveConfig = { ...liveConfig, advisorModel: saved.advisorModel }
+          const patch = {}
+          if (model !== liveConfig.advisorModel) patch.advisorModel = model
+          if (selected) patch.advisorModelKey = advisorIdentity(selected)
+          if (Object.keys(patch).length > 0) {
+            const saved = await saveConfig(patch)
+            liveConfig = { ...liveConfig, ...patch }
+            if (Object.hasOwn(saved, 'advisorModelKey')) liveConfig.advisorModelKey = saved.advisorModelKey
           }
           state.advisor = enabled
           sendJson(res, 200, {

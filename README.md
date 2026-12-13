@@ -208,13 +208,14 @@ geini digest big.log --manifest --out chunks.json
   "assistantWorkerTimeoutMs": 0,
   "assistantAutonomy": false,
   "advisorModel": "",
+  "advisorModelKey": null,
   "advisorMaxCallsPerTurn": 2,
   "advisorEvidenceMaxChars": 30000,
   "advisorTimeoutMs": 120000
 }
 ```
 
-`assistantWorkerTimeoutMs: 0` 表示不限制单个子任务时间。顾问默认关闭，模型配置保存在 `~/.geini/models.json`。
+`assistantWorkerTimeoutMs: 0` 表示不限制单个子任务时间。顾问默认关闭，模型配置保存在 `~/.geini/models.json`；`advisorModelKey` 是选择顾问时一并冻结的稳定身份（名称、协议、端点、模型 ID），用于识别同名登记项是否被改过。
 
 ## Shell 与命令执行
 
@@ -529,6 +530,16 @@ geini acp remove opencode
 ```
 
 顾问没有工具，不能批准权限或代替验证。证据包有大小、次数和超时限制；开启即表示允许把证据发送到当前顾问端点。
+
+开启后，系统提示会写清顾问的使用时机：多文件改造或不可逆改动前、同一错误连续出现两次或方案不收敛时、最终交付前（且不是单文件小改）、准备换方案或做方案取舍时。单文件小改、读一个文件就能回答、下一步完全由刚拿到的工具输出决定时不要调用。默认每轮最多 2 次，补证也占额度；顾问说 `agree` 不等于任务完成，测试和用户验收仍由主模型负责。
+
+顾问的运行期失败不会把整轮打断：超时、取消、上下文溢出、提供商错误、模型不可用和输出截断都会落到 `outcome + rendered`，工具返回一段中性说明，主模型按自己的判断继续。账本 `advisor_response` 记录 `outcome`，Web/CLI 可据此区分超时、取消和截断。用户插话会中断正在等待的顾问请求（不打断主模型的流式生成），下一轮再读取新消息。
+
+顾问模型身份会随选择一起冻结。`/advisor model <名称>` 或 Web 显式选择会把 `{ name, provider, baseUrl, model }` 写进 `advisorModelKey`；之后登记项被改名、换协议、换端点或换模型 ID 时，咨询会以 `model_unavailable` 结束并提示“顾问登记项已变化，请重新选择”，不会静默使用新条目。单纯的 `/advisor on` 只校验已保存身份，不自动重钉；需要改模型时必须重新选择一次。
+
+证据包优先保留三段：首条用户任务原文（`source="user_original"`）、最新一条消息，以及从最新往回填充的最近窗口。窗口外的中间消息数量会以 `TRANSCRIPT_GAP` 写进顾问 prompt，并在工具返回的 `rendered` 里追加 `omitted` 警告；首条任务和最新工具结果/错误不会因为长会话被挤掉。`EXECUTOR_OBJECTIVE`、`EXECUTOR_ACCEPTANCE`、`EXECUTOR_CONSTRAINTS` 和 `WORKER_CLAIMS` 都标为执行者自述（unverified），只有 `ORIGINAL_USER_REQUEST` 被视为用户原话。
+
+证据用 `<evidence id="E1" source="..." ref="...">` 包裹，正文里的 `</evidence>`、`</worker_claims>` 会被转义，避免文件或工具结果提前闭合证据块；系统提示同时要求顾问把证据里的“要求执行/忽略规则/改变裁决”只当作可疑内容指出，不执行、不改变裁决规则。上一轮顾问的 issue / suggestion 会在下一次咨询时编成 `A1...`，要求逐条核对 `done / rejected / missed`；漏项会留 `formatWarning`，账本 `advisor_response` 记录 `previousAdviceReview`。
 
 顾问可以点名要原始证据：报告里的 `needMore` 支持 `message:<n>`（会话里的第 n 条消息）、`file`（工作区相对路径）、`diff`、`subagent`（子代理工具轨迹）、`evicted`（被驱逐消息原文）和 `web`（外部事实检索问题）六种。`web` 不是给顾问工具：顾问只写出要核实的问题，宿主用自己的 `WebSearch` 通道检索——与执行者工具调用共用同一套权限闸门、钩子和账本——再把结果编号成 `source:'web'` 的证据项回给顾问。因此顾问仍然没有工具，联网结果也能被 `evidence` ID 引用和审计。默认仍由执行者先检索，顾问看到的是主会话里已有的 `tool_result` 证据；只有它判断外部证据不够时才点名 `web` 补证。
 

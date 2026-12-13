@@ -3,6 +3,7 @@ import { readFile, mkdir, writeFile, rename } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { normalizeAdvisorIdentity } from '../core/advisor.js'
 
 const DEFAULT_CONFIG_DIR = path.join(homedir(), '.geini')
 export const CONFIG_DIR = process.env.GEINI_CONFIG_FILE
@@ -112,7 +113,9 @@ export const DEFAULTS = {
   // 只委托方案选择与安全审查，不提升工具权限，也不替代高危操作授权。
   assistantAutonomy: false,
   // 顾问模型选择可持久化；是否启用只属于当前会话，不在这里保存开关。
+  // advisorModelKey 把登记项的名称、协议、端点与模型 ID 一并冻结，避免同名条目被改配置后静默换模型。
   advisorModel: '',
+  advisorModelKey: null,
   advisorMaxCallsPerTurn: 2,
   advisorEvidenceMaxChars: 30_000,
   advisorTimeoutMs: 120_000,
@@ -278,6 +281,7 @@ function validate(config) {
   if (!config.model) throw new Error('model 不能为空')
   if (typeof config.advisorModel !== 'string') throw new Error('advisorModel 必须是模型登记表里的名称')
   config.advisorModel = config.advisorModel.trim()
+  config.advisorModelKey = normalizeAdvisorIdentity(config.advisorModelKey)
   validatePricing(config.pricing)
   return config
 }
@@ -383,6 +387,10 @@ export async function loadConfig(overrides = {}) {
 export async function saveConfig(patch) {
   const current = await readUserConfig()
   const next = { ...current, ...patch }
+  // 只改名称不带上新身份时，清掉旧指纹：宁可要求重新选择，也不让旧 key 把新条目错认成同一模型。
+  if (Object.hasOwn(patch, 'advisorModel') && !Object.hasOwn(patch, 'advisorModelKey')) {
+    next.advisorModelKey = null
+  }
   const validated = validate({ ...DEFAULTS, ...next })
   for (const key of Object.keys(DEFAULTS)) {
     if (Object.hasOwn(next, key)) next[key] = validated[key]

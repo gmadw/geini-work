@@ -207,7 +207,11 @@ await check('advisor can drill down an evicted original message', async () => {
     }),
   ]
   const result = await runAdvisor({
-    config: { advisorModel: 'Flagship', advisorEvidenceMaxChars: 20000 },
+    config: {
+      advisorModel: 'Flagship',
+      advisorModelKey: { name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', model: 'flagship-id' },
+      advisorEvidenceMaxChars: 20000,
+    },
     cwd: process.cwd(),
     messages: [],
     evictedMessages: [{ role: 'user', content: '被压缩驱逐的关键原始需求：必须保留验收证据' }],

@@ -785,6 +785,10 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       try {
         if (verb === 'on' || verb === 'off') {
           const status = await agent.setAdvisor({ enabled: verb === 'on' })
+          if (status.advisorModelKey) {
+            const { saveConfig } = await import('./config.js')
+            await saveConfig({ advisorModel: status.modelName, advisorModelKey: status.advisorModelKey })
+          }
           output(status.enabled
             ? `顾问协作已开启：${status.modelName}（${status.provider} · ${status.baseUrl}）。本会话的证据会发送到该端点；顾问只读，不改变工具权限。`
             : '顾问协作已关闭；新会话默认也是关闭。')
@@ -799,8 +803,8 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
             output(`当前顾问模型：${agent.config.advisorModel || '(未选择)'}\n${registry.models.map(item => `  ${item.name} · ${item.model}`).join('\n') || '(模型登记表为空)'}\n用法：/advisor model <登记名称>`)
             return false
           }
-          await agent.setAdvisor({ enabled: agent.advisorEnabled, model: name })
-          await saveConfig({ advisorModel: name })
+          const status = await agent.setAdvisor({ enabled: agent.advisorEnabled, model: name })
+          await saveConfig({ advisorModel: status.modelName, advisorModelKey: status.advisorModelKey })
           output(`顾问模型已保存：${name}${agent.advisorEnabled ? '，当前会话继续开启' : '；协作仍关闭，/advisor on 可开启'}`)
           return false
         }

@@ -40,6 +40,7 @@ import { loadTodos, renderRecitation, saveTodos, todoFile } from './todos.js'
 import { saveSessionArtifact } from './artifacts.js'
 import { Session } from './session.js'
 import { runAdvisor, resolveAdvisorEntry } from './advisor.js'
+import { advisorGuidance, advisorIdentity, advisorSteerError } from '../core/advisor.js'
 import { createSubagentTrace } from './subagent-trace.js'
 import { loadModelRegistry } from './model-registry.js'
 import { lessonContext } from './insights.js'
@@ -334,6 +335,10 @@ export class Agent {
     this.advisorEnabled = advisorEnabled === true
     this.advisorCalls = 0
     this.lastAdvisorResult = null
+    // 上一次/本轮已有的顾问结论：下一次顾问调用要逐条说明执行、拒绝还是遗漏。
+    this.advisorHistory = []
+    // 正在跑的顾问请求：用户插话时只中断它，不打断主模型的流式生成。
+    this.advisorAbort = null
     this.advisorClientFactory = advisorClientFactory
     // 本轮模型真正在生成的时间：回答末尾的输出速率要用它，不能把工具执行的耗时算进去。
     this.turnMs = 0
@@ -375,11 +380,13 @@ export class Agent {
     }
   }
 
-  // 插话：把用户补充的话送进正在运行的一轮。它不打断当前工具或流式生成，
-  // 而是在下一次模型请求前落进上下文；没有正在跑的一轮时返回 false，交还宿主排队。
+  // 插话：把用户补充的话送进正在运行的一轮。它不打断主模型的流式生成或普通工具，
+  // 但会中断正在等待的顾问咨询——过时的顾问意见不如让主模型先读新消息。
+  // 没有正在跑的一轮时返回 false，交还宿主排队。
   interject(text) {
     const value = String(text ?? '').trim()
     if (!value || !this.turnActive || this.signal.aborted) return false
+    this.advisorAbort?.abort(advisorSteerError())
     this.pendingInput.push(value)
     return true
   }
@@ -483,12 +490,18 @@ export class Agent {
           : selectMemory(entries, { query: prompt, now: Date.now() })
       this.memorySelectionInitialized = true
     }
+    const extraBlocks = [...(this.promptOverrides?.extraBlocks ?? [])]
+    // 顾问提示与 Advisor 工具同生共死：没开启时模型连“有顾问可用”都不该看到。
+    // 它进入稳定 system 前缀；开关是用户显式动作，切换时重建一次前缀可以接受。
+    if (this.advisorEnabled && this.role !== 'router') {
+      extraBlocks.push({ name: 'Advisor', content: advisorGuidance(this.config.advisorMaxCallsPerTurn) })
+    }
     const options = {
       skillsBlock: skillsIndex(this.runtime.skills),
       memoryBlock: this.memorySelection ? rankedMemoryBlock(this.memorySelection) : memoryBlock(entries),
       extensionsBlock: this.runtime.extensions?.promptBlock?.() ?? '',
       lessonsBlock: await this.buildLessonsBlock(),
-      extraBlocks: this.promptOverrides?.extraBlocks ?? [],
+      extraBlocks,
     }
     // 静态块进入 system 字段——会话内逐字节稳定，是 KV cache 的前缀主体。
     this.systemParts = await buildStableSystemParts(this.cwd, options)
@@ -926,22 +939,44 @@ export class Agent {
   }
 
   async setAdvisor({ enabled = this.advisorEnabled, model } = {}) {
-    const previous = this.config.advisorModel ?? ''
+    const previousModel = this.config.advisorModel ?? ''
+    const previousEnabled = this.advisorEnabled
     if (model !== undefined) this.config.advisorModel = String(model ?? '').trim()
     if (!enabled && model === undefined) {
       this.advisorEnabled = false
+      await this.syncAdvisorPrompt(previousEnabled)
       return { enabled: false, modelName: this.config.advisorModel }
     }
+    let entry
     try {
       const registry = await loadModelRegistry()
-      const entry = resolveAdvisorEntry(this.config, registry.models)
-      this.advisorEnabled = enabled
-      return { enabled, modelName: entry.name, provider: entry.provider, baseUrl: entry.baseUrl, model: entry.model }
+      // 只有显式点选模型（/advisor model 或 Web 选择器）才允许重钉身份；
+      // 单纯 /advisor on 必须校验旧身份，登记项变了就要求重新选择。
+      entry = resolveAdvisorEntry(this.config, registry.models, { checkIdentity: model === undefined })
     } catch (error) {
-      this.config.advisorModel = previous
-      this.advisorEnabled = false
+      this.config.advisorModel = previousModel
       throw error
     }
+    const identity = advisorIdentity(entry)
+    this.config.advisorModelKey = identity
+    this.advisorEnabled = enabled
+    await this.syncAdvisorPrompt(previousEnabled)
+    return {
+      enabled,
+      modelName: entry.name,
+      provider: entry.provider,
+      baseUrl: entry.baseUrl,
+      model: entry.model,
+      advisorModelKey: identity,
+    }
+  }
+
+  // 顾问开关改变的是稳定 system 前缀：重建一次，并像扩展开关一样在账本留痕。
+  // 只换模型时提示内容不变，不用动前缀缓存。
+  async syncAdvisorPrompt(previousEnabled) {
+    if (previousEnabled === this.advisorEnabled) return
+    await this.syncSystem(true)
+    if (this.turn > 0) await this.recordInjection('system_changed')
   }
 
   // 顾问请求 web 补证时由宿主执行：走与主模型工具调用相同的权限闸门、钩子和账本。
@@ -963,57 +998,83 @@ export class Agent {
     if (!direct && this.advisorCalls >= maxCalls) throw new Error(`本轮顾问咨询已达 ${maxCalls} 次上限，请根据已有意见继续执行`)
     this.throwIfAborted()
     if (!direct) this.advisorCalls += 1
-    const result = await runAdvisor({
-      config: this.config,
-      cwd: this.cwd,
-      messages: this.messages,
-      subagents: [...this.subagentResults.values()],
-      evictedMessages: this.evictedMessages,
-      input,
-      signal: this.signal,
-      clientFactory: this.advisorClientFactory,
-      webSearch: query => this.advisorWebSearch(query),
-      // 补证会真的再发一次请求，所以它必须占同一个额度：扣掉这次之后还有余额才允许下钻。
-      followUp: direct || this.advisorCalls < maxCalls,
-      onRequest: async data => {
-        if (!direct && data.attempt > 1) this.advisorCalls += 1
-        await this.logLedger('advisor_request', { round: this.round, direct, ...data })
-      },
-      onResponse: async data => {
-        if (data.ok && this.turnActive && this.turnUsage) {
-          this.turnUsage = addUsage(this.turnUsage, data.usage)
-          this.turnCost = addCost(this.turnCost, data.cost)
-          this.turnMs += data.durationMs
-          this.events?.onUsage?.({
-            usage: data.usage,
-            cost: data.cost,
-            turnUsage: this.turnUsage,
-            turnCost: this.turnCost,
-            durationMs: data.durationMs,
-            turnMs: this.turnMs,
+    // 顾问有独立的中止通道：用户插话只中断这一次咨询，不 abort 整个 Turn。
+    const advisorAbort = new AbortController()
+    this.advisorAbort = advisorAbort
+    const signal = this.signal
+      ? AbortSignal.any([this.signal, advisorAbort.signal])
+      : advisorAbort.signal
+    const previousAdvice = this.advisorHistory.slice(-3)
+    try {
+      const result = await runAdvisor({
+        config: this.config,
+        cwd: this.cwd,
+        messages: this.messages,
+        subagents: [...this.subagentResults.values()],
+        evictedMessages: this.evictedMessages,
+        input,
+        signal,
+        previousAdvice,
+        clientFactory: this.advisorClientFactory,
+        webSearch: query => this.advisorWebSearch(query),
+        // 补证会真的再发一次请求，所以它必须占同一个额度：扣掉这次之后还有余额才允许下钻。
+        followUp: direct || this.advisorCalls < maxCalls,
+        onRequest: async data => {
+          if (!direct && data.attempt > 1) this.advisorCalls += 1
+          await this.logLedger('advisor_request', { round: this.round, direct, ...data })
+        },
+        onResponse: async data => {
+          if (data.ok && this.turnActive && this.turnUsage) {
+            this.turnUsage = addUsage(this.turnUsage, data.usage)
+            this.turnCost = addCost(this.turnCost, data.cost)
+            this.turnMs += data.durationMs
+            this.events?.onUsage?.({
+              usage: data.usage,
+              cost: data.cost,
+              turnUsage: this.turnUsage,
+              turnCost: this.turnCost,
+              durationMs: data.durationMs,
+              turnMs: this.turnMs,
+              model: data.model,
+            })
+          }
+          await this.logLedger('advisor_response', {
+            round: this.round,
+            direct,
+            ok: data.ok,
+            outcome: data.outcome ?? null,
+            attempt: data.attempt,
+            modelName: data.modelName,
             model: data.model,
+            report: data.report ?? null,
+            confidence: data.report?.confidence ?? null,
+            evidence: data.report?.evidence ?? null,
+            needMore: data.report?.needMore ?? null,
+            previousAdviceReview: data.report?.previousAdviceReview ?? null,
+            omitted: data.omitted ?? null,
+            omittedMessages: data.omittedMessages ?? null,
+            usage: data.usage ?? null,
+            cost: data.cost ?? null,
+            durationMs: data.durationMs,
+            error: data.error ?? null,
           })
-        }
-        await this.logLedger('advisor_response', {
+        },
+      })
+      this.lastAdvisorResult = result
+      // 只把最终结论放进历史；补证那一轮的中间报告不是“上一轮建议”的完整答复。
+      if (result.report) {
+        this.advisorHistory.push({
           round: this.round,
-          direct,
-          ok: data.ok,
-          attempt: data.attempt,
-          modelName: data.modelName,
-          model: data.model,
-          report: data.report ?? null,
-          confidence: data.report?.confidence ?? null,
-          evidence: data.report?.evidence ?? null,
-          needMore: data.report?.needMore ?? null,
-          usage: data.usage ?? null,
-          cost: data.cost ?? null,
-          durationMs: data.durationMs,
-          error: data.error ?? null,
+          question: String(input?.question ?? ''),
+          outcome: result.outcome ?? 'advice',
+          report: result.report,
         })
-      },
-    })
-    this.lastAdvisorResult = result
-    return result
+        if (this.advisorHistory.length > 5) this.advisorHistory = this.advisorHistory.slice(-5)
+      }
+      return result
+    } finally {
+      if (this.advisorAbort === advisorAbort) this.advisorAbort = null
+    }
   }
 
   // 被挡住时要说清"接下来怎么办"：只说"不允许"，模型只会换个工具再撞一次，

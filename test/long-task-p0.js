@@ -94,7 +94,11 @@ await check('advisor can drill down a subagent trace by id', async () => {
     }),
   ]
   const result = await runAdvisor({
-    config: { advisorModel: 'Flagship', advisorEvidenceMaxChars: 20000 },
+    config: {
+      advisorModel: 'Flagship',
+      advisorModelKey: { name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', model: 'flagship-id' },
+      advisorEvidenceMaxChars: 20000,
+    },
     cwd: process.cwd(),
     messages: [],
     subagents,
