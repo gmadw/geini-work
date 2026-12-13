@@ -21,6 +21,7 @@ import { estimateCost, normalizeUsage, resolvePricing } from '../core/ledger.js'
 const execFileAsync = promisify(execFile)
 const MAX_FILE_CHARS = 16_000
 const MAX_DIFF_CHARS = 16_000
+const MAX_WEB_CHARS = 8_000
 
 export function createAdvisorTool() {
   return {
@@ -211,12 +212,30 @@ function refusedItem(request, reason) {
         ? `subagent:${request.id}`
         : request.kind === 'evicted'
           ? `evicted:${request.id}`
-          : 'git diff'
+          : request.kind === 'web'
+            ? `web:${request.query}`
+            : 'git diff'
   return { source: 'drill_down_refused', ref: target, text: `宿主没能补上这份证据：${reason}` }
 }
 
 // 顾问点名要什么就取什么。取不到也要如实告诉它：静默少给一份，顾问会以为已经看过了。
-async function resolveDrillDown(cwd, messages, request, subagents = [], evictedMessages = []) {
+async function resolveDrillDown(cwd, messages, request, subagents = [], evictedMessages = [], webSearch = null) {
+  if (request.kind === 'web') {
+    if (typeof webSearch !== 'function') return refusedItem(request, '当前会话没有宿主联网通道')
+    try {
+      const body = String(await webSearch(request.query) ?? '').trim()
+      if (!body) return refusedItem(request, '联网检索没有返回内容')
+      return {
+        source: 'web',
+        ref: `web:${request.query}`,
+        text: body.slice(0, MAX_WEB_CHARS) + (body.length > MAX_WEB_CHARS
+          ? `\n[... ${body.length - MAX_WEB_CHARS} more chars not read ...]`
+          : ''),
+      }
+    } catch (error) {
+      return refusedItem(request, error.message)
+    }
+  }
   if (request.kind === 'evicted') {
     return evictedMessageEvidence(evictedMessages, request.id) ?? refusedItem(request, `没有找到 evicted:${request.id} 的原文`)
   }
@@ -238,10 +257,10 @@ async function resolveDrillDown(cwd, messages, request, subagents = [], evictedM
   return item ?? refusedItem(request, '工作区没有未提交的改动（git diff 为空）')
 }
 
-export async function collectDrillDownEvidence({ cwd, messages = [], requests = [], subagents = [], evictedMessages = [] }) {
+export async function collectDrillDownEvidence({ cwd, messages = [], requests = [], subagents = [], evictedMessages = [], webSearch = null }) {
   const items = []
   for (const request of requests) {
-    items.push(await resolveDrillDown(cwd, messages, request, subagents, evictedMessages))
+    items.push(await resolveDrillDown(cwd, messages, request, subagents, evictedMessages, webSearch))
   }
   return { items: items.map((item, index) => ({ ...item, id: `D${index + 1}` })) }
 }
@@ -276,6 +295,8 @@ export async function runAdvisor(options) {
     signal,
     loadRegistry = loadModelRegistry,
     clientFactory = createClient,
+    // 顾问自己没有工具；web 补证由宿主调用自己的联网工具后再编号注入。
+    webSearch = null,
     followUp = false,
     onRequest = async () => {},
     onResponse = async () => {},
@@ -335,7 +356,7 @@ export async function runAdvisor(options) {
     }
     if (!followUp || attempt > 1 || last.report.needMore.length === 0) break
     // 补证排在原证据之前：预算不够时先被截断的应该是顾问已经看过的那部分。
-    const drill = await collectDrillDownEvidence({ cwd, messages, requests: last.report.needMore, subagents, evictedMessages })
+    const drill = await collectDrillDownEvidence({ cwd, messages, requests: last.report.needMore, subagents, evictedMessages, webSearch })
     items = [...drill.items, ...evidence.items]
     previousReport = JSON.stringify(last.report)
   }

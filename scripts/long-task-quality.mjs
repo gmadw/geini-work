@@ -95,17 +95,23 @@ await scenario('墙钟预算在长时间工具中触发', async () => {
   return { tokens: agent.turnUsage.total }
 })
 
-await scenario('cron 并发触发不重入', async () => {
+await scenario('cron 并发触发只跑一次并入队一次', async () => {
   await addJob({ id: `quality-no-reentry-${Date.now()}`, schedule: 'at 2020-01-01T00:00:00Z', prompt: '质量基准' })
   let runs = 0
+  let active = 0
+  let maxActive = 0
   const run = async () => {
     runs += 1
+    active += 1
+    maxActive = Math.max(maxActive, active)
     await new Promise(resolve => setTimeout(resolve, 50))
+    active -= 1
     return 'done'
   }
   const [first, second] = await Promise.all([runDueJobs({ run, persist: false }), runDueJobs({ run, persist: false })])
+  assert.equal(maxActive, 1, '同一个任务不能并行执行')
   assert.equal(runs, 1)
-  assert.ok([...first, ...second].some(result => result.skipped === 'already_running'))
+  assert.ok([...first, ...second].some(result => result.queued === 'busy'), '忙时那次要入队而不是被丢掉')
   return {}
 })
 

@@ -43,6 +43,7 @@ import {
   entryConfigPatch,
   findActiveEntry,
   modelLabel,
+  modelLabelFor,
   normalizeModelEntry,
   redactEntry,
   thinkingLevel,
@@ -375,7 +376,7 @@ async function sessionTimeline(cwd, id) {
   }
 }
 
-function createTask({ id, cwd, session, messages, mode, prompt, files, advisorEnabled = false }) {
+function createTask({ id, cwd, session, messages, mode, prompt, files, advisorEnabled = false, config = null }) {
   return {
     id,
     cwd,
@@ -383,6 +384,8 @@ function createTask({ id, cwd, session, messages, mode, prompt, files, advisorEn
     mode,
     prompt,
     advisorEnabled,
+    // 这一轮实际持有的配置：运行中切模型只影响下一轮，收尾那一行仍按本轮用的模型取名。
+    config,
     base: messages.slice(),
     messages,
     files: new Map(files ?? []),
@@ -576,6 +579,32 @@ export async function startWebServer({
   // 状态栏的词元与命中率：账本是唯一事实来源，这里只负责把当前会话的合计缓存下来。
   const usageMeter = createUsageMeter()
   const contextLimit = () => liveConfig.maxContextTokens ?? DEFAULTS.maxContextTokens
+  // 回答末尾那一行要显示模型名而不是模型 ID：先读一次登记表，再按顶栏同一套规则取名。
+  // 登记表读坏了只影响名字，不影响回答收尾。
+  async function modelNamesFor(ids = [], config = liveConfig) {
+    const wanted = [...new Set(ids.map(id => String(id ?? '').trim()).filter(Boolean))]
+    const names = new Map()
+    if (!wanted.length) return names
+    let models = []
+    try {
+      models = (await loadModelRegistry()).models
+    } catch {
+      // 登记表读不出来：下面一律退到模型 ID 末段，这一轮照常收尾。
+    }
+    for (const id of wanted) names.set(id, modelLabelFor(models, config, id))
+    return names
+  }
+
+  // 历史轮次的 meta 存在会话文件里，只有模型 ID；补上显示名再发给浏览器。
+  async function withModelNames(turns = []) {
+    const names = await modelNamesFor(turns.map(turn => turn?.meta?.model))
+    return turns.map(turn => {
+      if (!turn?.meta) return turn
+      const modelName = names.get(String(turn.meta.model ?? '').trim())
+      return modelName ? { ...turn, meta: { ...turn.meta, modelName } } : turn
+    })
+  }
+
   // 账本写入晚于 onUsage，所以先按会话补齐历史合计，再把这次响应加上去：
   // 换会话后的第一条响应既不会漏掉，也不会重复计入。
   async function usageFrame(task, payload = {}) {
@@ -583,14 +612,20 @@ export async function startWebServer({
     await usageMeter.sync(task.id, task.session.file)
     const next = usageMeter.note(task.id, usage, { cost, toolResultTokens })
     if (!next) return
+    const modelId = model || task.config?.model || liveConfig.model
+    const modelName = (await modelNamesFor([modelId], task.config ?? liveConfig)).get(String(modelId ?? '').trim())
     // 回答末尾那一行：token 与费用跟着本轮累计走，速率只用模型生成时间。
-    task.turnMeta = buildTurnMeta({
-      model: model || liveConfig.model,
-      output: turnUsage?.output,
-      ms: turnMs,
-      cost: turnCost ?? null,
-      at: Date.now(),
-    })
+    // model 留原始 ID（账本与调试要看它），modelName 只负责界面显示。
+    task.turnMeta = {
+      ...buildTurnMeta({
+        model: modelId,
+        output: turnUsage?.output,
+        ms: turnMs,
+        cost: turnCost ?? null,
+        at: Date.now(),
+      }),
+      ...(modelName ? { modelName } : {}),
+    }
     emit(task, E.USAGE, { ...next, maxContextTokens: contextLimit(), turn: task.turnMeta })
   }
 
@@ -1058,6 +1093,7 @@ export async function startWebServer({
       prompt: message,
       files: state.files,
       advisorEnabled: state.advisor === true,
+      config: liveConfig,
     })
     state.tasks.set(id, task)
     const controller = task.controller
@@ -1832,7 +1868,7 @@ export async function startWebServer({
           timeline: await sessionTimeline(found.workspace ?? state.cwd, id),
           files: await Session.producedFiles(found.workspace ?? state.cwd, id),
           produced: view.produced,
-          turns: view.turns,
+          turns: await withModelNames(view.turns),
           transcript: transcriptText(messages),
         })
         return
@@ -2466,7 +2502,7 @@ export async function startWebServer({
           try {
             const view = await Session.resumeWithProduced(target, id, { allowArchived: true })
             producedTurns = view.produced
-            turnMetas = view.turns
+            turnMetas = await withModelNames(view.turns)
           } catch {
             // 读不到历史就只靠实时流，不影响接入运行中的任务
           }
@@ -2475,7 +2511,7 @@ export async function startWebServer({
             const view = await Session.resumeWithProduced(target, id)
             messages = view.messages
             producedTurns = view.produced
-            turnMetas = view.turns
+            turnMetas = await withModelNames(view.turns)
           } catch (error) {
             if (/归档/.test(error.message)) throw new HttpError(409, error.message)
             throw error

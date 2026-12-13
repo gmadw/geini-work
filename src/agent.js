@@ -1,12 +1,35 @@
 
-import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isMediaToolResult } from './tools.js'
+import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult } from './tools.js'
 import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } from './permissions.js'
 import { buildSystemPromptParts, buildStableSystemParts, buildRuntimeContextParts } from './system-prompt.js'
 import { createClient, isContextOverflowError } from './llm.js'
 import { runHooks, loadHooks, mergeHooks } from './hooks.js'
 import { skillsIndex, loadSkills, createSkillTool } from './skills.js'
 import { loadPlugins } from './plugins.js'
-import { compactMessages, localSummary, messagesTokens, toolResultTokens, estimateTokens } from './compact.js'
+import { compactMessages, degradeSummary, localSummary, messagesTokens, SUMMARY_STAGES, toolResultTokens, estimateTokens } from './compact.js'
+import {
+  BREAKER_PAUSE_AT,
+  BREAKER_REMIND_AT,
+  breakerAction,
+  breakerPauseNotice,
+  breakerRefusal,
+  breakerReminder,
+  createBreakerState,
+  fingerprintText,
+  nextBreakerState,
+} from '../core/breaker.js'
+import { COMPLETION_GATE_NUDGE, gateCompletion } from '../core/completion-gate.js'
+import {
+  chargeGoalTurn,
+  createGoalState,
+  goalSummary,
+  markGoalUsageLimited,
+  proposeGoal,
+  resumeGoal,
+  settleGoal,
+} from '../core/goal.js'
+import { clearUsageLimit, quotaRecoveryAt, readUsageLimit, recordUsageLimit } from './usage-recovery.js'
+import { loadSubagent, saveSubagent } from './subagent-store.js'
 import { memoryBlock, loadMemory, rankedMemoryBlock, selectMemory } from './memory.js'
 import { runBuiltinHooks } from './builtin-hooks.js'
 import { basename, resolve } from 'node:path'
@@ -52,6 +75,19 @@ const MAX_SAME_TOOL_FAILURES = 2
 const WORKSPACE_STALL_ROUNDS = 3
 // 工件轨迹只认确定会改文件的工具：Bash 与 MCP 工具是否落盘无法从调用本身判断。
 const WRITE_TOOL_NAMES = new Set(['Write', 'Edit'])
+// 完成闸门认这两种证据：Verify 工具，或模型自己跑测试 / lint / 构建的 Bash。
+const VERIFY_COMMAND = /\b(?:test|tests|lint|build|check|verify|tsc|pytest|vitest|jest)\b/i
+// 超大工具结果：全文落会话产物，上下文只留头部 + 指针，细节按路径重读。
+const TOOL_RESULT_ARCHIVE_CHARS = 20_000
+const TOOL_RESULT_HEAD_CHARS = 4_000
+// 后台任务并发上限：再多就不是"把等待摘出去"，而是在后台堆一堆没人看的东西。
+const MAX_BACKGROUND_JOBS = 4
+// 子代理续跑（append）：只留最近几个，退出内存不落盘——它是"还能接着问"的缓存，不是会话记录。
+const MAX_RETAINED_SUBAGENTS = 4
+const SUBAGENT_ROLES = new Set(['worker', 'explore', 'verifier'])
+// 自带分页或截断的工具不归档：Read 有 offset/limit，Grep / Glob 有 head_limit，Bash 自己截到 30k。
+// 对它们再归档一次，只会让模型为了拿到同一段内容反复重读同一份输出。
+const PAGED_TOOL_NAMES = new Set(['Read', 'Grep', 'Glob', 'Bash'])
 // 固定分区即清单：逐项填写或显式写「无」，杜绝自由摘要的静默遗漏。
 // 「改过的文件」与「失败调用」由宿主确定性生成，模型不要重复填写。
 const SUMMARY_SYSTEM_PROMPT = [
@@ -260,9 +296,18 @@ export class Agent {
       consultAdvisor: input => this.consultAdvisor(input),
       // 验证等工具需要把结论写进账本；会话不存在时 logLedger 自己会跳过。
       logLedger: (event, data) => this.logLedger(event, data),
+      // Goal 工具只拿到这三个入口：模型能创建、能读、能提议，结算权留在这里。
+      goal: {
+        get: () => this.goalObject,
+        create: input => this.createGoal(input),
+        propose: input => this.proposeGoalPatch(input),
+      },
       // AcpCall 这类可能返回长文的工具：全文落盘，主上下文只拿路径和摘要。
       artifactsDir: this.artifactsDir,
       saveArtifact: (text, options) => saveSessionArtifact(this.artifactsDir, text, options),
+      // 超时 Bash 转后台的入口：并发上限由宿主判断，Bash 工具只负责把运行中的句柄交出来。
+      canBackground: () => this.backgroundJobs.size < MAX_BACKGROUND_JOBS,
+      startBackground: payload => this.startBackgroundJob(payload),
       askChoice: question => this.requestChoice(question),
     }
     this.messages = []
@@ -295,6 +340,19 @@ export class Agent {
     // 会话目标是首条用户消息：它只在会话开始被声明一次，之后只会越漂越远。
     this.goal = ''
     this.goalRestatedAt = 0
+    // 跨轮无进展熔断：回复指纹 + 无工具轮次的连续计数，随会话文件持久化。
+    this.breaker = createBreakerState()
+    // 一个会话最多一个目标对象：模型只能提议终态，宿主在轮末结算。
+    this.goalObject = null
+    // 预算 / 配额用尽只提醒一次，避免每轮重复打印同一句话。
+    this.goalBudgetNotified = false
+    // 超时 Bash 转后台：进程结束时把输出回注成一条隐藏消息，模型不需要轮询。
+    this.backgroundJobs = new Map()
+    this.backgroundSeq = 0
+    // 可续跑的子代理：Task append=true 复用同一个子会话，而不是重新给它讲一遍背景。
+    this.subagents = new Map()
+    // 配额恢复提醒只打印一次，避免每轮重复。
+    this.usageLimitWarned = false
   }
 
   // 配置在运行中被 /models 换掉后重建客户端：旧 client 缓存了协议、端点与密钥。
@@ -525,6 +583,163 @@ export class Agent {
     await this.logLedger('injection', { ...this.injectionSnapshot(), reason })
   }
 
+  // ---------- 轻量目标对象 ----------
+  // 宿主入口：CLI 的 --goal、cron job.goal 与 Goal 工具都落到这里。
+  // 目标只落在会话文件里（goal 事件），resume 后仍是同一份持久真相。
+  async setGoal({ objective, maxTurns = 0, maxTokens = 0, source = 'host' } = {}) {
+    const goal = createGoalState({ objective, maxTurns, maxTokens })
+    this.goalObject = goal
+    this.goalBudgetNotified = false
+    // 会话目标块复用同一个 objective：否则提示里会出现两个"目标"。
+    if (!this.goal) {
+      this.goal = goal.objective
+      this.goalRestatedAt = this.round
+    }
+    await this.persistGoal('goal_create', { source })
+    return goal
+  }
+
+  // Goal 工具的 create：一个会话只能有一个未完成目标。
+  createGoal({ objective, maxTurns = 0, maxTokens = 0 } = {}) {
+    if (this.goalObject && this.goalObject.status !== 'complete') {
+      return { goal: this.goalObject, created: false, reason: this.goalObject.status }
+    }
+    const goal = createGoalState({ objective, maxTurns, maxTokens })
+    this.goalObject = goal
+    this.goalBudgetNotified = false
+    if (!this.goal) {
+      this.goal = goal.objective
+      this.goalRestatedAt = this.round
+    }
+    void this.persistGoal('goal_create', { source: 'tool' })
+    return { goal, created: true, reason: 'ok' }
+  }
+
+  // Goal 工具的 update：只写提议，不写终态。
+  proposeGoalPatch({ status, note, revision = null } = {}) {
+    const outcome = proposeGoal(this.goalObject, { status, note, revision })
+    if (outcome.applied) {
+      this.goalObject = outcome.goal
+      void this.persistGoal('goal_proposal', {
+        status: status === undefined || status === null ? null : String(status),
+        revision: outcome.goal.revision,
+      })
+    }
+    return outcome
+  }
+
+  async persistGoal(event, extra = {}) {
+    try {
+      await this.session?.append({ type: 'goal', goal: this.goalObject })
+    } catch {
+      // 目标持久化是旁路：写不进会话文件也不能让已经开始的这一轮失败。
+    }
+    await this.logLedger(event, {
+      ...extra,
+      status: this.goalObject?.status ?? null,
+      revision: this.goalObject?.revision ?? null,
+    })
+  }
+
+  // 轮末结算：先记账（轮次 / token），再按完成闸门给出的证据结算模型提议。
+  async settleGoalTurn({ endReason, gate = null }) {
+    if (!this.goalObject) return
+    const charged = chargeGoalTurn(this.goalObject, { tokens: this.turnUsage?.total ?? 0 })
+    const settled = settleGoal(charged.goal, {
+      verified: gate === 'verified' ? true : gate === 'unverified' ? false : null,
+      endReason,
+    })
+    this.goalObject = settled.goal
+    if (!charged.changed && !settled.changed) return
+    await this.persistGoal('goal_settle', { reason: settled.reason, usage: charged.reason })
+    if (settled.reason === 'complete') {
+      this.print(`\n\x1b[32m[goal complete] ${this.goalObject.objective.slice(0, 120)}\x1b[0m`)
+    } else if (settled.reason === 'unverified') {
+      this.print('\n\x1b[33m[goal] 完成声明没过完成闸门，目标仍是 active：先跑验证再重新提议\x1b[0m')
+    } else if (settled.reason === 'budget' || this.goalObject.status === 'budget_limited') {
+      this.print(`\n\x1b[33m[goal budget exhausted] ${goalSummary(this.goalObject)}\x1b[0m`)
+    }
+  }
+
+  // 目标预算用尽后不再放行新的轮次：无人值守直接拒绝，有人值守提醒一次后由人决定。
+  checkGoalBudget() {
+    if (!this.goalObject) return null
+    const limited = ['budget_limited', 'usage_limited'].includes(this.goalObject.status)
+    if (!limited) return null
+    const reason = `目标状态为 ${this.goalObject.status}：${goalSummary(this.goalObject)}`
+    if (!this.goalBudgetNotified) {
+      this.goalBudgetNotified = true
+      this.print(`\n\x1b[33m[goal paused] ${reason}\x1b[0m`)
+      void this.logLedger('goal_blocked_turn', { status: this.goalObject.status, revision: this.goalObject.revision })
+    }
+    if (!this.unattended) return null
+    this.lastTurn = { status: 'stopped', endReason: 'goal_limited', rounds: 0, roundWindow: 0, maxRoundWindows: 0, budget: null }
+    return { blocked: true, reason }
+  }
+
+  // ---------- 配额恢复 ----------
+  // 账户配额耗尽时记下恢复时间；重启后先看它：没到点就别再烧一次请求，到点了立刻补偿。
+  async noteUsageLimit(error) {
+    const quota = quotaRecoveryAt(error)
+    if (!quota) return null
+    const record = await recordUsageLimit(this.cwd, {
+      recoverAt: quota.recoverAt,
+      provider: this.config.provider ?? null,
+      model: this.config.model ?? null,
+      reason: preview(error?.message ?? String(error), 300),
+    }).catch(() => null)
+    if (!record) return null
+    this.usageLimitWarned = false
+    await this.logLedger('usage_limit', {
+      recoverAt: record.recoverAt,
+      waitMs: quota.waitMs,
+      provider: record.provider,
+      model: record.model,
+    })
+    this.print(`\n\x1b[33m[quota] 账户配额耗尽，恢复时间 ${new Date(record.recoverAt).toISOString()}；重启后按它补偿\x1b[0m`)
+    if (this.goalObject && this.goalObject.status === 'active') {
+      const marked = markGoalUsageLimited(this.goalObject, { note: '账户配额耗尽，等恢复时间' })
+      if (marked.changed) {
+        this.goalObject = marked.goal
+        await this.persistGoal('goal_usage_limited', { reason: 'quota' })
+      }
+    }
+    return record
+  }
+
+  async checkUsageRecovery() {
+    const limit = await readUsageLimit(this.cwd).catch(() => null)
+    if (!limit?.recoverAt) return null
+    const now = Date.now()
+    if (limit.recoverAt > now) {
+      const minutes = Math.max(1, Math.ceil((limit.recoverAt - now) / 60_000))
+      const reason = `账户配额尚未恢复（约 ${minutes} 分钟后${limit.reason ? `，${preview(limit.reason, 120)}` : ''}）；现在再请求只会再失败一次。`
+      if (this.unattended) {
+        this.print(`\n\x1b[33m[quota] ${reason}\x1b[0m`)
+        await this.logLedger('usage_limit_refused', { recoverAt: limit.recoverAt })
+        this.lastTurn = { status: 'stopped', endReason: 'usage_limited', rounds: 0, roundWindow: 0, maxRoundWindows: 0, budget: null }
+        return { blocked: true, reason }
+      }
+      if (!this.usageLimitWarned) {
+        this.usageLimitWarned = true
+        this.print(`\n\x1b[33m[quota] ${reason}\x1b[0m`)
+      }
+      return null
+    }
+    // 离线期间已经过了恢复时间：清掉记录立刻续跑，不再等一个已经过去的时刻。
+    await clearUsageLimit(this.cwd).catch(() => {})
+    await this.logLedger('usage_limit_recovered', { recoverAt: limit.recoverAt })
+    if (this.goalObject) {
+      const resumed = resumeGoal(this.goalObject)
+      if (resumed.changed) {
+        this.goalObject = resumed.goal
+        this.goalBudgetNotified = false
+        await this.persistGoal('goal_resume', { reason: 'usage_recovered' })
+      }
+    }
+    return null
+  }
+
   // 续跑入口：历史来自磁盘，不是这一轮自己产生的。标记之后第一轮会先做复述校验，
   // 否则中断会话最常见的失败就是"遗漏 → 重复劳动"。宿主逐回合重建 Agent（web / acp）
   // 走的是普通赋值，不能用这个方法，否则每次都会多一次复述。
@@ -536,9 +751,21 @@ export class Agent {
     try {
       const { events } = await Session.load(this.session.cwd, this.session.id)
       const calls = new Map()
+      let breaker = null
+      let goal = null
       for (const event of events) {
         if (event.type === 'compaction') {
           for (const item of event.evicted ?? []) if (item.content) this.evictedMessages.push(item.content)
+          continue
+        }
+        // 熔断状态跟着会话走：进程重启后仍能认出"同一段回复已经重复了几轮"。
+        if (event.type === 'breaker' && event.state) {
+          breaker = event.state
+          continue
+        }
+        // 目标对象同样是持久真相：重启后目标、预算计数与决策 epoch 都还在。
+        if (event.type === 'goal' && event.goal) {
+          goal = event.goal
           continue
         }
         if (event.type !== 'ledger') continue
@@ -556,6 +783,14 @@ export class Agent {
           })
         } else if (event.event === 'subagent_end' && event.id) {
           this.subagentResults.set(event.id, event)
+        }
+      }
+      if (breaker) this.breaker = { ...createBreakerState(), ...breaker }
+      if (goal) {
+        this.goalObject = goal
+        if (!this.goal) {
+          this.goal = goal.objective
+          this.goalRestatedAt = this.round
         }
       }
     } catch (error) {
@@ -596,6 +831,10 @@ export class Agent {
     this.resumeCheckPending = false
     this.traceRestore = null
     this.evictedMessages = []
+    this.breaker = createBreakerState()
+    this.goalObject = null
+    this.goalBudgetNotified = false
+    this.subagents.clear()
     this.artifactTrace.clear()
     this.failureTrace.clear()
     this.turnFailures.clear()
@@ -677,7 +916,10 @@ export class Agent {
     const defs = toolDefinitions()
     const allowed = this.allowedTools ? defs.filter(tool => this.allowedTools.has(tool.name)) : defs
     // Advisor 虽由静态表提供定义，但只有当前主 Agent 显式开启后才进入模型工具清单。
-    const list = allowed.filter(tool => tool.name !== 'Advisor' || (this.advisorEnabled && this.role !== 'router'))
+    // 目标是 coder 会话的状态机：Router 只做派发，不该自己维护目标。
+    const list = allowed.filter(tool =>
+      (tool.name !== 'Advisor' || (this.advisorEnabled && this.role !== 'router'))
+      && (tool.name !== 'Goal' || this.role !== 'router'))
     // 工具段夹在 system 与消息之间：顺序必须确定，否则注册时序一变就击穿前缀缓存。
     // MCP 工具只发索引形态（名称 + 一句话 + ToolSearch 提示），完整 schema 按需取回。
     return [...list].sort((left, right) => left.name.localeCompare(right.name)).map(toolIndexForm)
@@ -702,6 +944,19 @@ export class Agent {
     }
   }
 
+  // 顾问请求 web 补证时由宿主执行：走与主模型工具调用相同的权限闸门、钩子和账本。
+  // 顾问自己仍然没有工具，检索结果作为编号证据回到下一轮请求里。
+  async advisorWebSearch(query) {
+    const result = await this.runTool({
+      type: 'tool_use',
+      id: `advisor-web-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      name: 'WebSearch',
+      input: { query, limit: 5 },
+    })
+    if (result?.is_error) throw new Error(String(result.content ?? '宿主联网补证被拒绝'))
+    return String(result.content ?? '')
+  }
+
   async consultAdvisor(input, { direct = false } = {}) {
     if (!direct && (!this.advisorEnabled || this.role === 'router')) throw new Error('当前会话没有启用顾问协作')
     const maxCalls = Number(this.config.advisorMaxCallsPerTurn) || 2
@@ -717,6 +972,7 @@ export class Agent {
       input,
       signal: this.signal,
       clientFactory: this.advisorClientFactory,
+      webSearch: query => this.advisorWebSearch(query),
       // 补证会真的再发一次请求，所以它必须占同一个额度：扣掉这次之后还有余额才允许下钻。
       followUp: direct || this.advisorCalls < maxCalls,
       onRequest: async data => {
@@ -864,8 +1120,20 @@ export class Agent {
     return normalizeAnswer(question, raw)
   }
 
-  async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false }) {
+  async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false, role = 'worker', append = false }) {
     this.throwIfAborted()
+    const label = String(description ?? '').trim()
+    if (!label) throw new Error('子代理需要 description：它同时是 append 的句柄')
+    if (append) return this.appendSubAgent({ description: label, prompt })
+    const roleName = role === undefined || role === null ? 'worker' : String(role)
+    if (!SUBAGENT_ROLES.has(roleName)) {
+      throw new Error(`子代理角色无效："${roleName}"（可用：${[...SUBAGENT_ROLES].join(' / ')}）`)
+    }
+    // 角色限权：explore / verifier 去掉写工具并强制 plan 模式，worker 才继承父会话的写权限。
+    if (roleName !== 'worker') {
+      readOnlyOnly = true
+      requestedMode = 'plan'
+    }
     // 子代理只能收窄权限：验证类任务会显式要 plan，普通 Task 仍继承父会话的原模式。
     // 允许从 default 降到 plan，但绝不允许从 plan/default 升到 acceptEdits/bypassPermissions。
     const modeOrder = ['plan', 'default', 'acceptEdits', 'bypassPermissions']
@@ -890,7 +1158,7 @@ export class Agent {
       this.availableTools()
         .filter(tool => !readOnlyOnly || tool.readOnly === true)
         .map(tool => tool.name)
-        .filter(name => name !== 'Task' && name !== 'Verify' && name !== 'Digest'),
+        .filter(name => name !== 'Task' && name !== 'Verify' && name !== 'Digest' && name !== 'Goal'),
     )
     const collected = []
     // 子代理没有会话，它自己的工具调用默认哪儿都不留。收一份紧凑轨迹挂进父账本，
@@ -928,6 +1196,11 @@ export class Agent {
     try {
       await child.init()
       await child.send(prompt)
+      // 成功的子代理留在内存里，后续 Task append=true 可以接着问它，不必重讲背景；
+      // 同时落一份到磁盘，进程重启后 append 仍能接上（内存只是缓存）。
+      child.subagentMeta = { description: label, role: roleName, mode }
+      this.rememberSubAgent(label, child)
+      await this.persistSubAgent(label, child)
       this.throwIfAborted()
 
       const text = [...child.messages]
@@ -941,8 +1214,8 @@ export class Agent {
       const header = `[sub-agent "${description}"]`
       // 撞轮次上限或原地打转的子代理也会产出一段语气完整的自述，父代理分不出来。
       const endReason = child.lastTurn?.endReason ?? 'unknown'
-      const label = endReason === 'completed' ? header : `${header} 未完成: ${endReason}`
-      return text ? `${label}\n${text}` : `${label}\n(no text output)`
+      const heading = endReason === 'completed' ? header : `${header} 未完成: ${endReason}`
+      return text ? `${heading}\n${text}` : `${heading}\n(no text output)`
     } catch (error) {
       ok = false
       throw error
@@ -950,6 +1223,7 @@ export class Agent {
       const result = {
         kind: 'task',
         id: description,
+        role: roleName,
         ok,
         endReason: child.lastTurn?.endReason ?? null,
         rounds: child.lastTurn?.rounds ?? null,
@@ -963,31 +1237,177 @@ export class Agent {
     }
   }
 
-  async summarizeOlder(olderMessages, rendered, { anchor = null } = {}) {
+  rememberSubAgent(label, child) {
+    // 先进先出：子代理是"还能接着问"的缓存，留太多等于把整段子会话常驻内存。
+    this.subagents.delete(label)
+    this.subagents.set(label, child)
+    while (this.subagents.size > MAX_RETAINED_SUBAGENTS) {
+      const oldest = this.subagents.keys().next().value
+      this.subagents.delete(oldest)
+    }
+  }
+
+  // Task append=true：接上同一个子代理继续做。它保留上一轮的工具结果与结论，
+  // 因此不会像新建子代理那样把同一段背景再讲一遍；内存里没有就从磁盘恢复。
+  async appendSubAgent({ description, prompt }) {
+    const child = this.subagents.get(description) ?? await this.restoreSubAgent(description)
+    if (!child) {
+      throw new Error(`没有名为 "${description}" 的子代理可续跑：append 只能接上已存在的子代理`)
+    }
     this.throwIfAborted()
-    const modelAnchor = anchor ? stripHostSummary(anchor) : ''
-    if (this.client.mock) return mergeModelSummary(modelAnchor, localSummary(olderMessages))
-    const content = modelAnchor
-      ? `上一版模型摘要仅供理解上下文，不要复述或改写：\n${modelAnchor}\n\n请只摘要下面这段新增对话，仍使用约定的五个分区；宿主会按分区确定性合并：\n${rendered}`
-      : rendered
+    await this.logLedger('subagent_append', { kind: 'task', id: description })
+    // 子代理的墙钟预算来自父会话的 deadline：续跑时按当前剩余额度重算，不能沿用上一轮的。
+    if (this.ctx.deadline) {
+      child.config = { ...child.config, turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) }
+    }
+    const before = child.messages.length
+    const startedAt = Date.now()
     try {
-      const response = await this.client.createMessage({
-        system: SUMMARY_SYSTEM_PROMPT,
-        messages: [{ role: 'user', content }],
-        tools: [],
-        signal: this.signal,
-      })
+      await child.send(prompt)
       this.throwIfAborted()
-      const text = (response.content ?? [])
+      await this.persistSubAgent(description, child)
+      const text = child.messages
+        .slice(before)
+        .filter(message => message.role === 'assistant' && Array.isArray(message.content))
+        .flatMap(message => message.content)
         .filter(block => block.type === 'text')
         .map(block => block.text)
         .join('\n')
         .trim()
-      return mergeModelSummary(modelAnchor, text || localSummary(olderMessages))
-    } catch (error) {
-      if (this.signal.aborted || error?.name === 'AbortError') throw error
-      return mergeModelSummary(modelAnchor, localSummary(olderMessages))
+      const endReason = child.lastTurn?.endReason ?? 'unknown'
+      const label = `[sub-agent "${description}" 续跑${endReason === 'completed' ? '' : `，未完成: ${endReason}`}]`
+      return text ? `${label}\n${text}` : `${label}\n(no text output)`
+    } finally {
+      this.rememberSubAgent(description, child)
+      await this.logLedger('subagent_end', {
+        kind: 'task',
+        id: description,
+        append: true,
+        ok: true,
+        endReason: child.lastTurn?.endReason ?? null,
+        rounds: child.lastTurn?.rounds ?? null,
+        usage: child.turnUsage,
+        cost: child.turnCost,
+        durationMs: Date.now() - startedAt,
+      })
     }
+  }
+
+  // 落盘子代理状态：没有会话时（子代理自己）跳过，append 退化为只在内存里可用。
+  async persistSubAgent(description, child) {
+    if (!this.session?.file) return null
+    const meta = child.subagentMeta ?? {}
+    try {
+      return await saveSubagent(this.session.file, {
+        description,
+        role: meta.role ?? 'worker',
+        mode: meta.mode ?? child.mode,
+        cwd: this.cwd,
+        messages: child.messages ?? [],
+      })
+    } catch {
+      // 持久化是旁路：写不进去只影响跨进程续跑，不影响这一次的返回。
+      return null
+    }
+  }
+
+  // 内存里没有时按会话目录恢复子代理。磁盘上的权限模式只能更严：
+  // 父会话现在的模式是上限，绝不允许凭文件内容放宽。
+  async restoreSubAgent(description) {
+    const loaded = await loadSubagent(this.session?.file ?? null, description)
+    if (!loaded) return null
+    const meta = loaded.meta ?? {}
+    const roleName = SUBAGENT_ROLES.has(meta.role) ? meta.role : 'worker'
+    const modeOrder = ['plan', 'default', 'acceptEdits', 'bypassPermissions']
+    const saved = modeOrder.includes(meta.mode) ? meta.mode : 'default'
+    const capped = modeOrder.indexOf(saved) <= modeOrder.indexOf(this.mode) ? saved : this.mode
+    const mode = assertModeForHost(capped, {
+      interactive: !this.unattended,
+      host: 'Task 子代理',
+      allow: this.unattendedGrant,
+    })
+    const readOnlyOnly = roleName !== 'worker'
+    const childTools = new Set(
+      this.availableTools()
+        .filter(tool => !readOnlyOnly || tool.readOnly === true)
+        .map(tool => tool.name)
+        .filter(name => name !== 'Task' && name !== 'Verify' && name !== 'Digest' && name !== 'Goal'),
+    )
+    const child = new Agent({
+      config: this.config,
+      cwd: this.cwd,
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      session: null,
+      mode,
+      unattended: this.unattended,
+      unattendedGrant: this.unattendedGrant,
+      runtime: this.runtime,
+      allowedTools: childTools,
+      artifactsDir: this.artifactsDir,
+      signal: this.signal,
+    })
+    await child.init()
+    // 续跑不是"恢复会话"：不触发复述校验，直接把历史交给它继续。
+    child.messages = loaded.messages
+    child.subagentMeta = { description, role: roleName, mode }
+    this.rememberSubAgent(description, child)
+    await this.logLedger('subagent_restore', {
+      id: description,
+      role: roleName,
+      mode,
+      messages: loaded.messages.length,
+    })
+    return child
+  }
+
+  async summarizeOlder(olderMessages, rendered, { anchor = null } = {}) {
+    this.throwIfAborted()
+    const modelAnchor = anchor ? stripHostSummary(anchor) : ''
+    if (this.client.mock) return mergeModelSummary(modelAnchor, localSummary(olderMessages))
+    const prefix = modelAnchor
+      ? `上一版模型摘要仅供理解上下文，不要复述或改写：\n${modelAnchor}\n\n请只摘要下面这段新增对话，仍使用约定的五个分区；宿主会按分区确定性合并：\n`
+      : ''
+    // 摘要请求本身也可能装不下：按级别删减后重试，最后才退回本地摘要（会丢细节，所以留账本）。
+    const window = Number(this.config?.maxContextTokens) > 0 ? Number(this.config.maxContextTokens) : 0
+    const budget = window > 0 ? Math.floor(window * 0.9) : 0
+    let lastError = null
+    for (const stage of SUMMARY_STAGES) {
+      const body = degradeSummary(rendered, stage)
+      if (budget > 0 && estimateTokens(prefix + body) > budget) continue
+      try {
+        const response = await this.client.createMessage({
+          system: SUMMARY_SYSTEM_PROMPT,
+          messages: [{ role: 'user', content: `${prefix}${body}` }],
+          tools: [],
+          signal: this.signal,
+        })
+        this.throwIfAborted()
+        const text = (response.content ?? [])
+          .filter(block => block.type === 'text')
+          .map(block => block.text)
+          .join('\n')
+          .trim()
+        if (stage !== 'full') {
+          await this.logLedger('compaction_summary_degraded', { stage, chars: body.length })
+        }
+        return mergeModelSummary(modelAnchor, text || localSummary(olderMessages))
+      } catch (error) {
+        if (this.signal.aborted || error?.name === 'AbortError') throw error
+        lastError = error
+        if (!isContextOverflowError(error)) break
+        await this.logLedger('compaction_summary_degraded', {
+          stage,
+          error: preview(error?.message ?? String(error), 300),
+        })
+      }
+    }
+    await this.logLedger('compaction_summary_degraded', {
+      stage: 'local',
+      reason: lastError ? preview(lastError?.message ?? String(lastError), 300) : '所有级别都超出窗口预算',
+    })
+    return mergeModelSummary(modelAnchor, localSummary(olderMessages))
   }
 
   // 工件轨迹与失败清单由宿主从工具调用记录确定性生成，不交给模型摘要：
@@ -1041,12 +1461,14 @@ export class Agent {
   // 目标只会在会话开头被声明一次；压缩与长会话都会让它沉到上下文中段。
   // 验收标准同样要落到环境上：自述"做完了"不算，测试 / lint / 构建通过才算。
   goalSection() {
-    if (!this.goal) return ''
+    const status = this.goalObject ? `目标状态：${goalSummary(this.goalObject)}` : ''
+    if (!this.goal) return status
     return [
       '## 会话目标（宿主从首条用户消息记录，权威，勿改写）',
       clipGoal(this.goal),
       '判定"做完了"以环境为准：先跑工作区自己的验证（测试 / lint / 构建），不要凭自述宣布完成。',
-    ].join('\n')
+      status,
+    ].filter(Boolean).join('\n')
   }
 
   decorateSummary(summary) {
@@ -1453,6 +1875,13 @@ export class Agent {
             name: item.name,
             mediaType: item.mediaType,
           }))
+        } else if (isBackgroundToolResult(output)) {
+          // 进程已经转后台跑着：句柄交给宿主，本轮只拿到一句"别轮询"的说明。
+          result.content = output.text
+          this.startBackgroundJob(output.handle)
+        } else {
+          const archived = await this.archiveToolResult(name, result.content)
+          if (archived) result.content = archived
         }
       } catch (error) {
         blockedBy = 'error'
@@ -1507,6 +1936,70 @@ export class Agent {
       })
       this.events?.onToolEnd?.(id, result)
     }
+  }
+
+  // 超大工具结果：全文落会话产物目录，上下文只留头部 + 指针。工具层的截断是"直接丢"，
+  // 这里补的是"丢了还能按路径捞回来"，否则模型只能重新跑一遍同样的命令。
+  async archiveToolResult(name, content) {
+    if (PAGED_TOOL_NAMES.has(name)) return null
+    if (typeof content !== 'string' || content.length <= TOOL_RESULT_ARCHIVE_CHARS) return null
+    if (!this.artifactsDir) return null
+    let file = null
+    try {
+      file = await saveSessionArtifact(this.artifactsDir, content, { prefix: `tool-${name}` })
+    } catch {
+      // 落盘失败保持原样：输出仍在上下文里，不能因为归档失败让工具调用报错。
+    }
+    if (!file) return null
+    const head = content.slice(0, TOOL_RESULT_HEAD_CHARS)
+    await this.logLedger('tool_result_archived', { name, chars: content.length, path: file })
+    return `${head}\n\n[... ${content.length - head.length} chars archived to ${file}; read that file if you need the rest ...]`
+  }
+
+  // 超时 Bash 转入后台后：立即记一笔账；进程结束时把输出落盘、回注成一条隐藏消息。
+  // 回注而不是让模型轮询——轮询会白白烧掉轮次和 token，还常常读不到最新输出。
+  startBackgroundJob({ command, startedAt = Date.now(), completion } = {}) {
+    if (!completion || typeof completion.then !== 'function') return null
+    if (this.backgroundJobs.size >= MAX_BACKGROUND_JOBS) return null
+    this.backgroundSeq += 1
+    const id = `bg-${this.backgroundSeq}`
+    this.backgroundJobs.set(id, { command, startedAt })
+    void this.logLedger('background_start', { id, command: preview(command, 200) })
+    completion
+      .then(async outcome => {
+        this.backgroundJobs.delete(id)
+        const output = String(outcome?.output ?? '')
+        let file = null
+        try {
+          file = await saveSessionArtifact(this.artifactsDir, output, { prefix: `background-${id}` })
+        } catch {
+          // 归档失败只影响事后回看，不影响回注本身。
+        }
+        const lines = [
+          `[background ${id}] 后台命令已结束：exit code ${outcome?.code ?? '?'}，耗时 ${Math.round((outcome?.durationMs ?? 0) / 1000)}s。`,
+          `命令：${preview(command, 200)}`,
+          file ? `完整输出：${file}` : '',
+          '最后 1500 字：',
+          output.length > 1_500 ? output.slice(-1_500) : (output || '(no output)'),
+          '不要轮询：这条消息是宿主在它结束时自动注入的；需要更多细节就按上面的路径读文件。',
+        ].filter(Boolean)
+        const message = { role: 'user', content: lines.join('\n'), meta: { kind: 'background', id } }
+        this.messages.push(message)
+        await this.session?.appendMessage(message)
+        await this.logLedger('background_done', {
+          id,
+          code: outcome?.code ?? null,
+          durationMs: outcome?.durationMs ?? null,
+          path: file,
+        })
+        this.print(`\n\x1b[2m[background ${id} finished: exit ${outcome?.code ?? '?'}]\x1b[0m`)
+        this.events?.onBackgroundDone?.({ id, code: outcome?.code ?? null, file })
+      })
+      .catch(async error => {
+        this.backgroundJobs.delete(id)
+        await this.logLedger('background_done', { id, error: preview(error?.message ?? String(error), 300) })
+      })
+    return { id, command, startedAt }
   }
 
   async runToolWithPreview(toolUse) {
@@ -1574,6 +2067,16 @@ export class Agent {
       await this.traceRestore
       this.traceRestore = null
     }
+    // 跨轮熔断的暂停态：无人值守的相同指令反复续跑必须被挡在请求之前，有人值守时人就是断路器。
+    const pauseRefusal = await this.checkBreakerPause(promptText)
+    if (pauseRefusal) return pauseRefusal
+    // 配额恢复时间没到就别再烧请求：恢复时间过了则立即补偿（先清记录再继续）。
+    // 这一条排在目标预算之前：配额是外部事实，比"目标预算用尽"更该先说清。
+    const usageRefusal = await this.checkUsageRecovery()
+    if (usageRefusal) return usageRefusal
+    // 目标的轮次 / token 预算用尽后同样在请求之前拦下：无人值守直接拒绝，有人值守只提醒一次。
+    const goalRefusal = this.checkGoalBudget()
+    if (goalRefusal) return goalRefusal
     // 内置钩子先于外部钩子：外部 block 时已写入的记忆不回滚，用户不必重说一遍。
     const builtin = await runBuiltinHooks(
       'UserPromptSubmit',
@@ -1672,6 +2175,15 @@ export class Agent {
     this.messages.push(userMessage)
     await this.session?.appendMessage(userMessage)
 
+    // 跨轮熔断的提醒：上一轮已经是"相同回复 + 零工具"的第二次，这一轮先要求换招。
+    if (breakerAction(this.breaker) === 'remind' && this.breaker.streak === BREAKER_REMIND_AT) {
+      const reminder = { role: 'user', content: breakerReminder(this.breaker.streak) }
+      this.messages.push(reminder)
+      await this.session?.appendMessage(reminder)
+      await this.logLedger('breaker_remind', { streak: this.breaker.streak })
+      this.print('\n\x1b[33m[breaker: identical replies with no tool calls; asked the model to change tactics]\x1b[0m')
+    }
+
     await this.maybeCompact()
     // 从这里开始这一轮才“可插话”：之前的初始化与钩子阶段由宿主排队。
     this.turnActive = true
@@ -1684,6 +2196,16 @@ export class Agent {
     const seenToolTurns = new Set()
     let newToolTurns = 0
     let successfulToolResults = 0
+    // 完成闸门的原料：宿主自己统计的写入与验证顺序，不读模型自述。
+    // 用单调序号而不是轮次：同一批里 Write 之后紧跟的 Verify 才算证据，之前的不算。
+    let turnToolCalls = 0
+    let turnWrites = 0
+    let evidenceSeq = 0
+    let lastWriteSeq = 0
+    let lastVerifySeq = 0
+    let gateNudged = false
+    // 完成闸门的结论会交给目标结算：goal complete 必须有验证证据，否则保持 active。
+    let gateOutcome = null
     // 全局无进展计数：第一次重复提醒，连续第二次重复停止；出现新结果立即清零。
     let stagnantBatches = 0
     // 工作区状态连续不变的轮数：与批次指纹正交，抓"换参数重试同一件事"这类空转。
@@ -1809,6 +2331,8 @@ export class Agent {
               response = { budgetBreach: error.breach }
               break
             }
+            // 显式配额耗尽：记下恢复时间，别让下一次启动（或下一个 cron 任务）再白撞一次。
+            await this.noteUsageLimit(error)
             // 上游拒绝超长请求时，滚动摘要旧消息并在同一轮重试；已输出正文则不盲目重放。
             if (contextRetryUsed || streamed || !isContextOverflowError(error)) throw error
             contextRetryUsed = true
@@ -1934,6 +2458,36 @@ export class Agent {
             this.print(`\n\x1b[33m[model output reached max_tokens: continuing ${outputContinuations}/${maxOutputContinuations}]\x1b[0m`)
             continue
           }
+          // 完成闸门：改过文件却没跑过任何验证就收尾，宿主先要一次证据，再接受并记账。
+          const gate = gateCompletion({
+            writes: turnWrites,
+            lastWriteSeq,
+            lastVerifySeq,
+            nudged: gateNudged,
+          })
+          if (gate.action === 'nudge') {
+            gateNudged = true
+            await this.logLedger('completion_gate', {
+              action: 'nudge',
+              round: rounds,
+              writes: turnWrites,
+              lastWriteSeq,
+              lastVerifySeq,
+            })
+            const reminder = { role: 'user', content: COMPLETION_GATE_NUDGE }
+            this.messages.push(reminder)
+            await this.session?.appendMessage(reminder)
+            this.print('\n\x1b[33m[completion gate: changes are unverified; asking for evidence before accepting]\x1b[0m')
+            continue
+          }
+          if (gate.action === 'unverified') {
+            gateOutcome = 'unverified'
+            await this.logLedger('completion_gate', { action: 'unverified', round: rounds, writes: turnWrites })
+            this.print('\n\x1b[33m[completion gate: accepted an unverified completion claim (ledger records verified=false)]\x1b[0m')
+          } else if (gate.verified === true) {
+            gateOutcome = 'verified'
+            await this.logLedger('completion_gate', { action: 'accept', round: rounds, writes: turnWrites })
+          }
           completed = true
           status = 'completed'
           endReason = 'completed'
@@ -1943,6 +2497,20 @@ export class Agent {
         outputContinuations = 0
         const results = await this.runToolBatch(toolUses)
         this.throwIfAborted()
+        turnToolCalls += toolUses.length
+        // 写入与验证都按执行顺序记序号：验证必须晚于最后一次写入才算证据。
+        for (let index = 0; index < results.length; index += 1) {
+          const call = toolUses[index]
+          if (!call || results[index]?.is_error) continue
+          if (WRITE_TOOL_NAMES.has(call.name)) {
+            turnWrites += 1
+            evidenceSeq += 1
+            lastWriteSeq = evidenceSeq
+          } else if (call.name === 'Verify' || (call.name === 'Bash' && VERIFY_COMMAND.test(String(call.input?.command ?? '')))) {
+            evidenceSeq += 1
+            lastVerifySeq = evidenceSeq
+          }
+        }
 
         const toolTurn = JSON.stringify({
           calls: toolUses.map(use => ({ name: use.name, input: use.input ?? {} })),
@@ -2123,8 +2691,41 @@ export class Agent {
         usage: this.turnUsage,
         cost: this.turnCost,
       })
+      await this.persistBreaker({ prompt: promptText, endReason, usedTools: turnToolCalls > 0 })
+      await this.settleGoalTurn({ endReason, gate: gateOutcome })
     }
     return this.messages
+  }
+
+  // 暂停只在无人值守宿主上真的挡人：有人值守时用户看得见循环，也随时能换指令，
+  // 硬拦只会让"继续"这类正常请求变成打不开的死结。
+  async checkBreakerPause(promptText) {
+    if (!this.breaker?.paused || !this.unattended) return null
+    if (fingerprintText(promptText) !== this.breaker.prompt) return null
+    const reason = breakerRefusal()
+    this.print(`\n\x1b[33m[breaker] ${reason}\x1b[0m`)
+    this.lastTurn = { status: 'paused', endReason: 'breaker_paused', rounds: 0, roundWindow: 0, maxRoundWindows: 0, budget: null }
+    await this.logLedger('breaker_refused', { prompt: preview(promptText, 200) })
+    return { blocked: true, reason }
+  }
+
+  // 跨轮无进展：同一段回复连着出现、且整轮没调工具。第 2 次由下一轮开头提醒，第 3 次暂停。
+  async persistBreaker({ prompt, endReason, usedTools }) {
+    const completed = endReason === 'completed'
+    this.breaker = nextBreakerState(this.breaker, {
+      reply: completed ? this.currentReason : '',
+      prompt,
+      usedTools: usedTools || !completed,
+    })
+    try {
+      await this.session?.append({ type: 'breaker', state: this.breaker })
+    } catch {
+      // 熔断状态是旁路：写不进会话文件也不能让已经跑完的这一轮失败。
+    }
+    if (breakerAction(this.breaker) === 'pause' && this.breaker.streak === BREAKER_PAUSE_AT) {
+      this.print(`\n\x1b[33m${breakerPauseNotice()}\x1b[0m`)
+      await this.logLedger('breaker_paused', { streak: this.breaker.streak, turn: this.turn })
+    }
   }
 }
 

@@ -1,8 +1,11 @@
 import { performance } from 'node:perf_hooks'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createTuiState, appendTuiTranscript, renderTuiFrame } from '../src/tui-render.js'
 import { executeTool } from '../src/tools.js'
 
-const ROOT = 'D:/AI/geini'
+// 仓库可能被移动或改名：工作负载要跑当前这份源码，不能钉死某个绝对路径。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 const blocks = []
 for (let i = 0; i < 60; i++) {

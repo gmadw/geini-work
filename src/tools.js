@@ -10,6 +10,7 @@ import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from '.
 import { WEB_TOOLS } from './web-tools.js'
 import { DB_TOOLS } from './db-tools.js'
 import { createMemoryTool } from './memory-tool.js'
+import { createGoalTool } from './goal-tool.js'
 import { createQuestionTool } from './question-tool.js'
 import { createRecallTool } from './session-recall.js'
 import { createDigestTool } from './digest.js'
@@ -206,7 +207,7 @@ async function grepTool(input, ctx) {
   return grepBuiltin(input, ctx)
 }
 
-function runBash(command, { cwd, timeout, shell: requestedShell = 'auto' }) {
+function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowBackground = false }) {
   return new Promise(resolve => {
     const shell = selectShell(command, { requested: requestedShell })
     const child = shell.kind === 'cmd'
@@ -225,8 +226,11 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto' }) {
     child.stdout?.on('data', chunk => stdout.add(chunk))
     child.stderr?.on('data', chunk => stderr.add(chunk))
     const timeoutMs = timeout ?? 120_000
+    const startedAt = Date.now()
     let killed = false
     let settled = false
+    let backgrounded = false
+    let settleBackground = null
     let forcedFinish = null
 
     const decoded = buffer => {
@@ -234,24 +238,57 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto' }) {
       return buffer.truncated ? `${text}\n[... output truncated ...]` : text
     }
 
+    const collect = code => {
+      const parts = []
+      const outText = decoded(stdout)
+      const errText = decoded(stderr)
+      if (outText.trim()) parts.push(outText.trimEnd())
+      if (errText.trim()) parts.push(`[stderr]\n${errText.trimEnd()}`)
+      return { parts, code }
+    }
+
     const finish = (code, error) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       if (forcedFinish) clearTimeout(forcedFinish)
-      const parts = []
-      if (error) parts.push(`[spawn error] ${error.message}`)
-      const outText = decoded(stdout)
-      const errText = decoded(stderr)
-      if (outText.trim()) parts.push(outText.trimEnd())
-      if (errText.trim()) parts.push(`[stderr]\n${errText.trimEnd()}`)
+      if (error) {
+        resolve({ text: truncate(`[spawn error] ${error.message}`), background: null })
+        return
+      }
+      const { parts } = collect(code)
       if (killed) parts.push(`[killed after ${timeoutMs}ms]`)
-      if (!error) parts.push(`[exit code: ${code}]`)
-      resolve(truncate(parts.join('\n')))
+      parts.push(`[exit code: ${code}]`)
+      resolve({ text: truncate(parts.join('\n')), background: null })
     }
 
     const timer = setTimeout(() => {
       if (settled) return
+      // 超时后不杀进程：把"等待"从这一轮摘出去，进程结束时由宿主把输出回注成一条隐藏消息。
+      if (allowBackground) {
+        settled = true
+        backgrounded = true
+        clearTimeout(timer)
+        // 父进程先退出时不该被这个后台子进程吊住；同时保留 close 事件用于回注。
+        try {
+          child.unref()
+          child.stdout?.unref?.()
+          child.stderr?.unref?.()
+        } catch {
+          // unref 只是尽力而为，失败时进程仍会随子进程结束才退出。
+        }
+        resolve({
+          text: `[background] 命令超过 ${timeoutMs}ms 仍在运行，已转入后台。不要轮询：它结束时宿主会把输出作为一条隐藏消息注入本会话，你继续做别的事。`,
+          background: {
+            command,
+            startedAt,
+            completion: new Promise(done => {
+              settleBackground = done
+            }),
+          },
+        })
+        return
+      }
       killed = true
       terminateProcessTree(child)
       child.stdin?.destroy()
@@ -262,7 +299,15 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto' }) {
       forcedFinish.unref?.()
     }, timeoutMs)
 
-    child.on('close', code => finish(code))
+    child.on('close', code => {
+      if (backgrounded) {
+        const { parts } = collect(code)
+        parts.push(`[exit code: ${code}]`)
+        settleBackground?.({ code, output: truncate(parts.join('\n')), durationMs: Date.now() - startedAt })
+        return
+      }
+      finish(code)
+    })
     child.on('error', error => finish(null, error))
   })
 }
@@ -272,11 +317,26 @@ async function bashTool(input, ctx) {
   const remaining = deadline > 0 ? deadline - Date.now() : null
   if (remaining !== null && remaining <= 0) throw new Error('本轮墙钟预算已用尽，不再启动新的 Bash 命令')
   const timeout = remaining === null ? input.timeout : Math.max(1, Math.min(input.timeout ?? 120_000, remaining))
-  const output = await runBash(input.command, { cwd: ctx.cwd, timeout, shell: input.shell })
-  if (remaining !== null && Date.now() >= deadline && output.includes('[killed after')) {
+  // 只有"工具自己的超时"才转后台：被本轮墙钟预算掐断的命令必须当场结束，
+  // 否则预算墙就形同虚设。并发上限由宿主给，超了就当普通超时处理。
+  const allowBackground =
+    typeof ctx?.startBackground === 'function'
+    && (typeof ctx?.canBackground !== 'function' || ctx.canBackground())
+    && (remaining === null || (input.timeout ?? 0) < remaining)
+  const result = await runBash(input.command, {
+    cwd: ctx.cwd,
+    timeout,
+    shell: input.shell,
+    allowBackground,
+  })
+  if (remaining !== null && Date.now() >= deadline && result.text.includes('[killed after')) {
     throw new Error(`Bash 超过本轮墙钟预算，已在剩余 ${timeout}ms 额度内中止`)
   }
-  return output
+  if (result.background) {
+    const handle = ctx.startBackground({ command: input.command, ...result.background })
+    if (handle) return backgroundToolResult(handle, result.text)
+  }
+  return result.text
 }
 
 // 媒体工具不能把几 MB 的 base64 塞进 tool_result 文本里：那会烧掉上下文，模型也读不懂。
@@ -289,6 +349,17 @@ export function mediaToolResult(refs, text) {
 
 export function isMediaToolResult(value) {
   return Boolean(value && value[MEDIA_RESULT] === true)
+}
+
+// 转后台的 Bash 结果：文本照常进 tool_result，句柄交给宿主，等进程结束时回注。
+const BACKGROUND_RESULT = Symbol('geini.backgroundResult')
+
+export function backgroundToolResult(handle, text) {
+  return { [BACKGROUND_RESULT]: true, text, handle }
+}
+
+export function isBackgroundToolResult(value) {
+  return Boolean(value && value[BACKGROUND_RESULT] === true)
 }
 
 async function viewMediaTool(input, ctx) {
@@ -558,6 +629,7 @@ export const TOOLS = [
     run: portKillTool,
   },
   createMemoryTool(),
+  createGoalTool(),
   createAdvisorTool(),
   createQuestionTool(),
   createRecallTool(),

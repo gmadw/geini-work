@@ -149,6 +149,40 @@ export class Session {
     return { id: next.id, events: kept.length, total: events.length, turn: cut }
   }
 
+  // 就地回滚：保留前 turn 轮，其余事件截断。原文件整份备份，回滚本身也作为一条 rewind 事件留在新时间线上。
+  // 与 fork 的分工：fork 另起一条线、原会话一个字节不动；rewind 是"退回到第 n 轮重来"，id 不变。
+  static async rewind(cwd, id, { turn = null } = {}) {
+    assertSessionId(String(id))
+    const cut = turn === null || turn === undefined ? null : Number(turn)
+    if (cut === null || !Number.isInteger(cut) || cut < 1) {
+      throw new Error(`--turn 需要正整数（保留前 n 轮），收到 "${turn}"`)
+    }
+    const { events } = await Session.load(cwd, id)
+    const kept = cutAtTurn(events, cut)
+    if (kept.length >= events.length) {
+      throw new Error(`第 ${cut} 轮之后没有可回滚的内容（会话共 ${events.length} 条事件）`)
+    }
+    const dir = sessionsDir(cwd)
+    const backupDir = path.join(dir, 'rewinds')
+    await mkdir(backupDir, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    // 备份放进 rewinds/ 子目录：直接放 sessions/ 里会被会话列表当成一个新会话（id 里允许点号）。
+    const backupName = `${id}.${stamp}.jsonl`
+    const backup = path.join(backupDir, backupName)
+    await writeFile(backup, `${events.map(event => JSON.stringify(event)).join('\n')}\n`, 'utf8')
+    const audit = {
+      ts: new Date().toISOString(),
+      type: 'rewind',
+      turn: cut,
+      kept: kept.length,
+      removed: events.length - kept.length,
+      backup: `rewinds/${backupName}`,
+    }
+    const next = [...kept, audit]
+    await writeFile(path.join(dir, `${id}.jsonl`), `${next.map(event => JSON.stringify(event)).join('\n')}\n`, 'utf8')
+    return { id, turn: cut, kept: kept.length, removed: events.length - kept.length, backup }
+  }
+
   static async producedFiles(cwd, id) {
     assertSessionId(String(id))
     try {

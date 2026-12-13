@@ -15,6 +15,8 @@ import {
 } from './permissions.js'
 import { createRuntime, shutdownRuntime } from './runtime.js'
 import { addJob, loadCron, runDueJobs, runJobById, CRON_DEFAULT_BUDGETS } from './cron.js'
+import { runGoalLoop } from './goal-loop.js'
+import { DEFAULT_GOAL_CONTINUES } from '../core/goal.js'
 import { loadModelRegistry } from './model-registry.js'
 import { entryConfigPatch } from '../core/model-registry.js'
 import { createAcpServer, AcpClient } from './acp.js'
@@ -56,6 +58,7 @@ Usage:
   geini --resume <session-id>  resume a saved session
   geini sessions               list saved sessions
   geini fork <session-id> [--turn <n>]
+  geini rewind <session-id> --turn <n>   truncate in place (backup kept) and keep the same id
                                branch a session into a new one (original untouched);
                                --turn stops after turn n, then resumes the fork
   geini plugin list [--json]   list installed plugins, versions and where they came from
@@ -145,6 +148,11 @@ Options:
   --no-mcp                 skip connecting MCP servers
   --no-plugins             skip loading plugins
   --resume <id>            resume session by id
+  --goal <objective>       attach a persistent goal object to this run (create / get / propose
+                           via the Goal tool; the host settles complete / blocked, not the model)
+  --goal-continue          keep sending continuation turns while the goal stays active
+                           (host-driven loop, default max 20 rounds, still bounded by budgets)
+  --max-continues <n>      cap for --goal-continue / cron --goal-continue
   --attach <file>          attach an image, audio or video file to -p (repeatable)
   --tui / --no-tui         enable/disable the terminal UI
   --fullscreen / -fs     alt-screen UI (own scrollbar, in-app selection);
@@ -192,7 +200,7 @@ export function parseArgs(argv) {
     '--days', '--sessions', '--accept', '--reject', '--reopen',
     '--kind', '--session',
     '--question', '--chunk-tokens', '--parallel', '--max-chunks', '--only', '--ranges',
-    '--allow-unattended',
+    '--allow-unattended', '--goal', '--goal-turns', '--goal-tokens', '--max-continues',
   ])
 
   for (let i = 0; i < argv.length; i++) {
@@ -209,6 +217,7 @@ export function parseArgs(argv) {
     else if (arg === '--open') opts.open = true
     else if (arg === '--show') opts.show = true
     else if (arg === '--dry-run') opts.dryRun = true
+    else if (arg === '--goal-continue') opts.goalContinue = true
     else if (arg === '--force') opts.force = true
     else if (arg === '--replace') opts.replace = true
     else if (arg === '--yes') opts.yes = true
@@ -260,6 +269,10 @@ export function parseArgs(argv) {
       else if (arg === '--max-chunks') opts.maxChunks = Number(value)
       else if (arg === '--only') opts.only = value
       else if (arg === '--ranges') opts.ranges = value
+      else if (arg === '--goal') opts.goal = value
+      else if (arg === '--goal-turns') opts.goalTurns = Number(value)
+      else if (arg === '--goal-tokens') opts.goalTokens = Number(value)
+      else if (arg === '--max-continues') opts.maxContinues = Number(value)
       else if (arg === '--attach') opts.attachments = [...(opts.attachments ?? []), value]
       else if (arg === '--allow-unattended') {
         // 允许重复传或逗号分隔：--allow-unattended acceptEdits --allow-unattended bypassPermissions
@@ -283,10 +296,42 @@ function printAsk(question) {
   return readOneLine()
 }
 
+// --goal-continue 是宿主循环：先确认有目标，再把上限与"这是无人值守"打到 stderr。
+// 权限仍由入口闸门把关（-p 是无人值守宿主，高权限模式必须显式 --allow-unattended），
+// 这里不会新增授权面，loop 里每一次续跑都会写 goal_continue 账本事件。
+async function runWithGoal(agent, opts, prompt, { media = [] } = {}) {
+  const parsed = Number(opts.maxContinues)
+  const maxContinues = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_GOAL_CONTINUES
+  if (!opts.goalContinue) return agent.send(prompt, { media })
+  if (!agent.goalObject) {
+    throw new Error('--goal-continue 需要目标：加 --goal "<objective>"，或续跑一个有目标的会话')
+  }
+  process.stderr.write(`[goal] auto-continue enabled (max ${maxContinues} rounds, unattended=${agent.unattended})\n`)
+  return runGoalLoop(agent, prompt, {
+    maxContinues,
+    media,
+    onContinue: ({ index, max }) => process.stderr.write(`[goal] continuing ${index}/${max}\n`),
+  })
+}
+
 // 无人值守授权只来自显式开关，不读配置文件：配置里的 permissionMode 是全局的，
 // 一旦在里面写"允许 bypass"，cron / 管道 / 子代理会一起变成全自动，没人看得见。
 function grantFromOpts(opts) {
   return parseUnattendedGrant(opts.allowUnattended ?? [])
+}
+
+// --goal 是显式的宿主声明：目标挂在会话文件里，后续 cron / --resume 续跑看到的是同一份真相。
+// 它本身不触发自动续跑——续跑仍然由宿主（人在场或 cron）发起，权限照旧走入口闸门。
+async function applyGoalFromOpts(agent, opts) {
+  if (!opts.goal) return null
+  const goal = await agent.setGoal({
+    objective: opts.goal,
+    maxTurns: opts.goalTurns ?? 0,
+    maxTokens: opts.goalTokens ?? 0,
+    source: 'cli --goal',
+  })
+  process.stdout.write(`[goal] ${goal.status}: ${goal.objective}\n`)
+  return goal
 }
 
 // 一次性运行（-p / --resume）的模式闸门：授权来自本次命令行的 --allow-unattended。
@@ -410,13 +455,34 @@ function makeAgentRunner({ config, cwd, runtime }) {
         throw new Error(`cron 任务 ${job?.id ?? '未知'} 绑定的会话 ${sessionId} 无法续跑：${error.message}`)
       }
       if (messages.length) agent.restoreMessages(messages)
+      // 目标、熔断与工件轨迹都在 resume 的异步恢复里：先等它落地，再判断"会话里有没有目标"。
+      if (agent.traceRestore) {
+        await agent.traceRestore
+        agent.traceRestore = null
+      }
+    }
+    // 任务自带目标时：会话里已有未完成目标就以会话为准（它在跨轮里更权威），
+    // 否则按任务声明建一个。目标状态与预算计数都落在同一份会话文件里。
+    if (job?.goal) {
+      const existing = agent.goalObject
+      if (!existing || existing.status === 'complete') {
+        await agent.setGoal({ objective: job.goal, source: `cron ${job.id}` })
+        process.stdout.write(`[goal] ${job.goal}\n`)
+      } else {
+        process.stdout.write(`[goal] continuing ${existing.status} goal from session ${sessionId}\n`)
+      }
     }
     if (job?.assistant) {
       const { enterAssistant, runAssistantTurn } = await import('./assistant.js')
       await enterAssistant(agent)
       await runAssistantTurn(agent, prompt)
     } else {
-      await agent.send(prompt)
+      const maxContinues = Number(job?.maxContinues) > 0 ? Math.floor(Number(job.maxContinues)) : DEFAULT_GOAL_CONTINUES
+      const outcome = job?.goalContinue
+        ? (await runGoalLoop(agent, prompt, { maxContinues })).outcome
+        : await agent.send(prompt)
+      // 被钩子、跨轮熔断或目标预算挡下的任务不能记成 'ok'：无人值守时这是唯一能看出来的痕迹。
+      if (outcome?.blocked) return `blocked: ${outcome.reason ?? 'blocked'}`
     }
     return 'ok'
   }
@@ -439,11 +505,18 @@ async function runCronCommand(opts) {
         : ''
       const kind = job.kind ? `\n  kind: ${job.kind}` : ''
       const bound = job.sessionId ? `\n  session: ${job.sessionId}${job.assistant ? '（助理模式续跑闭环）' : ''}` : ''
+      const goal = job.goal ? `\n  goal: ${job.goal}` : ''
+      const goalLoop = job.goalContinue
+        ? `\n  goalContinue: on（最多 ${job.maxContinues ?? '20'} 轮，无人值守，靠 job 授权放行）`
+        : ''
+      const pending = job.pendingRun
+        ? `\n  pendingRun: ${new Date(job.pendingRun.requestedAt).toISOString()}`
+        : ''
       const deadline = job.deadline ? `\n  deadline: ${new Date(job.deadline).toISOString()}` : ''
       const model = job.model ? `\n  model: ${job.model}` : ''
       const permission = job.permissionMode ? `\n  permissionMode: ${job.permissionMode}` : ''
       process.stdout.write(
-        `${job.id}${job.name ? `  ${job.name}` : ''}  enabled=${job.enabled !== false}  next=${next}\n  schedule: ${JSON.stringify(job.schedule)}\n  prompt: ${job.prompt ?? '(内置任务，无 prompt)'}${kind}${bound}${deadline}${model}${permission}${grant}\n`,
+        `${job.id}${job.name ? `  ${job.name}` : ''}  enabled=${job.enabled !== false}  next=${next}\n  schedule: ${JSON.stringify(job.schedule)}\n  prompt: ${job.prompt ?? '(内置任务，无 prompt)'}${kind}${bound}${goal}${goalLoop}${pending}${deadline}${model}${permission}${grant}\n`,
       )
     }
     return 0
@@ -460,6 +533,9 @@ async function runCronCommand(opts) {
       prompt: opts.prompt,
       kind: opts.kind ?? null,
       sessionId: opts.session ?? null,
+      goal: opts.goal ?? null,
+      goalContinue: opts.goalContinue === true,
+      maxContinues: opts.maxContinues ?? null,
       assistant: opts.assistant === true,
       unattendedApproval,
       turnTokenBudget: opts.tokenBudget ?? null,
@@ -1038,8 +1114,25 @@ export async function main(argv) {
     opts.resume = forked.id
   }
 
-  if (sub === 'plugin' || sub === 'plugins') {
-    const { runPluginCommand } = await import('./plugin-command.js')
+  // rewind 就地截断会话（id 不变，可以接着用），原文件先整份备份；
+  // fork 是非破坏性分叉，二者互补：想留两条线用 fork，想"退回到第 n 轮重来"用 rewind。
+  if (sub === 'rewind') {
+    const id = String(opts._[1] ?? '').trim()
+    if (!id) throw new Error('geini rewind needs a session id (geini sessions to list them)')
+    if (opts.turn === undefined || opts.turn === null) {
+      throw new Error('geini rewind needs --turn <n>：保留前 n 轮，其余截断')
+    }
+    const cwd = opts.cwd ? opts.cwd : process.cwd()
+    const found = await Session.findWorkspace(id, { currentCwd: cwd })
+    if (!found) throw new Error(`找不到会话 ${id}`)
+    const outcome = await Session.rewind(found.workspace ?? cwd, id, { turn: opts.turn })
+    process.stdout.write(`Rewound ${id} → 保留前 ${outcome.turn} 轮（删掉 ${outcome.removed} 条事件）\n`)
+    process.stdout.write(`  备份：${outcome.backup}\n`)
+    process.stdout.write('  注意：待办、目标与熔断状态反映的是回滚前的状态；需要就手动调整。\n')
+    return 0
+  }
+
+  if (sub === 'plugin' || sub === 'plugins') {    const { runPluginCommand } = await import('./plugin-command.js')
     return runPluginCommand(opts)
   }
 
@@ -1127,12 +1220,13 @@ export async function main(argv) {
       })
       await agent.init()
       agent.restoreMessages(messages)
+      await applyGoalFromOpts(agent, opts)
       process.stdout.write(`Resumed session ${opts.resume} (${messages.length} messages)\n`)
       if (opts.print) {
         const media = opts.attachments?.length
           ? await mediaReferencesFromPaths(opts.attachments, cwd)
           : []
-        await agent.send(opts.print, { media })
+        await runWithGoal(agent, opts, opts.print, { media })
         return 0
       }
       return await runInteractive()
@@ -1154,10 +1248,11 @@ export async function main(argv) {
         ask: printAsk,
       })
       await agent.init()
+      await applyGoalFromOpts(agent, opts)
       const media = opts.attachments?.length
         ? await mediaReferencesFromPaths(opts.attachments, cwd)
         : []
-      await agent.send(opts.print, { media })
+      await runWithGoal(agent, opts, opts.print, { media })
       return 0
     }
 

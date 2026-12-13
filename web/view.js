@@ -224,8 +224,11 @@ function turnApi(node, content) {
         if (title) span.title = title
         parts.push(span)
       }
-      const model = String(meta.model ?? '').trim()
-      if (model) cell('turn-meta-model', model, `模型：${model}`)
+      // 显示名优先：登记过的模型用名称（如「龙猫」），没登记退到服务端补的 ID 末段。
+      // 完整模型 ID 留在悬停提示里，不占正文这一行。
+      const modelId = String(meta.model ?? '').trim()
+      const model = String(meta.modelName || modelId).trim()
+      if (model) cell('turn-meta-model', model, modelId && modelId !== model ? `模型：${model}（${modelId}）` : `模型：${model}`)
       const ms = Number(meta.ms) || 0
       // 一秒以内换成毫秒：极快的回合写成「0.0 秒」看不出时间，速率也就没了参照。
       const took = ms < 950 ? `${Math.round(ms)} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`

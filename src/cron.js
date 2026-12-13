@@ -213,6 +213,9 @@ function buildJob({
   unattendedApproval = [],
   kind = null,
   sessionId = null,
+  goal = null,
+  goalContinue = false,
+  maxContinues = null,
   assistant = false,
   deadline = null,
   model = null,
@@ -236,6 +239,18 @@ function buildJob({
   if (kind && sessionId) throw new Error('内置任务没有会话：kind 与 sessionId 互斥')
   // 会话 id 现在就校验：写进 cron.json 的笔误要等到触发时才炸，等于任务静默失败。
   if (sessionId) assertSessionId(String(sessionId))
+  // 目标是绑定会话的长期意图：没有会话就没有"跨轮真相"可续，因此二者必须一起给。
+  const goalText = String(goal ?? '').trim()
+  if (goalText.length > 2000) throw new Error('目标描述不要超过 2000 个字符')
+  if (goalText && !sessionId) throw new Error('goal 需要同时给 sessionId：没有绑定会话，目标无法跨轮续跑')
+  // 自动续跑同样是无人值守行为：必须有绑定会话来承载目标，也要有 job 级授权才会放行写操作。
+  if (goalContinue && !sessionId) throw new Error('goalContinue 需要 sessionId：续跑依赖会话里持久的目标')
+  let continues = null
+  if (maxContinues !== null && maxContinues !== undefined) {
+    const value = Number(maxContinues)
+    if (!Number.isInteger(value) || value < 1) throw new Error('maxContinues 必须是正整数')
+    continues = value
+  }
   let until = null
   if (deadline !== null && deadline !== undefined && String(deadline).trim() !== '') {
     const at = typeof deadline === 'number' ? deadline : new Date(deadline).getTime()
@@ -269,6 +284,9 @@ function buildJob({
   if (grant.length) job.unattendedApproval = grant
   if (kind) job.kind = kind
   if (sessionId) job.sessionId = sessionId
+  if (goalText) job.goal = goalText
+  if (goalContinue) job.goalContinue = true
+  if (continues !== null) job.maxContinues = continues
   if (assistant) job.assistant = true
   if (until !== null) job.deadline = until
   if (modelName) job.model = modelName
@@ -326,31 +344,130 @@ function reschedule(job, from) {
   if (job.nextRun === null) job.enabled = false
 }
 
+// 忙时入队：正在跑的那次不打断，后到的请求只留一条（latest-wins）。
+// 30 分钟是陈旧上限——排队太久的那次已经不代表用户当下的意图，宁可丢掉也不补跑。
+export const BUSY_QUEUE_TTL_MS = 30 * 60_000
+
+// 只保留一条，且 TTL 从第一次排队算起：反复轮询不能把过期时间无限推后。
+export function enqueuePendingRun(job, now = Date.now()) {
+  const previous = job.pendingRun ?? null
+  const expired = !previous || Number(previous.expiresAt ?? 0) <= now
+  job.pendingRun = expired ? { requestedAt: now, expiresAt: now + BUSY_QUEUE_TTL_MS } : previous
+  return { queuedAt: job.pendingRun.requestedAt, replaced: Boolean(previous) && !expired }
+}
+
+// 取走排队的请求：过期的直接作废（返回 expired:true），由调用方如实记一条 skipped。
+export function takePendingRun(job, now = Date.now()) {
+  const pending = job.pendingRun ?? null
+  if (!pending) return null
+  job.pendingRun = undefined
+  return { ...pending, expired: Number(pending.expiresAt ?? 0) <= now }
+}
+
+// 并发轮询会各拿着一份 cron.json 副本：排队请求是唯一会被"别人"写的字段，
+// 保存时以磁盘上的为准（除非本次调用明确取走或重排了它），否则先跑完的那次会把队列冲掉。
+async function saveCronChanges(data, pendingWrites) {
+  let fresh
+  try {
+    fresh = await loadCron()
+  } catch {
+    fresh = { jobs: [] }
+  }
+  const mine = new Map(data.jobs.map(job => [job.id, job]))
+  const mergePending = (job, diskJob) => {
+    const next = { ...job }
+    if (pendingWrites.has(job.id)) {
+      const pending = pendingWrites.get(job.id)
+      if (pending) next.pendingRun = pending
+      else delete next.pendingRun
+    } else if (diskJob?.pendingRun) {
+      next.pendingRun = diskJob.pendingRun
+    }
+    return next
+  }
+  const jobs = fresh.jobs.map(diskJob => {
+    const updated = mine.get(diskJob.id)
+    if (!updated) return diskJob
+    return mergePending(updated, diskJob)
+  })
+  const known = new Set(fresh.jobs.map(job => job.id))
+  for (const job of data.jobs) {
+    if (!known.has(job.id)) jobs.push(mergePending(job, null))
+  }
+  await saveCron({ ...fresh, jobs })
+}
+
 export async function runDueJobs({ run, now = Date.now(), persist = true }) {
   const data = await loadCron()
   const results = []
+  const pendingWrites = new Map()
 
   for (const job of data.jobs) {
-    if (!isDue(job, now)) continue
+    const due = isDue(job, now)
+    const queuedBefore = job.pendingRun ?? null
+    if (!due && !queuedBefore) continue
     const release = await acquireJobLock(job)
     if (!release) {
-      results.push({ id: job.id, ok: false, skipped: 'already_running' })
+      // 只在"这次本来就该跑"时入队：排队中的请求等锁释放后再补，不重复排队。
+      if (!due) continue
+      const queued = enqueuePendingRun(job, now)
+      pendingWrites.set(job.id, job.pendingRun)
+      results.push({ id: job.id, ok: false, queued: 'busy', replaced: queued.replaced })
       continue
     }
-    const started = Date.now()
     try {
-      const output = await run(job.prompt, { job })
-      results.push({ id: job.id, ok: true, started, durationMs: Date.now() - started, output })
-    } catch (error) {
-      results.push({ id: job.id, ok: false, started, durationMs: Date.now() - started, error: error.message })
+      if (!due) {
+        // 锁空着、这一轮本不该再跑，但还留着上次忙时入队的请求：补跑一次，过期就作废。
+        const pending = takePendingRun(job, now)
+        pendingWrites.set(job.id, null)
+        if (pending.expired) {
+          results.push({ id: job.id, ok: false, skipped: 'queue_expired', queuedAt: pending.requestedAt })
+          continue
+        }
+        const queuedStarted = Date.now()
+        try {
+          const output = await run(job.prompt, { job })
+          results.push({ id: job.id, ok: true, queued: true, started: queuedStarted, durationMs: Date.now() - queuedStarted, output })
+        } catch (error) {
+          results.push({ id: job.id, ok: false, queued: true, error: error.message })
+        }
+        job.lastRun = queuedStarted
+        reschedule(job, Math.max(now, Date.now()))
+        continue
+      }
+      const started = Date.now()
+      try {
+        const output = await run(job.prompt, { job })
+        results.push({ id: job.id, ok: true, started, durationMs: Date.now() - started, output })
+        // 本轮收尾后把排队的那次补上：只补一次，过期的直接作废。
+        const pending = takePendingRun(job)
+        if (pending) pendingWrites.set(job.id, null)
+        if (pending?.expired) {
+          results.push({ id: job.id, ok: false, skipped: 'queue_expired', queuedAt: pending.requestedAt })
+        } else if (pending) {
+          const queuedStarted = Date.now()
+          try {
+            const queuedOutput = await run(job.prompt, { job })
+            results.push({ id: job.id, ok: true, queued: true, started: queuedStarted, durationMs: Date.now() - queuedStarted, output: queuedOutput })
+          } catch (error) {
+            results.push({ id: job.id, ok: false, queued: true, error: error.message })
+          }
+        }
+      } catch (error) {
+        results.push({ id: job.id, ok: false, started, durationMs: Date.now() - started, error: error.message })
+        // 失败也要清掉队列：否则一次坏任务会让"待补跑"永远挂着。
+        job.pendingRun = undefined
+        pendingWrites.set(job.id, null)
+      } finally {
+        job.lastRun = started
+        reschedule(job, Math.max(now, Date.now()))
+      }
     } finally {
-      job.lastRun = started
-      reschedule(job, Math.max(now, Date.now()))
       await release()
     }
   }
 
-  if (persist && results.length > 0) await saveCron(data)
+  if (persist && results.length > 0) await saveCronChanges(data, pendingWrites)
   return results
 }
 

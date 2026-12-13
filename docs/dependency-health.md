@@ -1,16 +1,16 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-11T14:44:44.440Z
-扫描范围：240 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
+生成时间：2026-12-13T12:01:46.119Z
+扫描范围：247 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
 
 ## 结论
 
 - 运行时依赖：0（零依赖）
 - optionalDependencies：0
 - devDependencies：0
-- Node 内置模块：17 个，共 215 处 import
-- core/ 文件：93 个，其中直接依赖 node: 的 0 个
-- 无直接 node: 导入的文件：159 个；Node 耦合文件：81 个
+- Node 内置模块：17 个，共 220 处 import
+- core/ 文件：96 个，其中直接依赖 node: 的 0 个
+- 无直接 node: 导入的文件：164 个；Node 耦合文件：83 个
 
 > 零依赖策略不变：加速用的 Rust/napi 产物属于可选构建物，不写进 `dependencies`；
 > 缺失时 CLI / Web 自动回退到纯 JS 实现。
@@ -33,11 +33,11 @@
 
 | 模块 | 位置数 | 移植性 | 浏览器/安卓替代 | 用到的 API |
 | --- | ---: | --- | --- | --- |
-| `node:path` | 62 | **node-only** | POSIX path helpers in core | `basename`, `dirname`, `join`, `path`, `resolve`, `sep` |
-| `node:fs/promises` | 60 | **node-only** | OPFS / server RPC | `*`, `access`, `appendFile`, `chmod`, `constants`, `copyFile`, `lstat`, `mkdir`, `mkdtemp`, `open`, `readFile`, `readdir`, `readlink`, `realpath`, `rename`, `rm`, `stat`, `statfs`, `symlink`, `unlink`, `writeFile` |
+| `node:path` | 64 | **node-only** | POSIX path helpers in core | `basename`, `dirname`, `join`, `path`, `resolve`, `sep` |
+| `node:fs/promises` | 62 | **node-only** | OPFS / server RPC | `*`, `access`, `appendFile`, `chmod`, `constants`, `copyFile`, `lstat`, `mkdir`, `mkdtemp`, `open`, `readFile`, `readdir`, `readlink`, `realpath`, `rename`, `rm`, `stat`, `statfs`, `symlink`, `unlink`, `writeFile` |
 | `node:child_process` | 22 | **node-only** | Web Worker / server RPC | `execFile`, `spawn`, `spawnSync` |
+| `node:crypto` | 14 | partial | Web Crypto (crypto.randomUUID, subtle.digest) | `createHash`, `randomBytes`, `randomUUID` |
 | `node:os` | 14 | **node-only** | navigator / server RPC | `homedir`, `os`, `tmpdir` |
-| `node:crypto` | 13 | partial | Web Crypto (crypto.randomUUID, subtle.digest) | `createHash`, `randomBytes`, `randomUUID` |
 | `node:fs` | 10 | **node-only** | OPFS / server RPC | `copyFileSync`, `createReadStream`, `existsSync`, `mkdirSync`, `readFileSync`, `realpathSync`, `renameSync`, `statSync`, `writeFileSync` |
 | `node:url` | 8 | partial | URL + import.meta.url | `fileURLToPath` |
 | `node:readline` | 7 | **node-only** | DOM input events | `emitKeypressEvents`, `readline` |
@@ -59,7 +59,7 @@
 - `mcp/fs-map.mjs` — node:path:5, node:fs/promises:4
 - `mcp/git.mjs` — node:child_process:5
 - `mcp/http.mjs` — node:net:5, node:dns/promises:6
-- `mcp/index.mjs` — node:path:8, node:fs/promises:5, node:os:7, node:crypto:6
+- `mcp/index.mjs` — node:path:8, node:fs/promises:5, node:crypto:6, node:os:7
 - `mcp/sysinfo.mjs` — node:path:6, node:fs/promises:8, node:child_process:7, node:os:5
 - `mcp/text.mjs` — node:fs/promises:4, node:crypto:5
 - `scripts/build-cli.mjs` — node:path:3, node:child_process:1, node:fs:2, node:url:4
@@ -71,15 +71,15 @@
 - `src/acp-stdio.js` — node:readline:1
 - `src/acp.js` — node:net:2, node:http:1
 - `src/advisor.js` — node:path:4, node:fs/promises:3, node:child_process:2, node:util:5
-- `src/agent.js` — node:path:12, node:crypto:13
+- `src/agent.js` — node:path:35, node:crypto:36
 - `src/artifacts.js` — node:path:3, node:fs/promises:1, node:crypto:2
 - `src/assistant-cli.js` — node:readline:4
 - `src/assistant-config.js` — node:path:5, node:fs/promises:4
 - `src/browser.js` — node:path:1, node:child_process:2
-- `src/cli.js` — node:path:45, node:fs/promises:46, node:url:44
+- `src/cli.js` — node:path:47, node:fs/promises:48, node:url:46
 - `src/clipboard.js` — node:path:4, node:fs/promises:2, node:child_process:1, node:os:3
 - `src/config-command.js` — node:readline:2, node:readline/promises:1
-- `src/config.js` — node:path:5, node:fs/promises:2, node:os:4, node:crypto:3
+- `src/config.js` — node:path:5, node:fs/promises:2, node:crypto:3, node:os:4
 - `src/cron.js` — node:fs/promises:2, node:crypto:3
 - `src/db-tools.js` — node:path:6, node:fs/promises:5, node:sqlite:23
 - `src/digest.js` — node:path:6, node:fs/promises:5
@@ -118,10 +118,12 @@
 - `src/skill-review.js` — node:path:5, node:fs/promises:4
 - `src/skill-stage.js` — node:path:5, node:fs/promises:3, node:os:4
 - `src/skills.js` — node:path:2, node:fs/promises:1
+- `src/subagent-store.js` — node:path:7, node:fs/promises:5, node:crypto:6
 - `src/system-prompt.js` — node:path:3, node:fs/promises:2
 - `src/todos.js` — node:fs/promises:2
 - `src/tools.js` — node:path:6, node:fs/promises:4, node:fs/promises:5, node:child_process:2, node:fs:3, node:readline:7
 - `src/tui.js` — node:fs:1, node:string_decoder:2
+- `src/usage-recovery.js` — node:path:6, node:fs/promises:5
 - `src/user-profile-facts.js` — node:path:4, node:fs/promises:2, node:child_process:1, node:os:3
 - `src/user-profile-usage.js` — node:path:2, node:fs/promises:1
 - `src/user-profile.js` — node:path:3, node:fs/promises:1, node:crypto:2
@@ -139,7 +141,7 @@
 
 | 全局 | 出现次数 | 说明 | 文件 |
 | --- | ---: | --- | --- |
-| `process` | 481 | process env/argv/stdout — replace with injected host object | `bin/geini.js`, `mcp/_lib/server.mjs`, `mcp/_lib/sessions.mjs`, `mcp/fs-map.mjs`, `mcp/git.mjs`, `mcp/index.mjs`, `mcp/sysinfo.mjs`, `mcp/text.mjs`, `scripts/build-cli.mjs`, `scripts/dep-health.mjs`, `scripts/insights-report.mjs`, `scripts/long-task-quality.mjs`, `src/acp-runners.js`, `src/acp-stdio-client.js`, `src/acp-stdio.js`, `src/advisor.js`, `src/agent.js`, `src/assistant-cli.js`, `src/browser.js`, `src/cli.js`, `src/clipboard.js`, `src/config-command.js`, `src/config.js`, `src/cron.js`, `src/db-tools.js`, `src/digest.js`, `src/extension-add.js`, `src/history.js`, `src/hooks.js`, `src/host-tty.js`, `src/insights.js`, `src/install.js`, `src/ledger.js`, `src/llm.js`, `src/mcp.js`, `src/media.js`, `src/memory-candidates.js`, `src/memory.js`, `src/model-registry.js`, `src/path-guard.js`, `src/plugin-command.js`, `src/plugin-manager.js`, `src/plugin-source.js`, `src/ports.js`, `src/process-utils.js`, `src/produced-files.js`, `src/recall-source.js`, `src/repl.js`, `src/ripgrep.js`, `src/runtime.js`, `src/shared-agents.js`, `src/shell-command.js`, `src/shell-runtime.js`, `src/system-prompt.js`, `src/tail-stdin.js`, `src/tools.js`, `src/tui.js`, `src/user-profile-facts.js`, `src/user-profile.js`, `src/versions.js`, `src/web-server.js`, `src/workspace-state.js`, `src/worktree.js`, `start.js` |
+| `process` | 490 | process env/argv/stdout — replace with injected host object | `bin/geini.js`, `mcp/_lib/server.mjs`, `mcp/_lib/sessions.mjs`, `mcp/fs-map.mjs`, `mcp/git.mjs`, `mcp/index.mjs`, `mcp/sysinfo.mjs`, `mcp/text.mjs`, `scripts/build-cli.mjs`, `scripts/dep-health.mjs`, `scripts/insights-report.mjs`, `scripts/long-task-quality.mjs`, `src/acp-runners.js`, `src/acp-stdio-client.js`, `src/acp-stdio.js`, `src/advisor.js`, `src/agent.js`, `src/assistant-cli.js`, `src/browser.js`, `src/cli.js`, `src/clipboard.js`, `src/config-command.js`, `src/config.js`, `src/cron.js`, `src/db-tools.js`, `src/digest.js`, `src/extension-add.js`, `src/history.js`, `src/hooks.js`, `src/host-tty.js`, `src/insights.js`, `src/install.js`, `src/ledger.js`, `src/llm.js`, `src/mcp.js`, `src/media.js`, `src/memory-candidates.js`, `src/memory.js`, `src/model-registry.js`, `src/path-guard.js`, `src/plugin-command.js`, `src/plugin-manager.js`, `src/plugin-source.js`, `src/ports.js`, `src/process-utils.js`, `src/produced-files.js`, `src/recall-source.js`, `src/repl.js`, `src/ripgrep.js`, `src/runtime.js`, `src/shared-agents.js`, `src/shell-command.js`, `src/shell-runtime.js`, `src/system-prompt.js`, `src/tail-stdin.js`, `src/tools.js`, `src/tui.js`, `src/user-profile-facts.js`, `src/user-profile.js`, `src/versions.js`, `src/web-server.js`, `src/workspace-state.js`, `src/worktree.js`, `start.js` |
 | `Buffer` | 31 | Uint8Array / TextEncoder | `mcp/_lib/sessions.mjs`, `mcp/text.mjs`, `scripts/dep-health.mjs`, `src/acp.js`, `src/agent.js`, `src/http-utils.js`, `src/mcp.js`, `src/media.js`, `src/plugin-source.js`, `src/plugin-zip.js`, `src/process-utils.js`, `src/skill-stage.js`, `src/skills.js`, `src/web-server.js`, `src/web.js`, `start.js` |
 | `__dirname` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.mjs` |
 | `__filename` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.mjs` |
@@ -161,12 +163,15 @@
 - `core/assistant/registry.js`
 - `core/assistant/timeline.js`
 - `core/assistant/versions.js`
+- `core/breaker.js`
 - `core/chunks.js`
 - `core/client.js`
 - `core/commands.js`
 - `core/compact.js`
+- `core/completion-gate.js`
 - `core/diff.js`
 - `core/digest-reduce.js`
+- `core/goal.js`
 - `core/guard.js`
 - `core/highlight/code.js`
 - `core/highlight/core.js`
@@ -259,6 +264,8 @@
 - `src/extension-mentions.js`
 - `src/extension-tool.js`
 - `src/git-args.js`
+- `src/goal-loop.js`
+- `src/goal-tool.js`
 - `src/host-tty.js`
 - `src/memory-tool.js`
 - `src/model-commands.js`
@@ -378,10 +385,12 @@
 - `src/skill-review.js`
 - `src/skill-stage.js`
 - `src/skills.js`
+- `src/subagent-store.js`
 - `src/system-prompt.js`
 - `src/todos.js`
 - `src/tools.js`
 - `src/tui.js`
+- `src/usage-recovery.js`
 - `src/user-profile-facts.js`
 - `src/user-profile-usage.js`
 - `src/user-profile.js`

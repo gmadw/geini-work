@@ -3,7 +3,8 @@
 
 export const ADVISOR_PHASES = ['plan', 'recover', 'review']
 export const ADVISOR_VERDICTS = ['agree', 'revise', 'block', 'need_more_evidence']
-export const ADVISOR_NEED_KINDS = ['message', 'file', 'diff', 'subagent', 'evicted']
+// web 由宿主代为检索：顾问只点名要查什么，不自己持有网络工具。
+export const ADVISOR_NEED_KINDS = ['message', 'file', 'diff', 'subagent', 'evicted', 'web']
 export const ADVISOR_DEFAULTS = {
   maxCallsPerTurn: 2,
   evidenceMaxChars: 30_000,
@@ -48,13 +49,13 @@ export function advisorSystemPrompt() {
   return [
     '你是只读技术顾问，不是执行者。你不能调用工具、修改文件、批准权限或代替测试。',
     '只依据任务简报和编号证据判断；执行者自述放在 WORKER_CLAIMS，不能当作独立事实。',
-    '证据不足时返回 need_more_evidence，并具体说明需要哪份原文、文件、diff 或测试结果。',
+    '证据不足时返回 need_more_evidence，并具体说明需要哪份原文、文件、diff、测试结果，或需要核实哪个外部事实（web）。',
     'block 只用于有明确证据的阻塞问题，不要为了显得谨慎而阻塞。',
     '只输出一个 JSON 对象，不要 Markdown 围栏，结构如下：',
-    '{"verdict":"agree|revise|block|need_more_evidence","summary":"...","evidence":["E1"],"issues":[{"evidenceIds":["E1"],"finding":"...","recommendation":"..."}],"suggestions":["..."],"assumptions":["..."],"evidenceRequests":["..."],"confidence":"high|medium|low","needMore":[{"kind":"message","id":3},{"kind":"file","path":"src/a.js"},{"kind":"diff"},{"kind":"subagent","id":"task-id"},{"kind":"evicted","id":1}]}',
+    '{"verdict":"agree|revise|block|need_more_evidence","summary":"...","evidence":["E1"],"issues":[{"evidenceIds":["E1"],"finding":"...","recommendation":"..."}],"suggestions":["..."],"assumptions":["..."],"evidenceRequests":["..."],"confidence":"high|medium|low","needMore":[{"kind":"message","id":3},{"kind":"file","path":"src/a.js"},{"kind":"diff"},{"kind":"subagent","id":"task-id"},{"kind":"evicted","id":1},{"kind":"web","query":"需要核实的外部事实"}]}',
     'issues 中的 evidenceIds 只能引用输入里实际存在的证据 ID；没有证据的问题不要写入 issues。',
     'evidence 列出这条裁决依据的证据 ID；block 必须至少引用一条，否则按未证实处理。',
-    'needMore 点名要宿主补什么原始证据（最多 6 项）：message 配 message:<n> 里的序号 n，file 配工作区相对路径，diff 表示要完整 git diff，subagent 配子代理 id（取它的工具轨迹），evicted 配被驱逐消息编号（取原文）。宿主会补齐后最多再问你一次。',
+    'needMore 点名要宿主补什么原始证据（最多 6 项）：message 配 message:<n> 里的序号 n，file 配工作区相对路径，diff 表示要完整 git diff，subagent 配子代理 id（取它的工具轨迹），evicted 配被驱逐消息编号（取原文），web 配要检索的具体问题（宿主用联网工具检索后把结果编号给你，你仍然没有工具）。宿主会补齐后最多再问你一次。',
   ].join('\n')
 }
 
@@ -156,6 +157,10 @@ function parseNeedMore(value) {
       const id = text(item?.id, 200)
       if (!id) continue
       requests.push({ kind, id })
+    } else if (kind === 'web') {
+      const query = text(item?.query, 300)
+      if (!query) continue
+      requests.push({ kind, query })
     } else {
       requests.push({ kind })
     }
@@ -228,7 +233,7 @@ export function renderAdvisorReport(report) {
     if (values.length) lines.push('', `${title}:`, ...values.map(value => `- ${value}`))
   }
   if (report.needMore?.length) {
-    lines.push('', 'needMore:', ...report.needMore.map(item => `- ${item.kind} ${item.id ?? item.path ?? ''}`.trimEnd()))
+    lines.push('', 'needMore:', ...report.needMore.map(item => `- ${item.kind} ${item.id ?? item.path ?? item.query ?? ''}`.trimEnd()))
   }
   if (report.formatWarning) lines.push('', `warning: ${report.formatWarning}`)
   return lines.join('\n')

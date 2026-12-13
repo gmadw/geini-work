@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises'
 
 import { CONFIG_DIR, projectStateDir } from './config.js'
 import { Session } from './session.js'
+import { removeSubagents } from './subagent-store.js'
 import {
   assertSessionId,
   deleteProject,
@@ -136,6 +137,8 @@ export async function sessionAction({ id, action, title }, { cwd }) {
     await setSessionMeta(projectDir, id, { archived: undefined, archivedAt: undefined })
   } else if (action === 'delete') {
     await deleteSessionFile(projectDir, id)
+    // 子代理的续跑句柄跟着会话走：会话没了，它的落盘目录也不该留下来。
+    await removeSubagents(path.join(projectDir, 'sessions', `${id}.jsonl`))
     await removeSessionMeta(projectDir, id)
     await pruneProjectIfEmpty(projectDir)
   } else {

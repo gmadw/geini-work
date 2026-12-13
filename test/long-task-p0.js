@@ -148,6 +148,7 @@ await check('resume enforces a read-only restatement phase before execution', as
       { content: [{ type: 'tool_use', id: 'early-write', name: 'Write', input: { file_path: blocked, content: 'bad' } }], stop_reason: 'tool_use' },
       { content: [{ type: 'text', text: '已核对：原始目标是继续长任务；历史只恢复了一半，下一步先验证现状再执行。' }], stop_reason: 'end_turn' },
       { content: [{ type: 'tool_use', id: 'after-restate', name: 'Write', input: { file_path: executed, content: 'ok' } }], stop_reason: 'tool_use' },
+      { content: [{ type: 'tool_use', id: 'after-write-test', name: 'Bash', input: { command: 'echo test' } }], stop_reason: 'tool_use' },
       { content: [{ type: 'text', text: '复述完成后再执行，续跑完成' }], stop_reason: 'end_turn' },
     ]
     const requested = []
@@ -156,9 +157,10 @@ await check('resume enforces a read-only restatement phase before execution', as
       return scenario[requested.length - 1]
     }
     await agent.send('继续')
-    assert.equal(requested.length, 4, '复述文本不能直接结束用户请求，必须进入第二阶段继续执行')
+    assert.equal(requested.length, 5, '复述文本不能直接结束用户请求，必须进入第二阶段继续执行；写完还要有一次验证')
     assert.equal(requested[0].includes('Write'), false, '复述阶段只暴露只读工具')
     assert.equal(requested[2].includes('Write'), true, '复述完成后恢复执行工具')
+    assert.equal(requested[4].includes('Write'), true, '验证轮之后工具表不收缩')
     await assert.rejects(() => readFile(blocked, 'utf8'), /ENOENT/)
     assert.equal(await readFile(executed, 'utf8'), 'ok')
     const early = agent.messages

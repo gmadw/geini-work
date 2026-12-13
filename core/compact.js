@@ -104,6 +104,28 @@ function renderForSummary(messages) {
     .join('\n')
 }
 
+// 摘要请求自己也可能装不下（历史和窗口一样大时）。按级别逐级删减后重试，
+// 最后一级只留最近的尾段；全试完还装不下才退回本地摘要。
+export const SUMMARY_STAGES = ['full', 'trim-lines', 'head-tail', 'tail-only']
+
+function clampLines(text, max) {
+  return text
+    .split('\n')
+    .map(line => (line.length > max ? `${line.slice(0, max)}…` : line))
+    .join('\n')
+}
+
+export function degradeSummary(rendered, stage = 'full') {
+  const text = String(rendered ?? '')
+  if (stage === 'full') return text
+  if (stage === 'trim-lines') return clampLines(text, 400)
+  if (stage === 'head-tail') {
+    return `${text.slice(0, 12_000)}\n[... 中段已删减 ...]\n${text.slice(-8_000)}`
+  }
+  if (stage === 'tail-only') return text.slice(-8_000)
+  throw new Error(`未知的摘要降级级别：${stage}（可用：${SUMMARY_STAGES.join(' / ')}）`)
+}
+
 export function localSummary(messages, maxChars = 1200) {
   const lines = messages.map(message => {
     if (typeof message.content === 'string') return `- ${message.role}: ${message.content.slice(0, 160)}`

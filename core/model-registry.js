@@ -157,6 +157,20 @@ export function modelLabel(entry, modelId) {
   return id.split('/').pop() || id
 }
 
+// 一条模型 ID 该显示成什么名字：回答末尾、顶栏与输入坞共用这一套。
+// 先认当前配置精确命中的那条（同一个 ID 可能挂在不同端点下，比如正式与高频两条）；
+// 只有一条同 ID 的登记项时用它；多条又对不上当前配置就退到 ID 末段——宁可不给别名，也不猜错名字。
+export function modelLabelFor(entries = [], config = {}, modelId = '') {
+  const id = String(modelId ?? '').trim()
+  if (!id) return ''
+  const list = Array.isArray(entries) ? entries : []
+  const active = String(config?.model ?? '').trim() === id ? findActiveEntry(list, config) : null
+  if (active) return modelLabel(active, id)
+  const matches = list.filter(entry => entry?.model === id)
+  if (matches.length === 1) return modelLabel(matches[0], id)
+  return modelLabel(null, id)
+}
+
 // 登记名默认取模型 ID 末段（qwen/qwen4-max → qwen4-max），重名从 _1 开始加后缀。
 // 浏览器面板与服务端共用这条规则，避免同一个模型在两处得到不同名字。
 export function displayNameFor(modelId, taken = []) {

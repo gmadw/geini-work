@@ -11,7 +11,7 @@ import { promisify } from 'node:util'
 import { Agent } from '../src/agent.js'
 import { Session } from '../src/session.js'
 import { runAdvisor } from '../src/advisor.js'
-import { addJob, runDueJobs } from '../src/cron.js'
+import { addJob, BUSY_QUEUE_TTL_MS, loadCron, runDueJobs, saveCron } from '../src/cron.js'
 import { workspaceSignature, workspaceSnapshot } from '../src/workspace-signature.js'
 
 const execFileAsync = promisify(execFile)
@@ -260,20 +260,49 @@ await check('cron model jobs have finite default token and time budgets with exp
   await assert.rejects(() => addJob({ schedule: 'every 1h', prompt: 'bad', turnTimeBudgetMs: -1 }), /turnTimeBudgetMs/)
 })
 
-await check('concurrent cron due runs cannot execute the same job twice', async () => {
-  await addJob({ id: 'cron-no-reentry', schedule: 'at 2020-01-01T00:00:00Z', prompt: '不要重入' })
+await check('a busy cron job queues one follow-up run instead of running in parallel', async () => {
+  await addJob({ id: 'cron-busy-queue', schedule: 'at 2020-01-01T00:00:00Z', prompt: '不要重入' })
   let runs = 0
+  let active = 0
+  let maxActive = 0
   const run = async () => {
     runs += 1
+    active += 1
+    maxActive = Math.max(maxActive, active)
     await new Promise(resolve => setTimeout(resolve, 50))
+    active -= 1
     return 'done'
   }
   const [first, second] = await Promise.all([
-    runDueJobs({ run, persist: false }),
-    runDueJobs({ run, persist: false }),
+    runDueJobs({ run }),
+    runDueJobs({ run }),
   ])
-  assert.equal(runs, 1, '同一个到期任务在并发触发时只能执行一次')
-  assert.ok([...first, ...second].some(result => result.skipped === 'already_running'))
+  assert.equal(maxActive, 1, '同一个任务永远不能并行执行')
+  assert.equal(runs, 1, '并发触发时只有拿到锁的那次真的跑')
+  assert.ok([...first, ...second].some(result => result.queued === 'busy'), '另一次进队列而不是被直接丢掉')
+
+  // 下一次轮询发现排队的那条：补跑一次，然后队列清空（latest-wins）。
+  const third = await runDueJobs({ run })
+  assert.equal(runs, 2, '忙时入队的那次在锁释放后补跑，且只补一次')
+  assert.ok(third.some(result => result.queued === true))
+  const fourth = await runDueJobs({ run })
+  assert.equal(fourth.length, 0, '补跑完成后队列必须清空')
+})
+
+await check('an expired cron queue entry is dropped instead of being replayed', async () => {
+  await addJob({ id: 'cron-queue-ttl', schedule: 'at 2020-01-01T00:00:00Z', prompt: '过期就别跑' })
+  const data = await loadCron()
+  const job = data.jobs.find(item => item.id === 'cron-queue-ttl')
+  job.enabled = false
+  job.nextRun = null
+  const now = Date.now()
+  job.pendingRun = { requestedAt: now - BUSY_QUEUE_TTL_MS - 1_000, expiresAt: now - 1_000 }
+  await saveCron(data)
+  const results = await runDueJobs({ run: async () => 'should-not-run' })
+  assert.ok(results.some(result => result.skipped === 'queue_expired'))
+  assert.equal(results.some(result => result.ok === true), false)
+  const after = await loadCron()
+  assert.equal(after.jobs.find(item => item.id === 'cron-queue-ttl')?.pendingRun, undefined)
 })
 
 console.log(`\n${passed} passed, ${failed} failed`)
