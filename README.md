@@ -153,7 +153,7 @@ geini digest big.log --manifest --out chunks.json
 }
 ```
 
-`geini config`、`/model` 与 Web 的「模型设置」共用 `~/.geini/models.json` 作为模型目录；`config.json` 只保存当前生效的那一条。终端用 `geini config` 保存的模型也会同步登记到目录，之后用 `/models` 切到别的模型时，原来的端点、密钥与参数仍可切回来。
+`geini config`、`/model` 与 Web 的「模型设置」共用 `~/.geini/models.json` 作为模型目录；`config.json` 只保存当前生效的那一条。终端用 `geini config` 保存的模型也会同步登记到目录，之后用 `/models` 切到别的模型时，原来的端点、密钥与参数仍可切回来。登记项可带 `supportsImages`（Web 的「图片输入」开关）；顾问只有显式为 true 时才会收到图片，否则证据里写 `[image omitted: path]`。
 
 每个工作区会在 `~/.geini/projects/<workspace>-<hash>/workspace-state.json` 里记住最近使用的模型条目名，密钥仍只存在 `models.json`。用 `/cd` 进入另一个工作区时会新建会话并恢复该工作区上次用的模型；切回来时再恢复原来的模型。`/models` 只改当前标签的工作区，新标签继承当前标签的目录与模型。
 
@@ -544,6 +544,12 @@ geini acp remove opencode
 顾问可以点名要原始证据：报告里的 `needMore` 支持 `message:<n>`（会话里的第 n 条消息）、`file`（工作区相对路径）、`diff`、`subagent`（子代理工具轨迹）、`evicted`（被驱逐消息原文）和 `web`（外部事实检索问题）六种。`web` 不是给顾问工具：顾问只写出要核实的问题，宿主用自己的 `WebSearch` 通道检索——与执行者工具调用共用同一套权限闸门、钩子和账本——再把结果编号成 `source:'web'` 的证据项回给顾问。因此顾问仍然没有工具，联网结果也能被 `evidence` ID 引用和审计。默认仍由执行者先检索，顾问看到的是主会话里已有的 `tool_result` 证据；只有它判断外部证据不够时才点名 `web` 补证。
 
 宿主补齐后最多再问一次，补证那一轮与首轮共用 `advisorMaxCallsPerTurn` 额度——额度用尽就不再下钻，并在报告里注明裁决建立在未满足的证据上。取不到的证据（例如越界路径、无联网通道、检索被拒）会作为 `drill_down_refused` 证据项如实告诉顾问，而不是静默省略。裁决的 `confidence` 与 `evidence` 证据 ID 会写进账本的 `advisor_response`，评审导出可以查到每条建议的依据。
+
+顾问用量不再混进主模型的回答末尾：主模型的输出速率、费用只算主模型自己的响应，Web 会在同一行追加一格“顾问 X tok · ¥Y · Z 秒”；状态栏的会话合计仍包含顾问（预算口径不变），但悬停会写明“含顾问 / 其中顾问”。账本里的 `advisor_request` / `advisor_response` 保持不变，另在 `turn_end` 记录 `mainUsage`、`advisorUsage` 等拆分字段。
+
+顾问咨询期间，Web 状态栏显示“顾问：咨询中 · 12s”，悬停提示“最长 2 分钟，插话可中断”；终端状态栏显示同义的计时文字。默认超时仍是 120 秒，不为了等顾问而盲目调长；超时后照常落到 `timed_out`，主模型继续工作。
+
+CI / 无人值守场景用本次运行的显式开关：`geini -p "..." --advisor Flagship`、`--advisor openai/flagship-id` 或 `--advisor off`。它只对本次进程生效，不写 `config.json`，默认仍然关闭；交互式也可以在启动时带同一个参数。顾问是否支持图片由登记项的 `supportsImages` 决定：支持时把会话里已出现的图片随证据一起发送，不支持时只发送 `[image omitted: path]` 占位，避免把二进制塞给纯文本模型。
 
 ## Worktree 与定时任务
 

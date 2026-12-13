@@ -6,7 +6,7 @@ import { summarizeEvents } from '../core/session/events.js'
 import { CONFIG_DIR, projectStateDir, sessionArtifactsDir, sessionsDir } from './config.js'
 import { readState, readWorkspace } from './workspace-state.js'
 import { producedFromEvents, pruneProducedFiles } from './produced-files.js'
-import { buildTurnMeta } from '../core/ledger.js'
+import { addCost, addUsage, buildTurnMeta } from '../core/ledger.js'
 
 const SAFE_ID = /^[A-Za-z0-9._-]+$/
 
@@ -210,24 +210,51 @@ export class Session {
     const metas = []
     let model = ''
     let modelMs = 0
+    let advisorUsage = null
+    let advisorCost = null
+    let advisorMs = 0
+    let advisorModel = ''
     for (const event of events) {
       if (event.type === 'ledger') {
         if (event.event === 'turn_start') {
           model = event.model ?? ''
           modelMs = 0
+          advisorUsage = null
+          advisorCost = null
+          advisorMs = 0
+          advisorModel = ''
+        } else if (event.event === 'advisor_response') {
+          if (event.usage) advisorUsage = addUsage(advisorUsage, event.usage)
+          if (event.cost) advisorCost = addCost(advisorCost, event.cost)
+          advisorMs += Number(event.durationMs) || 0
+          if (event.modelName) advisorModel = event.modelName
         } else if (event.event === 'model_response') {
           modelMs += Number(event.durationMs) || 0
         } else if (event.event === 'turn_end') {
+          const mainUsage = event.mainUsage ?? null
+          const mainCost = event.mainCost ?? event.cost ?? null
+          const mainMs = event.mainMs ?? modelMs
+          const advisor = {
+            input: event.advisorUsage?.input ?? advisorUsage?.input ?? 0,
+            output: event.advisorUsage?.output ?? advisorUsage?.output ?? 0,
+            total: event.advisorUsage?.total ?? advisorUsage?.total ?? 0,
+            cost: event.advisorCost ?? advisorCost,
+            ms: event.advisorMs ?? advisorMs,
+            model: advisorModel || null,
+          }
           metas.push({
             // 用“这一轮最后一条消息”当锚点：压缩会改动下标，对象身份不会。
             anchor: raw[raw.length - 1] ?? null,
-            meta: buildTurnMeta({
-              model,
-              output: event.usage?.output,
-              ms: modelMs,
-              cost: event.cost ?? null,
-              at: event.ts ?? null,
-            }),
+            meta: {
+              ...buildTurnMeta({
+                model,
+                output: mainUsage?.output ?? event.usage?.output,
+                ms: mainMs,
+                cost: mainCost,
+                at: event.ts ?? null,
+              }),
+              ...(advisor.total > 0 || advisor.cost || advisor.ms > 0 ? { advisor } : {}),
+            },
           })
         }
         continue

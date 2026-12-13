@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { StringDecoder } from 'node:string_decoder'
 import { Agent } from './agent.js'
+import { applyAdvisorOption } from './advisor.js'
 import { Session } from './session.js'
 import { assertModeForHost } from './permissions.js'
 import { isInteractiveHost } from './host-tty.js'
@@ -51,7 +52,7 @@ const NATIVE_SCROLL_KEYS = new Set([
 const DRAW_INTERVAL_MS = 16
 const RESIZE_SETTLE_MS = 150
 
-export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen = false, role }) {
+export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen = false, role, advisor }) {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error('runTui 需要交互式 TTY；管道或 CI 请用 --no-tui 走 runRepl。')
   }
@@ -286,8 +287,9 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     lane.title = tabTitle(target, ordinal)
   }
 
-  function createLane({ resumeId = null, laneCwd = cwd, laneConfig = config } = {}) {
+  function createLane({ resumeId = null, laneCwd = cwd, laneConfig = config, laneAdvisor = advisor } = {}) {
     const state = createTuiState()
+    state.advisor = null
     state.commands = commandList(runtime)
     state.runtime = runtime
     state.startedAt = Date.now()
@@ -300,6 +302,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       title: '',
       state,
       config: { ...laneConfig },
+      advisor: laneAdvisor,
       progress: createProgressState(),
       // 会话文件跟着标签自己的 cwd 走；恢复会话时由调用方传入会话记录的目录。
       session: resumeId ? new Session(laneCwd, { id: resumeId }) : new Session(laneCwd),
@@ -309,6 +312,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       ordinal: 0,
       agent: null,
       initPromise: null,
+      advisorTimer: null,
       // Agent 的 abort 是永久的：被取消过的标签下一轮必须重建 Agent。
       dead: false,
       closed: false,
@@ -383,9 +387,25 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
             requestDraw(lane, { force: true })
           }),
         events: {
-          onUsage: ({ turnUsage } = {}) => {
+          onUsage: ({ turnUsage, advisorUsage } = {}) => {
             // 状态栏右侧的 token / 缓存命中率摘要；本轮累计，下一轮开始时清空。
-            state.usage = usageBadge(turnUsage ?? {})
+            const badge = usageBadge(turnUsage ?? {})
+            state.usage = advisorUsage ? `${badge} · 含顾问` : badge
+            requestDraw(lane)
+          },
+          onAdvisor: event => {
+            if (event?.phase === 'start') {
+              state.advisor = {
+                startedAt: Number(event.startedAt) || Date.now(),
+                timeoutMs: Number(event.timeoutMs) || 120000,
+              }
+              if (lane.advisorTimer) clearInterval(lane.advisorTimer)
+              lane.advisorTimer = setInterval(() => requestDraw(lane), 1000)
+            } else {
+              state.advisor = null
+              if (lane.advisorTimer) clearInterval(lane.advisorTimer)
+              lane.advisorTimer = null
+            }
             requestDraw(lane)
           },
           onToolStart: (name, input, id) => {
@@ -429,6 +449,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
           agent.messages = lane.messages.slice()
           agent.mode = lane.mode
           await agent.init()
+          await applyAdvisorOption(agent, lane.advisor)
           lane.agent = agent
           // 初始化期间被取消：新 Agent 也要立刻作废，等下一轮再重建。
           if (lane.dead) agent.abort()
@@ -708,6 +729,9 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       if (lane.resolvePicker) lane.closePicker(null)
       state.activeTools = []
       state.toolDetail = ''
+      state.advisor = null
+      if (lane.advisorTimer) clearInterval(lane.advisorTimer)
+      lane.advisorTimer = null
       state.status = '已取消当前标签这一轮 · 下一次发送会重建 Agent'
       lane.append('\n· 已取消（仅影响当前标签）\n')
       requestDraw(lane, { force: true })
@@ -862,6 +886,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     const lane = createLane({
       laneCwd: parent?.cwd ?? cwd,
       laneConfig: parent?.config ?? config,
+      laneAdvisor: parent?.advisor ?? advisor,
     })
     const next = addTab(lanes, lane)
     lanes.splice(0, lanes.length, ...next.tabs)

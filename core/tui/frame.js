@@ -102,6 +102,11 @@ export function renderStatusBar(state, info = {}, now = Date.now(), scroll = sta
     parts.push(`${frame} working ${formatDuration(now - (state.startedAt || now))}`)
     const active = state.activeTools?.[state.activeTools.length - 1]
     if (active) parts.push(state.toolDetail ? `${active} ${state.toolDetail}` : active)
+    if (state.advisor) {
+      const elapsed = formatDuration(now - (state.advisor.startedAt || now))
+      const minutes = Math.max(1, Math.round((state.advisor.timeoutMs || 120000) / 60000))
+      parts.push(`${COLORS.accent}顾问咨询中 · ${elapsed} · 最长 ${minutes}m，插话可中断${COLORS.reset}`)
+    }
     const queued = state.queued?.length ?? 0
     parts.push(`Enter 排队${queued ? `(${queued})` : ''} · Ctrl+O 插队`)
   } else if (state.selectMode) {

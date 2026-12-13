@@ -1497,6 +1497,9 @@ function handleEvent(event, data) {
       // 这一帧带着本轮的模型、速率与费用：留到最后一条，收尾时贴在回答末尾。
       if (data.turn) state.turnMeta = data.turn
       break
+    case E.ADVISOR:
+      statusBar.setAdvisor(data)
+      break
     case E.LOG:
       addLog(data.text)
       break

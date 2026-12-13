@@ -15,10 +15,16 @@ export function createStatusBar() {
     output: $('#status-output'),
     cache: $('#status-cache'),
     cost: $('#status-cost'),
+    advisor: $('#status-advisor'),
   }
   const tip = $('#status-tip')
   const contextCell = $('#status-context-cell')
+  const advisorCell = $('#status-advisor-cell')
   let usage = {}
+  let advisorTimer = null
+  let advisorHideTimer = null
+  let advisorStartedAt = 0
+  let advisorTimeoutMs = 0
 
   function write(cell, value, title) {
     if (!cell) return
@@ -57,9 +63,51 @@ export function createStatusBar() {
     }))
   }
 
+  function renderAdvisor() {
+    if (!advisorCell || !cells.advisor) return
+    const elapsed = Math.max(0, Math.round((Date.now() - advisorStartedAt) / 1000))
+    advisorCell.classList.remove('hidden')
+    cells.advisor.textContent = `咨询中 · ${elapsed}s`
+    const minutes = Math.max(1, Math.round((advisorTimeoutMs || 120000) / 60000))
+    advisorCell.title = `顾问咨询中；最长 ${minutes} 分钟，插话可中断`
+  }
+
+  function clearAdvisorTimer() {
+    if (advisorTimer) clearInterval(advisorTimer)
+    advisorTimer = null
+    if (advisorHideTimer) clearTimeout(advisorHideTimer)
+    advisorHideTimer = null
+  }
+
+  function setAdvisor(event = {}) {
+    if (!advisorCell || !cells.advisor) return
+    clearAdvisorTimer()
+    if (event.phase === 'start') {
+      advisorStartedAt = Number(event.startedAt) || Date.now()
+      advisorTimeoutMs = Number(event.timeoutMs) || 120000
+      renderAdvisor()
+      advisorTimer = setInterval(renderAdvisor, 1000)
+      return
+    }
+    if (event.phase === 'end') {
+      advisorCell.classList.remove('hidden')
+      cells.advisor.textContent = event.outcome === 'timed_out' ? '已超时' : '已返回'
+      advisorCell.title = event.outcome === 'timed_out'
+        ? '顾问超过上限没有返回；主模型会按自己的判断继续'
+        : '顾问本轮已返回'
+      advisorHideTimer = setTimeout(() => {
+        advisorCell.classList.add('hidden')
+        cells.advisor.textContent = DASH
+      }, 2200)
+    }
+  }
+
   function render() {
-    const { last = null, totals = null, maxContextTokens = 0, cost = null } = usage
+    const { last = null, totals = null, maxContextTokens = 0, cost = null, advisorUsage = null, advisorCost = null } = usage
     const limit = Number(maxContextTokens) || 0
+    const advisorMoney = formatCost(advisorCost)
+    const advisorNote = advisorMoney ? `；其中顾问 ${advisorMoney}` : ''
+    const advisorTokens = Number(advisorUsage?.total) > 0 ? `（含顾问 ${compactTokens(advisorUsage.total)}）` : ''
     // 上下文占比只看最近一次请求：合计里含历史轮次，拿它算会把窗口算爆。
     // 有拆分面板就不再挂原生 title：两套提示同时弹会很吵。
     const latest = last ? inputTotalOf(last) : 0
@@ -72,7 +120,7 @@ export function createStatusBar() {
 
     // 费用不依赖 usage：一次调用都没记录的老会话也可能算出了钱。
     const money = formatCost(cost)
-    write(cells.cost, money || DASH, money ? '本会话累计费用（按配置单价估算）' : '没配单价：只统计 token，不算钱')
+    write(cells.cost, money || DASH, money ? `本会话累计费用（按配置单价估算${advisorNote}）` : '没配单价：只统计 token，不算钱')
 
     if (!totals?.known) {
       const note = '这个会话还没有用量记录'
@@ -83,8 +131,8 @@ export function createStatusBar() {
     }
 
     const inputTotal = inputTotalOf(totals)
-    write(cells.input, compactTokens(inputTotal), `本会话累计输入 ${compactTokens(inputTotal)}（其中缓存读取 ${compactTokens(totals.cacheRead)}）`)
-    write(cells.output, compactTokens(totals.output), `本会话累计输出 ${compactTokens(totals.output)}`)
+    write(cells.input, compactTokens(inputTotal), `本会话累计输入 ${compactTokens(inputTotal)}（其中缓存读取 ${compactTokens(totals.cacheRead)}）${advisorTokens}`)
+    write(cells.output, compactTokens(totals.output), `本会话累计输出 ${compactTokens(totals.output)}${advisorTokens}`)
     const hit = cacheHitRate(totals)
     if (hit === null) {
       write(cells.cache, DASH, '这一轮没有报告缓存用量')
@@ -98,6 +146,7 @@ export function createStatusBar() {
       usage = next ?? {}
       render()
     },
+    setAdvisor,
     // 换了模型或改了上下文长度：占比要按新上限重算，其余数字不变。
     setLimit(limit) {
       if (usage.maxContextTokens === limit) return

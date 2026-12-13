@@ -6910,6 +6910,14 @@ await check('tui: status bar reflects busy state and active tool', () => {
   )
   assert.match(busy, /working 5s/)
   assert.match(busy, /Edit a\.js/)
+  const now = Date.now()
+  const advising = renderStatusBar(
+    { busy: true, bottom: true, startedAt: now - 12_000, activeTools: [], advisor: { startedAt: now - 12_000, timeoutMs: 120_000 } },
+    { model: 'm', mode: 'default' },
+    now,
+  )
+  assert.match(advising, /顾问咨询中 · 12s/)
+  assert.match(advising, /最长 2m，插话可中断/)
   const scrolled = renderStatusBar({ busy: false, bottom: false, scroll: 42, status: '', activeTools: [] }, {})
   assert.match(scrolled, /scroll 42/)
   assert.equal(formatDuration(65_000), '1m05s')
@@ -10188,9 +10196,12 @@ await check('core: model registry normalizes entries, maps thinking levels and f
     maxContextTokens: '',
     maxTokens: '16000',
     thinking: 'high',
+    supportsImages: true,
     pricing: { input: 0.6, currency: 'cny', offPeak: { from: '00:30', to: '08:30', input: 0.3 } },
   })
   assert.equal(entry.name, 'DeepSeek V4.1')
+  assert.equal(entry.supportsImages, true, '视觉能力要能从登记表读出来')
+  assert.equal(normalizeModelEntry('No Vision', { provider: 'openai', baseUrl: 'https://x', model: 'm' }).supportsImages, false, '缺省不能猜成支持视觉')
   assert.equal(entry.baseUrl, 'https://api.example.com/v1', '尾部斜杠去掉，换端点时才对得上')
   assert.equal(entry.apiKey, 'sk-secret')
   assert.equal(entry.model, 'deepseek-ai/DeepSeek-V4.1')
@@ -11042,31 +11053,54 @@ await check('usage meter: 账本补齐合计、只累加当前会话、换会话
       JSON.stringify({ type: 'message', role: 'user' }),
       JSON.stringify({ type: 'ledger', event: 'model_request', round: 2, toolResultTokens: 900 }),
       JSON.stringify({ ...response(200, 40, 0), cost: { input: 0.001, output: 0.002, cache: 0, total: 0.003, currency: 'CNY' } }),
+      JSON.stringify({
+        type: 'ledger',
+        event: 'advisor_response',
+        round: 2,
+        usage: { input: 80, output: 8, cacheRead: 0, cacheWrite: 0, inputTotal: 80, inputExcludesCache: false, known: true },
+        durationMs: 1000,
+      }),
     ].join('\n')}\n`,
   )
   await writeFile(fileB, `${JSON.stringify(response(7, 3, 0))}\n`)
 
   const meter = createUsageMeter()
   const seeded = await meter.sync('a', fileA)
-  assert.equal(seeded.totals.input, 300, '合计来自账本里全部 model_response')
-  assert.equal(seeded.totals.output, 60)
+  assert.equal(seeded.totals.input, 380, '合计来自账本里全部 model_response 与 advisor_response')
+  assert.equal(seeded.totals.output, 68)
   assert.equal(seeded.totals.cacheRead, 60)
-  assert.equal(seeded.last.input, 200, '上下文占比看的是最近一次请求，不是合计')
+  assert.equal(seeded.last.input, 200, '上下文占比看的是最近一次主模型请求，不被顾问响应顶掉')
+  assert.equal(seeded.advisorUsage.input, 80, '顾问用量单独累计')
+  assert.equal(seeded.advisorMs, 1000, '顾问耗时单独累计')
   assert.equal(seeded.cost.total, 0.003, '总费用按账本里记下的每一笔累加')
   assert.equal(seeded.cost.currency, 'CNY')
   assert.equal(seeded.toolResultTokens, 900, '最近一次请求里工具结果占的 token')
 
   const live = { input: 50, output: 10, cacheRead: 0, cacheWrite: 0, inputTotal: 50, inputExcludesCache: false, known: true }
   const noted = meter.note('a', live, { cost: { input: 0, output: 0.001, cache: 0, total: 0.001, currency: 'CNY' }, toolResultTokens: 1200 })
-  assert.equal(noted.totals.input, 350)
+  assert.equal(noted.totals.input, 430)
   assert.equal(noted.last.input, 50)
   assert.equal(noted.cost.total, 0.004, '新一轮的费用加在会话总费用上')
   assert.equal(noted.toolResultTokens, 1200)
   assert.equal(meter.note('b', live), null, '别的会话的响应不能混进当前合计')
 
   const again = await meter.sync('a', fileA)
-  assert.equal(again.totals.input, 350, '同一个会话不重扫账本，已经累加的增量不会被抹掉')
+  assert.equal(again.totals.input, 430, '同一个会话不重扫账本，已经累加的增量不会被抹掉')
   assert.equal(again.cost.total, 0.004, '重扫也不会把总费用重置')
+
+  const advisorLive = {
+    input: 80,
+    output: 8,
+    cacheRead: 0,
+    cacheWrite: 0,
+    inputTotal: 80,
+    inputExcludesCache: false,
+    known: true,
+  }
+  const advisorNoted = meter.note('a', advisorLive, { advisor: true, durationMs: 1000 })
+  assert.equal(advisorNoted.totals.input, 510, '顾问实时用量也进会话合计')
+  assert.equal(advisorNoted.last.input, 50, '顾问响应不能顶掉主模型的最近请求')
+  assert.equal(advisorNoted.advisorUsage.input, 160)
 
   const switched = await meter.sync('b', fileB)
   assert.equal(switched.totals.input, 7, '换会话按账本重读')
@@ -11983,6 +12017,7 @@ await check('web: 那一行排在正文之后、改动汇总之前，复制按�
       ms: 20_000,
       rate: 60,
       cost: { total: 0.0123, currency: 'USD' },
+      advisor: { input: 50, output: 5, cost: { total: 0.0002, currency: 'USD' }, ms: 1000 },
       at: Date.now(),
     })
     turn.attachCopy()
@@ -11995,6 +12030,8 @@ await check('web: 那一行排在正文之后、改动汇总之前，复制按�
     assert.match(row.textContent, /mock-model/)
     assert.match(row.textContent, /60\.0 tok\/s/)
     assert.match(row.textContent, /\$0\.012/)
+    assert.match(row.textContent, /顾问 5 tok/, '顾问用量单独一格，不混进主模型速率')
+    assert.match(row.textContent, /顾问.*1\.0 秒/)
     assert.match(row.textContent, /\d{2}:\d{2}$/, '时间戳是这一行的最后一格')
     assert.equal(turn.node.querySelector('.msg-copy'), null, '复制按钮在行内，不再往角上挂一个')
 
@@ -13109,17 +13146,34 @@ await check('session: 历史每一轮都带回模型、速率、费用与完成�
   })
   await session.append({
     type: 'ledger',
+    event: 'advisor_response',
+    turn: 1,
+    modelName: 'Flagship',
+    durationMs: 1000,
+    usage: { input: 50, output: 5 },
+    cost: { input: 0.0001, output: 0.0001, cache: 0, total: 0.0002, currency: 'USD' },
+  })
+  await session.append({
+    type: 'ledger',
     event: 'turn_end',
     turn: 1,
-    usage: { input: 10, output: 400 },
-    cost: { input: 0.001, output: 0.002, cache: 0, total: 0.003, currency: 'USD' },
+    usage: { input: 60, output: 405 },
+    cost: { input: 0.0011, output: 0.0021, cache: 0, total: 0.0032, currency: 'USD' },
+    mainUsage: { input: 10, output: 400 },
+    mainCost: { input: 0.001, output: 0.002, cache: 0, total: 0.003, currency: 'USD' },
+    mainMs: 2000,
+    advisorUsage: { input: 50, output: 5 },
+    advisorCost: { input: 0.0001, output: 0.0001, cache: 0, total: 0.0002, currency: 'USD' },
+    advisorMs: 1000,
   })
   const view = await Session.resumeWithProduced(root, session.id)
   assert.equal(view.turns.length, 1, '一轮一条')
   assert.equal(view.turns[0].after, 1, '贴在那一轮最后一条消息上')
   assert.equal(view.turns[0].meta.model, 'mock-a')
   assert.equal(view.turns[0].meta.rate, 200, '400 词元 / 2 秒，工具耗时不算进去')
-  assert.equal(view.turns[0].meta.cost.total, 0.003)
+  assert.equal(view.turns[0].meta.cost.total, 0.003, '主模型费用不能被顾问费用混入')
+  assert.equal(view.turns[0].meta.advisor.output, 5)
+  assert.equal(view.turns[0].meta.advisor.cost.total, 0.0002, '历史恢复时顾问费用要单独保留')
   assert.ok(view.turns[0].meta.at, '完成时间来自 turn_end 的 ts')
 })
 
@@ -17567,6 +17621,33 @@ await check('cli: --attach accepts repeated media file paths', () => {
   assert.deepEqual(parsed.attachments, ['one.png', 'two.mp3'])
 })
 
+await check('cli: --advisor 是本次运行的显式开关，支持登记名与 provider/model', async () => {
+  assert.equal(parseArgs(['-p', 'x', '--advisor', 'off']).advisor, 'off')
+  const { saveModelRegistry } = await import('../src/model-registry.js')
+  const { applyAdvisorOption } = await import('../src/advisor.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-cli-'))
+  const file = path.join(dir, 'models.json')
+  const previous = process.env.GEINI_MODEL_REGISTRY
+  process.env.GEINI_MODEL_REGISTRY = file
+  await saveModelRegistry([{
+    name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', apiKey: '',
+    model: 'flagship-id', thinking: 'auto',
+  }], { file })
+  const calls = []
+  const fake = { setAdvisor: async input => { calls.push(input); return input } }
+  try {
+    await applyAdvisorOption(fake, 'openai/flagship-id')
+    assert.equal(calls[0].model, 'Flagship', 'provider/model 要解析回登记表里的稳定名称')
+    assert.equal(calls[0].enabled, true)
+    await applyAdvisorOption(fake, 'off')
+    assert.equal(calls[1].enabled, false, 'off 不读模型表也能关闭')
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MODEL_REGISTRY
+    else process.env.GEINI_MODEL_REGISTRY = previous
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 await check('cli: config 只有显式 --tui/--no-tui 才产生 tui 补丁，否则进入交互向导', async () => {
   // tui 在 parseArgs 里默认 true 会让 configPatchFrom 永远拿到非空补丁：
   // `geini config` 直接写文件退出，向导一题都不问。
@@ -18989,6 +19070,54 @@ await check('advisor: 使用登记表的独立模型，证据由宿主组装且�
   }
 })
 
+await check('advisor: 只有登记了视觉能力的顾问才转发图片，否则留占位', async () => {
+  const { runAdvisor } = await import('../src/advisor.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-image-'))
+  const imagePath = path.join(dir, 'screen.png')
+  await writeFile(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  const entry = supportsImages => ({
+    name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', apiKey: '',
+    model: 'flagship-id', maxContextTokens: null, maxTokens: null, thinking: 'auto', pricing: null,
+    supportsImages,
+  })
+  const messages = [{
+    role: 'user',
+    content: [
+      { type: 'text', text: '看这张截图' },
+      { type: 'media', mediaType: 'image/png', path: imagePath, name: 'screen.png', size: 8 },
+    ],
+  }]
+  let captured
+  const run = supportsImages => runAdvisor({
+    config: { advisorModel: 'Flagship', advisorModelKey: ADVISOR_TEST_KEY },
+    cwd: dir,
+    messages,
+    input: { question: '截图里的按钮对吗？', includeDiff: false },
+    loadRegistry: async () => ({ models: [entry(supportsImages)] }),
+    clientFactory: () => ({
+      createMessage: async request => {
+        captured = request
+        return { content: [{ type: 'text', text: JSON.stringify({ verdict: 'agree', summary: 'ok', evidence: ['E1'] }) }], usage: {} }
+      },
+    }),
+  })
+  try {
+    const visual = await run(true)
+    assert.equal(visual.images, 1)
+    assert.ok(Array.isArray(captured.messages[0].content), '支持视觉时 content 是块数组')
+    assert.match(captured.messages[0].content[0].text, /\[image attached: screen\.png\]/)
+    assert.equal(captured.messages[0].content[1].type, 'image')
+    assert.equal(captured.messages[0].content[1].source.media_type, 'image/png')
+
+    const textOnly = await run(false)
+    assert.equal(textOnly.images, 0)
+    assert.equal(typeof captured.messages[0].content, 'string')
+    assert.match(captured.messages[0].content, /\[image omitted: screen\.png\]/, '不支持视觉时必须明确占位')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 await check('advisor: 超时中止并记录失败，不留下无限等待的咨询', async () => {
   const { runAdvisor } = await import('../src/advisor.js')
   const entry = {
@@ -19507,6 +19636,8 @@ await check('advisor: Agent 默认隐藏工具，手动开启后可见，Router 
   const file = path.join(dir, 'models.json')
   const previous = process.env.GEINI_MODEL_REGISTRY
   process.env.GEINI_MODEL_REGISTRY = file
+  const usageEvents = []
+  const advisorEvents = []
   await saveModelRegistry([{
     name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', apiKey: '',
     model: 'flagship-id', thinking: 'auto',
@@ -19520,6 +19651,10 @@ await check('advisor: Agent 默认隐藏工具，手动开启后可见，Router 
     rawOutput: () => {},
     ask: async () => 'n',
     runtime: { hooks: {}, skills: new Map() },
+    events: {
+      onUsage: payload => usageEvents.push(payload),
+      onAdvisor: payload => advisorEvents.push(payload),
+    },
   })
   try {
     assert.ok(!agent.availableTools().some(tool => tool.name === 'Advisor'), '默认关闭时模型看不到 Advisor')
@@ -19552,6 +19687,18 @@ await check('advisor: Agent 默认隐藏工具，手动开启后可见，Router 
     assert.ok(ledger.some(event => event.event === 'advisor_request' && event.modelName === 'Flagship'))
     assert.ok(ledger.some(event => event.event === 'advisor_response' && event.ok === true && event.outcome === 'advice'))
     assert.ok(ledger.some(event => event.event === 'turn_end' && event.usage?.input === 30), '主模型两次请求与顾问一次请求都进入本轮用量')
+    const turnEnd = ledger.find(event => event.event === 'turn_end')
+    assert.ok(turnEnd.mainUsage, '账本要保留主模型自己的用量')
+    assert.ok(turnEnd.advisorUsage, '账本要保留顾问自己的用量')
+    assert.equal(
+      turnEnd.usage.input,
+      turnEnd.mainUsage.input + turnEnd.advisorUsage.input,
+      '总用量仍等于主模型加顾问，预算口径不变',
+    )
+    assert.ok(usageEvents.some(event => event.advisor === false && event.mainUsage), '主模型用量事件要带独立字段')
+    assert.ok(usageEvents.some(event => event.advisor === true && event.advisorUsage), '顾问用量事件要能单独识别')
+    assert.ok(advisorEvents.some(event => event.phase === 'start' && event.timeoutMs > 0), '咨询开始要广播超时上限')
+    assert.ok(advisorEvents.some(event => event.phase === 'end' && event.durationMs >= 0), '咨询结束要广播耗时')
     assert.match(agent.system, /<advisor>/, '开启顾问后系统提示要写清何时咨询')
     await agent.setAdvisor({ enabled: false })
     assert.doesNotMatch(agent.system, /<advisor>/, '关闭顾问后系统提示不再出现顾问说明')
@@ -19691,6 +19838,9 @@ await check('advisor: 会话用量汇总包含顾问 token 与费用', async () 
     assert.equal(result.totals.input, 150)
     assert.equal(result.totals.output, 15)
     assert.equal(result.cost.total, 0.002)
+    assert.equal(result.advisorUsage.input, 50)
+    assert.equal(result.advisorUsage.output, 5)
+    assert.equal(result.advisorCost.total, 0.002, '顾问费用单独一路，不能只有混合后的总费用')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

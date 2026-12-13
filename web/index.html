@@ -320,6 +320,9 @@
         <span class="status-cell">输出词元：<span id="status-output" class="status-num">—</span></span>
         <span class="status-cell">缓存命中率：<span id="status-cache" class="status-num">—</span></span>
         <span class="status-cell">总费用：<span id="status-cost" class="status-num">—</span></span>
+        <span id="status-advisor-cell" class="status-cell hidden" title="顾问咨询中">
+          顾问：<span id="status-advisor" class="status-num">—</span>
+        </span>
       </div>
     </main>
 
@@ -666,6 +669,15 @@
                      spellcheck="false" autocomplete="off" placeholder="128000">
             </label>
           </div>
+        </section>
+
+        <section class="provider-group">
+          <div class="provider-group-head">
+            <h3 class="provider-group-title">图片输入</h3>
+            <button id="provider-images-toggle" class="ext-switch" type="button" role="switch"
+                    aria-checked="false" aria-label="开启图片输入"></button>
+          </div>
+          <p class="provider-tip">顾问转发截图、设计稿前要先确认这个模型支持视觉输入；关着时只写“图片已省略”。</p>
         </section>
 
         <section class="provider-group">

@@ -609,23 +609,58 @@ export async function startWebServer({
   // 账本写入晚于 onUsage，所以先按会话补齐历史合计，再把这次响应加上去：
   // 换会话后的第一条响应既不会漏掉，也不会重复计入。
   async function usageFrame(task, payload = {}) {
-    const { usage, cost, turnUsage, turnCost, turnMs, model, toolResultTokens } = payload
+    const {
+      usage, cost, turnUsage, turnCost, turnMs, model, toolResultTokens,
+      mainUsage, mainCost, mainMs, advisorUsage, advisorCost, advisorMs, advisor, durationMs,
+    } = payload
     await usageMeter.sync(task.id, task.session.file)
-    const next = usageMeter.note(task.id, usage, { cost, toolResultTokens })
+    const next = usageMeter.note(task.id, usage, {
+      cost,
+      toolResultTokens,
+      advisor: advisor === true,
+      durationMs,
+    })
     if (!next) return
-    const modelId = model || task.config?.model || liveConfig.model
-    const modelName = (await modelNamesFor([modelId], task.config ?? liveConfig)).get(String(modelId ?? '').trim())
-    // 回答末尾那一行：token 与费用跟着本轮累计走，速率只用模型生成时间。
-    // model 留原始 ID（账本与调试要看它），modelName 只负责界面显示。
-    task.turnMeta = {
-      ...buildTurnMeta({
-        model: modelId,
-        output: turnUsage?.output,
-        ms: turnMs,
-        cost: turnCost ?? null,
-        at: Date.now(),
-      }),
-      ...(modelName ? { modelName } : {}),
+    const mainModelId = advisor === true
+      ? (task.config?.model || liveConfig.model)
+      : (model || task.config?.model || liveConfig.model)
+    const advisorModelId = advisor === true
+      ? (model || task.turnMeta?.advisor?.model || null)
+      : (task.turnMeta?.advisor?.model || null)
+    const names = await modelNamesFor([mainModelId, advisorModelId].filter(Boolean), task.config ?? liveConfig)
+    const modelName = names.get(String(mainModelId ?? '').trim())
+    const advisorModelName = names.get(String(advisorModelId ?? '').trim())
+    // 主模型和顾问分开展示：主模型走原字段；顾问单独挂在 advisor 上，
+    // 没有 mainUsage 的旧事件仍退回 turnUsage，避免历史会话丢掉回答末尾那一行。
+    const hasMain = mainUsage != null || advisor !== true
+    const mainOutput = mainUsage?.output ?? (advisor === true ? null : turnUsage?.output)
+    const mainTime = mainMs ?? (advisor === true ? null : turnMs)
+    const mainSpend = mainCost ?? (advisor === true ? null : turnCost)
+    if (hasMain) {
+      task.turnMeta = {
+        ...buildTurnMeta({
+          model: mainModelId,
+          output: mainOutput,
+          ms: mainTime,
+          cost: mainSpend ?? null,
+          at: Date.now(),
+        }),
+        ...(modelName ? { modelName } : {}),
+      }
+    }
+    if (advisorUsage || advisorCost || advisorMs) {
+      task.turnMeta = {
+        ...(task.turnMeta ?? {}),
+        advisor: {
+          input: advisorUsage?.input ?? 0,
+          output: advisorUsage?.output ?? 0,
+          total: advisorUsage?.total ?? 0,
+          cost: advisorCost ?? null,
+          ms: advisorMs ?? 0,
+          model: advisorModelId,
+          ...(advisorModelName ? { modelName: advisorModelName } : {}),
+        },
+      }
     }
     emit(task, E.USAGE, { ...next, maxContextTokens: contextLimit(), turn: task.turnMeta })
   }
@@ -1250,6 +1285,9 @@ export async function startWebServer({
             usageFrame(task, payload).catch(() => {
               // 读不到账本只是状态栏少更新一次，不该打断这一轮。
             })
+          },
+          onAdvisor: payload => {
+            emit(task, E.ADVISOR, { sessionId: task.id, ...payload })
           },
         },
       })

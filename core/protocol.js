@@ -8,6 +8,8 @@ export const WEB_EVENTS = Object.freeze({
   PROGRESS: 'progress',
   // 本轮用量：最近一次请求的输入决定上下文占比，合计决定词元与缓存命中率。
   USAGE: 'usage',
+  // 顾问咨询的起止（含 startedAt / timeoutMs）；前端据此显示“咨询中 · 12s”。
+  ADVISOR: 'advisor',
   PERMISSION: 'permission',
   QUESTION: 'question',
   // 待答条目已经结束（用户作答、停止、任务收尾）：重放时据此收起过期的确认/提问卡片。

@@ -40,7 +40,7 @@ import { loadTodos, renderRecitation, saveTodos, todoFile } from './todos.js'
 import { saveSessionArtifact } from './artifacts.js'
 import { Session } from './session.js'
 import { runAdvisor, resolveAdvisorEntry } from './advisor.js'
-import { advisorGuidance, advisorIdentity, advisorSteerError } from '../core/advisor.js'
+import { advisorGuidance, advisorIdentity, advisorSteerError, ADVISOR_DEFAULTS } from '../core/advisor.js'
 import { createSubagentTrace } from './subagent-trace.js'
 import { loadModelRegistry } from './model-registry.js'
 import { lessonContext } from './insights.js'
@@ -342,6 +342,13 @@ export class Agent {
     this.advisorClientFactory = advisorClientFactory
     // 本轮模型真正在生成的时间：回答末尾的输出速率要用它，不能把工具执行的耗时算进去。
     this.turnMs = 0
+    // 主模型与顾问分开记账：turnUsage/turnCost 仍作为预算用的总量，展示层不能再混在一起。
+    this.mainUsage = null
+    this.mainCost = null
+    this.mainMs = 0
+    this.advisorUsage = null
+    this.advisorCost = null
+    this.advisorMs = 0
     // 会话目标是首条用户消息：它只在会话开始被声明一次，之后只会越漂越远。
     this.goal = ''
     this.goalRestatedAt = 0
@@ -860,6 +867,12 @@ export class Agent {
     this.turnUsage = null
     this.turnCost = null
     this.turnMs = 0
+    this.mainUsage = null
+    this.mainCost = null
+    this.mainMs = 0
+    this.advisorUsage = null
+    this.advisorCost = null
+    this.advisorMs = 0
     this.lastTurn = null
     this.questionsAsked = 0
     this.advisorCalls = 0
@@ -1005,6 +1018,16 @@ export class Agent {
       ? AbortSignal.any([this.signal, advisorAbort.signal])
       : advisorAbort.signal
     const previousAdvice = this.advisorHistory.slice(-3)
+    const advisorStartedAt = Date.now()
+    const advisorTimeoutMs = Number(this.config.advisorTimeoutMs) || ADVISOR_DEFAULTS.timeoutMs
+    let advisorOutcome = null
+    this.events?.onAdvisor?.({
+      phase: 'start',
+      startedAt: advisorStartedAt,
+      timeoutMs: advisorTimeoutMs,
+      modelName: this.config.advisorModel,
+      direct,
+    })
     try {
       const result = await runAdvisor({
         config: this.config,
@@ -1025,6 +1048,9 @@ export class Agent {
         },
         onResponse: async data => {
           if (data.ok && this.turnActive && this.turnUsage) {
+            this.advisorUsage = addUsage(this.advisorUsage, data.usage)
+            this.advisorCost = addCost(this.advisorCost, data.cost)
+            this.advisorMs += data.durationMs
             this.turnUsage = addUsage(this.turnUsage, data.usage)
             this.turnCost = addCost(this.turnCost, data.cost)
             this.turnMs += data.durationMs
@@ -1035,6 +1061,13 @@ export class Agent {
               turnCost: this.turnCost,
               durationMs: data.durationMs,
               turnMs: this.turnMs,
+              mainUsage: this.mainUsage,
+              mainCost: this.mainCost,
+              mainMs: this.mainMs,
+              advisorUsage: this.advisorUsage,
+              advisorCost: this.advisorCost,
+              advisorMs: this.advisorMs,
+              advisor: true,
               model: data.model,
             })
           }
@@ -1053,6 +1086,8 @@ export class Agent {
             previousAdviceReview: data.report?.previousAdviceReview ?? null,
             omitted: data.omitted ?? null,
             omittedMessages: data.omittedMessages ?? null,
+            images: data.images ?? null,
+            imageError: data.imageError ?? null,
             usage: data.usage ?? null,
             cost: data.cost ?? null,
             durationMs: data.durationMs,
@@ -1061,6 +1096,7 @@ export class Agent {
         },
       })
       this.lastAdvisorResult = result
+      advisorOutcome = result.outcome
       // 只把最终结论放进历史；补证那一轮的中间报告不是“上一轮建议”的完整答复。
       if (result.report) {
         this.advisorHistory.push({
@@ -1074,6 +1110,15 @@ export class Agent {
       return result
     } finally {
       if (this.advisorAbort === advisorAbort) this.advisorAbort = null
+      this.events?.onAdvisor?.({
+        phase: 'end',
+        startedAt: advisorStartedAt,
+        timeoutMs: advisorTimeoutMs,
+        modelName: this.config.advisorModel,
+        direct,
+        outcome: advisorOutcome,
+        durationMs: Date.now() - advisorStartedAt,
+      })
     }
   }
 
@@ -1696,6 +1741,9 @@ export class Agent {
         const usage = normalizeUsage(response.usage ?? {})
         const cost = estimateCost(usage, resolvePricing(this.config ?? {}, this.config?.model ?? '', process.env))
         const durationMs = Date.now() - requestStarted
+        this.mainUsage = addUsage(this.mainUsage, usage)
+        this.mainCost = addCost(this.mainCost, cost)
+        this.mainMs += durationMs
         this.turnUsage = addUsage(this.turnUsage, usage)
         this.turnCost = addCost(this.turnCost, cost)
         this.turnMs += durationMs
@@ -2185,6 +2233,12 @@ export class Agent {
     this.turnUsage = { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0, inputTotal: 0, known: false }
     this.turnCost = null
     this.turnMs = 0
+    this.mainUsage = null
+    this.mainCost = null
+    this.mainMs = 0
+    this.advisorUsage = null
+    this.advisorCost = null
+    this.advisorMs = 0
     const turnStarted = Date.now()
     const configuredTimeBudget = Number(this.config?.turnTimeBudgetMs) > 0 ? Number(this.config.turnTimeBudgetMs) : 0
     this.ctx.deadline = configuredTimeBudget > 0 ? turnStarted + configuredTimeBudget : null
@@ -2455,6 +2509,9 @@ export class Agent {
         const cost = estimateCost(usage, pricing)
         // 同一个数既进账本也进用量事件：回答末尾的速率靠它，不能在两处各测一次。
         const durationMs = Date.now() - requestStarted
+        this.mainUsage = addUsage(this.mainUsage, usage)
+        this.mainCost = addCost(this.mainCost, cost)
+        this.mainMs += durationMs
         this.turnUsage = addUsage(this.turnUsage, usage)
         this.turnCost = addCost(this.turnCost, cost)
         this.turnMs += durationMs
@@ -2466,6 +2523,13 @@ export class Agent {
           turnCost: this.turnCost,
           durationMs,
           turnMs: this.turnMs,
+          mainUsage: this.mainUsage,
+          mainCost: this.mainCost,
+          mainMs: this.mainMs,
+          advisorUsage: this.advisorUsage,
+          advisorCost: this.advisorCost,
+          advisorMs: this.advisorMs,
+          advisor: false,
           model: this.config?.model ?? '',
           // 状态栏的上下文拆分：只报「这次请求里工具结果占多少」。
           toolResultTokens: requestToolTokens,
@@ -2751,6 +2815,12 @@ export class Agent {
         durationMs: Date.now() - turnStarted,
         usage: this.turnUsage,
         cost: this.turnCost,
+        mainUsage: this.mainUsage,
+        mainCost: this.mainCost,
+        mainMs: this.mainMs,
+        advisorUsage: this.advisorUsage,
+        advisorCost: this.advisorCost,
+        advisorMs: this.advisorMs,
       })
       await this.persistBreaker({ prompt: promptText, endReason, usedTools: turnToolCalls > 0 })
       await this.settleGoalTurn({ endReason, gate: gateOutcome })

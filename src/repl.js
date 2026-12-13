@@ -1,6 +1,7 @@
 
 import readline from 'node:readline'
 import { Agent } from './agent.js'
+import { applyAdvisorOption } from './advisor.js'
 import { MODE_HELP, MODES, assertModeForHost } from './permissions.js'
 import { isInteractiveHost } from './host-tty.js'
 import { Session } from './session.js'
@@ -82,7 +83,7 @@ export function createReplAskChoice({ interactive, output, readLine }) {
   }
 }
 
-export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessionId, role }) {
+export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessionId, role, advisor }) {
   let rl
   try {
     const { configForWorkspace } = await import('./workspace-model.js')
@@ -128,6 +129,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
   })
 
   await agent.init()
+  await applyAdvisorOption(agent, advisor)
   if (role === 'router') await enterAssistant(agent)
   if (resumeSessionId) {
     agent.restoreMessages(await Session.resumeMessages(cwd, resumeSessionId))

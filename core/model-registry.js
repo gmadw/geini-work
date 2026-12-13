@@ -125,6 +125,8 @@ export function normalizeModelEntry(name, raw) {
     maxContextTokens: readCount(raw.maxContextTokens, `模型「${id}」的上下文长度`),
     maxTokens: readCount(raw.maxTokens, `模型「${id}」的输出长度`),
     thinking,
+    // 只认显式 true；缺省是 false，未知模型不能被猜成能看图。
+    supportsImages: raw.supportsImages === true,
     pricing: normalizePricing(raw.pricing, `模型「${id}」`),
   }
 }

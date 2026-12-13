@@ -18,6 +18,7 @@ import { addJob, loadCron, runDueJobs, runJobById, CRON_DEFAULT_BUDGETS } from '
 import { runGoalLoop } from './goal-loop.js'
 import { DEFAULT_GOAL_CONTINUES } from '../core/goal.js'
 import { loadModelRegistry } from './model-registry.js'
+import { applyAdvisorOption } from './advisor.js'
 import { entryConfigPatch } from '../core/model-registry.js'
 import { createAcpServer, AcpClient } from './acp.js'
 import { createStdioAcpAgent } from './acp-stdio.js'
@@ -140,6 +141,8 @@ Options:
   --thinking <mode>        auto | off | on
   --reasoning-effort <n>  low | medium | high
   --thinking-budget <n>   Anthropic thinking token budget
+  --advisor <name|off>    use a registered advisor for this run (provider/model works too);
+                           default off, never written to config
   --mode <name>            permission mode: ${MODES.join(' | ')}
   --allow-unattended <m>   unattended hosts (pipe / CI / cron / subagent) may run with
                            <m> = acceptEdits | bypassPermissions; repeatable / comma-separated.
@@ -148,6 +151,9 @@ Options:
   --no-mcp                 skip connecting MCP servers
   --no-plugins             skip loading plugins
   --resume <id>            resume session by id
+  --advisor <name|off>     explicitly enable the advisor for this run, or turn it off;
+                           <name> is a models.json entry (provider/model also accepted).
+                           Default stays off; no persistent switch is written.
   --goal <objective>       attach a persistent goal object to this run (create / get / propose
                            via the Goal tool; the host settles complete / blocked, not the model)
   --goal-continue          keep sending continuation turns while the goal stays active
@@ -201,6 +207,7 @@ export function parseArgs(argv) {
     '--kind', '--session',
     '--question', '--chunk-tokens', '--parallel', '--max-chunks', '--only', '--ranges',
     '--allow-unattended', '--goal', '--goal-turns', '--goal-tokens', '--max-continues',
+    '--advisor',
   ])
 
   for (let i = 0; i < argv.length; i++) {
@@ -236,6 +243,7 @@ export function parseArgs(argv) {
       else if (arg === '--api-key') opts.apiKey = value
       else if (arg === '--mode') opts.permissionMode = value
       else if (arg === '--resume') opts.resume = value
+      else if (arg === '--advisor') opts.advisor = value
       else if (arg === '--cwd') opts.cwd = value
       else if (arg === '--set') opts.set = value
       else if (arg === '--provider') opts.provider = value
@@ -1198,8 +1206,8 @@ export async function main(argv) {
 
     const runInteractive = () =>
       config.tui && isInteractiveHost()
-        ? runTui({ config, cwd, runtime, resumeSessionId: opts.resume, fullscreen: opts.fullscreen === true })
-        : runRepl({ config, cwd, runtime, resumeSessionId: opts.resume })
+        ? runTui({ config, cwd, runtime, resumeSessionId: opts.resume, fullscreen: opts.fullscreen === true, advisor: opts.advisor })
+        : runRepl({ config, cwd, runtime, resumeSessionId: opts.resume, advisor: opts.advisor })
 
     if (opts.resume) {
       const messages = await Session.resumeMessages(cwd, opts.resume)
@@ -1219,6 +1227,7 @@ export async function main(argv) {
         ask: printAsk,
       })
       await agent.init()
+      await applyAdvisorOption(agent, opts.advisor)
       agent.restoreMessages(messages)
       await applyGoalFromOpts(agent, opts)
       process.stdout.write(`Resumed session ${opts.resume} (${messages.length} messages)\n`)
@@ -1248,6 +1257,7 @@ export async function main(argv) {
         ask: printAsk,
       })
       await agent.init()
+      await applyAdvisorOption(agent, opts.advisor)
       await applyGoalFromOpts(agent, opts)
       const media = opts.attachments?.length
         ? await mediaReferencesFromPaths(opts.attachments, cwd)

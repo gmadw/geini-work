@@ -234,6 +234,23 @@ function turnApi(node, content) {
       const took = ms < 950 ? `${Math.round(ms)} 毫秒` : `${(ms / 1000).toFixed(1)} 秒`
       if (Number(meta.output) > 0) cell('turn-meta-rate', formatRate(meta.rate), `${Math.round(meta.output)} 个输出词元 / ${took}`)
       cell('turn-meta-cost', formatCost(meta.cost) || '—', formatCost(meta.cost) ? '本轮费用' : '这个模型没配单价，算不出费用')
+      // 顾问单独一格：主模型的速率和费用不能被顾问消耗污染，否则看不出顾问值不值。
+      if (meta.advisor) {
+        const advisor = meta.advisor
+        const bits = []
+        if (Number(advisor.output) > 0) bits.push(`${Math.round(advisor.output)} tok`)
+        const advisorCost = formatCost(advisor.cost)
+        if (advisorCost) bits.push(advisorCost)
+        if (Number(advisor.ms) > 0) bits.push(`${(Number(advisor.ms) / 1000).toFixed(1)} 秒`)
+        const detail = [
+          (advisor.modelName || advisor.model) ? `顾问 ${advisor.modelName || advisor.model}` : '',
+          Number(advisor.input) > 0 ? `输入 ${Math.round(advisor.input)} tok` : '',
+          Number(advisor.output) > 0 ? `输出 ${Math.round(advisor.output)} tok` : '',
+          advisorCost ? `费用 ${advisorCost}` : '',
+          Number(advisor.ms) > 0 ? `耗时 ${(Number(advisor.ms) / 1000).toFixed(1)} 秒` : '',
+        ].filter(Boolean).join(' · ')
+        if (bits.length > 0) cell('turn-meta-advisor', `顾问 ${bits.join(' · ')}`, detail || '顾问用量')
+      }
       const stamp = stampTime(meta.at)
       if (stamp) cell('turn-meta-time', stamp, new Date(meta.at).toLocaleString('zh-CN'))
       metaRow.replaceChildren(...parts)

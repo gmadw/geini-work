@@ -1538,6 +1538,7 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 }
 .turn-meta-model { max-width: 24ch; overflow: hidden; text-overflow: ellipsis; }
 .turn-meta-cost { color: var(--ink-2); }
+.turn-meta-advisor { color: var(--accent); }
 
 /* 任务收尾：回答末尾的改动汇总 */
 .file-summary {

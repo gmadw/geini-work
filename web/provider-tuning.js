@@ -7,6 +7,7 @@ export function createTuning() {
   const els = {
     context: document.querySelector('#provider-context'),
     output: document.querySelector('#provider-output'),
+    imagesToggle: document.querySelector('#provider-images-toggle'),
     body: document.querySelector('#provider-thinking-body'),
     note: document.querySelector('#provider-thinking-note'),
     currency: document.querySelector('#provider-currency'),
@@ -39,6 +40,12 @@ export function createTuning() {
   }
 
   const offPeakOn = () => els.offPeakToggle.getAttribute('aria-checked') === 'true'
+
+  function setImages(on) {
+    els.imagesToggle.setAttribute('aria-checked', String(on))
+  }
+
+  const imagesOn = () => els.imagesToggle.getAttribute('aria-checked') === 'true'
 
   function ensureOption(value) {
     if (!value) return
@@ -97,6 +104,7 @@ export function createTuning() {
     els.output.placeholder = String(defaultOutput)
     els.context.value = info.maxContextTokens ?? ''
     els.output.value = info.maxTokens ?? ''
+    setImages(info.supportsImages === true)
 
     setThinking(info.thinking ?? thinkingLevel(info))
 
@@ -120,15 +128,17 @@ export function createTuning() {
   function reset() {
     fill({})
     setThinking('auto')
+    setImages(false)
     setOffPeak(false)
   }
 
-  // 面向登记表：长度与单价总是带上（留空 = 用默认 / 删条目），思考只给档位，
+  // 面向登记表：长度、单价与图片能力总是带上（留空 = 用默认 / 删条目），思考只给档位，
   // 三件套由服务端按档位展开，浏览器不自己拼。
   function collect() {
     return {
       maxContextTokens: readCount(els.context, '上下文长度'),
       maxTokens: readCount(els.output, '输出长度'),
+      supportsImages: imagesOn(),
       pricing: collectPricing(),
       thinking: selectedLevel(),
     }
@@ -139,6 +149,7 @@ export function createTuning() {
     for (const radio of radios()) {
       radio.addEventListener('change', () => setThinking(selectedLevel()))
     }
+    els.imagesToggle.addEventListener('click', () => setImages(!imagesOn()))
     els.offPeakToggle.addEventListener('click', () => setOffPeak(!offPeakOn()))
   }
 

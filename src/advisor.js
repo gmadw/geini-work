@@ -16,7 +16,10 @@ import {
   renderAdvisorReport,
 } from '../core/advisor.js'
 import { estimateCost, normalizeUsage, resolvePricing } from '../core/ledger.js'
+import { prepareMediaPayload } from './media.js'
 import { collectAdvisorEvidence, collectDrillDownEvidence } from './advisor-evidence.js'
+
+const MAX_ADVISOR_IMAGES = 4
 
 export { collectAdvisorEvidence, collectDrillDownEvidence }
 export { advisorGuidance }
@@ -78,6 +81,24 @@ export function resolveAdvisorEntry(config, models, { checkIdentity = true } = {
   return entry
 }
 
+export async function applyAdvisorOption(agent, option) {
+  const value = String(option ?? '').trim()
+  if (!value) return null
+  if (/^off$/iu.test(value)) return agent.setAdvisor({ enabled: false })
+  const registry = await loadModelRegistry()
+  let name = value
+  if (!registry.models.some(item => item.name === value)) {
+    const slash = value.indexOf('/')
+    if (slash > 0) {
+      const provider = value.slice(0, slash)
+      const model = value.slice(slash + 1)
+      const match = registry.models.find(item => item.provider === provider && item.model === model)
+      if (match) name = match.name
+    }
+  }
+  return agent.setAdvisor({ enabled: true, model: name })
+}
+
 export function advisorConfig(config, entry) {
   const patch = entryConfigPatch(entry)
   const pricing = entry.pricing
@@ -125,6 +146,36 @@ function shortReason(error, max = 200) {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text
 }
 
+function advisorImages(items, includedIds) {
+  const seen = new Set()
+  const images = []
+  for (const item of items) {
+    if (!includedIds.has(item.id)) continue
+    for (const image of item.images ?? []) {
+      const key = image.path ?? `${image.mediaType}:${image.data}`
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      images.push(image)
+      if (images.length >= MAX_ADVISOR_IMAGES) return images
+    }
+  }
+  return images
+}
+
+// 只把会话里已经出现过的图片转成顾问协议能接受的块；路径读不到或格式不支持时
+// 不拖垮整次咨询，交给 prompt 明确写“图片没转发成功”，顾问不会把它当成已经看过。
+async function prepareAdvisorImages(images, provider) {
+  if (!images.length) return { blocks: [], count: 0, error: null }
+  const content = images.map(image => image.block).filter(Boolean)
+  try {
+    const prepared = await prepareMediaPayload({ messages: [{ role: 'user', content }] }, provider)
+    const blocks = (prepared.messages?.[0]?.content ?? []).filter(block => block?.type === 'image')
+    return { blocks, count: blocks.length, error: blocks.length ? null : '图片没有转换为模型可读的输入' }
+  } catch (error) {
+    return { blocks: [], count: 0, error: shortReason(error) }
+  }
+}
+
 export async function runAdvisor(options) {
   const {
     config,
@@ -164,6 +215,8 @@ export async function runAdvisor(options) {
       evidence: [],
       omitted: 0,
       omittedMessages: 0,
+      images: 0,
+      imageError: null,
       modelName: entry?.name ?? String(config.advisorModel ?? ''),
       model: entry?.model ?? '',
       provider: entry?.provider ?? '',
@@ -188,7 +241,11 @@ export async function runAdvisor(options) {
   }
   const resolvedConfig = advisorConfig(config, entry)
   const timeoutMs = Number(config.advisorTimeoutMs) || ADVISOR_DEFAULTS.timeoutMs
-  const evidence = await collectAdvisorEvidence({ cwd, messages, input: options.input, subagents, evictedMessages })
+  const supportsImages = entry.supportsImages === true
+  const evidence = await collectAdvisorEvidence(
+    { cwd, messages, input: options.input, subagents, evictedMessages },
+    { supportsImages },
+  )
   const client = clientFactory(resolvedConfig)
 
   let items = evidence.items
@@ -206,6 +263,16 @@ export async function runAdvisor(options) {
       previousReport,
       previousAdvice,
     })
+    const includedIds = new Set(packed.evidence.map(item => item.id))
+    const imagePlan = supportsImages
+      ? await prepareAdvisorImages(advisorImages(items, includedIds), resolvedConfig.provider)
+      : { blocks: [], count: 0, error: null }
+    const imageNote = imagePlan.count > 0
+      ? `\n\nIMAGE_EVIDENCE: ${imagePlan.count} 张图片已作为本条消息的附件发送；只依据你实际能辨认的内容判断，看不清就要求补证。`
+      : imagePlan.error
+        ? `\n\nIMAGE_EVIDENCE: 会话中有图片，但宿主未能转发（${imagePlan.error}）；不要把未看到的图片当成已核对。`
+        : ''
+    const prompt = packed.prompt + imageNote
     const requestStartedAt = Date.now()
     await onRequest({
       attempt,
@@ -215,11 +282,13 @@ export async function runAdvisor(options) {
       baseUrl: entry.baseUrl,
       phase: evidence.input.phase,
       question: evidence.input.question,
-      promptChars: packed.prompt.length,
+      promptChars: prompt.length,
       evidence: packed.evidence,
       omitted: packed.omitted,
       omittedMessages: packed.omittedMessages,
       previousAdvice: packed.adviceIds,
+      images: imagePlan.count,
+      imageError: imagePlan.error,
     })
     const bounded = timeoutSignal(signal, timeoutMs)
     try {
@@ -227,7 +296,13 @@ export async function runAdvisor(options) {
       if (bounded.signal.aborted) throw bounded.signal.reason ?? new Error('Operation aborted')
       const response = await client.createMessage({
         system: advisorSystemPrompt(),
-        messages: [{ role: 'user', content: packed.prompt }],
+        // 没图时保持纯字符串，兼容只接受字符串 content 的适配器；有图才升级成块数组。
+        messages: [{
+          role: 'user',
+          content: imagePlan.count > 0
+            ? [{ type: 'text', text: prompt }, ...imagePlan.blocks]
+            : prompt,
+        }],
         tools: [],
         signal: bounded.signal,
       })
@@ -242,6 +317,8 @@ export async function runAdvisor(options) {
         evidence: packed.evidence,
         omitted: packed.omitted,
         omittedMessages: packed.omittedMessages,
+        images: imagePlan.count,
+        imageError: imagePlan.error,
         usage,
         cost,
         durationMs: Date.now() - requestStartedAt,
@@ -269,7 +346,7 @@ export async function runAdvisor(options) {
     }
     if (!followUp || attempt > 1 || last.truncated || last.report.needMore.length === 0) break
     // 补证排在原证据之前：预算不够时先被截断的应该是顾问已经看过的那部分。
-    const drill = await collectDrillDownEvidence({ cwd, messages, requests: last.report.needMore, subagents, evictedMessages, webSearch })
+    const drill = await collectDrillDownEvidence({ cwd, messages, requests: last.report.needMore, subagents, evictedMessages, webSearch, supportsImages })
     // 首条任务与最新消息是顾问理解任务的锚点，补证再多也不能把它们挤出预算。
     const anchors = evidence.items.filter(item => item.anchor)
     const rest = evidence.items.filter(item => !item.anchor)
@@ -295,6 +372,8 @@ export async function runAdvisor(options) {
     evidence: last.evidence,
     omitted: last.omitted,
     omittedMessages: last.omittedMessages,
+    images: last.images ?? 0,
+    imageError: last.imageError ?? null,
     modelName: entry.name,
     model: entry.model,
     provider: entry.provider,

@@ -53,6 +53,7 @@ export function createModelRegistry({ api, onEdit, onChanged }) {
     name.textContent = entry.name
     head.append(name)
     if (isActive) head.append(badge('当前', 'is-on'))
+    if (entry.supportsImages) head.append(badge('视觉'))
     if (!entry.apiKeySet) head.append(badge('无密钥'))
 
     const actions = document.createElement('span')
