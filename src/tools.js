@@ -362,6 +362,13 @@ export function isBackgroundToolResult(value) {
   return Boolean(value && value[BACKGROUND_RESULT] === true)
 }
 
+async function waitTool(input, ctx) {
+  if (typeof ctx?.waitForBackground !== 'function') {
+    throw new Error('Wait 只能等当前 Agent 启动的后台任务；请先用 Bash 的 timeout 把长命令转后台')
+  }
+  return ctx.waitForBackground({ handle: input?.handle, timeout: input?.timeout })
+}
+
 async function viewMediaTool(input, ctx) {
   const file = String(input?.file_path ?? '').trim()
   if (!file) throw new Error('file_path 不能为空：请给出要查看的图片、视频或音频文件路径')
@@ -557,6 +564,21 @@ export const TOOLS = [
       required: ['command'],
     },
     run: bashTool,
+  },
+  {
+    name: 'Wait',
+    readOnly: true,
+    description:
+      'Wait for a background handle started by Bash (for example bg-1). Returns when the job finishes, when the timeout is reached, or immediately when the user interjects. Prefer this over polling with Bash sleep.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        handle: { type: 'string', description: 'Background handle returned by Bash, e.g. bg-1' },
+        timeout: { type: 'number', description: 'Maximum wait in milliseconds (default 30000)' },
+      },
+      required: ['handle'],
+    },
+    run: waitTool,
   },
   {
     name: 'TodoWrite',

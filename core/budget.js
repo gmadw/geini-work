@@ -46,3 +46,56 @@ export function budgetWarningText({ wall = 'tokens', level = 80, used = 0, limit
     : '开始收敛：优先完成当前步骤并记录证据，不要开新的长链路。'
   return `[harness] 预算预警（${level}%）：${wallLabel}已用 ${used}/${limit}${suffix}。${action}`
 }
+
+// 树级 token 预算：根会话持有一个 ledger，子代理与根共享 used。
+// limit=0 表示不限；remaining 返回 Infinity，调用方不必到处判空。
+export function createBudgetLedger(limit = 0) {
+  const total = Number(limit)
+  return {
+    limit: Number.isFinite(total) && total > 0 ? Math.floor(total) : 0,
+    used: 0,
+    reserved: 0,
+    spawned: 0,
+  }
+}
+
+export function resetBudgetLedger(ledger, limit = 0) {
+  if (!ledger) return createBudgetLedger(limit)
+  const total = Number(limit)
+  ledger.limit = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0
+  ledger.used = 0
+  ledger.reserved = 0
+  ledger.spawned = 0
+  return ledger
+}
+
+export function chargeBudgetLedger(ledger, tokens = 0) {
+  if (!ledger) return 0
+  const amount = Math.max(0, Number(tokens) || 0)
+  if (amount > 0) ledger.used += amount
+  return ledger.used
+}
+
+// 子代理启动时先占用一份额度，避免三个并行子代理在各自第一次响应前
+// 都看到“根还有全额”，最后一起越过根上限。额度在子代理结束时释放；
+// 实际消耗仍由 chargeBudgetLedger 记在 used 里。
+export function reserveBudgetLedger(ledger, tokens = 0) {
+  if (!ledger) return 0
+  const amount = Math.max(0, Math.floor(Number(tokens) || 0))
+  if (amount > 0) ledger.reserved = Math.max(0, Number(ledger.reserved) || 0) + amount
+  return amount
+}
+
+export function releaseBudgetLedger(ledger, tokens = 0) {
+  if (!ledger) return 0
+  const amount = Math.max(0, Math.floor(Number(tokens) || 0))
+  if (amount > 0) ledger.reserved = Math.max(0, (Number(ledger.reserved) || 0) - amount)
+  return ledger.reserved
+}
+
+export function budgetLedgerRemaining(ledger) {
+  if (!ledger || !(ledger.limit > 0)) return Infinity
+  const used = Math.max(0, Number(ledger.used) || 0)
+  const reserved = Math.max(0, Number(ledger.reserved) || 0)
+  return Math.max(0, ledger.limit - used - reserved)
+}

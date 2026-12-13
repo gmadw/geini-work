@@ -1,6 +1,6 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-13T14:55:28.795Z
+生成时间：2026-12-13T15:44:10.127Z
 扫描范围：249 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
 
 ## 结论
@@ -71,7 +71,7 @@
 - `src/acp-stdio.js` — node:readline:1
 - `src/acp.js` — node:net:2, node:http:1
 - `src/advisor-evidence.js` — node:path:4, node:fs/promises:3, node:child_process:2, node:util:5
-- `src/agent.js` — node:path:41, node:crypto:42
+- `src/agent.js` — node:path:47, node:crypto:48
 - `src/artifacts.js` — node:path:3, node:fs/promises:1, node:crypto:2
 - `src/assistant-cli.js` — node:readline:4
 - `src/assistant-config.js` — node:path:5, node:fs/promises:4

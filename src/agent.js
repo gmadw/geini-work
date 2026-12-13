@@ -6,7 +6,7 @@ import { createClient, isContextOverflowError } from './llm.js'
 import { runHooks, loadHooks, mergeHooks } from './hooks.js'
 import { skillsIndex, loadSkills, createSkillTool } from './skills.js'
 import { loadPlugins } from './plugins.js'
-import { compactMessages, degradeSummary, localSummary, messagesTokens, SUMMARY_STAGES, toolResultTokens, estimateTokens } from './compact.js'
+import { compactMessages, degradeSummary, localSummary, messagesTokens, planCompaction, SUMMARY_PREFIX, SUMMARY_STAGES, toolResultTokens, estimateTokens } from './compact.js'
 import {
   BREAKER_PAUSE_AT,
   BREAKER_REMIND_AT,
@@ -20,9 +20,15 @@ import {
 } from '../core/breaker.js'
 import { COMPLETION_GATE_NUDGE, gateCompletion } from '../core/completion-gate.js'
 import {
+  budgetLedgerRemaining,
   budgetPressure,
   budgetWarningText,
+  chargeBudgetLedger,
+  createBudgetLedger,
   normalizeReserve,
+  releaseBudgetLedger,
+  reserveBudgetLedger,
+  resetBudgetLedger,
   usableBudget,
 } from '../core/budget.js'
 import {
@@ -89,6 +95,7 @@ const TOOL_RESULT_ARCHIVE_CHARS = 20_000
 const TOOL_RESULT_HEAD_CHARS = 4_000
 // 后台任务并发上限：再多就不是"把等待摘出去"，而是在后台堆一堆没人看的东西。
 const MAX_BACKGROUND_JOBS = 4
+const MAX_BACKGROUND_FINISHED = 8
 // 子代理续跑（append）：只留最近几个，退出内存不落盘——它是"还能接着问"的缓存，不是会话记录。
 const MAX_RETAINED_SUBAGENTS = 4
 const SUBAGENT_ROLES = new Set(['worker', 'explore', 'verifier'])
@@ -236,7 +243,7 @@ function clipGoal(text, max = 800) {
 }
 
 export class Agent {
-  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null }) {
+  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null }) {
     this.config = config
     this.cwd = cwd
     this.output = output
@@ -272,6 +279,13 @@ export class Agent {
     // 大段工具结果落到会话产物目录；子代理继承父会话的目录，避免在临时 cwd 下另建一份。
     this.artifactsDir = artifactsDir ?? session?.artifactsDir ?? (session?.id ? sessionArtifactsDir(cwd, session.id) : null)
     this.mode = mode ?? config.permissionMode ?? 'default'
+    // 树级 token 预算：根 Agent 拥有 ledger，子代理共享同一个对象。
+    // shared 的 child 不重置 ledger；自己的 turnUsage 仍独立，用来判断 childBudget 的剩余。
+    // 构造时就建好根 ledger，保证“还没进入 send 就 spawn”的路径也能看到根额度。
+    const ownTreeLimit = Number(config?.turnTokenBudget) > 0 ? Number(config.turnTokenBudget) : 0
+    this.budgetLedger = budgetLedger ?? (ownTreeLimit > 0 ? createBudgetLedger(ownTreeLimit) : null)
+    this.budgetShared = Boolean(budgetLedger)
+    this.budgetOwner = !budgetLedger
     this.runtime = runtime ?? { hooks: {}, skills: new Map() }
     this.hooks = this.runtime.hooks ?? {}
     this.client = createClient(config)
@@ -315,6 +329,7 @@ export class Agent {
       // 超时 Bash 转后台的入口：并发上限由宿主判断，Bash 工具只负责把运行中的句柄交出来。
       canBackground: () => this.backgroundJobs.size < MAX_BACKGROUND_JOBS,
       startBackground: payload => this.startBackgroundJob(payload),
+      waitForBackground: payload => this.waitForBackground(payload),
       askChoice: question => this.requestChoice(question),
     }
     this.messages = []
@@ -341,6 +356,12 @@ export class Agent {
     this.lastInputTotal = 0
     this.lastInputMessageTokens = 0
     this.prefillInputTotal = 0
+    // 最近一次 resume 用的 compact 快照；授权只作为审计快照，不在这里恢复。
+    this.checkpoint = null
+    // 投机压缩：在“常规压缩采用点”前 5% 窗口预生成摘要，只覆盖前缀并带 messagesVersion。
+    // 默认 ratio=0.5 时是 45%→50%；把 compactThresholdRatio 配到 0.9 时正好是 65%→70%。
+    // 真正撞线时只有前缀未变、摘要已就绪才采用，否则丢弃走正常压缩。
+    this.speculativeCompaction = null
     // 同一面墙的 80% / 95% 只提醒一次，避免每轮刷屏。
     this.budgetReminders = new Set()
     // 最近一次 send 的真实收尾状态：Route 等调用方不能把“正常返回消息”误当成“任务完成”。
@@ -374,7 +395,11 @@ export class Agent {
     this.goalBudgetNotified = false
     // 超时 Bash 转后台：进程结束时把输出回注成一条隐藏消息，模型不需要轮询。
     this.backgroundJobs = new Map()
+    // 已结束任务的短生命周期结果：Wait 晚到一步时还能拿到 exit code / 输出，而不是只看到“找不到”。
+    this.backgroundFinished = new Map()
     this.backgroundSeq = 0
+    // Wait 的用户打断信号：只在 turnActive 时由 interject() 触发；每轮开始重置。
+    this.inputAbort = new AbortController()
     // 可续跑的子代理：Task append=true 复用同一个子会话，而不是重新给它讲一遍背景。
     this.subagents = new Map()
     // 配额恢复提醒只打印一次，避免每轮重复。
@@ -408,6 +433,8 @@ export class Agent {
     const value = String(text ?? '').trim()
     if (!value || !this.turnActive || this.signal.aborted) return false
     this.advisorAbort?.abort(advisorSteerError())
+    // Wait 是唯一会被用户插话主动打断的工具；主模型流不在这里 abort。
+    this.inputAbort?.abort()
     this.pendingInput.push(value)
     return true
   }
@@ -839,9 +866,23 @@ export class Agent {
     }
   }
 
-  restoreMessages(messages) {
+  // 只恢复压缩基线，不恢复授权：checkpoint.grants 是审计快照，权限必须由宿主重新判定。
+  applyCheckpoint(checkpoint = null) {
+    this.checkpoint = checkpoint ?? null
+    this.lastInputTotal = 0
+    const prefill = Number(this.checkpoint?.prefillInputTotal)
+    this.prefillInputTotal = Number.isFinite(prefill) && prefill > 0 ? prefill : 0
+    this.lastInputMessageTokens = this.prefillInputTotal
+  }
+
+  restoreMessages(messages, checkpoint = null) {
+    const saved = checkpoint ?? messages?.checkpoint ?? null
     this.messages = messages
     this.resumed = true
+    // checkpoint 里记录的是上次压缩后的消息基线；恢复它，压缩判断才能接着
+    // 用真实 usage，而不是把整段历史重新当成“首轮估算”。授权不在这里恢复：
+    // grants 只是审计快照，权限必须由新的宿主入口重新判定。
+    this.applyCheckpoint(saved)
     this.todosFile = todoFile(this.session?.file ?? null)
     if (!this.goal) {
       this.goal = firstUserText(messages)
@@ -871,6 +912,7 @@ export class Agent {
     this.resumed = false
     this.resumeCheckPending = false
     this.traceRestore = null
+    this.speculativeCompaction = null
     this.evictedMessages = []
     this.breaker = createBreakerState()
     this.goalObject = null
@@ -891,6 +933,8 @@ export class Agent {
     this.lastInputTotal = 0
     this.lastInputMessageTokens = 0
     this.prefillInputTotal = 0
+    this.checkpoint = null
+    this.speculativeCompaction = null
     this.budgetReminders = new Set()
     this.mainUsage = null
     this.mainCost = null
@@ -1077,6 +1121,7 @@ export class Agent {
             this.advisorCost = addCost(this.advisorCost, data.cost)
             this.advisorMs += data.durationMs
             this.turnUsage = addUsage(this.turnUsage, data.usage)
+            chargeBudgetLedger(this.budgetLedger, data.usage?.total ?? 0)
             this.turnCost = addCost(this.turnCost, data.cost)
             this.turnMs += data.durationMs
             this.events?.onUsage?.({
@@ -1251,6 +1296,29 @@ export class Agent {
     return normalizeAnswer(question, raw)
   }
 
+  // 子代理的 token 额度 = min(自己的配置, 根树剩余)。根没配 budget（0）时保持不限。
+  // blocked 由调用方决定是否拒绝 spawn；append 也要走同一道闸门。
+  childBudget() {
+    const ledger = this.budgetLedger
+    const limit = ledger?.limit > 0 ? ledger.limit : 0
+    const remaining = budgetLedgerRemaining(ledger)
+    if (limit > 0 && remaining <= 0) return { blocked: true, ledger, limit, remaining: 0, budget: 0 }
+    const configured = Number(this.config?.turnTokenBudget) > 0 ? Number(this.config.turnTokenBudget) : 0
+    const budget = limit > 0 ? Math.min(configured > 0 ? configured : remaining, remaining) : configured
+    return { blocked: false, ledger, limit, remaining, budget: Math.floor(budget) }
+  }
+
+  // 子代理启动时先占住额度，结束时释放；这样并行 spawn 看到的是扣掉在途
+  // 子代理后的剩余，而不是都看到同一份全额。实际消耗仍记在 used。
+  async withTreeReservation(tree, fn) {
+    const reserved = reserveBudgetLedger(tree?.ledger, tree?.budget ?? 0)
+    try {
+      return await fn()
+    } finally {
+      releaseBudgetLedger(tree?.ledger, reserved)
+    }
+  }
+
   async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false, role = 'worker', append = false }) {
     this.throwIfAborted()
     const label = String(description ?? '').trim()
@@ -1295,9 +1363,24 @@ export class Agent {
     // 子代理没有会话，它自己的工具调用默认哪儿都不留。收一份紧凑轨迹挂进父账本，
     // 父代理与顾问才能下钻原始证据，而不是只能相信子代理的自述。
     const { trace, sink: traceSink } = createSubagentTrace(summarizeInput)
-    const childConfig = this.ctx.deadline
-      ? { ...this.config, turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) }
-      : this.config
+    const tree = this.childBudget()
+    if (tree.blocked) {
+      await this.logLedger('subagent_refused', {
+        kind: 'task',
+        id: description,
+        reason: 'tree_budget_exhausted',
+        remaining: tree.remaining,
+        limit: tree.limit,
+      })
+      throw new Error(`树级 token 预算已耗尽（剩余 ${tree.remaining}），拒绝启动子代理 "${description}"`)
+    }
+    return await this.withTreeReservation(tree, async () => {
+    const childConfig = {
+      ...this.config,
+      ...(this.ctx.deadline ? { turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) } : {}),
+      ...(tree.budget > 0 ? { turnTokenBudget: tree.budget } : {}),
+    }
+    if (tree.ledger) tree.ledger.spawned += 1
     const child = new Agent({
       config: childConfig,
       cwd: this.cwd,
@@ -1313,6 +1396,7 @@ export class Agent {
       allowedTools: childTools,
       artifactsDir: this.artifactsDir,
       signal: this.signal,
+      budgetLedger: tree.ledger,
     })
     // 子代理没有自己的会话（session: null），授权在它里面生效时父账本是唯一证据。
     const startedAt = Date.now()
@@ -1322,6 +1406,7 @@ export class Agent {
       mode,
       unattended: this.unattended,
       unattendedGrant: this.unattended ? this.unattendedGrant : [],
+      budget: { limit: tree.budget, rootRemaining: tree.remaining },
     })
     let ok = true
     try {
@@ -1361,11 +1446,18 @@ export class Agent {
         usage: child.turnUsage,
         cost: child.turnCost,
         durationMs: Date.now() - startedAt,
+        budget: {
+          limit: child.config?.turnTokenBudget ?? 0,
+          used: child.turnUsage?.total ?? 0,
+          rootUsed: this.budgetLedger?.used ?? null,
+          rootLimit: this.budgetLedger?.limit ?? null,
+        },
         trace,
       }
       this.subagentResults.set(description, result)
       await this.logLedger('subagent_end', result)
     }
+    })
   }
 
   rememberSubAgent(label, child) {
@@ -1386,11 +1478,32 @@ export class Agent {
       throw new Error(`没有名为 "${description}" 的子代理可续跑：append 只能接上已存在的子代理`)
     }
     this.throwIfAborted()
-    await this.logLedger('subagent_append', { kind: 'task', id: description })
-    // 子代理的墙钟预算来自父会话的 deadline：续跑时按当前剩余额度重算，不能沿用上一轮的。
-    if (this.ctx.deadline) {
-      child.config = { ...child.config, turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) }
+    const tree = this.childBudget()
+    if (tree.blocked) {
+      await this.logLedger('subagent_refused', {
+        kind: 'task',
+        id: description,
+        reason: 'tree_budget_exhausted',
+        append: true,
+        remaining: tree.remaining,
+        limit: tree.limit,
+      })
+      throw new Error(`树级 token 预算已耗尽（剩余 ${tree.remaining}），拒绝续跑子代理 "${description}"`)
     }
+    return await this.withTreeReservation(tree, async () => {
+    child.budgetLedger = tree.ledger
+    child.budgetShared = Boolean(tree.ledger)
+    child.budgetOwner = !tree.ledger
+    child.config = {
+      ...child.config,
+      turnTokenBudget: tree.budget,
+      ...(this.ctx.deadline ? { turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) } : {}),
+    }
+    await this.logLedger('subagent_append', {
+      kind: 'task',
+      id: description,
+      budget: { limit: tree.budget, rootRemaining: tree.remaining },
+    })
     const before = child.messages.length
     const startedAt = Date.now()
     try {
@@ -1422,6 +1535,7 @@ export class Agent {
         durationMs: Date.now() - startedAt,
       })
     }
+    })
   }
 
   // 落盘子代理状态：没有会话时（子代理自己）跳过，append 退化为只在内存里可用。
@@ -1464,8 +1578,9 @@ export class Agent {
         .map(tool => tool.name)
         .filter(name => name !== 'Task' && name !== 'Verify' && name !== 'Digest' && name !== 'Goal'),
     )
+    const tree = this.childBudget()
     const child = new Agent({
-      config: this.config,
+      config: tree.budget > 0 ? { ...this.config, turnTokenBudget: tree.budget } : this.config,
       cwd: this.cwd,
       output: () => {},
       rawOutput: () => {},
@@ -1478,6 +1593,7 @@ export class Agent {
       allowedTools: childTools,
       artifactsDir: this.artifactsDir,
       signal: this.signal,
+      budgetLedger: tree.ledger,
     })
     await child.init()
     // 续跑不是"恢复会话"：不触发复述校验，直接把历史交给它继续。
@@ -1618,6 +1734,147 @@ export class Agent {
     ].filter(Boolean).join('\n\n')
   }
 
+  checkpointMeta(tools = null) {
+    const toolList = tools ?? this.availableTools()
+    return {
+      window: Number(this.config?.maxContextTokens) > 0 ? Number(this.config.maxContextTokens) : 100_000,
+      prefillInputTotal: this.prefillInputTotal,
+      model: this.config?.model ?? null,
+      tools: toolList.map(tool => tool.name).sort(),
+      // 只记授权快照，不在 resume 时自动恢复：恢复权限必须由宿主重新授权。
+      grants: {
+        mode: this.mode,
+        unattended: this.unattended === true,
+        unattendedGrant: [...(this.unattendedGrant ?? [])],
+      },
+    }
+  }
+
+  // 消息版本只哈希“将被摘要的前缀”：尾部追加新消息不应让预生成的摘要失效。
+  messagesVersion(messages = this.messages) {
+    return createHash('sha256').update(JSON.stringify(messages ?? [])).digest('hex')
+  }
+
+  // 投机压缩只在“前缀”上预生成摘要。候选摘要的版本只覆盖 prefix，尾部继续增长不会让它失效。
+  startSpeculativeCompaction({ specStart, window, ratio, overhead, usedInput }) {
+    if (this.speculativeCompaction?.pending) return null
+    if (this.speculativeCompaction?.ready) return this.speculativeCompaction
+    const messageThreshold = Math.max(1, specStart - overhead)
+    const userMessageBudget = Math.min(20_000, Math.max(1, Math.floor(window * ratio * 0.25)))
+    const plan = planCompaction({
+      messages: this.messages,
+      threshold: messageThreshold,
+      userMessageBudget,
+    })
+    if (!plan.compactable) return null
+    const candidate = {
+      messagesVersion: this.messagesVersion(this.messages.slice(0, plan.split)),
+      prefixLength: plan.split,
+      retained: plan.retained.messages,
+      summary: null,
+      ready: false,
+      pending: true,
+      error: null,
+      createdAt: Date.now(),
+      specStart,
+      usedInput,
+    }
+    this.speculativeCompaction = candidate
+    void this.logLedger('compaction_speculative_start', {
+      round: this.round,
+      prefix: candidate.prefixLength,
+      version: candidate.messagesVersion,
+      usedInput,
+    })
+    void this.summarizeOlder(plan.older, plan.rendered, {
+      anchor: plan.anchor,
+      summarizable: plan.summaryInput,
+      retainedUserMessages: plan.retained.messages,
+    }).then(summary => {
+      if (this.speculativeCompaction !== candidate) return
+      candidate.summary = summary
+      candidate.ready = true
+      candidate.pending = false
+      void this.logLedger('compaction_speculative_ready', {
+        round: this.round,
+        prefix: candidate.prefixLength,
+        version: candidate.messagesVersion,
+        summaryChars: String(summary ?? '').length,
+        durationMs: Date.now() - candidate.createdAt,
+      })
+    }).catch(error => {
+      if (this.speculativeCompaction !== candidate) return
+      candidate.pending = false
+      candidate.error = error?.message ?? String(error)
+      this.speculativeCompaction = null
+      void this.logLedger('compaction_speculative_failed', {
+        round: this.round,
+        prefix: candidate.prefixLength,
+        error: preview(candidate.error, 300),
+      })
+    })
+    return candidate
+  }
+
+  async adoptSpeculativeCompaction({ usedInput, tools = null } = {}) {
+    const candidate = this.speculativeCompaction
+    if (!candidate?.ready) return null
+    if (this.messages.length < candidate.prefixLength) {
+      this.speculativeCompaction = null
+      await this.logLedger('compaction_speculative_stale', { reason: 'shorter_than_prefix', usedInput })
+      return null
+    }
+    const prefix = this.messages.slice(0, candidate.prefixLength)
+    if (this.messagesVersion(prefix) !== candidate.messagesVersion) {
+      this.speculativeCompaction = null
+      await this.logLedger('compaction_speculative_stale', { reason: 'version_mismatch', usedInput })
+      return null
+    }
+    if (!candidate.summary) {
+      this.speculativeCompaction = null
+      await this.logLedger('compaction_speculative_stale', { reason: 'empty_summary', usedInput })
+      return null
+    }
+    const recent = this.messages.slice(candidate.prefixLength)
+    const decorated = this.decorateSummary(candidate.summary)
+    const header = { role: 'user', content: `${SUMMARY_PREFIX}\n${decorated}` }
+    const next = [header, ...candidate.retained, ...recent]
+    const before = messagesTokens(this.messages)
+    const after = messagesTokens(next)
+    if (after >= before) {
+      this.speculativeCompaction = null
+      await this.logLedger('compaction_speculative_stale', {
+        reason: 'no_reduction',
+        before,
+        after,
+        usedInput,
+      })
+      return null
+    }
+    this.speculativeCompaction = null
+    await this.logLedger('compaction_speculative_adopt', {
+      round: this.round,
+      before,
+      after,
+      prefix: candidate.prefixLength,
+      version: candidate.messagesVersion,
+      usedInput,
+      durationMs: Date.now() - candidate.createdAt,
+    })
+    return {
+      compacted: true,
+      speculative: true,
+      messages: next,
+      before,
+      after,
+      removed: prefix.length,
+      summarized: Math.max(0, prefix.length - candidate.retained.length),
+      evicted: prefix,
+      retainedUserMessages: candidate.retained,
+      summary: decorated,
+    }
+  }
+
   async maybeCompact({ force = false, tools = null } = {}) {
     this.throwIfAborted()
     // 压缩阈值不等于窗口上限：吃满才压会让压缩调用自己都装不下历史，长会话质量也早就塌了。
@@ -1642,8 +1899,50 @@ export class Agent {
     const baselineMessages = realBase ? this.lastInputMessageTokens : this.prefillInputTotal
     const usedInput = baseInput + Math.max(0, localMessages - baselineMessages)
     const postTurnPressure = this.lastInputTotal > 0 && this.lastInputTotal >= Math.floor(window * postRatio)
-    if (!force && usedInput <= threshold && !postTurnPressure) {
+    // 采用点不能晚于正常压缩点：默认 0.5/0.7 时是 0.5，阈值设到 0.9 时是 0.7；
+    // 预生成点比采用点早 5% 窗口，且不早于窗口的 65%（高阈值配置下就是 65%→70%）。
+    const compactAt = Math.min(
+      threshold || Math.floor(window * ratio),
+      Math.floor(window * postRatio),
+    )
+    const specStart = Math.max(
+      Math.floor(window * ratio * 0.65),
+      compactAt - Math.floor(window * 0.05),
+    )
+    const shouldCompact = force || usedInput > threshold || postTurnPressure
+    if (!force && (usedInput >= compactAt || postTurnPressure) && this.speculativeCompaction?.ready) {
+      const adopted = await this.adoptSpeculativeCompaction({ usedInput, tools: toolList })
+      if (adopted) {
+        await this.applyCompaction(adopted, { usedInput, tools: toolList })
+        return adopted
+      }
+    }
+    if (!shouldCompact) {
+      if (!force && usedInput >= specStart && !postTurnPressure) {
+        const started = this.startSpeculativeCompaction({
+          specStart,
+          window,
+          ratio,
+          overhead,
+          usedInput,
+        })
+        if (started) {
+          return {
+            compacted: false,
+            before: localMessages,
+            usedInput,
+            speculative: 'started',
+            messagesVersion: started.messagesVersion,
+          }
+        }
+      }
       return { compacted: false, before: localMessages, usedInput }
+    }
+    // 已经撞线但预生成还没就绪 / 版本不符：丢弃候选，走正常压缩，保证这一轮一定收缩。
+    if (this.speculativeCompaction) {
+      const reason = this.speculativeCompaction.ready ? 'not_adopted' : 'pending_at_threshold'
+      this.speculativeCompaction = null
+      void this.logLedger('compaction_speculative_stale', { reason, usedInput })
     }
     // 真实 usage 已经超过窗口阈值，但本地估算还没到常规阈值时，至少要挤掉一条：
     // 否则“按真实 usage 校准”会退化成只记录、不行动（MCP schema / 图片 / 中文最容易出现这种漂移）。
@@ -1660,16 +1959,27 @@ export class Agent {
       decorate: summary => this.decorateSummary(summary),
     })
     if (result.compacted) {
-      this.evictedMessages.push(...(result.evicted ?? []))
-      this.messages = result.messages
-      const rebuild = await this.rebuildPackage()
-      if (rebuild) this.messages.push({ role: 'user', content: rebuild })
+      await this.applyCompaction(result, { usedInput, tools: toolList })
+    }
+    return result
+  }
+
+  // 压缩后的统一收尾：驱逐记录、重建包、真实输入基线归零、账本与 checkpoint 元数据。
+  // 普通压缩与投机压缩共用这一条路径，避免两边对 messages / grant 的记账口径分叉。
+  applyCompaction(result, { usedInput = 0, tools = null } = {}) {
+    if (!result?.compacted) return result
+    this.evictedMessages.push(...(result.evicted ?? []))
+    this.messages = result.messages
+    const rebuild = this.rebuildPackage()
+    return rebuild.then(async message => {
+      if (message) this.messages.push({ role: 'user', content: message })
       // 压缩后旧的服务端样本对应的是旧消息数组，必须归零；否则下一轮会把已删掉的历史再加一遍。
       this.prefillInputTotal = messagesTokens(this.messages)
       this.lastInputTotal = 0
       this.lastInputMessageTokens = this.prefillInputTotal
+      const checkpoint = this.checkpointMeta(tools)
       this.print(
-        `\n\x1b[2m[context compacted: ~${result.before} → ~${result.after} tokens, ${result.summarized ?? result.removed} messages summarized, ${result.retainedUserMessages?.length ?? 0} user messages kept verbatim]\x1b[0m`,
+        `\n\x1b[2m[context ${result.speculative ? 'speculatively ' : ''}compacted: ~${result.before} → ~${result.after} tokens, ${result.summarized ?? result.removed} messages summarized, ${result.retainedUserMessages?.length ?? 0} user messages kept verbatim]\x1b[0m`,
       )
       await this.logLedger('compaction', {
         round: this.round,
@@ -1681,7 +1991,9 @@ export class Agent {
         usedInput,
         messages: this.messages.length,
         summaryChars: String(result.summary ?? '').length,
-        rebuildChars: rebuild.length,
+        rebuildChars: message?.length ?? 0,
+        speculative: result.speculative === true,
+        checkpoint,
         evicted: evictionRecord(result.evicted ?? []),
       })
       await this.session?.append({
@@ -1690,9 +2002,10 @@ export class Agent {
         after: result.after,
         retainedUserMessages: result.retainedUserMessages?.length ?? 0,
         messages: this.messages,
+        ...checkpoint,
       })
-    }
-    return result
+      return result
+    })
   }
 
   // 压缩后重建包：状态必须回到上下文近端。摘要里的分区在开头，模型接下来要动手时看不到；
@@ -1724,16 +2037,44 @@ export class Agent {
   // token / 墙钟先扣掉 wrapUpReserve：撞墙后还要发一次总结请求，不能把最后 10% 也烧在新工作上。
   // 返回 null 表示还有预算。费用未知（免费模型 / 没配单价）时 used 恒为 0，由 token 与墙钟兜底。
   budgetBreach(startedAt) {
-    const tokens = Number(this.config?.turnTokenBudget) > 0 ? Number(this.config.turnTokenBudget) : 0
+    const ownTokens = Number(this.config?.turnTokenBudget) > 0 ? Number(this.config.turnTokenBudget) : 0
     const cost = Number(this.config?.turnCostBudget) > 0 ? Number(this.config.turnCostBudget) : 0
     const time = Number(this.config?.turnTimeBudgetMs) > 0 ? Number(this.config.turnTimeBudgetMs) : 0
     const reserve = normalizeReserve(this.config?.wrapUpReserve)
-    const usedTokens = this.turnUsage?.total ?? 0
+    const ledger = this.budgetLedger
+    const rootLedger = this.budgetOwner && ledger?.limit > 0
+    const tokens = rootLedger ? ledger.limit : ownTokens
+    const usedTokens = rootLedger ? ledger.used : (this.turnUsage?.total ?? 0)
     const usedCost = this.turnCost?.total ?? 0
     const usedTime = Date.now() - startedAt
+    // 子代理先看父树剩余：根已经快烧完时，child 不能再拿自己的额度开新链路。
+    if (this.budgetShared && ledger?.limit > 0) {
+      const treeLimit = usableBudget(ledger.limit, reserve)
+      if (ledger.used >= treeLimit) {
+        return {
+          wall: 'tokens',
+          limit: treeLimit,
+          hardLimit: ledger.limit,
+          reserve,
+          used: ledger.used,
+          unit: 'tokens',
+          scope: 'tree',
+        }
+      }
+    }
     if (tokens > 0) {
       const limit = usableBudget(tokens, reserve)
-      if (usedTokens >= limit) return { wall: 'tokens', limit, hardLimit: tokens, reserve, used: usedTokens, unit: 'tokens' }
+      if (usedTokens >= limit) {
+        return {
+          wall: 'tokens',
+          limit,
+          hardLimit: tokens,
+          reserve,
+          used: usedTokens,
+          unit: 'tokens',
+          ...(rootLedger ? { scope: 'tree' } : {}),
+        }
+      }
     }
     if (cost > 0 && usedCost >= cost) return { wall: 'cost', limit: cost, hardLimit: cost, reserve: 0, used: usedCost, unit: this.turnCost?.currency ?? '' }
     if (time > 0) {
@@ -1747,12 +2088,17 @@ export class Agent {
   // 只对 token 与墙钟生效；费用是真实扣款，不做 reserve，也不在费用维度刷提醒。
   async maybeBudgetReminder(startedAt) {
     const reserve = normalizeReserve(this.config?.wrapUpReserve)
-    const tokenLimit = Number(this.config?.turnTokenBudget) > 0 ? Number(this.config.turnTokenBudget) : 0
+    const ledger = this.budgetLedger
+    const rootLedger = this.budgetOwner && ledger?.limit > 0
+    const tokenLimit = rootLedger
+      ? ledger.limit
+      : (Number(this.config?.turnTokenBudget) > 0 ? Number(this.config.turnTokenBudget) : 0)
+    const tokenUsed = rootLedger ? ledger.used : (this.turnUsage?.total ?? 0)
     const timeLimit = Number(this.config?.turnTimeBudgetMs) > 0 ? Number(this.config.turnTimeBudgetMs) : 0
     const notices = []
     if (tokenLimit > 0) {
       const pressure = budgetPressure({
-        used: this.turnUsage?.total ?? 0,
+        used: tokenUsed,
         limit: tokenLimit,
         reserve,
         sent: [...this.budgetReminders].filter(key => key.startsWith('tokens:')).map(key => Number(key.split(':')[1])),
@@ -1856,6 +2202,7 @@ export class Agent {
         this.mainCost = addCost(this.mainCost, cost)
         this.mainMs += durationMs
         this.turnUsage = addUsage(this.turnUsage, usage)
+        chargeBudgetLedger(this.budgetLedger, usage?.total ?? 0)
         this.turnCost = addCost(this.turnCost, cost)
         this.turnMs += durationMs
         await this.logLedger('budget_wrap_up', {
@@ -2183,11 +2530,17 @@ export class Agent {
     if (this.backgroundJobs.size >= MAX_BACKGROUND_JOBS) return null
     this.backgroundSeq += 1
     const id = `bg-${this.backgroundSeq}`
-    this.backgroundJobs.set(id, { command, startedAt })
+    this.backgroundJobs.set(id, { id, command, startedAt, completion })
     void this.logLedger('background_start', { id, command: preview(command, 200) })
     completion
       .then(async outcome => {
         this.backgroundJobs.delete(id)
+        this.rememberBackgroundResult(id, {
+          code: outcome?.code ?? null,
+          durationMs: outcome?.durationMs ?? null,
+          output: String(outcome?.output ?? ''),
+          at: Date.now(),
+        })
         const output = String(outcome?.output ?? '')
         let file = null
         try {
@@ -2217,9 +2570,101 @@ export class Agent {
       })
       .catch(async error => {
         this.backgroundJobs.delete(id)
+        this.rememberBackgroundResult(id, {
+          code: null,
+          durationMs: null,
+          output: '',
+          error: error?.message ?? String(error),
+          at: Date.now(),
+        })
         await this.logLedger('background_done', { id, error: preview(error?.message ?? String(error), 300) })
       })
     return { id, command, startedAt }
+  }
+
+  rememberBackgroundResult(id, result) {
+    this.backgroundFinished.delete(id)
+    this.backgroundFinished.set(id, result)
+    while (this.backgroundFinished.size > MAX_BACKGROUND_FINISHED) {
+      this.backgroundFinished.delete(this.backgroundFinished.keys().next().value)
+    }
+  }
+
+  formatBackgroundResult(id, result) {
+    if (result?.error) return `[wait ${id}] 后台任务失败：${result.error}`
+    const output = String(result?.output ?? '')
+    const tail = output.length > 1_500 ? output.slice(-1_500) : (output || '(no output)')
+    return [
+      `[wait ${id}] 后台任务已完成：exit code ${result?.code ?? '?'}，耗时 ${Math.round((result?.durationMs ?? 0) / 1000)}s。`,
+      '最后 1500 字：',
+      tail,
+    ].join('\n')
+  }
+
+  // 主动等后台任务：完成、超时、用户插话三者任一发生就返回。
+  // 超时不是错误：模型拿到“还在跑”后可以结束本轮，让宿主在完成时回注。
+  async waitForBackground({ handle, timeout } = {}) {
+    let id = String(handle ?? '').trim()
+    if (!id) {
+      const active = [...this.backgroundJobs.keys()]
+      if (active.length === 1) id = active[0]
+      else {
+        const candidates = active.length ? active.join(', ') : '无'
+        throw new Error(`handle 不能为空；当前后台任务：${candidates}`)
+      }
+    }
+    const active = this.backgroundJobs.get(id)
+    if (!active) {
+      const finished = this.backgroundFinished.get(id)
+      if (finished) return this.formatBackgroundResult(id, finished)
+      throw new Error(`没有找到后台任务 ${id}；可用 handle 只在本轮/最近完成的后台任务里`)
+    }
+    const requested = Number(timeout)
+    const limit = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : 30_000
+    const deadline = Number(this.ctx?.deadline) > 0 ? Number(this.ctx.deadline) : null
+    const remaining = deadline ? Math.max(1, deadline - Date.now()) : limit
+    const waitMs = Math.max(1, Math.min(limit, remaining, 300_000))
+    const outcome = await new Promise(resolve => {
+      let settled = false
+      let timer = null
+      const cleanup = () => {
+        if (timer) clearTimeout(timer)
+        this.inputAbort?.signal?.removeEventListener('abort', onInterrupt)
+      }
+      const finish = value => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      }
+      const onInterrupt = () => finish({ kind: 'interrupted' })
+      timer = setTimeout(() => finish({ kind: 'timeout' }), waitMs)
+      const signal = this.inputAbort?.signal
+      if (signal?.aborted) onInterrupt()
+      else signal?.addEventListener('abort', onInterrupt, { once: true })
+      Promise.resolve(active.completion).then(
+        value => finish({ kind: 'done', value }),
+        error => finish({ kind: 'error', error }),
+      )
+    })
+    if (outcome.kind === 'timeout') {
+      await this.logLedger('background_wait', { id, status: 'timeout', waitMs })
+      return `[wait ${id}] 仍在运行（已等待 ${waitMs}ms）。可以先结束本轮；宿主会在它结束时自动回注。`
+    }
+    if (outcome.kind === 'interrupted') {
+      await this.logLedger('background_wait', { id, status: 'interrupted', waitMs })
+      return `[wait ${id}] 等待被用户新输入打断。先读取用户刚说的话，再决定是否继续等这个后台任务。`
+    }
+    if (outcome.kind === 'error') {
+      await this.logLedger('background_wait', { id, status: 'error', waitMs })
+      return `[wait ${id}] 后台任务失败：${outcome.error?.message ?? String(outcome.error)}`
+    }
+    await this.logLedger('background_wait', { id, status: 'done', waitMs, code: outcome.value?.code ?? null })
+    return this.formatBackgroundResult(id, {
+      code: outcome.value?.code ?? null,
+      durationMs: outcome.value?.durationMs ?? null,
+      output: String(outcome.value?.output ?? ''),
+    })
   }
 
   async runToolWithPreview(toolUse) {
@@ -2329,6 +2774,7 @@ export class Agent {
     this.throwIfAborted()
 
     this.turn += 1
+    this.inputAbort = new AbortController()
     // 首条用户消息就是本会话的目标：后面每一轮都可能被新问题带偏，但目标不该跟着漂。
     if (!this.goal) {
       this.goal = promptText
@@ -2343,6 +2789,11 @@ export class Agent {
     this.turnFailures = new Map()
     this.budgetReminders.clear()
     this.turnUsage = { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0, inputTotal: 0, known: false }
+    // 根会话每轮重置树级预算；子代理共享父 ledger，不能重置。
+    if (this.budgetOwner) {
+      const treeLimit = Number(this.config?.turnTokenBudget) > 0 ? Number(this.config.turnTokenBudget) : 0
+      this.budgetLedger = treeLimit > 0 ? resetBudgetLedger(this.budgetLedger, treeLimit) : null
+    }
     this.turnCost = null
     this.turnMs = 0
     this.mainUsage = null
@@ -2637,6 +3088,7 @@ export class Agent {
         this.mainCost = addCost(this.mainCost, cost)
         this.mainMs += durationMs
         this.turnUsage = addUsage(this.turnUsage, usage)
+        chargeBudgetLedger(this.budgetLedger, usage?.total ?? 0)
         this.turnCost = addCost(this.turnCost, cost)
         this.turnMs += durationMs
         // 真实 input 是压缩判断的锚：服务端已经算过 system / tools / cache，别再拿字符估算硬猜。
@@ -2771,6 +3223,8 @@ export class Agent {
           results: results.map(result => ({ content: result.content, is_error: Boolean(result.is_error) })),
         })
         const novel = !seenToolTurns.has(toolTurn)
+        // Wait 是显式的“在等外部 handle”，不是空转；即使结果文本相同，也不能按无进展硬停。
+        const verifiedWait = toolUses.some((use, index) => use.name === 'Wait' && !results[index]?.is_error)
         if (novel) {
           seenToolTurns.add(toolTurn)
           newToolTurns += 1
@@ -2781,11 +3235,12 @@ export class Agent {
             round: rounds,
             stagnantBatches,
             calls: toolUses.map(use => use.name),
+            verifiedWait,
             signature: preview(toolTurn, 600),
           })
         }
         successfulToolResults += results.filter(result => !result.is_error).length
-        const hardStop = stagnantBatches >= 2
+        const hardStop = stagnantBatches >= 2 && !verifiedWait
         if (!novel && !hardStop) {
           // 第一次全局重复只提醒不终止：模型还有机会换招；第二次连续重复就明确停滞。
           const last = results[results.length - 1]
@@ -2828,7 +3283,7 @@ export class Agent {
           await this.logLedger('workspace_snapshot_degraded', { round: rounds, reasons: [reason] })
         }
         const workspaceProgress = workspaceState !== null && snapshot.signature !== workspaceState
-        const madeProgress = informationProgress || testProgress || todoProgress || workspaceProgress
+        const madeProgress = informationProgress || testProgress || todoProgress || workspaceProgress || verifiedWait
         stagnantWorkspace = madeProgress || !executionActive ? 0 : stagnantWorkspace + 1
         workspaceState = snapshot.signature
         const workspaceNudge = stagnantWorkspace >= WORKSPACE_STALL_ROUNDS
@@ -2845,7 +3300,7 @@ export class Agent {
             round: rounds,
             rounds: WORKSPACE_STALL_ROUNDS,
             calls: toolUses.map(use => use.name),
-            signals: { informationProgress, testProgress, todoProgress, workspaceProgress },
+            signals: { informationProgress, testProgress, todoProgress, workspaceProgress, verifiedWait },
           })
         }
 
@@ -2941,6 +3396,14 @@ export class Agent {
         maxRounds,
         maxRoundWindows,
         budget: budgetHit,
+        treeBudget: this.budgetLedger
+          ? {
+              limit: this.budgetLedger.limit,
+              used: this.budgetLedger.used,
+              remaining: budgetLedgerRemaining(this.budgetLedger),
+              subagents: this.budgetLedger.spawned ?? 0,
+            }
+          : null,
         durationMs: Date.now() - turnStarted,
         usage: this.turnUsage,
         cost: this.turnCost,

@@ -333,6 +333,8 @@ function createState(cwd, config) {
     config,
     session,
     messages: [],
+    // 最近一次恢复会话的压缩检查点：下一轮 Agent 用它继续真实 usage 校准。
+    checkpoint: null,
     mode: config.permissionMode ?? 'default',
     // 助理模式是"下一轮怎么跑"的开关：这一轮开始时读一次，跑起来之后不再改。
     assistant: false,
@@ -378,7 +380,7 @@ async function sessionTimeline(cwd, id) {
   }
 }
 
-function createTask({ id, cwd, session, messages, mode, prompt, files, advisorEnabled = false, config = null }) {
+function createTask({ id, cwd, session, messages, checkpoint = null, mode, prompt, files, advisorEnabled = false, config = null }) {
   return {
     id,
     cwd,
@@ -386,6 +388,8 @@ function createTask({ id, cwd, session, messages, mode, prompt, files, advisorEn
     mode,
     prompt,
     advisorEnabled,
+    // 恢复会话时带上的压缩基线，下一轮 Agent 用它继续真实 usage 校准。
+    checkpoint,
     // 这一轮实际持有的配置：运行中切模型只影响下一轮，收尾那一行仍按本轮用的模型取名。
     config,
     base: messages.slice(),
@@ -1130,6 +1134,7 @@ export async function startWebServer({
       cwd: state.cwd,
       session: state.session,
       messages: state.messages,
+      checkpoint: state.checkpoint,
       mode: state.mode,
       prompt: message,
       files: state.files,
@@ -1296,6 +1301,7 @@ export async function startWebServer({
       // Agent 就绪后才能接受插队；之前的输入会先排队。
       task.agent = agent
       await agent.init()
+      agent.applyCheckpoint(task.checkpoint ?? task.messages?.checkpoint)
       if (routerMode) {
         // 时间线交给浏览器渲染：条目走独立事件，不再混进 Router 的正文流。
         await enterAssistant(agent, {
@@ -1920,6 +1926,7 @@ export async function startWebServer({
           title: record?.title ?? '',
           archived: record?.archived === true || record?.workspaceArchived === true,
           messages,
+          checkpoint: view.checkpoint,
           timeline: await sessionTimeline(found.workspace ?? state.cwd, id),
           files: await Session.producedFiles(found.workspace ?? state.cwd, id),
           produced: view.produced,
@@ -1941,6 +1948,7 @@ export async function startWebServer({
         if (result.id === state.session.id && result.action !== 'rename') {
           state.session = new Session(state.cwd)
           state.messages = []
+          state.checkpoint = null
           state.files = new Map()
           state.advisor = false
         }
@@ -1963,6 +1971,7 @@ export async function startWebServer({
           state.cwd = target
           state.session = new Session(target)
           state.messages = []
+          state.checkpoint = null
           state.files = new Map()
           state.advisor = false
           if (!anyRunning()) {
@@ -1973,6 +1982,7 @@ export async function startWebServer({
         } else if (action === 'archive' && result.affectsCurrent) {
           state.session = new Session(state.cwd)
           state.messages = []
+          state.checkpoint = null
           state.files = new Map()
           state.advisor = false
         }
@@ -2515,6 +2525,7 @@ export async function startWebServer({
         if (!keep) {
           state.session = new Session(target)
           state.messages = []
+          state.checkpoint = null
           state.files = new Map()
           state.advisor = false
           // 有任务在跑时不重扫技能：共享 runtime 的清单会被这轮工具调用用到。
@@ -2556,6 +2567,7 @@ export async function startWebServer({
         }
         // 正在跑的会话直接接管内存里的实时消息，磁盘上还没有这一轮的中间态。
         let messages
+        let checkpoint = live?.checkpoint ?? null
         let producedTurns = []
         // 历史每一轮回答末尾那一行也从账本里补回来：刷新页面后不应该只剩正文。
         let turnMetas = []
@@ -2573,6 +2585,7 @@ export async function startWebServer({
           try {
             const view = await Session.resumeWithProduced(target, id)
             messages = view.messages
+            checkpoint = view.checkpoint
             producedTurns = view.produced
             turnMetas = await withModelNames(view.turns)
           } catch (error) {
@@ -2584,6 +2597,7 @@ export async function startWebServer({
         state.cwd = target
         state.session = live ? live.session : new Session(target, { id })
         state.messages = messages
+        state.checkpoint = checkpoint
         const produced = live?.busy
           ? [...live.files.values()]
           : await Session.producedFiles(target, id)
@@ -2609,6 +2623,7 @@ export async function startWebServer({
           queue: live?.busy ? queueSnapshot(live) : [],
           progress: live?.busy ? progressSnapshot(live.progress, Date.now()) : null,
           messages,
+          checkpoint,
           timeline: live?.busy ? [] : await sessionTimeline(target, id),
           files: produced,
           produced: producedTurns,
@@ -2791,6 +2806,7 @@ export async function startWebServer({
         await ensureWorkspaceActive(state.cwd)
         state.session = new Session(state.cwd)
         state.messages = []
+        state.checkpoint = null
         state.files = new Map()
         state.advisor = false
         // 共享 runtime 正在被后台任务使用，不能在这时重置技能/MCP 开关。

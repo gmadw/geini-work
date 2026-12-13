@@ -65,7 +65,7 @@ export function findSplitIndex(messages, keepRecent) {
   return Math.max(0, index)
 }
 
-const SUMMARY_PREFIX = '[Earlier conversation summary]'
+export const SUMMARY_PREFIX = '[Earlier conversation summary]'
 
 function isSummaryMessage(message) {
   return (
@@ -204,26 +204,12 @@ export function localSummary(messages, maxChars = 1200) {
   return lines.join('\n').slice(0, maxChars)
 }
 
-export async function compactMessages({
-  messages,
-  summarize,
-  threshold = 100_000,
-  tailRatio = 0.5,
-  decorate = null,
-  // 0 表示不保留（保持旧行为）；宿主传预算后，用户原话会先被挑出来，摘要只看其余消息。
-  userMessageBudget = 0,
-}) {
+export function planCompaction({ messages, threshold = 100_000, tailRatio = 0.5, userMessageBudget = 0 } = {}) {
   const before = messagesTokens(messages)
-  if (before <= threshold) {
-    return { messages, compacted: false, before, after: before, removed: 0, evicted: [] }
-  }
-
+  if (before <= threshold) return { compactable: false, before }
   const tailBudget = Math.max(1, Math.floor(threshold * tailRatio))
   const keepRecent = tailCountForBudget(messages, tailBudget)
-  if (messages.length <= keepRecent + 1) {
-    return { messages, compacted: false, before, after: before, removed: 0, evicted: [] }
-  }
-
+  if (messages.length <= keepRecent + 1) return { compactable: false, before }
   const split = findSplitIndex(messages, keepRecent)
   const evicted = messages.slice(0, split)
   const recent = messages.slice(split)
@@ -233,10 +219,7 @@ export async function compactMessages({
     ? String(messages[0].content).slice(SUMMARY_PREFIX.length).trim()
     : null
   const older = anchor ? evicted.slice(1) : evicted
-  if (older.length === 0) {
-    return { messages, compacted: false, before, after: before, removed: 0, evicted: [] }
-  }
-
+  if (older.length === 0) return { compactable: false, before }
   const retained = userMessageBudget > 0
     ? selectRetainedUserMessages(older, userMessageBudget)
     : { messages: [], sources: [], entries: [], tokens: 0 }
@@ -244,13 +227,43 @@ export async function compactMessages({
   const summaryInput = retained.sources.length > 0
     ? older.filter(message => !retainedSources.has(message))
     : older
-  const summary = summaryInput.length > 0
-    ? await summarize(older, renderForSummary(summaryInput), {
-        anchor,
-        summarizable: summaryInput,
-        retainedUserMessages: retained.messages,
-      })
-    : ''
+  return {
+    compactable: summaryInput.length > 0,
+    before,
+    tailBudget,
+    keepRecent,
+    split,
+    evicted,
+    recent,
+    anchor,
+    older,
+    retained,
+    summaryInput,
+    rendered: renderForSummary(summaryInput),
+  }
+}
+
+export async function compactMessages({
+  messages,
+  summarize,
+  threshold = 100_000,
+  tailRatio = 0.5,
+  decorate = null,
+  // 0 表示不保留（保持旧行为）；宿主传预算后，用户原话会先被挑出来，摘要只看其余消息。
+  userMessageBudget = 0,
+  prepared = null,
+}) {
+  const plan = prepared ?? planCompaction({ messages, threshold, tailRatio, userMessageBudget })
+  const before = messagesTokens(messages)
+  if (!plan.compactable) {
+    return { messages, compacted: false, before, after: before, removed: 0, evicted: [] }
+  }
+  const { older, anchor, retained, summaryInput, recent, evicted } = plan
+  const summary = await summarize(older, plan.rendered, {
+    anchor,
+    summarizable: summaryInput,
+    retainedUserMessages: retained.messages,
+  })
   const decorated = decorate ? decorate(summary) : summary
   const header = {
     role: 'user',

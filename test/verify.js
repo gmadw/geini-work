@@ -116,7 +116,7 @@ import {
   settleGoal,
   shouldContinueGoal,
 } from '../core/goal.js'
-import { budgetPressure, budgetWarningText, DEFAULT_WRAP_UP_RESERVE, usableBudget } from '../core/budget.js'
+import { budgetLedgerRemaining, budgetPressure, budgetWarningText, chargeBudgetLedger, createBudgetLedger, DEFAULT_WRAP_UP_RESERVE, usableBudget } from '../core/budget.js'
 import { GoalRunner, runGoalLoop } from '../src/goal-loop.js'
 import { sendTurn } from '../src/assistant.js'
 import { saveSubagent, subagentDir } from '../src/subagent-store.js'
@@ -3419,6 +3419,82 @@ await check('background: a timed-out Bash moves to the background and the host i
   }
 })
 
+await check('wait: a background handle completes, times out, and yields to user input', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wait-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      artifactsDir: path.join(dir, 'artifacts'),
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    let release
+    const completion = new Promise(resolve => { release = resolve })
+    const handle = agent.startBackgroundJob({ command: 'slow', completion })
+    assert.ok(handle?.id, 'Bash 转后台要拿到句柄')
+    setTimeout(() => release({ code: 0, durationMs: 20, output: 'wait-ok' }), 10)
+    const done = await executeTool('Wait', { handle: handle.id, timeout: 1_000 }, agent.ctx)
+    assert.match(done, /已完成/)
+    assert.match(done, /wait-ok/)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const late = await agent.ctx.waitForBackground({ handle: handle.id, timeout: 10 })
+    assert.match(late, /已完成/, '任务结束后再等也应拿到结果')
+
+    const pending = new Promise(() => {})
+    const stuck = agent.startBackgroundJob({ command: 'stuck', completion: pending })
+    const timeout = await agent.ctx.waitForBackground({ handle: stuck.id, timeout: 5 })
+    assert.match(timeout, /仍在运行/)
+    assert.match(timeout, /自动回注/)
+
+    agent.turnActive = true
+    agent.inputAbort = new AbortController()
+    const interrupted = agent.ctx.waitForBackground({ handle: stuck.id, timeout: 5_000 })
+    setTimeout(() => agent.interject('先看我这条'), 10)
+    const result = await interrupted
+    assert.match(result, /用户新输入打断/)
+    assert.deepEqual(agent.pendingInput, ['先看我这条'])
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('wait: repeated waits are verified progress, not a stalled tool loop', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wait-stall-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    const pending = new Promise(() => {})
+    const handle = agent.startBackgroundJob({ command: 'stuck', completion: pending })
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'w1', name: 'Wait', input: { handle: handle.id, timeout: 5 } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'w2', name: 'Wait', input: { handle: handle.id, timeout: 5 } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'w3', name: 'Wait', input: { handle: handle.id, timeout: 5 } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '还等不到结果，先结束本轮' }] },
+    ])
+    await agent.send('等后台任务')
+    assert.equal(agent.lastTurn?.endReason, 'waiting', 'Wait 超时后仍有一个存活 handle，本轮是合法等待')
+    assert.equal(agent.lastTurn?.status, 'completed', 'Wait 超时不能被误判为停滞硬停')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+
 await check('subagent: explore and verifier roles drop write tools and force plan mode', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-role-'))
   try {
@@ -3766,6 +3842,88 @@ await check('budget: warnings fire at 80% and 95% of usable budget exactly once'
   assert.match(budgetWarningText({ wall: 'time', ...late }), /墙钟/)
 })
 
+await check('budget: the tree ledger caps parallel children by root remaining', async () => {
+  const ledger = createBudgetLedger(1000)
+  assert.equal(budgetLedgerRemaining(ledger), 1000)
+  chargeBudgetLedger(ledger, 700)
+  assert.equal(budgetLedgerRemaining(ledger), 300)
+  chargeBudgetLedger(ledger, 400)
+  assert.equal(budgetLedgerRemaining(ledger), 0)
+
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', turnTokenBudget: 1000 },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+  })
+  await agent.init()
+  agent.budgetLedger = createBudgetLedger(1000)
+  chargeBudgetLedger(agent.budgetLedger, 700)
+  const tree = agent.childBudget()
+  assert.equal(tree.blocked, false)
+  assert.equal(tree.budget, 300, 'childBudget = min(child config, rootRemaining)')
+  await agent.spawnSubAgent({ description: 'budget-child', prompt: 'look around' })
+  const spawned = agent.subagents.get('budget-child')
+  assert.equal(spawned.config.turnTokenBudget, 300, '真实 spawn 也要按根剩余裁剪')
+  assert.equal(spawned.budgetLedger, agent.budgetLedger, '子代理共享根 ledger')
+  assert.equal(spawned.budgetShared, true)
+
+  // 子代理真实跑过一轮也会记在同一个 ledger 上，所以直接把根账本推到上限，
+  // 验证“根剩余为 0 时拒绝 spawn”，而不是假设子代理零消耗。
+  agent.budgetLedger.used = agent.budgetLedger.limit
+  assert.equal(agent.childBudget().blocked, true)
+  const treeBreach = agent.budgetBreach(Date.now())
+  assert.equal(treeBreach.scope, 'tree')
+  assert.equal(treeBreach.used, 1000)
+  await assert.rejects(
+    () => agent.spawnSubAgent({ description: 'too-late', prompt: 'x' }),
+    /树级 token 预算已耗尽/,
+  )
+
+  // 并行 spawn 必须在启动时占额度：否则三个子代理在各自第一次响应前
+  // 都会看到“根还有全额”，最后一起越过根上限。
+  const parallel = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', turnTokenBudget: 300 },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+  })
+  await parallel.init()
+  parallel.budgetLedger = createBudgetLedger(1000)
+  const running = [1, 2, 3].map(index => parallel.spawnSubAgent({ description: `parallel-${index}`, prompt: 'look' }))
+  assert.equal(budgetLedgerRemaining(parallel.budgetLedger), 100, '三个在途子代理先占 900')
+  const last = parallel.spawnSubAgent({ description: 'parallel-4', prompt: 'look' })
+  await assert.rejects(
+    () => parallel.spawnSubAgent({ description: 'parallel-5', prompt: 'look' }),
+    /树级 token 预算已耗尽/,
+    '根剩余被在途子代理占满后必须拒绝 spawn',
+  )
+  await Promise.all([...running, last])
+  assert.equal(parallel.budgetLedger.reserved, 0, '子代理结束后释放预留额度')
+
+  const child = new Agent({
+    config: { ...agent.config, turnTokenBudget: 300 },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+    budgetLedger: createBudgetLedger(1000),
+  })
+  await child.init()
+  child.turnUsage = { ...child.turnUsage, total: 299 }
+  const breach = child.budgetBreach(Date.now())
+  assert.equal(breach.wall, 'tokens')
+  assert.equal(breach.hardLimit, 300, '子代理不能被父级重置成完整额度')
+})
+
 await check('agent: budget warnings are injected once per level before the wall', async () => {
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', turnTokenBudget: 1000 },
@@ -3778,6 +3936,7 @@ await check('agent: budget warnings are injected once per level before the wall'
   })
   await agent.init()
   agent.turnUsage = { ...agent.turnUsage, total: 720 }
+  agent.budgetLedger.used = 720
   const first = await agent.maybeBudgetReminder(Date.now())
   assert.equal(first.length, 1)
   assert.match(String(agent.messages.at(-1).content), /80%/)
@@ -3785,6 +3944,7 @@ await check('agent: budget warnings are injected once per level before the wall'
   assert.equal(await agent.maybeBudgetReminder(Date.now()), null, '80% 只注入一次')
 
   agent.turnUsage = { ...agent.turnUsage, total: 860 }
+  agent.budgetLedger.used = 860
   const late = await agent.maybeBudgetReminder(Date.now())
   assert.equal(late[0].level, 95)
   assert.match(String(agent.messages.at(-1).content), /95%/)
@@ -3972,6 +4132,76 @@ await check('agent: real usage triggers compaction and resets the prefill baseli
     assert.equal(result.compacted, true, '真实 input 超过 postTurnCompactRatio 就该压缩，即使常规阈值 0.9 还没到')
     assert.equal(agent.lastInputTotal, 0, '压缩后旧的真实样本必须归零')
     assert.ok(agent.prefillInputTotal > 0, '压缩后要重建消息基线')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+
+await check('compact: a ready speculative summary is adopted only when its prefix version still matches', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-compact-speculative-'))
+  try {
+    const build = async () => {
+      const events = []
+      const agent = new Agent({
+        config: {
+          model: 'mock',
+          mock: true,
+          permissionMode: 'bypassPermissions',
+          maxContextTokens: 10_000,
+          compactThresholdRatio: 0.9,
+          postTurnCompactRatio: 0.7,
+        },
+        cwd: dir,
+        session: null,
+        mode: 'bypassPermissions',
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'n',
+        runtime: { hooks: {}, skills: new Map() },
+        ledgerSink: (event, data) => events.push({ event, ...data }),
+      })
+      await agent.init()
+      for (let index = 0; index < 80; index += 1) {
+        agent.messages.push({
+          role: index % 2 === 0 ? 'user' : 'assistant',
+          content: `m${index} ${'x'.repeat(400)}`,
+        })
+      }
+      const local = messagesTokens(agent.messages)
+      agent.lastInputTotal = 6_500
+      agent.lastInputMessageTokens = local
+      return { agent, events }
+    }
+
+    const first = await build()
+    const started = await first.agent.maybeCompact()
+    assert.equal(started.speculative, 'started', '65% 区间应先启动预生成')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    assert.ok(first.agent.speculativeCompaction?.ready, 'mock 摘要应已就绪')
+    assert.equal(first.agent.speculativeCompaction.messagesVersion.length, 64, '版本用前缀哈希，不是布尔/时间戳')
+    first.agent.lastInputTotal = 7_000
+    first.agent.lastInputMessageTokens = messagesTokens(first.agent.messages)
+    const adopted = await first.agent.maybeCompact()
+    assert.equal(adopted.compacted, true)
+    assert.equal(adopted.speculative, true, '版本未变应直接采用，不再等摘要请求')
+    assert.equal(first.agent.lastInputTotal, 0, '采用后真实样本也要归零')
+    assert.ok(first.events.some(event => event.event === 'compaction_speculative_adopt'))
+
+    const second = await build()
+    const pending = await second.agent.maybeCompact()
+    assert.equal(pending.speculative, 'started')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    second.agent.messages[0].content += ' 被用户改写了'
+    second.agent.lastInputTotal = 7_000
+    second.agent.lastInputMessageTokens = messagesTokens(second.agent.messages)
+    const fallback = await second.agent.maybeCompact()
+    assert.equal(fallback.compacted, true)
+    assert.notEqual(fallback.speculative, true, '前缀版本变了不能采用旧摘要')
+    assert.ok(
+      second.events.some(event => event.event === 'compaction_speculative_stale' && event.reason === 'version_mismatch'),
+      '版本不符必须留账本并退回正常压缩',
+    )
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 20 })
   }
@@ -5971,6 +6201,73 @@ await check('session: compact snapshots and interrupted tools resume safely', as
   assert.equal(repaired.length, 2)
   assert.equal(repaired[1].content[0].tool_use_id, 'missing')
   assert.equal(repaired[1].content[0].is_error, true)
+})
+
+await check('session: latest compact keeps checkpoint metadata and refuses a corrupt newer snapshot', async () => {
+  const id = 'compact-checkpoint-meta'
+  const session = new Session(root, { id })
+  await session.ready
+  const first = [{ role: 'user', content: '旧快照' }]
+  await session.append({
+    type: 'compact',
+    messages: first,
+    window: 100_000,
+    prefillInputTotal: 1234,
+    model: 'mock-a',
+    tools: ['Read', 'Edit'],
+    grants: { mode: 'default', unattended: false, unattendedGrant: [] },
+  })
+  await session.appendMessage({ role: 'assistant', content: [{ type: 'text', text: 'after' }] })
+  const view = await Session.resumeWithProduced(root, id)
+  assert.deepEqual(view.checkpoint, {
+    window: 100_000,
+    prefillInputTotal: 1234,
+    model: 'mock-a',
+    tools: ['Read', 'Edit'],
+    grants: { mode: 'default', unattended: false, unattendedGrant: [] },
+  })
+  assert.equal(view.messages.length, 2, '最新 compact 之后的消息仍要接上')
+  assert.deepEqual(view.messages.checkpoint, view.checkpoint, '恢复消息数组要带给 Agent 的压缩基线')
+
+  // 更早的 compact 损坏不应阻止使用后面有效的最新快照；最新快照损坏才拒绝。
+  const oldBadId = 'compact-old-bad'
+  const oldBad = new Session(root, { id: oldBadId })
+  await oldBad.ready
+  await oldBad.append({ type: 'compact', messages: [] })
+  await oldBad.append({
+    type: 'compact',
+    messages: [{ role: 'user', content: '新的有效快照' }],
+    prefillInputTotal: 222,
+    model: 'mock-b',
+  })
+  const oldBadView = await Session.resumeWithProduced(root, oldBadId)
+  assert.equal(oldBadView.checkpoint.model, 'mock-b', '损坏的旧快照不能覆盖后面的有效快照')
+  assert.equal(oldBadView.messages.length, 1)
+
+  const resumedAgent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+  })
+  await resumedAgent.init()
+  resumedAgent.restoreMessages(view.messages)
+  assert.equal(resumedAgent.prefillInputTotal, 1234, 'resume 要接着使用 checkpoint 的压缩基线')
+  assert.equal(resumedAgent.checkpoint.model, 'mock-a')
+
+  const badId = 'compact-checkpoint-bad'
+  const bad = new Session(root, { id: badId })
+  await bad.ready
+  await bad.append({ type: 'compact', messages: [{ role: 'user', content: '看起来可用' }], window: 100_000 })
+  await bad.append({ type: 'compact', messages: [] })
+  await assert.rejects(
+    () => Session.resumeWithProduced(root, badId),
+    /最新 compact 检查点不可用/,
+    '最新检查点损坏时不能静默回退到更旧快照',
+  )
 })
 
 await check('session: ids that could escape the sessions directory are rejected', () => {
@@ -14252,7 +14549,7 @@ await check('ledger: compaction reports the messages it evicted', async () => {
   try {
     const session = new Session(dir)
     const agent = new Agent({
-      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', maxContextTokens: 100_000 },
       cwd: dir,
       session,
       mode: 'bypassPermissions',
@@ -14275,6 +14572,13 @@ await check('ledger: compaction reports the messages it evicted', async () => {
     assert.ok(compact, 'compaction is written to the ledger')
     assert.equal(compact.evicted.length, result.removed)
     assert.ok(compact.evicted.every(item => item.preview && item.content), 'evicted messages keep preview and full text')
+    const snapshot = (await readSessionFile(session.file)).find(event => event.type === 'compact')
+    assert.equal(snapshot.window, 100_000)
+    assert.ok(snapshot.prefillInputTotal > 0)
+    assert.equal(snapshot.model, 'mock')
+    assert.ok(Array.isArray(snapshot.tools) && snapshot.tools.includes('Read'))
+    assert.equal(snapshot.grants.mode, 'bypassPermissions')
+    assert.equal(snapshot.grants.unattended, false)
 
     const replay = renderReplay(events, { full: true })
     assert.match(replay, /compaction/)
