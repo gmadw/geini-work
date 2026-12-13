@@ -93,7 +93,7 @@ import {
   installLauncher,
 } from '../src/install.js'
 import { startSseServer } from './fixtures/sse-server.mjs'
-import { estimateTokens, messagesTokens, messageTokens, findSplitIndex, compactMessages, localSummary, degradeSummary, SUMMARY_STAGES } from '../src/compact.js'
+import { estimateTokens, messagesTokens, messageTokens, findSplitIndex, compactMessages, localSummary, degradeSummary, SUMMARY_STAGES, selectRetainedUserMessages, isUserIntentMessage } from '../src/compact.js'
 import {
   BREAKER_PAUSE_AT,
   breakerAction,
@@ -107,6 +107,8 @@ import {
   continuationPrompt,
   createGoalState,
   DEFAULT_GOAL_CONTINUES,
+  GOAL_BLOCKED_AUDIT_AT,
+  GOAL_EMPTY_BLOCK_AT,
   goalSummary,
   markGoalUsageLimited,
   proposeGoal,
@@ -114,7 +116,9 @@ import {
   settleGoal,
   shouldContinueGoal,
 } from '../core/goal.js'
-import { runGoalLoop } from '../src/goal-loop.js'
+import { budgetPressure, budgetWarningText, DEFAULT_WRAP_UP_RESERVE, usableBudget } from '../core/budget.js'
+import { GoalRunner, runGoalLoop } from '../src/goal-loop.js'
+import { sendTurn } from '../src/assistant.js'
 import { saveSubagent, subagentDir } from '../src/subagent-store.js'
 import {
   MAX_RECOVERY_MS,
@@ -3677,6 +3681,303 @@ await check('goal continue: a settled completion stops the loop before another r
   }
 })
 
+await check('goal health: empty / failed turns need three strikes and waiting is a legal state', () => {
+  let goal = createGoalState({ objective: '不要空转' })
+  for (let index = 1; index <= GOAL_EMPTY_BLOCK_AT; index += 1) {
+    const settled = settleGoal(goal, { endReason: 'completed', empty: true })
+    goal = settled.goal
+    if (index < GOAL_EMPTY_BLOCK_AT) {
+      assert.equal(goal.status, 'active', `第 ${index} 次空回合不该直接 blocked`)
+      assert.equal(goal.emptyTurns, index)
+    } else {
+      assert.equal(goal.status, 'blocked')
+      assert.equal(settled.reason, 'empty_blocked')
+    }
+  }
+
+  let failed = createGoalState({ objective: '不要在失败里打转' })
+  for (let index = 1; index <= GOAL_EMPTY_BLOCK_AT; index += 1) {
+    const settled = settleGoal(failed, { endReason: 'error', failed: true })
+    failed = settled.goal
+    if (index < GOAL_EMPTY_BLOCK_AT) {
+      assert.equal(failed.status, 'active')
+      assert.equal(failed.failedTurns, index)
+    } else {
+      assert.equal(failed.status, 'blocked')
+      assert.equal(settled.reason, 'failed_blocked')
+    }
+  }
+
+  const waiting = settleGoal(createGoalState({ objective: '等构建' }), {
+    endReason: 'waiting',
+    empty: true,
+  })
+  assert.equal(waiting.goal.status, 'active', 'waiting 不该结束目标')
+  assert.equal(waiting.goal.emptyTurns, 0, 'waiting 不计入空转')
+  assert.equal(
+    shouldContinueGoal({ goal: waiting.goal, lastTurn: { endReason: 'waiting' } }).continue,
+    true,
+    'waiting 是合法的续跑条件',
+  )
+  assert.match(continuationPrompt({ index: 1, max: 3, goal: waiting.goal }), /waiting/)
+})
+
+await check('goal health: a blocked proposal needs the same blocker three consecutive turns', () => {
+  let goal = createGoalState({ objective: '需要外部 key' })
+  for (let index = 1; index <= GOAL_BLOCKED_AUDIT_AT; index += 1) {
+    const proposed = proposeGoal(goal, { status: 'blocked', note: '缺 TEST_API_KEY', revision: goal.revision })
+    const settled = settleGoal(proposed.goal, { endReason: 'completed' })
+    goal = settled.goal
+    if (index < GOAL_BLOCKED_AUDIT_AT) {
+      assert.equal(goal.status, 'active', `第 ${index} 次 blocked 提议要被审计拒绝`)
+      assert.equal(goal.blockedStreak, index)
+      assert.equal(settled.reason, 'blocked_audit')
+      assert.equal(goal.proposal, null, '拒绝后清掉提议，模型下一轮可以补证据')
+      assert.match(goal.note, /还缺什么证据|等待对象/)
+    } else {
+      assert.equal(goal.status, 'blocked')
+      assert.equal(settled.reason, 'blocked')
+      assert.match(goal.note, /连续 3 轮/)
+    }
+  }
+
+  const reset = createGoalState({ objective: '换一个 blocker 就重新计数' })
+  const first = settleGoal(proposeGoal(reset, { status: 'blocked', note: '缺 A' }).goal, { endReason: 'completed' })
+  const second = settleGoal(proposeGoal(first.goal, { status: 'blocked', note: '缺 B' }).goal, { endReason: 'completed' })
+  assert.equal(second.goal.status, 'active')
+  assert.equal(second.goal.blockedStreak, 1, '不同 blocker 不能累加')
+})
+
+await check('budget: warnings fire at 80% and 95% of usable budget exactly once', () => {
+  assert.equal(DEFAULT_WRAP_UP_RESERVE, 0.1)
+  assert.equal(usableBudget(1000, 0.1), 900, '收尾预留要从可用预算里先扣掉')
+  assert.equal(budgetPressure({ used: 700, limit: 1000, reserve: 0.1 }), null)
+
+  const sent = []
+  const first = budgetPressure({ used: 720, limit: 1000, reserve: 0.1, sent })
+  assert.equal(first.level, 80)
+  assert.equal(first.limit, 900)
+  sent.push(first.level)
+  assert.equal(budgetPressure({ used: 720, limit: 1000, reserve: 0.1, sent }), null, '同一级别只提醒一次')
+
+  const late = budgetPressure({ used: 860, limit: 1000, reserve: 0.1, sent })
+  assert.equal(late.level, 95)
+  assert.match(budgetWarningText({ wall: 'tokens', ...late }), /95%/)
+  assert.match(budgetWarningText({ wall: 'time', ...late }), /墙钟/)
+})
+
+await check('agent: budget warnings are injected once per level before the wall', async () => {
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', turnTokenBudget: 1000 },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+  })
+  await agent.init()
+  agent.turnUsage = { ...agent.turnUsage, total: 720 }
+  const first = await agent.maybeBudgetReminder(Date.now())
+  assert.equal(first.length, 1)
+  assert.match(String(agent.messages.at(-1).content), /80%/)
+  assert.match(String(agent.messages.at(-1).content), /开始收敛/)
+  assert.equal(await agent.maybeBudgetReminder(Date.now()), null, '80% 只注入一次')
+
+  agent.turnUsage = { ...agent.turnUsage, total: 860 }
+  const late = await agent.maybeBudgetReminder(Date.now())
+  assert.equal(late[0].level, 95)
+  assert.match(String(agent.messages.at(-1).content), /95%/)
+  assert.equal(await agent.maybeBudgetReminder(Date.now()), null, '95% 只注入一次')
+})
+
+await check('compact: user messages are kept verbatim while the summary covers the rest', async () => {
+  const original = { role: 'user', content: '原始目标：只改 A 文件，别动 B。' }
+  const constraint = { role: 'user', content: '中途约束：验收必须跑 npm test，并且不要重命名公开 API。' }
+  const toolResult = {
+    role: 'user',
+    content: [{ type: 'tool_result', tool_use_id: 't1', content: 'tool output '.repeat(20) }],
+  }
+  assert.equal(isUserIntentMessage(original), true)
+  assert.equal(isUserIntentMessage(toolResult), false, '工具结果不是用户原话')
+
+  const messages = [original]
+  for (let index = 0; index < 24; index += 1) {
+    messages.push({ role: 'assistant', content: [{ type: 'text', text: `a${index} ${'y'.repeat(400)}` }] })
+    if (index === 2) messages.push(constraint)
+    if (index === 3) messages.push(toolResult)
+    messages.push({ role: 'user', content: `u${index} ${'x'.repeat(400)}` })
+  }
+  let seen = null
+  const result = await compactMessages({
+    messages,
+    threshold: 1200,
+    userMessageBudget: 20_000,
+    summarize: async (older, rendered, options) => {
+      seen = { older, rendered, options }
+      return '过程摘要'
+    },
+  })
+  assert.equal(result.compacted, true)
+  assert.match(result.messages[0].content, /过程摘要/)
+  const retainedText = (result.retainedUserMessages ?? []).map(message => String(message.content)).join('\n')
+  assert.match(retainedText, /别动 B/, '原始目标要保留原文')
+  assert.match(retainedText, /验收必须跑 npm test/, '中途补充的约束不能被摘要吞掉')
+  assert.equal(seen.options.retainedUserMessages.length, result.retainedUserMessages.length)
+  assert.ok(
+    seen.options.summarizable.every(message => isUserIntentMessage(message) === false),
+    '被保留的用户原话不再交给摘要器',
+  )
+
+  const truncated = selectRetainedUserMessages([{ role: 'user', content: 'x'.repeat(4000) }], 80)
+  assert.equal(truncated.entries[0].truncated, true)
+  assert.match(String(truncated.messages[0].content), /已截断/)
+})
+
+await check('GoalRunner: host-agnostic send / getAgent / canContinue share the continuation policy', async () => {
+  const goal = createGoalState({ objective: '宿主无关续跑' })
+  let currentGoal = goal
+  const prompts = []
+  const fakeAgent = {
+    goalObject: currentGoal,
+    lastTurn: { endReason: 'completed' },
+    breaker: { paused: false },
+    unattended: false,
+    unattendedGrant: [],
+    async logLedger() {},
+  }
+  const host = {
+    name: 'test-host',
+    async send(prompt) {
+      prompts.push(prompt)
+      return { ok: true }
+    },
+    getAgent: () => fakeAgent,
+    canContinue: () => true,
+  }
+  const result = await new GoalRunner(host, { maxContinues: 2 }).run('开始')
+  assert.equal(prompts.length, 3, '首轮 + 两次续跑')
+  assert.match(prompts[1], /自动续跑第 1\/2 轮/)
+  assert.equal(result.used, 2)
+  assert.equal(result.reason, 'continuation_cap')
+
+  const stoppedPrompts = []
+  const stopped = await new GoalRunner({
+    name: 'queued-host',
+    async send(prompt) {
+      stoppedPrompts.push(prompt)
+      return { ok: true }
+    },
+    getAgent: () => fakeAgent,
+    canContinue: () => false,
+  }, { maxContinues: 5 }).run('开始')
+  assert.equal(stoppedPrompts.length, 1, '有排队输入时只跑首轮')
+  assert.equal(stopped.reason, 'host_stopped')
+
+  let created = 0
+  const factoryResult = await new GoalRunner({
+    name: 'factory-host',
+    async send() {
+      return { ok: true }
+    },
+    createAgent: () => {
+      created += 1
+      return fakeAgent
+    },
+    canContinue: () => false,
+  }, { maxContinues: 5 }).run('开始')
+  assert.equal(created, 1, 'createAgent 工厂只调用一次')
+  assert.equal(factoryResult.reason, 'host_stopped')
+})
+
+await check('assistant: a non-router turn shares the GoalRunner continuation policy', async () => {
+  const prompts = []
+  const fakeAgent = {
+    role: 'coder',
+    goalObject: createGoalState({ objective: 'REPL 也要能续跑' }),
+    lastTurn: { endReason: 'completed' },
+    breaker: { paused: false },
+    unattended: false,
+    unattendedGrant: [],
+    async logLedger() {},
+    async send(prompt, options) {
+      prompts.push({ prompt, options })
+      fakeAgent.lastTurn = { endReason: 'completed' }
+      return { ok: true }
+    },
+  }
+  const outcome = await sendTurn(fakeAgent, '开始', { maxContinues: 2, hostName: 'repl-test' })
+  assert.equal(prompts.length, 3, '首轮 + 两次续跑都走同一个 Runner')
+  assert.match(prompts[1].prompt, /自动续跑第 1\/2 轮/)
+  assert.equal(outcome.ok, true)
+})
+
+await check('agent: a live background job makes the turn waiting, not empty', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-goal-waiting-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    await agent.setGoal({ objective: '等构建结束' })
+    agent.backgroundJobs.set('bg-test', { command: 'npm run build', startedAt: Date.now() })
+    agent.client.setScenario([{ role: 'assistant', content: [{ type: 'text', text: '构建还在跑，等它结束。' }] }])
+    await agent.send('继续')
+    assert.equal(agent.lastTurn.endReason, 'waiting')
+    assert.equal(agent.goalObject.emptyTurns, 0, 'waiting 不能累计空转')
+    assert.equal(agent.goalObject.status, 'active')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('agent: real usage triggers compaction and resets the prefill baseline', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-compact-usage-'))
+  try {
+    const agent = new Agent({
+      config: {
+        model: 'mock',
+        mock: true,
+        permissionMode: 'bypassPermissions',
+        maxContextTokens: 100_000,
+        compactThresholdRatio: 0.9,
+        postTurnCompactRatio: 0.7,
+      },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    for (let index = 0; index < 24; index += 1) {
+      agent.messages.push({
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content: `m${index} ${'x'.repeat(300)}`,
+      })
+    }
+    const local = messagesTokens(agent.messages)
+    agent.lastInputTotal = 75_000
+    agent.lastInputMessageTokens = local
+    const result = await agent.maybeCompact()
+    assert.equal(result.compacted, true, '真实 input 超过 postTurnCompactRatio 就该压缩，即使常规阈值 0.9 还没到')
+    assert.equal(agent.lastInputTotal, 0, '压缩后旧的真实样本必须归零')
+    assert.ok(agent.prefillInputTotal > 0, '压缩后要重建消息基线')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+
 await check('subagent: append restores a child from disk when the in-memory handle is gone', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-disk-'))
   const events = []
@@ -3928,9 +4229,13 @@ await check('config: turn budgets take zero as unlimited and reject negatives', 
   const ok = await loadConfig({ turnTokenBudget: 0, turnCostBudget: 0.5, turnTimeBudgetMs: 0 })
   assert.equal(ok.turnTokenBudget, 0)
   assert.equal(ok.turnCostBudget, 0.5, '费用是浮点数，不能被整数校验拒掉')
+  assert.equal(ok.postTurnCompactRatio, 0.7)
+  assert.equal(ok.wrapUpReserve, 0.1)
   await assert.rejects(() => loadConfig({ turnTokenBudget: -1 }), /turnTokenBudget/)
   await assert.rejects(() => loadConfig({ turnTimeBudgetMs: 1.5 }), /turnTimeBudgetMs/)
   await assert.rejects(() => loadConfig({ turnCostBudget: -0.5 }), /turnCostBudget/)
+  await assert.rejects(() => loadConfig({ postTurnCompactRatio: 0 }), /postTurnCompactRatio/)
+  await assert.rejects(() => loadConfig({ wrapUpReserve: 1 }), /wrapUpReserve/)
 })
 
 await check('agent: the same call is refused after two failures in one turn', async () => {

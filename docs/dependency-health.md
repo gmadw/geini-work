@@ -1,7 +1,7 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-13T13:35:49.850Z
-扫描范围：248 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
+生成时间：2026-12-13T14:55:28.795Z
+扫描范围：249 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
 
 ## 结论
 
@@ -9,8 +9,8 @@
 - optionalDependencies：0
 - devDependencies：0
 - Node 内置模块：17 个，共 220 处 import
-- core/ 文件：96 个，其中直接依赖 node: 的 0 个
-- 无直接 node: 导入的文件：165 个；Node 耦合文件：83 个
+- core/ 文件：97 个，其中直接依赖 node: 的 0 个
+- 无直接 node: 导入的文件：166 个；Node 耦合文件：83 个
 
 > 零依赖策略不变：加速用的 Rust/napi 产物属于可选构建物，不写进 `dependencies`；
 > 缺失时 CLI / Web 自动回退到纯 JS 实现。
@@ -71,12 +71,12 @@
 - `src/acp-stdio.js` — node:readline:1
 - `src/acp.js` — node:net:2, node:http:1
 - `src/advisor-evidence.js` — node:path:4, node:fs/promises:3, node:child_process:2, node:util:5
-- `src/agent.js` — node:path:35, node:crypto:36
+- `src/agent.js` — node:path:41, node:crypto:42
 - `src/artifacts.js` — node:path:3, node:fs/promises:1, node:crypto:2
 - `src/assistant-cli.js` — node:readline:4
 - `src/assistant-config.js` — node:path:5, node:fs/promises:4
 - `src/browser.js` — node:path:1, node:child_process:2
-- `src/cli.js` — node:path:47, node:fs/promises:48, node:url:46
+- `src/cli.js` — node:path:48, node:fs/promises:49, node:url:47
 - `src/clipboard.js` — node:path:4, node:fs/promises:2, node:child_process:1, node:os:3
 - `src/config-command.js` — node:readline:2, node:readline/promises:1
 - `src/config.js` — node:path:5, node:fs/promises:2, node:crypto:3, node:os:4
@@ -108,7 +108,7 @@
 - `src/produced-files.js` — node:path:2, node:fs/promises:1
 - `src/project-profile.js` — node:path:5, node:fs/promises:4
 - `src/recall-source.js` — node:path:7, node:fs/promises:6, node:fs:5
-- `src/repl.js` — node:fs/promises:980, node:readline:2
+- `src/repl.js` — node:fs/promises:992, node:readline:2
 - `src/ripgrep.js` — node:path:3, node:fs/promises:2, node:child_process:1, node:url:4
 - `src/session-recall.js` — node:path:7, node:fs/promises:6
 - `src/session.js` — node:path:3, node:fs/promises:1, node:crypto:2
@@ -164,6 +164,7 @@
 - `core/assistant/timeline.js`
 - `core/assistant/versions.js`
 - `core/breaker.js`
+- `core/budget.js`
 - `core/chunks.js`
 - `core/client.js`
 - `core/commands.js`

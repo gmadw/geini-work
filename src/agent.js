@@ -20,6 +20,12 @@ import {
 } from '../core/breaker.js'
 import { COMPLETION_GATE_NUDGE, gateCompletion } from '../core/completion-gate.js'
 import {
+  budgetPressure,
+  budgetWarningText,
+  normalizeReserve,
+  usableBudget,
+} from '../core/budget.js'
+import {
   chargeGoalTurn,
   createGoalState,
   goalSummary,
@@ -329,6 +335,14 @@ export class Agent {
     this.currentReason = ''
     this.turnUsage = null
     this.turnCost = null
+    // 压缩计量：lastInputTotal 是服务端上一请求的真实 input（含 cache），
+    // lastInputMessageTokens 是同一请求的本地消息估算，用来只把“之后新增的消息”加回去。
+    // prefillInputTotal 是最近一次压缩后的消息基线，压缩后 lastInputTotal 归零，避免旧样本漂移。
+    this.lastInputTotal = 0
+    this.lastInputMessageTokens = 0
+    this.prefillInputTotal = 0
+    // 同一面墙的 80% / 95% 只提醒一次，避免每轮刷屏。
+    this.budgetReminders = new Set()
     // 最近一次 send 的真实收尾状态：Route 等调用方不能把“正常返回消息”误当成“任务完成”。
     this.lastTurn = null
     // 顾问是主 Agent 的按需只读工具；开关不继承给 Task / Route 子 Agent。
@@ -662,12 +676,15 @@ export class Agent {
   }
 
   // 轮末结算：先记账（轮次 / token），再按完成闸门给出的证据结算模型提议。
-  async settleGoalTurn({ endReason, gate = null }) {
+  // empty / failed 是宿主观察到的轮次事实，不是模型自述；waiting 由 endReason 单列。
+  async settleGoalTurn({ endReason, gate = null, empty = false, failed = false }) {
     if (!this.goalObject) return
     const charged = chargeGoalTurn(this.goalObject, { tokens: this.turnUsage?.total ?? 0 })
     const settled = settleGoal(charged.goal, {
       verified: gate === 'verified' ? true : gate === 'unverified' ? false : null,
       endReason,
+      empty: empty === true,
+      failed: failed === true,
     })
     this.goalObject = settled.goal
     if (!charged.changed && !settled.changed) return
@@ -676,6 +693,10 @@ export class Agent {
       this.print(`\n\x1b[32m[goal complete] ${this.goalObject.objective.slice(0, 120)}\x1b[0m`)
     } else if (settled.reason === 'unverified') {
       this.print('\n\x1b[33m[goal] 完成声明没过完成闸门，目标仍是 active：先跑验证再重新提议\x1b[0m')
+    } else if (settled.reason === 'blocked_audit') {
+      this.print(`\n\x1b[33m[goal] 阻塞提议未通过审计（${this.goalObject.blockedStreak}/3）：${this.goalObject.note}\x1b[0m`)
+    } else if (settled.reason === 'empty_blocked' || settled.reason === 'failed_blocked') {
+      this.print(`\n\x1b[33m[goal blocked] ${this.goalObject.note}\x1b[0m`)
     } else if (settled.reason === 'budget' || this.goalObject.status === 'budget_limited') {
       this.print(`\n\x1b[33m[goal budget exhausted] ${goalSummary(this.goalObject)}\x1b[0m`)
     }
@@ -867,6 +888,10 @@ export class Agent {
     this.turnUsage = null
     this.turnCost = null
     this.turnMs = 0
+    this.lastInputTotal = 0
+    this.lastInputMessageTokens = 0
+    this.prefillInputTotal = 0
+    this.budgetReminders = new Set()
     this.mainUsage = null
     this.mainCost = null
     this.mainMs = 0
@@ -1468,10 +1493,11 @@ export class Agent {
     return child
   }
 
-  async summarizeOlder(olderMessages, rendered, { anchor = null } = {}) {
+  async summarizeOlder(olderMessages, rendered, { anchor = null, summarizable = null } = {}) {
     this.throwIfAborted()
+    const localBasis = Array.isArray(summarizable) ? summarizable : olderMessages
     const modelAnchor = anchor ? stripHostSummary(anchor) : ''
-    if (this.client.mock) return mergeModelSummary(modelAnchor, localSummary(olderMessages))
+    if (this.client.mock) return mergeModelSummary(modelAnchor, localSummary(localBasis))
     const prefix = modelAnchor
       ? `上一版模型摘要仅供理解上下文，不要复述或改写：\n${modelAnchor}\n\n请只摘要下面这段新增对话，仍使用约定的五个分区；宿主会按分区确定性合并：\n`
       : ''
@@ -1498,7 +1524,7 @@ export class Agent {
         if (stage !== 'full') {
           await this.logLedger('compaction_summary_degraded', { stage, chars: body.length })
         }
-        return mergeModelSummary(modelAnchor, text || localSummary(olderMessages))
+        return mergeModelSummary(modelAnchor, text || localSummary(localBasis))
       } catch (error) {
         if (this.signal.aborted || error?.name === 'AbortError') throw error
         lastError = error
@@ -1513,7 +1539,7 @@ export class Agent {
       stage: 'local',
       reason: lastError ? preview(lastError?.message ?? String(lastError), 300) : '所有级别都超出窗口预算',
     })
-    return mergeModelSummary(modelAnchor, localSummary(olderMessages))
+    return mergeModelSummary(modelAnchor, localSummary(localBasis))
   }
 
   // 工件轨迹与失败清单由宿主从工具调用记录确定性生成，不交给模型摘要：
@@ -1598,19 +1624,38 @@ export class Agent {
     const window = this.config.maxContextTokens ?? 100_000
     const ratio = Number(this.config.compactThresholdRatio) > 0 ? Number(this.config.compactThresholdRatio) : 0.5
     const threshold = force ? 0 : Math.floor(window * ratio)
+    const postRatio = Number(this.config.postTurnCompactRatio) > 0 ? Number(this.config.postTurnCompactRatio) : 0.7
     // maxContextTokens 是完整请求预算，不只是聊天记录：system、运行时上下文和工具 schema 也占窗口。
     const toolList = tools ?? this.availableTools()
     const overhead =
       estimateTokens(this.system) +
       (this.contextMessage ? estimateTokens(this.contextMessage.content) : 0) +
       estimateTokens(JSON.stringify(toolList))
+    const localMessages = messagesTokens(this.messages)
     const messageBudget = force ? 0 : Math.max(1, threshold - overhead)
-    if (!force && messagesTokens(this.messages) <= messageBudget) {
-      return { compacted: false }
+    // 优先用服务端真实 input 做基线，只把“上次请求之后新增的消息”估算加回去。
+    // 没有真实样本（首轮 / mock）才退回本地字符估算，避免中文、MCP schema 与图片把比例算漂。
+    const realBase = this.lastInputTotal > 0
+    const baseInput = realBase
+      ? this.lastInputTotal
+      : (this.prefillInputTotal > 0 ? this.prefillInputTotal + overhead : overhead)
+    const baselineMessages = realBase ? this.lastInputMessageTokens : this.prefillInputTotal
+    const usedInput = baseInput + Math.max(0, localMessages - baselineMessages)
+    const postTurnPressure = this.lastInputTotal > 0 && this.lastInputTotal >= Math.floor(window * postRatio)
+    if (!force && usedInput <= threshold && !postTurnPressure) {
+      return { compacted: false, before: localMessages, usedInput }
     }
+    // 真实 usage 已经超过窗口阈值，但本地估算还没到常规阈值时，至少要挤掉一条：
+    // 否则“按真实 usage 校准”会退化成只记录、不行动（MCP schema / 图片 / 中文最容易出现这种漂移）。
+    const overBudget = usedInput > threshold || postTurnPressure
+    const compactThreshold = overBudget && messageBudget >= localMessages
+      ? Math.max(1, localMessages - 1)
+      : messageBudget
+    const retentionBase = force || messageBudget <= 0 ? Math.max(1, Math.floor(window * ratio)) : messageBudget
     const result = await compactMessages({
       messages: this.messages,
-      threshold: messageBudget,
+      threshold: compactThreshold,
+      userMessageBudget: Math.min(20_000, Math.max(1, Math.floor(retentionBase * 0.25))),
       summarize: (older, rendered, options) => this.summarizeOlder(older, rendered, options),
       decorate: summary => this.decorateSummary(summary),
     })
@@ -1619,14 +1664,21 @@ export class Agent {
       this.messages = result.messages
       const rebuild = await this.rebuildPackage()
       if (rebuild) this.messages.push({ role: 'user', content: rebuild })
+      // 压缩后旧的服务端样本对应的是旧消息数组，必须归零；否则下一轮会把已删掉的历史再加一遍。
+      this.prefillInputTotal = messagesTokens(this.messages)
+      this.lastInputTotal = 0
+      this.lastInputMessageTokens = this.prefillInputTotal
       this.print(
-        `\n\x1b[2m[context compacted: ~${result.before} → ~${result.after} tokens, ${result.removed} messages summarized]\x1b[0m`,
+        `\n\x1b[2m[context compacted: ~${result.before} → ~${result.after} tokens, ${result.summarized ?? result.removed} messages summarized, ${result.retainedUserMessages?.length ?? 0} user messages kept verbatim]\x1b[0m`,
       )
       await this.logLedger('compaction', {
         round: this.round,
         before: result.before,
         after: result.after,
         removed: result.removed,
+        summarized: result.summarized ?? result.removed,
+        retainedUserMessages: result.retainedUserMessages?.length ?? 0,
+        usedInput,
         messages: this.messages.length,
         summaryChars: String(result.summary ?? '').length,
         rebuildChars: rebuild.length,
@@ -1636,6 +1688,7 @@ export class Agent {
         type: 'compact',
         before: result.before,
         after: result.after,
+        retainedUserMessages: result.retainedUserMessages?.length ?? 0,
         messages: this.messages,
       })
     }
@@ -1668,18 +1721,72 @@ export class Agent {
   }
 
   // 轮次只是保险丝：一轮可能是几十万 token 的工具输出，与消耗不成线性。三把尺子任一撞墙即收尾。
+  // token / 墙钟先扣掉 wrapUpReserve：撞墙后还要发一次总结请求，不能把最后 10% 也烧在新工作上。
   // 返回 null 表示还有预算。费用未知（免费模型 / 没配单价）时 used 恒为 0，由 token 与墙钟兜底。
   budgetBreach(startedAt) {
     const tokens = Number(this.config?.turnTokenBudget) > 0 ? Number(this.config.turnTokenBudget) : 0
     const cost = Number(this.config?.turnCostBudget) > 0 ? Number(this.config.turnCostBudget) : 0
     const time = Number(this.config?.turnTimeBudgetMs) > 0 ? Number(this.config.turnTimeBudgetMs) : 0
+    const reserve = normalizeReserve(this.config?.wrapUpReserve)
     const usedTokens = this.turnUsage?.total ?? 0
     const usedCost = this.turnCost?.total ?? 0
     const usedTime = Date.now() - startedAt
-    if (tokens > 0 && usedTokens >= tokens) return { wall: 'tokens', limit: tokens, used: usedTokens, unit: 'tokens' }
-    if (cost > 0 && usedCost >= cost) return { wall: 'cost', limit: cost, used: usedCost, unit: this.turnCost?.currency ?? '' }
-    if (time > 0 && usedTime >= time) return { wall: 'time', limit: time, used: usedTime, unit: 'ms' }
+    if (tokens > 0) {
+      const limit = usableBudget(tokens, reserve)
+      if (usedTokens >= limit) return { wall: 'tokens', limit, hardLimit: tokens, reserve, used: usedTokens, unit: 'tokens' }
+    }
+    if (cost > 0 && usedCost >= cost) return { wall: 'cost', limit: cost, hardLimit: cost, reserve: 0, used: usedCost, unit: this.turnCost?.currency ?? '' }
+    if (time > 0) {
+      const limit = usableBudget(time, reserve)
+      if (usedTime >= limit) return { wall: 'time', limit, hardLimit: time, reserve, used: usedTime, unit: 'ms' }
+    }
     return null
+  }
+
+  // 80% / 95% 各提醒一次：先把“该收敛”说在撞墙之前，而不是撞墙后才让模型收尾。
+  // 只对 token 与墙钟生效；费用是真实扣款，不做 reserve，也不在费用维度刷提醒。
+  async maybeBudgetReminder(startedAt) {
+    const reserve = normalizeReserve(this.config?.wrapUpReserve)
+    const tokenLimit = Number(this.config?.turnTokenBudget) > 0 ? Number(this.config.turnTokenBudget) : 0
+    const timeLimit = Number(this.config?.turnTimeBudgetMs) > 0 ? Number(this.config.turnTimeBudgetMs) : 0
+    const notices = []
+    if (tokenLimit > 0) {
+      const pressure = budgetPressure({
+        used: this.turnUsage?.total ?? 0,
+        limit: tokenLimit,
+        reserve,
+        sent: [...this.budgetReminders].filter(key => key.startsWith('tokens:')).map(key => Number(key.split(':')[1])),
+      })
+      if (pressure) notices.push({ wall: 'tokens', unit: 'tokens', ...pressure })
+    }
+    if (timeLimit > 0) {
+      const pressure = budgetPressure({
+        used: Date.now() - startedAt,
+        limit: timeLimit,
+        reserve,
+        sent: [...this.budgetReminders].filter(key => key.startsWith('time:')).map(key => Number(key.split(':')[1])),
+      })
+      if (pressure) notices.push({ wall: 'time', unit: 'ms', ...pressure })
+    }
+    if (notices.length === 0) return null
+    for (const notice of notices) this.budgetReminders.add(`${notice.wall}:${notice.level}`)
+    const content = notices.map(notice => budgetWarningText(notice)).join('\n')
+    const reminder = { role: 'user', content }
+    this.messages.push(reminder)
+    await this.session?.appendMessage(reminder)
+    await this.logLedger('budget_warning', {
+      round: this.round,
+      warnings: notices.map(notice => ({
+        wall: notice.wall,
+        level: notice.level,
+        used: notice.used,
+        limit: notice.limit,
+        hardLimit: notice.hardLimit,
+        reserve: notice.reserve,
+      })),
+    })
+    this.print(`\n\x1b[33m[budget warning] ${notices.map(notice => `${notice.wall} ${notice.level}%`).join(' · ')}\x1b[0m`)
+    return notices
   }
 
   // 撞墙不掐死：把已用额度与剩余待办摆给模型，只留记账工具让它落状态，然后强制收尾。
@@ -1689,10 +1796,14 @@ export class Agent {
     this.throwIfAborted()
     const open = (this.ctx.todos ?? []).filter(todo => todo?.status !== 'completed')
     const unit = breach.unit ? ` ${breach.unit}` : ''
+    const reserve = Number(breach.reserve) > 0 ? `，已为收尾预留 ${Math.round(Number(breach.reserve) * 100)}%` : ''
+    const hard = Number(breach.hardLimit) > 0 && Number(breach.hardLimit) !== Number(breach.limit)
+      ? `（硬上限 ${breach.hardLimit}${unit}${reserve}）`
+      : ''
     const instruction = {
       role: 'user',
       content: [
-        `[harness] 本轮预算已用尽：${breach.wall} 已用 ${breach.used} / 上限 ${breach.limit}${unit}。`,
+        `[harness] 本轮预算已用尽：${breach.wall} 已用 ${breach.used} / 可用上限 ${breach.limit}${unit}${hard}。`,
         '不要再开始新的工作，也不要再调用读写、命令或子代理工具。',
         open.length > 0 ? `当前还有 ${open.length} 项待办未完成。` : '当前没有登记的未完成待办。',
         `现在只做两件事：一、用 ${[...WRAP_UP_TOOLS].join(' / ')} 把剩余步骤与已知问题记进待办；二、输出收尾总结——已完成什么、验证到什么程度、哪些还没做、下一步该从哪里接手。`,
@@ -2230,6 +2341,7 @@ export class Agent {
     this.currentReason = ''
     // 失败计数同样按轮清零：用户可能已经在两轮之间修好了环境。
     this.turnFailures = new Map()
+    this.budgetReminders.clear()
     this.turnUsage = { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0, inputTotal: 0, known: false }
     this.turnCost = null
     this.turnMs = 0
@@ -2241,7 +2353,10 @@ export class Agent {
     this.advisorMs = 0
     const turnStarted = Date.now()
     const configuredTimeBudget = Number(this.config?.turnTimeBudgetMs) > 0 ? Number(this.config.turnTimeBudgetMs) : 0
-    this.ctx.deadline = configuredTimeBudget > 0 ? turnStarted + configuredTimeBudget : null
+    const usableTimeBudget = configuredTimeBudget > 0
+      ? usableBudget(configuredTimeBudget, this.config?.wrapUpReserve)
+      : 0
+    this.ctx.deadline = usableTimeBudget > 0 ? turnStarted + usableTimeBudget : null
     await this.logLedger('turn_start', {
       prompt: promptText,
       mode: this.mode,
@@ -2358,6 +2473,8 @@ export class Agent {
           endReason = 'budget'
           break
         }
+        // 撞墙之前先提醒：80% 开始收敛，95% 只剩收尾空间。只提醒一次，避免每轮刷屏。
+        await this.maybeBudgetReminder(turnStarted)
         if (windowRounds >= maxRounds) {
           // 只有出现新工具批次且至少一个结果成功，才说明这个窗口有实际进展。
           // 全局 seen 集合让 A→B→A→B 这种交替空转在下一窗口拿不到新预算。
@@ -2401,8 +2518,10 @@ export class Agent {
         await this.maybeCompact({ tools })
         let streamed = false
         const requestStarted = Date.now()
+        // 这一请求真正发出去的消息估算：响应里的 usage 回来时，用它标记“真实 input 对应的消息基线”。
+        let requestMessageTokens = messagesTokens(this.requestMessages())
         // 本次请求里工具结果占多少 token：状态栏悬停拆分要用，先量一次再发请求。
-        const requestToolTokens = toolResultTokens(this.messages)
+        let requestToolTokens = toolResultTokens(this.messages)
         await this.logLedger('model_request', {
           round: rounds,
           roundWindow,
@@ -2420,8 +2539,13 @@ export class Agent {
         })
         let response
         let contextRetryUsed = false
-        const timeLimit = Number(this.config?.turnTimeBudgetMs) > 0 ? Number(this.config.turnTimeBudgetMs) : 0
+        const timeLimit = Number(this.config?.turnTimeBudgetMs) > 0
+          ? usableBudget(Number(this.config.turnTimeBudgetMs), this.config?.wrapUpReserve)
+          : 0
         for (let attempt = 0; ; attempt += 1) {
+          // 上下文溢出后 maybeCompact 会改写 messages，重试前必须重算基线，否则真实 usage 会对到旧数组。
+          requestMessageTokens = messagesTokens(this.requestMessages())
+          requestToolTokens = toolResultTokens(this.messages)
           try {
             response = await createBoundedStream(this.client, {
               system: this.system,
@@ -2515,6 +2639,9 @@ export class Agent {
         this.turnUsage = addUsage(this.turnUsage, usage)
         this.turnCost = addCost(this.turnCost, cost)
         this.turnMs += durationMs
+        // 真实 input 是压缩判断的锚：服务端已经算过 system / tools / cache，别再拿字符估算硬猜。
+        this.lastInputTotal = Number(usage.inputTotal ?? usage.input ?? 0) || 0
+        this.lastInputMessageTokens = requestMessageTokens
         // 宿主（状态栏 / Web）据此显示 token、缓存命中率，以及回答末尾那一行。
         this.events?.onUsage?.({
           usage,
@@ -2615,7 +2742,9 @@ export class Agent {
           }
           completed = true
           status = 'completed'
-          endReason = 'completed'
+          // 后台还有活着的命令 / handle：这不是空转，而是合法的 waiting。
+          // 宿主认证“确实在等”，目标循环可以继续，熔断与健康计数都不把它当空回复。
+          endReason = this.backgroundJobs.size > 0 ? 'waiting' : 'completed'
           break
         }
 
@@ -2823,7 +2952,14 @@ export class Agent {
         advisorMs: this.advisorMs,
       })
       await this.persistBreaker({ prompt: promptText, endReason, usedTools: turnToolCalls > 0 })
-      await this.settleGoalTurn({ endReason, gate: gateOutcome })
+      await this.settleGoalTurn({
+        endReason,
+        gate: gateOutcome,
+        // 空回合只认“正常收尾但既无工具调用也无正文”；waiting 有后台 handle，不算空。
+        empty: endReason === 'completed' && turnToolCalls === 0 && !String(this.currentReason ?? '').trim(),
+        // 执行失败与停滞都算失败轮：连续三次就该把目标标 blocked，而不是无限等用户重试。
+        failed: endReason === 'error' || endReason === 'stalled',
+      })
     }
     return this.messages
   }

@@ -69,6 +69,10 @@ export const DEFAULTS = {
   maxContextTokens: 1024000,
   // 压缩触发点占窗口的比例。吃满才压会让压缩调用自己都装不下历史，长会话质量也早就塌了。
   compactThresholdRatio: 0.5,
+  // 真实 usage 逼近窗口后轮时的额外压缩阈值：常规阈值没到也要开始挤掉旧消息。
+  postTurnCompactRatio: 0.7,
+  // 轮预算撞墙前为收尾请求预留的比例；token 与墙钟都适用，费用按真实扣款不预留。
+  wrapUpReserve: 0.1,
   permissionMode: 'default',
   thinkingMode: 'auto',
   reasoningEffort: 'medium',
@@ -263,6 +267,22 @@ function validate(config) {
     }
     config.compactThresholdRatio = value
   }
+  {
+    const raw = config.postTurnCompactRatio
+    const value = typeof raw === 'string' && raw.trim() ? Number(raw) : raw
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 1) {
+      throw new Error('postTurnCompactRatio 必须是 (0, 1] 之间的数')
+    }
+    config.postTurnCompactRatio = value
+  }
+  {
+    const raw = config.wrapUpReserve
+    const value = typeof raw === 'string' && raw.trim() ? Number(raw) : raw
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value >= 1) {
+      throw new Error('wrapUpReserve 必须是 [0, 1) 之间的数')
+    }
+    config.wrapUpReserve = value
+  }
 
   const baseUrl = typeof config.baseUrl === 'string' ? config.baseUrl.trim() : ''
   if (!baseUrl) throw new Error('baseUrl 不能为空')
@@ -327,6 +347,9 @@ export async function loadConfig(overrides = {}) {
       overrides.maxContextTokens ?? file.maxContextTokens ?? DEFAULTS.maxContextTokens,
     compactThresholdRatio:
       overrides.compactThresholdRatio ?? file.compactThresholdRatio ?? DEFAULTS.compactThresholdRatio,
+    postTurnCompactRatio:
+      overrides.postTurnCompactRatio ?? file.postTurnCompactRatio ?? DEFAULTS.postTurnCompactRatio,
+    wrapUpReserve: overrides.wrapUpReserve ?? file.wrapUpReserve ?? DEFAULTS.wrapUpReserve,
     maxTokens: overrides.maxTokens ?? file.maxTokens ?? DEFAULTS.maxTokens,
     thinkingMode: overrides.thinkingMode ?? file.thinkingMode ?? DEFAULTS.thinkingMode,
     reasoningEffort: overrides.reasoningEffort ?? file.reasoningEffort ?? DEFAULTS.reasoningEffort,

@@ -75,6 +75,67 @@ function isSummaryMessage(message) {
   )
 }
 
+// 真正的“用户原话”：排除工具结果与旧摘要。压缩时这些消息要按预算保留原文，
+// 不能被模型摘要吞掉——中途补充的约束、纠正和验收标准往往只在其中一条里。
+export function isUserIntentMessage(message) {
+  return message?.role === 'user' && !isToolResultMessage(message) && !isSummaryMessage(message)
+}
+
+const USER_MESSAGE_TRUNCATED = '\n[... 用户原话超出保留预算，已截断 ...]'
+const USER_MEDIA_OMITTED = '[... 媒体附件已省略；原文仍在会话记录里 ...]'
+
+function truncateUserMessage(message, budgetTokens) {
+  const maxChars = Math.max(40, Math.floor(budgetTokens * 4) - USER_MESSAGE_TRUNCATED.length)
+  if (typeof message.content === 'string') {
+    if (message.content.length <= maxChars) return message
+    return { ...message, content: message.content.slice(0, maxChars) + USER_MESSAGE_TRUNCATED }
+  }
+  const blocks = []
+  let left = Math.max(1, Math.floor(budgetTokens * 4))
+  for (const block of message.content ?? []) {
+    if (block?.type === 'text' && left > 40) {
+      const text = String(block.text ?? '')
+      blocks.push({ ...block, text: text.length > left ? text.slice(0, left) : text })
+      left = Math.max(0, left - text.length)
+    } else if (block?.type === 'media') {
+      blocks.push({ type: 'text', text: USER_MEDIA_OMITTED })
+    }
+  }
+  blocks.push({ type: 'text', text: USER_MESSAGE_TRUNCATED.trim() })
+  return { ...message, content: blocks }
+}
+
+// 从最近往前选，直到保留预算用完。超出单条预算时截断并打标，而不是整条丢掉。
+export function selectRetainedUserMessages(messages, budgetTokens) {
+  const budget = Math.max(0, Number(budgetTokens) || 0)
+  if (budget <= 0) return { messages: [], sources: [], entries: [], tokens: 0 }
+  let remaining = budget
+  const picked = []
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const source = messages[index]
+    if (!isUserIntentMessage(source)) continue
+    const cost = messageTokens(source)
+    if (cost <= remaining) {
+      picked.push({ source, message: source, tokens: cost, truncated: false })
+      remaining -= cost
+    } else if (remaining >= 20) {
+      const message = truncateUserMessage(source, remaining)
+      picked.push({ source, message, tokens: messageTokens(message), truncated: true })
+      remaining = 0
+      break
+    } else {
+      break
+    }
+  }
+  picked.reverse()
+  return {
+    messages: picked.map(entry => entry.message),
+    sources: picked.map(entry => entry.source),
+    entries: picked,
+    tokens: picked.reduce((total, entry) => total + entry.tokens, 0),
+  }
+}
+
 // 尾部按 token 预算保留。固定条数在 1M 窗口下可能只值几千 token（压完立刻又涨），
 // 工具输出大时又可能几十万（等于没压）。
 function tailCountForBudget(messages, budgetTokens) {
@@ -149,6 +210,8 @@ export async function compactMessages({
   threshold = 100_000,
   tailRatio = 0.5,
   decorate = null,
+  // 0 表示不保留（保持旧行为）；宿主传预算后，用户原话会先被挑出来，摘要只看其余消息。
+  userMessageBudget = 0,
 }) {
   const before = messagesTokens(messages)
   if (before <= threshold) {
@@ -174,20 +237,35 @@ export async function compactMessages({
     return { messages, compacted: false, before, after: before, removed: 0, evicted: [] }
   }
 
-  const summary = await summarize(older, renderForSummary(older), { anchor })
+  const retained = userMessageBudget > 0
+    ? selectRetainedUserMessages(older, userMessageBudget)
+    : { messages: [], sources: [], entries: [], tokens: 0 }
+  const retainedSources = new Set(retained.sources)
+  const summaryInput = retained.sources.length > 0
+    ? older.filter(message => !retainedSources.has(message))
+    : older
+  const summary = summaryInput.length > 0
+    ? await summarize(older, renderForSummary(summaryInput), {
+        anchor,
+        summarizable: summaryInput,
+        retainedUserMessages: retained.messages,
+      })
+    : ''
   const decorated = decorate ? decorate(summary) : summary
   const header = {
     role: 'user',
     content: `${SUMMARY_PREFIX}\n${decorated}`,
   }
-  const next = [header, ...recent]
+  const next = [header, ...retained.messages, ...recent]
   return {
     messages: next,
     compacted: true,
     before,
     after: messagesTokens(next),
     removed: evicted.length,
+    summarized: Math.max(0, evicted.length - retained.messages.length),
     evicted,
+    retainedUserMessages: retained.messages,
     summary: decorated,
   }
 }

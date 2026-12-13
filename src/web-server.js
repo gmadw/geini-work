@@ -6,6 +6,7 @@ import { mkdir, open, readdir, readFile, stat, writeFile } from 'node:fs/promise
 import { fileURLToPath } from 'node:url'
 
 import { Agent } from './agent.js'
+import { runGoalLoop } from './goal-loop.js'
 import { Session } from './session.js'
 import { toolDefinitions } from './tools.js'
 import { HttpError, isLoopbackHost, readBytes, readJson, sendJson } from './http-utils.js'
@@ -1314,7 +1315,18 @@ export async function startWebServer({
             onStop: ({ text }) => emit(task, E.LOG, { text: sanitizeTuiText(text).trim() }),
           })
         } else {
-          await agent.send(prompt, { media: firstTurn ? media : [] })
+          // 同一个 task 内的 Agent 继续跑目标；浏览器断开只是不订阅，任务本身不 abort。
+          // 即使本轮之前还没有目标，也交给 Runner：模型可能在这一轮用 Goal 工具创建目标。
+          await runGoalLoop({
+            send: (text, options) => agent.send(text, options),
+            getAgent: () => agent,
+            name: 'web',
+            // 用户已经排了新消息就停：先把人的输入送进去，再决定要不要继续目标。
+            canContinue: () => task.queue.length === 0 && !controller.signal.aborted,
+            onContinue: ({ index, max }) => {
+              emit(task, E.LOG, { text: `目标自动续跑 ${index}/${max}` })
+            },
+          }, prompt, { media: firstTurn ? media : [] })
         }
         task.messages = agent.messages
         task.failed = false

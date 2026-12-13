@@ -276,17 +276,30 @@ export function createAcpServer({
       await agent.send(input)
       if (timedOut) throw new AcpError(504, `run timed out after ${RUN_TIMEOUT_MS}ms`)
       if (disconnected || controller.signal.aborted) return
+      // ACP 协议没有跨 run 的续跑语义：目标还 active 时明确降级为单轮，
+      // 下次用户输入再续。账本留 reason，客户端也在结果里看到这个边界。
+      const goalActive = agent.goalObject?.status === 'active'
+      if (goalActive) {
+        await agent.logLedger('goal_continue_stop', {
+          reason: 'acp_single_turn',
+          used: 0,
+          objective: agent.goalObject?.objective ?? null,
+        })
+      }
+      const goalMeta = goalActive
+        ? { continued: false, reason: 'acp_single_turn', status: agent.goalObject.status }
+        : null
 
       const text = lastAssistantText(agent.messages)
       const output = [{ role: 'assistant', content: [{ type: 'text', text }] }]
 
       if (!wantsStream) {
-        sendJson(res, 200, { run_id: runId, status: 'completed', output, usage: { runs: 1 } })
+        sendJson(res, 200, { run_id: runId, status: 'completed', output, usage: { runs: 1 }, ...(goalMeta ? { goal: goalMeta } : {}) })
         return
       }
 
       res.write(
-        `event: completed\ndata: ${JSON.stringify({ run_id: runId, status: 'completed', output })}\n\n`,
+        `event: completed\ndata: ${JSON.stringify({ run_id: runId, status: 'completed', output, ...(goalMeta ? { goal: goalMeta } : {}) })}\n\n`,
       )
       res.end()
     } catch (error) {

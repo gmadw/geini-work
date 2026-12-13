@@ -17,6 +17,7 @@ import { buildTaskBrief, taskMemoryBlock, workerSystemBlock } from '../core/assi
 import { addEntry, badge, createTimeline } from '../core/assistant/timeline.js'
 import { resolveWorkerTools } from './worker-tools.js'
 import { createSubagentTrace } from './subagent-trace.js'
+import { runGoalLoop } from './goal-loop.js'
 import {
   DEFAULT_MAX_CYCLES,
   carryCycle,
@@ -434,6 +435,23 @@ export async function runAssistantTurn(agent, input, { maxCycles, onStop = null 
   return agent.messages
 }
 
-export function sendTurn(agent, input) {
-  return agent.role === 'router' ? runAssistantTurn(agent, input) : agent.send(input)
+export async function sendTurn(agent, input, options = {}) {
+  if (agent.role === 'router') return runAssistantTurn(agent, input)
+  // 目标一旦是 active，续跑就是会话能力，不再是 -p 专属：REPL / TUI 也走同一个 GoalRunner。
+  // 即使本轮之前还没有目标，也先交给 Runner：模型可能在这一轮用 Goal 工具创建目标，
+  // Runner 在首轮结束后会重新读取 goalObject，再决定要不要续跑。
+  // canContinue 让“用户刚排了一条新输入”优先于自动续跑，避免把插话饿死在 20 轮后面。
+  if (options.goalContinue !== false) {
+    const result = await runGoalLoop({
+      send: (prompt, sendOptions) => agent.send(prompt, sendOptions),
+      getAgent: () => agent,
+      name: options.hostName ?? 'repl',
+      canContinue: options.canContinue,
+    }, input, {
+      maxContinues: options.maxContinues,
+      onContinue: options.onContinue,
+    })
+    return result.outcome
+  }
+  return agent.send(input)
 }

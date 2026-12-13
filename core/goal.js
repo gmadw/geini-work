@@ -5,6 +5,12 @@ export const GOAL_STATUSES = ['active', 'paused', 'blocked', 'complete', 'budget
 // 模型可以提议的状态：complete / blocked / paused。active 与两个 limited 态归宿主管。
 export const MODEL_PROPOSABLE = new Set(['complete', 'blocked', 'paused'])
 
+// 健康阈值：空回复 / 执行失败连续三次，或同一个 blocker 连续提三次，才允许把目标标成 blocked。
+// 一次“被构建阻塞”不该结束目标；反过来，模型也不能用空回复把 20 轮续跑额度耗光。
+export const GOAL_EMPTY_BLOCK_AT = 3
+export const GOAL_FAILED_BLOCK_AT = 3
+export const GOAL_BLOCKED_AUDIT_AT = 3
+
 export function normalizeGoalBudget(value) {
   const number = Number(value)
   if (!Number.isFinite(number) || number < 0) {
@@ -25,6 +31,11 @@ export function createGoalState({ objective, maxTurns = 0, maxTokens = 0, now = 
     updatedAt: now,
     turns: 0,
     tokens: 0,
+    // 目标健康度：区分"空转/失败"和"合法等待"，并给 blocked 提议一个连续审计门槛。
+    emptyTurns: 0,
+    failedTurns: 0,
+    blockedStreak: 0,
+    lastBlocker: '',
     maxTurns: normalizeGoalBudget(maxTurns),
     maxTokens: normalizeGoalBudget(maxTokens),
     // 模型提议的终态：宿主在轮末结算，未结算前 status 保持不变。
@@ -49,26 +60,122 @@ export function proposeGoal(goal, { status, note, revision = null, now = Date.no
     revision: goal.revision + 1,
     updatedAt: now,
   }
-  if (wanted !== null) next.proposal = { status: wanted, at: now }
+  if (wanted !== null) {
+    // note 既写进 goal.note（给下一轮提示），也留在 proposal 上：结算时要靠它区分“同一个 blocker”还是换了一个。
+    next.proposal = { status: wanted, at: now }
+    if (note !== undefined && note !== null) next.proposal.note = String(note).slice(0, 2000)
+  }
   if (note !== undefined && note !== null) next.note = String(note).slice(0, 2000)
   return { applied: true, reason: 'ok', goal: next }
 }
 
 // 宿主结算：只有这里能把 status 迁移到终态。verified === false 表示完成声明没过完成闸门。
-export function settleGoal(goal, { verified = null, endReason = 'completed', now = Date.now() } = {}) {
+// empty / failed 由宿主按轮次事实传入；waiting 是"在等一个真实 handle"，不计入空转与失败。
+export function settleGoal(goal, {
+  verified = null,
+  endReason = 'completed',
+  empty = false,
+  failed = false,
+  now = Date.now(),
+} = {}) {
   if (!goal) return { goal, changed: false, reason: 'missing' }
+  if (goal.status !== 'active') return { goal, changed: false, reason: `goal_${goal.status}` }
+
   const proposal = goal.proposal ?? null
-  if (!proposal) {
-    if (endReason === 'budget' && goal.status === 'active') {
-      return { goal: { ...goal, status: 'budget_limited', revision: goal.revision + 1, updatedAt: now }, changed: true, reason: 'budget' }
-    }
-    return { goal, changed: false, reason: 'no_proposal' }
+  const waiting = endReason === 'waiting'
+  let emptyTurns = goal.emptyTurns ?? 0
+  let failedTurns = goal.failedTurns ?? 0
+  let blockedStreak = goal.blockedStreak ?? 0
+  let lastBlocker = goal.lastBlocker ?? ''
+
+  if (waiting) {
+    // 合法等待会重置失败计数：构建 / 后台命令正在跑，不能因为连续等两次就被熔断。
+    emptyTurns = 0
+    failedTurns = 0
+    blockedStreak = 0
+    lastBlocker = ''
+  } else if (empty) {
+    emptyTurns += 1
+    failedTurns = 0
+  } else if (failed) {
+    failedTurns += 1
+    emptyTurns = 0
+  } else if (endReason === 'completed') {
+    emptyTurns = 0
+    failedTurns = 0
   }
+
+  // blocked 提议要同一个 blocker 连续三次才生效：第一次遇到阻塞往往只是还没查到证据。
+  let blockerAudit = null
+  if (proposal?.status === 'blocked') {
+    // 模型第二次可以省略 note；沿用上一轮的 lastBlocker，避免审计提示覆盖原始 blocker 后无法续算。
+    const blocker = normalizeBlocker(proposal.note || goal.lastBlocker || goal.note)
+    if (blocker === lastBlocker) blockedStreak += 1
+    else {
+      blockedStreak = 1
+      lastBlocker = blocker
+    }
+    blockerAudit = { blocker, streak: blockedStreak, threshold: GOAL_BLOCKED_AUDIT_AT }
+  } else if (!waiting) {
+    blockedStreak = 0
+    lastBlocker = ''
+  }
+
+  const health = { emptyTurns, failedTurns, blockedStreak, lastBlocker }
+
+  if (emptyTurns >= GOAL_EMPTY_BLOCK_AT) {
+    return {
+      goal: {
+        ...goal,
+        ...health,
+        status: 'blocked',
+        proposal: null,
+        note: `连续 ${GOAL_EMPTY_BLOCK_AT} 轮空回复（既没有文字也没有工具调用），宿主已阻塞目标：先说明还缺什么证据，或是否在等某个 handle。`,
+        revision: goal.revision + 1,
+        updatedAt: now,
+      },
+      changed: true,
+      reason: 'empty_blocked',
+    }
+  }
+  if (failedTurns >= GOAL_FAILED_BLOCK_AT) {
+    return {
+      goal: {
+        ...goal,
+        ...health,
+        status: 'blocked',
+        proposal: null,
+        note: `连续 ${GOAL_FAILED_BLOCK_AT} 轮执行失败，宿主已阻塞目标：先说明还缺什么证据，或是否在等某个 handle。`,
+        revision: goal.revision + 1,
+        updatedAt: now,
+      },
+      changed: true,
+      reason: 'failed_blocked',
+    }
+  }
+
+  if (!proposal) {
+    if (endReason === 'budget') {
+      return {
+        goal: { ...goal, ...health, status: 'budget_limited', revision: goal.revision + 1, updatedAt: now },
+        changed: true,
+        reason: 'budget',
+      }
+    }
+    const changed = healthChanged(goal, health)
+    return { goal: changed ? { ...goal, ...health, updatedAt: now } : goal, changed, reason: changed ? 'health' : 'no_proposal' }
+  }
+
   if (proposal.status === 'complete') {
     if (verified === false) {
       return {
         goal: {
           ...goal,
+          ...health,
+          emptyTurns: 0,
+          failedTurns: 0,
+          blockedStreak: 0,
+          lastBlocker: '',
           proposal: null,
           note: '完成声明没有通过完成闸门：先跑验证，再重新提议。',
           revision: goal.revision + 1,
@@ -79,23 +186,76 @@ export function settleGoal(goal, { verified = null, endReason = 'completed', now
       }
     }
     return {
-      goal: { ...goal, status: 'complete', proposal: null, revision: goal.revision + 1, updatedAt: now },
+      goal: {
+        ...goal,
+        ...health,
+        status: 'complete',
+        proposal: null,
+        revision: goal.revision + 1,
+        updatedAt: now,
+      },
       changed: true,
       reason: 'complete',
     }
   }
   if (proposal.status === 'blocked') {
+    if (blockedStreak < GOAL_BLOCKED_AUDIT_AT) {
+      return {
+        goal: {
+          ...goal,
+          ...health,
+          proposal: null,
+          note:
+            `阻塞提议未通过审计（${blockedStreak}/${GOAL_BLOCKED_AUDIT_AT}）：同一个 blocker 需要连续 ${GOAL_BLOCKED_AUDIT_AT} 轮。` +
+            '还缺什么证据？是否在等某个 handle？如果确实在等，明确说明等待对象；宿主会把这一轮记为 waiting，而不是空转。',
+          revision: goal.revision + 1,
+          updatedAt: now,
+        },
+        changed: true,
+        reason: 'blocked_audit',
+        blockerAudit,
+      }
+    }
     return {
-      goal: { ...goal, status: 'blocked', proposal: null, revision: goal.revision + 1, updatedAt: now },
+      goal: {
+        ...goal,
+        ...health,
+        status: 'blocked',
+        proposal: null,
+        note: `阻塞已确认（连续 ${GOAL_BLOCKED_AUDIT_AT} 轮同一 blocker）：${lastBlocker}`,
+        revision: goal.revision + 1,
+        updatedAt: now,
+      },
       changed: true,
       reason: 'blocked',
+      blockerAudit,
     }
   }
   return {
-    goal: { ...goal, status: 'paused', proposal: null, revision: goal.revision + 1, updatedAt: now },
+    goal: {
+      ...goal,
+      ...health,
+      status: 'paused',
+      proposal: null,
+      revision: goal.revision + 1,
+      updatedAt: now,
+    },
     changed: true,
     reason: 'paused',
   }
+}
+
+function normalizeBlocker(note) {
+  return String(note ?? '').replace(/\s+/g, ' ').trim() || '(未说明)'
+}
+
+function healthChanged(goal, health) {
+  return (
+    (goal.emptyTurns ?? 0) !== health.emptyTurns ||
+    (goal.failedTurns ?? 0) !== health.failedTurns ||
+    (goal.blockedStreak ?? 0) !== health.blockedStreak ||
+    (goal.lastBlocker ?? '') !== health.lastBlocker
+  )
 }
 
 // 每轮记账：轮数与 token 都算预算，任一撞墙就转 budget_limited。
@@ -153,7 +313,14 @@ export function goalSummary(goal) {
   const turns = goal.maxTurns > 0 ? `${goal.turns}/${goal.maxTurns} 轮` : `${goal.turns} 轮`
   const budget = goal.maxTokens > 0 ? `，${goal.tokens}/${goal.maxTokens} tokens` : ''
   const note = goal.note ? `；备注：${goal.note}` : ''
-  return `目标 [${goal.status}，${turns}${budget}]：${goal.objective}${note}`
+  // 健康度只在非零时出现：正常目标不该被一串 0/3 噪音淹没。
+  const health = [
+    goal.emptyTurns > 0 ? `空转 ${goal.emptyTurns}/${GOAL_EMPTY_BLOCK_AT}` : '',
+    goal.failedTurns > 0 ? `失败 ${goal.failedTurns}/${GOAL_FAILED_BLOCK_AT}` : '',
+    goal.blockedStreak > 0 ? `阻塞审计 ${goal.blockedStreak}/${GOAL_BLOCKED_AUDIT_AT}` : '',
+  ].filter(Boolean).join('，')
+  const healthText = health ? `；${health}` : ''
+  return `目标 [${goal.status}，${turns}${budget}${healthText}]：${goal.objective}${note}`
 }
 
 export function goalView(goal) {
@@ -164,6 +331,10 @@ export function goalView(goal) {
     revision: goal.revision,
     turns: goal.turns,
     tokens: goal.tokens,
+    emptyTurns: goal.emptyTurns ?? 0,
+    failedTurns: goal.failedTurns ?? 0,
+    blockedStreak: goal.blockedStreak ?? 0,
+    lastBlocker: goal.lastBlocker ?? '',
     maxTurns: goal.maxTurns,
     maxTokens: goal.maxTokens,
     proposal: goal.proposal,
@@ -191,20 +362,25 @@ export function shouldContinueGoal({
   if (goal.status !== 'active') return { continue: false, reason: `goal_${goal.status}` }
   if (breakerPaused) return { continue: false, reason: 'breaker_paused' }
   const endReason = lastTurn?.endReason ?? 'unknown'
-  if (endReason !== 'completed') return { continue: false, reason: `turn_${endReason}` }
+  // waiting 是宿主认证过的“在等真实 handle”：它不消耗空转/失败额度，也不该被当作普通未完成轮次拒绝。
+  if (endReason !== 'completed' && endReason !== 'waiting') {
+    return { continue: false, reason: `turn_${endReason}` }
+  }
   if (used >= maxContinues) return { continue: false, reason: 'continuation_cap' }
   if (deadline !== null && Number(deadline) > 0 && now >= Number(deadline)) {
     return { continue: false, reason: 'deadline' }
   }
-  return { continue: true, reason: 'continue' }
+  return { continue: true, reason: endReason === 'waiting' ? 'continue_waiting' : 'continue' }
 }
 
 // 续跑提示刻意很短：目标与状态在 Goal get 里，上下文前缀保持稳定。
+// 明确把“等待”与“阻塞”分开：前者是合法状态，后者要过连续三轮审计。
 export function continuationPrompt({ index = 1, max = DEFAULT_GOAL_CONTINUES, goal = null } = {}) {
   return [
     `[harness] 自动续跑第 ${index}/${max} 轮：上一轮已正常收尾，但目标仍是 active。`,
     goal ? `目标：${goal.objective}` : '',
     '继续之前先调 Goal get 看持久真相，不要重复上一轮已经做过的事。',
-    '认为目标已完成就用 Goal update 提议 complete（宿主按验证证据结算）；卡住了就提议 blocked 并写明缺什么。',
+    '认为目标已完成就用 Goal update 提议 complete（宿主按验证证据结算）；确实在等构建 / 后台命令 / 外部 handle，就明确说明在等什么，宿主会把这一轮记为 waiting。',
+    '只有连续三轮同一个 blocker 才会真正 blocked；前两次请补充证据或说明还在等什么，不要重复提交同一个阻塞提议。',
   ].filter(Boolean).join('\n')
 }

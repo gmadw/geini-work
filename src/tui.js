@@ -645,7 +645,10 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
             applyTurnStart(lane.progress, Date.now())
             state.usage = ''
             lane.pace(progressSnapshot(lane.progress, Date.now()))
-            await sendTurn(agent, value)
+            await sendTurn(agent, value, {
+              hostName: 'tui',
+              canContinue: () => state.queued.length === 0,
+            })
           } else {
             if (typeof repl.handleReplCommand !== 'function') {
               throw new Error('src/repl.js 必须导出 handleReplCommand(input, options)。')

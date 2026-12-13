@@ -140,6 +140,8 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
 
   let closed = false
   let chain = Promise.resolve()
+  // 自动续跑期间用户又敲了一条：这条输入必须优先，不能让目标循环把 20 轮跑完才轮到人。
+  let queuedInputs = 0
   let resolveDone
   const done = new Promise(resolve => {
     resolveDone = resolve
@@ -180,15 +182,23 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
       return
     }
     try {
-      await sendTurn(agent, input)
+      await sendTurn(agent, input, {
+        hostName: 'repl',
+        canContinue: () => queuedInputs === 0,
+      })
     } catch (error) {
       output(`\x1b[31merror: ${error.message}\x1b[0m`)
     }
   }
 
   const enqueue = input => {
+    queuedInputs += 1
     chain = chain
-      .then(() => runLine(input))
+      .then(() => {
+        // 当前这条开始执行后，它不再算“排队中的新输入”；后面的才是。
+        queuedInputs = Math.max(0, queuedInputs - 1)
+        return runLine(input)
+      })
       .catch(error => {
         output(`\x1b[31merror: ${error.message}\x1b[0m`)
       })
