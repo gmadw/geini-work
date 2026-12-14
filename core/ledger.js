@@ -348,6 +348,7 @@ export function groupTurns(entries = []) {
         rounds: new Map(),
         compactions: [],
         subagents: [],
+        guards: [],
         end: null,
         events: [],
       }
@@ -362,6 +363,9 @@ export function groupTurns(entries = []) {
       current.compactions.push(entry)
     } else if (entry.event === 'subagent_end') {
       current.subagents.push(entry)
+    } else if (entry.event === 'guard_verdict') {
+      // 守卫命中：动作、原因、命令都要能回放。单独成桶，别混进 subagents/compactions。
+      current.guards.push(entry)
     } else if (entry.event === 'turn_end') {
       current.end = entry
     } else if (

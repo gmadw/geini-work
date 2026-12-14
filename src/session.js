@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { repairInterruptedToolUses } from '../core/session/repair.js'
 import { summarizeEvents } from '../core/session/events.js'
+import { migrateSession, stampSessionEvent } from '../core/session/format.js'
 import { CONFIG_DIR, projectStateDir, sessionArtifactsDir, sessionsDir } from './config.js'
 import { readState, readWorkspace } from './workspace-state.js'
 import { producedFromEvents, pruneProducedFiles } from './produced-files.js'
@@ -126,7 +127,7 @@ export class Session {
     await this.ready
     await appendFile(
       this.file,
-      JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n',
+      JSON.stringify(stampSessionEvent({ ts: new Date().toISOString(), ...event })) + '\n',
       'utf8',
     )
   }
@@ -151,7 +152,9 @@ export class Session {
       .filter(Boolean)
     const session = new Session(cwd, { id })
     session.file = file
-    return { session, events }
+    // 版本先判后读：未来版本必须当场拒绝，不能按旧含义解释新文件。
+    const migrated = migrateSession(events, { id, file })
+    return { session, events: migrated.events, format: migrated.from }
   }
 
   // 会话分叉：从某一段历史另起一个会话，原会话一个字节都不动。
@@ -200,7 +203,7 @@ export class Session {
       removed: events.length - kept.length,
       backup: `rewinds/${backupName}`,
     }
-    const next = [...kept, audit]
+    const next = [...kept, stampSessionEvent(audit)]
     await writeFile(path.join(dir, `${id}.jsonl`), `${next.map(event => JSON.stringify(event)).join('\n')}\n`, 'utf8')
     return { id, turn: cut, kept: kept.length, removed: events.length - kept.length, backup }
   }

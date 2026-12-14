@@ -9,11 +9,17 @@ import { Session } from './session.js'
 import { loadAssistantRegistry } from './assistant-config.js'
 import { createPerceiveTool, createRouteTool } from './assistant-tools.js'
 import { createCronTool } from './cron-tool.js'
+import { createSpaceTool } from './space-tool.js'
 import { createVersionTools } from './versions.js'
 import { loadMemory } from './memory.js'
 import { ROUTER_PROMPT, routerAutonomyBlock, routerRegistryBlock } from '../core/assistant/prompt.js'
 import { describeRegistry } from '../core/assistant/registry.js'
 import { buildTaskBrief, taskMemoryBlock, workerSystemBlock } from '../core/assistant/context.js'
+import { openRoundBudget, observeBatch, roundRefusal } from '../core/assistant/budget.js'
+import { renderStateBlock } from '../core/assistant/state.js'
+import { recordCarry } from '../core/assistant/task-record.js'
+import { loadTaskRecord, saveTaskRecord } from './task-record.js'
+import { listSpaces } from './spaces.js'
 import { addEntry, badge, createTimeline } from '../core/assistant/timeline.js'
 import { resolveWorkerTools } from './worker-tools.js'
 import { createSubagentTrace } from './subagent-trace.js'
@@ -34,6 +40,7 @@ import {
 export const ROUTER_TOOLS = [
   'Perceive',
   'Route',
+  'Space',
   'CronCreate',
   'TodoWrite',
   'Memory',
@@ -44,13 +51,13 @@ export const ROUTER_TOOLS = [
 ]
 
 // 助理模式装进全局注册表的工具：普通模式的 Agent 不该看见它们。
-export const ROUTER_ONLY_TOOLS = new Set(['Perceive', 'Route', 'CronCreate', 'VersionTrace', 'VersionRollback'])
+export const ROUTER_ONLY_TOOLS = new Set(['Perceive', 'Route', 'Space', 'CronCreate', 'VersionTrace', 'VersionRollback'])
 
 let installed = null
 
 export function installAssistantTools() {
   if (installed) return installed
-  const tools = [createPerceiveTool(), createRouteTool(), createCronTool(), ...createVersionTools()]
+  const tools = [createPerceiveTool(), createRouteTool(), createCronTool(), createSpaceTool(), ...createVersionTools()]
   for (const tool of tools) registerTool(tool)
   installed = tools
   return tools
@@ -140,7 +147,7 @@ function createAskGate(agent) {
   }
 }
 
-async function spawnWorker(state, task, { project, agent: profile, results = {}, todos = [], memory: providedMemory = null }) {
+async function spawnWorker(state, task, { project, agent: profile, results = {}, todos = [], memory: providedMemory = null, space = '' }) {
   const router = state.agent
   const source = `agent:${task.id}`
   // Route 已经按项目读过一遍记忆就复用：同一批任务并发时各读一次只是重复 IO。
@@ -151,6 +158,9 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
   // 执行 Agent 用自己的记忆与技能视图：别的项目的扩展状态不该渗进来。
   const runtime = { ...router.runtime, memory: [], extensions: undefined, skills: new Map() }
   const allowed = resolveWorkerTools(profile)
+  // 续用：同一个任务再来一次时接上上一次的对话与判断，而不是重读一遍材料、再问一遍已经定好的事。
+  const record = task.continues ? await loadTaskRecord(project.path, task.continues) : null
+  const carry = recordCarry(record)
   // 执行 Agent 是 Router 的子代理：权限只能继承，不能自己扩大。
   // 无人值守宿主下必须再过一道闸，否则 Router 拿到的自动批准会在子代理里悄悄生效且不留痕。
   const mode = assertModeForHost(router.mode, {
@@ -213,7 +223,12 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
   let ok = false
   try {
     await worker.init()
-    await worker.send(buildTaskBrief(task, { project, agent: profile, todos, results }))
+    if (record?.messages?.length) {
+      // 直接接上上次的对话：工具调用与结果原样保留，工具配对不会被拆开。
+      worker.messages = record.messages.map(message => ({ ...message }))
+      await worker.logLedger('task_resume', { from: record.id, messages: worker.messages.length })
+    }
+    await worker.send(buildTaskBrief(task, { project, agent: profile, todos, results, space, carry }))
     const text = assistantText(worker)
     const turn = worker.lastTurn
     const open = openTodos(worker.ctx.todos)
@@ -229,10 +244,20 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
         status: turn?.status ?? 'unknown',
         endReason: turn?.endReason ?? 'unknown',
         openTodos: open.map(todo => todo.content),
+        verification: worker.lastTurn?.gate ?? null,
       }
     }
     ok = true
-    return { ok: true, text, status: turn.status, endReason: turn.endReason, openTodos: [] }
+    return {
+      ok: true,
+      text,
+      status: turn.status,
+      endReason: turn.endReason,
+      openTodos: [],
+      // 交给 Route 的结论必须带验证状态：否则"改完没验证"与"改完已验证"在 Router 眼里一样。
+      verification: worker.lastTurn?.gate ?? null,
+      resumed: Boolean(record),
+    }
   } catch (error) {
     if (router.signal.aborted) throw error
     if (timedOut) {
@@ -242,11 +267,33 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
   } finally {
     if (timer) clearTimeout(timer)
     state.sink.reset()
+    // 记录这次做到哪：同一任务 id 的返工靠它接上上次的对话，而不是重新读一遍材料。
+    // 记录是旁路：写不进去只影响下次返工的起点，不能改变这次派发的结果。
+    try {
+      await saveTaskRecord(project.path, {
+        id: task.id,
+        project: project.name,
+        goal: task.goal,
+        previous: task.continues || null,
+        updatedAt: Date.now(),
+        verification: worker.lastTurn?.gate ?? null,
+        conclusion: assistantText(worker),
+        files: [...worker.artifactTrace.keys()],
+        openTodos: openTodos(worker.ctx.todos).map(todo => todo.content),
+        rounds: worker.lastTurn?.rounds ?? 0,
+        messages: worker.messages,
+      })
+    } catch {
+      // 记录失败不影响这次结论：下一次返工会按"没有历史"处理。
+    }
     const result = {
       kind: 'route',
       id: task.id,
       ok,
       endReason: worker.lastTurn?.endReason ?? (timedOut ? 'timeout' : null),
+      // 完成闸门的结论：verified / unverified / null。Router 不能把"派了任务"当成"结论已核对"。
+      verification: worker.lastTurn?.gate ?? null,
+      resumed: Boolean(record),
       rounds: worker.lastTurn?.rounds ?? null,
       usage: worker.turnUsage,
       cost: worker.turnCost,
@@ -269,6 +316,8 @@ function createState(agent, registry, { maxCycles, onTimeline = null } = {}) {
     // 上一轮没跑完时留在这里：下一条用户消息接着同一个闭环继续，而不是从第 1 轮重来。
     pendingCycle: null,
     round: { dispatched: 0, results: [] },
+    // 工具轮次预算按"一次 Route 派发之前的调查"计：每轮 send 前重置。
+    budget: openRoundBudget(),
     maxCycles: maxCycles ?? config.assistantMaxCycles ?? DEFAULT_MAX_CYCLES,
     maxParallel: config.assistantMaxParallel ?? 3,
     workerTimeoutMs: config.assistantWorkerTimeoutMs ?? 0,
@@ -329,6 +378,22 @@ export async function enterAssistant(agent, { registry = null, maxCycles, onTime
   agent.ctx.assistant = state
   agent.role = 'router'
   agent.allowedTools = new Set(ROUTER_TOOLS)
+  // 轮次预算装在 Agent 上：拒绝发生在 runTool 里，模型拿到的是配对的 tool_result 而不是抛错。
+  // 预算只拒调查类调用；Route / TodoWrite / Memory / AskUserQuestion / CronCreate 永远放行。
+  agent.toolBudget = {
+    // Agent 在每轮开头调 reset：预算的语义是"这一轮"，不是整个会话。
+    reset: () => {
+      state.budget = openRoundBudget()
+    },
+    observe: calls => observeBatch(state.budget, calls),
+    refuse: name => {
+      const refusal = roundRefusal(state.budget, name)
+      if (refusal) {
+        void agent.logLedger('router_round_budget', { action: 'refuse', tool: name, rounds: state.budget.rounds })
+      }
+      return refusal
+    },
+  }
   agent.promptOverrides = {
     extraBlocks: [
       { name: 'Assistant (router)', content: ROUTER_PROMPT },
@@ -345,6 +410,7 @@ export async function leaveAssistant(agent) {
   uninstallAssistantTools()
   agent.ctx.assistant = null
   agent.role = 'coder'
+  agent.toolBudget = null
   agent.allowedTools = state?.previous.allowedTools ?? null
   agent.promptOverrides = state?.previous.promptOverrides ?? null
   await agent.syncSystem(true)
@@ -397,9 +463,10 @@ export async function runAssistantTurn(agent, input, { maxCycles, onStop = null 
   // 上一轮因为提问、停滞或轮次上限停下、待办却没清空时，接着跑同一个闭环：
   // 轮次、失败计数与历史都带过来，长任务不会因为用户多说一句话就从零开始。
   const budget = maxCycles ?? state.maxCycles
-  const carried = state.pendingCycle && openTodos(agent.ctx.todos).length > 0
+  const incoming = state.pendingCycle
+  const carried = incoming && openTodos(agent.ctx.todos).length > 0
   const cycle = carried
-    ? carryCycle(state.pendingCycle, { goal: input, maxCycles: budget })
+    ? carryCycle(incoming, { goal: input, maxCycles: budget })
     : createCycle({ goal: input, maxCycles: budget })
   state.pendingCycle = null
   state.cycle = cycle
@@ -409,7 +476,21 @@ export async function runAssistantTurn(agent, input, { maxCycles, onStop = null 
     // 一轮里 Router 可能反复 Perceive：git 状态与记忆按项目缓存到本轮结束。
     state.perceiveCache = new Map()
     state.globalMemoryCache = null
-    await agent.send(next)
+    // 闭环第一轮把宿主已知状态推给 Router：至少省掉一次"先 Perceive 看清有什么"的往返。
+    // 后续轮次由 renderPerception 承担同样的职责，不重复下发同一份状态。
+    // 事项读不出来就写"这一轮读不出"（null），不能让 Router 以为"一件都没有"。
+    const spaceNames = cycle.history.length === 0
+      ? await listSpaces(agent.cwd).then(items => items.map(item => item.name)).catch(() => null)
+      : undefined
+    const contextBlock = cycle.history.length === 0
+      ? renderStateBlock({
+          registry: state.registry,
+          todos: agent.ctx.todos,
+          spaces: spaceNames,
+          pendingCycle: carried ? incoming : null,
+        })
+      : ''
+    await agent.send(next, { contextBlock })
     const open = openTodos(agent.ctx.todos).length
     recordRound(cycle, {
       dispatched: state.round.dispatched,

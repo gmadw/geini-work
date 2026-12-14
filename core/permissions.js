@@ -26,13 +26,25 @@ export function isReadOnlyBashCommand(command) {
 }
 
 export class PermissionError extends Error {
-  constructor(message) {
+  constructor(message, { blockedBy = null } = {}) {
     super(message)
     this.name = 'PermissionError'
+    // 拒绝的归属：宿主按它区分"守卫拒绝"/"用户拒绝"/"计划模式拦下"，不要一律记成 plan。
+    this.blockedBy = blockedBy
   }
 }
 
-export function decide({ toolName, input, mode, readOnly, isReadOnlyTool }) {
+export function decide({ toolName, input, mode, readOnly, isReadOnlyTool, guard }) {
+  // 安全守卫的 deny 是终态，先于权限模式判定：模式只回答"要不要问人"，
+  // 不回答"能不能越过守卫"。顺序反了，bypassPermissions 就成了危险命令的开关。
+  if (guard?.action === 'deny') {
+    return {
+      allowed: false,
+      blockedBy: 'guard',
+      reason: guard.reason || `安全守卫拒绝了 ${toolName}`,
+    }
+  }
+
   if (mode === 'bypassPermissions') return { allowed: true }
 
   const declared = readOnly === undefined
@@ -63,10 +75,10 @@ export function decide({ toolName, input, mode, readOnly, isReadOnlyTool }) {
   return { allowed: null, prompt }
 }
 
-export async function authorize({ toolName, input, mode, ask, readOnly, isReadOnlyTool }) {
-  const verdict = decide({ toolName, input, mode, readOnly, isReadOnlyTool })
+export async function authorize({ toolName, input, mode, ask, readOnly, isReadOnlyTool, guard }) {
+  const verdict = decide({ toolName, input, mode, readOnly, isReadOnlyTool, guard })
   if (verdict.allowed === true) return true
-  if (verdict.allowed === false) throw new PermissionError(verdict.reason)
+  if (verdict.allowed === false) throw new PermissionError(verdict.reason, { blockedBy: verdict.blockedBy })
 
   const answer = await ask({
     toolName,

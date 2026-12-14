@@ -3,9 +3,20 @@
 // 不依赖用户自己安装脚本，也不能通过配置关闭——安全底线不该是可选插件。
 //
 // 返回 action：
-//   deny  直接拒绝，不给执行机会
+//   deny  直接拒绝，不给执行机会。**终态**：不受权限模式影响，acceptEdits /
+//         bypassPermissions 都不能把它翻回来——模式只表示"要不要问人"，
+//         不表示"可以越过安全守卫"。
 //   ask   需要人工确认（非交互宿主会按拒绝处理）
 //   pass  放行
+//
+// 守卫必须在权限判定之前跑：`resolveGuardVerdict()` 只做守卫之间的合并，
+// 不接收权限模式，这样"deny 不可撤销"才是一条能证明的性质，而不是调用顺序的副产品。
+//
+// 第二类判据是**内联代码执行**（node -e / python -c / powershell -Command …）：
+// 命令文本里没有 rm，但程序内部能删掉任何东西。这类只能用"提高被发现概率"的办法，
+// 因为 eval(Buffer.from(...)) 与字符串拼接出来的调用本质不可判定。
+// 因此：命中危险 API → ask；同时目标是宽范围（/ ~ $HOME C:\ *）→ deny。
+// 真正能兜住任意代码的是进程隔离，不是这张表——别把它当边界用。
 
 function rx(pattern, ignoreCase = true) {
   return new RegExp(pattern, ignoreCase ? 'i' : '')
@@ -88,6 +99,58 @@ function rmVerdict(command) {
   return verdict
 }
 
+// 内联代码执行：解释器能把任意代码塞进一个参数，命令层面看不到破坏动作。
+// 前缀字符集包含引号，覆盖 bash -c "python -c '…'" 这类嵌套写法。
+const INLINE_RUNNERS = [
+  [/(?:^|[\s;&|("'`])(?:node|bun)\s+(?:-e|--eval|-p|--print)\b/i, 'node -e'],
+  [/(?:^|[\s;&|("'`])(?:python|python3|py)\s+-c\b/i, 'python -c'],
+  [/(?:^|[\s;&|("'`])(?:perl|ruby)\s+-e\b/i, 'perl/ruby -e'],
+  [/(?:^|[\s;&|("'`])php\s+-r\b/i, 'php -r'],
+  [/(?:^|[\s;&|("'`])deno\s+eval\b/i, 'deno eval'],
+  [/(?:^|[\s;&|("'`])(?:powershell|pwsh)(?:\.exe)?\b[^;&|]*-e(?:ncoded)?command\b/i, 'powershell -EncodedCommand', 'opaque'],
+]
+
+// 危险 API：单独只说明"可能得看一眼"，不说明它会动哪。名字取短，直接拼进原因里。
+const INLINE_RISKY = [
+  ['递归删目录', /\b(?:rmtree|rimraf)\b|FileUtils\.rm_rf/i],
+  [
+    '删文件或目录',
+    /\bos\.(?:remove|unlink|rmdir|removedirs)\b|\bfs(?:\.promises)?\.(?:rm|rmSync|unlink|unlinkSync|rmdir|rmdirSync|truncate|truncateSync)\b|\b(?:rmSync|unlinkSync|rmdirSync)\b|Remove-Item\b|\[System\.IO\.(?:File|Directory)\]\s*::\s*Delete/i,
+  ],
+  ['删表删库', /\b(?:DROP\s+(?:TABLE|DATABASE)|TRUNCATE\s+TABLE|DELETE\s+FROM)\b/i],
+  ['擦盘或分区', /\b(?:mkfs|diskpart|sdelete|shred)\b|cipher\s+\/w\b/i],
+  ['转去执行别的命令', /\bsubprocess\.(?:run|call|Popen)\b|\bchild_process\b|\bexecSync\b/i],
+]
+
+// 宽范围目标：误报极低，所以直接 deny。宁可误拦一次，也不放行一次不可恢复的删除。
+const BROAD_TARGETS = [
+  /['"`]\s*\/(?:\s*['"`]|\*)/,
+  /\$HOME\b|\{\s*home\s*\}/,
+  /\benviron(?:\.get)?\s*[\[(]\s*['"]HOME['"]/i,
+  /expanduser\(\s*['"]~/,
+  /['"`]\s*~\/?\s*['"`]/,
+  /['"`]\s*[A-Za-z]:[\\/]+\*?\s*['"`]/,
+  /--no-preserve-root/,
+]
+
+function inlineCodeVerdict(command) {
+  const runner = INLINE_RUNNERS.find(([pattern]) => pattern.test(command))
+  if (!runner) return null
+  // base64 编码的命令是"故意不可读"，没有可审的内容，只能让人看一眼。
+  if (runner[2] === 'opaque') {
+    return { action: 'ask', reason: `内联代码（${runner[1]}）是编码过的，内容不可读` }
+  }
+  const risky = INLINE_RISKY.filter(([, pattern]) => pattern.test(command))
+  // 内联脚本里没有任何已知危险 API：不打扰人，也不假装自己看懂了。
+  if (risky.length === 0) return null
+  const label = runner[1]
+  const kinds = risky.map(([name]) => name).join(' / ')
+  if (BROAD_TARGETS.some(pattern => pattern.test(command))) {
+    return { action: 'deny', reason: `内联代码（${label}）正在删除宽范围目标：${kinds}` }
+  }
+  return { action: 'ask', reason: `内联代码（${label}）里有${kinds}，命令层面看不出它会动什么` }
+}
+
 export function evaluateCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return { action: 'pass', reason: '' }
   const rm = rmVerdict(command)
@@ -101,7 +164,26 @@ export function evaluateCommand(command) {
     if (action === 'deny') return { action: 'deny', reason: detail }
     asks.push(detail)
   }
+  const inline = inlineCodeVerdict(command)
+  if (inline?.action === 'deny') return inline
+  if (inline) asks.push(inline.reason)
   return asks.length > 0 ? { action: 'ask', reason: asks[0] } : { action: 'pass', reason: '' }
+}
+
+export const GUARD_ACTIONS = ['pass', 'ask', 'deny']
+
+// 只有 deny 结束这次调用；ask 是"升级为提问"，不是拒绝。
+export function isTerminalGuardAction(action) {
+  return action === 'deny'
+}
+
+// 多个守卫同时命中时取最严的一条：deny > ask > pass。
+// 降级只能由人的回答发生，不能由另一个守卫的 pass 发生。
+export function resolveGuardVerdict(verdicts = []) {
+  const items = (Array.isArray(verdicts) ? verdicts : [verdicts]).filter(Boolean)
+  return items.find(item => item.action === 'deny')
+    ?? items.find(item => item.action === 'ask')
+    ?? { action: 'pass', reason: '' }
 }
 
 // 只审 Bash 的 command；其他工具目前没有可执行命令。

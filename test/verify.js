@@ -287,7 +287,12 @@ import {
 } from '../src/recall-source.js'
 import { parseArgs, runMemoryCommand } from '../src/cli.js'
 import { runBuiltinHooks } from '../src/builtin-hooks.js'
-import { evaluateCommand, guardToolUse } from '../core/guard.js'
+import { evaluateCommand, guardToolUse, isTerminalGuardAction, resolveGuardVerdict } from '../core/guard.js'
+import { normalizeSandbox, formatSandboxNotice, formatSeatbeltProfile, matchNetworkCommand } from '../core/sandbox.js'
+import { bwrapArgv, wrapWithSandbox, detectSandbox, seatbeltTmpDirs } from '../src/sandbox.js'
+import { decide as coreDecide, authorize as coreAuthorize, PermissionError } from '../core/permissions.js'
+import { auditRequestProvenance } from '../core/provenance.js'
+import { mergePreDecisions, applyPostDecision } from '../core/tool-pipeline.js'
 import { commandPrompt } from '../core/commands.js'
 import { projectProfile } from '../src/project-profile.js'
 import { checkPort, findFreePort, listListeningPorts } from '../src/ports.js'
@@ -15901,6 +15906,33 @@ await check('guard: destructive commands are denied or need confirmation', () =>
   assert.equal(guardToolUse('Read', { file_path: 'x' }).action, 'pass')
 })
 
+await check('guard: inline code is inspected for destructive APIs, with a documented ceiling', () => {
+  // 普通内联脚本不该被打扰：判据是"危险 API"，不是"用了 -e"。
+  assert.equal(evaluateCommand('node -e "console.log(1)"').action, 'pass')
+  assert.equal(evaluateCommand('python -c "import os; print(os.getcwd())"').action, 'pass')
+
+  // 命令层面看不到破坏动作，但内联代码里有 → 交给人确认。
+  const rmSync = evaluateCommand(`node -e "require('fs').rmSync('dist',{recursive:true,force:true})"`)
+  assert.equal(rmSync.action, 'ask')
+  assert.match(rmSync.reason, /内联代码/)
+  assert.equal(evaluateCommand(`python -c "import shutil; shutil.rmtree('/tmp/x')"`).action, 'ask')
+  assert.equal(evaluateCommand(`ruby -e "require 'fileutils'; FileUtils.rm_rf('build')"`).action, 'ask')
+  assert.equal(evaluateCommand(`node -e "db.query('DROP TABLE users')"`).action, 'ask')
+  // 嵌套写法也要认出来
+  assert.equal(evaluateCommand(`bash -c "python -c 'import shutil; shutil.rmtree(\\"build\\")'"`).action, 'ask')
+  // 编码过的命令没有可审内容，直接问人
+  assert.equal(evaluateCommand('powershell -EncodedCommand ZgBvAG8A').action, 'ask')
+
+  // 目标是宽范围（根、家目录、盘根）→ 终态 deny，不再给"确认一下"的机会。
+  assert.equal(evaluateCommand(`node -e "require('fs').rmSync('/',{recursive:true,force:true})"`).action, 'deny')
+  assert.equal(evaluateCommand(`node -e "require('fs').rmSync('C:\\\\',{recursive:true,force:true})"`).action, 'deny')
+  assert.equal(evaluateCommand(`python -c "import shutil,os; shutil.rmtree(os.environ['HOME'])"`).action, 'deny')
+
+  // 能力边界，写进测试免得被当成全覆盖：把代码藏进 base64 或脚本文件，字符串审不出来。
+  assert.equal(evaluateCommand(`node -e "eval(Buffer.from('cm0gLXJmIC8=','base64').toString())"`).action, 'pass')
+  assert.equal(evaluateCommand('node cleanup.js').action, 'pass')
+})
+
 await check('builtin hooks: PreToolUse guard runs before external hooks', async () => {
   const deny = await runBuiltinHooks(
     'PreToolUse',
@@ -15963,6 +15995,615 @@ await check('agent: built-in guard blocks destructive Bash even in bypassPermiss
   } finally {
     if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
     else process.env.GEINI_MOCK_SCRIPT = previous
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('permissions: guard deny is terminal and outranks every mode', async () => {
+  const deny = { action: 'deny', reason: '递归强删被守卫拒绝' }
+  for (const mode of ['default', 'acceptEdits', 'plan', 'bypassPermissions']) {
+    const verdict = coreDecide({ toolName: 'Bash', input: { command: 'rm -rf build' }, mode, guard: deny })
+    assert.equal(verdict.allowed, false, `${mode} 不能放行守卫的 deny`)
+    assert.equal(verdict.blockedBy, 'guard', '拒绝的归属要记成 guard，不能算成 plan')
+  }
+
+  // ask 不是拒绝：它只表示"升级为提问"，顺手当 deny 会绕开提问通道。
+  const ask = coreDecide({ toolName: 'Bash', input: { command: 'git reset --hard' }, mode: 'default', guard: { action: 'ask', reason: '丢弃改动' } })
+  assert.equal(ask.allowed, null)
+
+  // pass 不改变原有判定：守卫放行不等于自动批准。
+  const pass = coreDecide({ toolName: 'Bash', input: { command: 'echo hi' }, mode: 'default', guard: { action: 'pass' } })
+  assert.equal(pass.allowed, null)
+
+  let asked = 0
+  await assert.rejects(
+    () => coreAuthorize({
+      toolName: 'Bash',
+      input: { command: 'rm -rf build' },
+      mode: 'bypassPermissions',
+      guard: deny,
+      ask: async () => {
+        asked += 1
+        return 'y'
+      },
+    }),
+    error => error instanceof PermissionError && error.blockedBy === 'guard',
+  )
+  assert.equal(asked, 0, 'deny 是终态，不能再去问人')
+
+  assert.equal(resolveGuardVerdict([{ action: 'pass' }, { action: 'ask' }, { action: 'deny' }]).action, 'deny')
+  assert.equal(resolveGuardVerdict([{ action: 'pass' }, { action: 'ask' }]).action, 'ask')
+  assert.equal(resolveGuardVerdict([]).action, 'pass')
+  assert.equal(isTerminalGuardAction('deny'), true)
+  assert.equal(isTerminalGuardAction('ask'), false)
+})
+
+await check('provenance: every request fragment traces back to a session event', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-provenance-'))
+  try {
+    await writeFile(path.join(dir, 'AGENTS.md'), '# Project instructions\n\n- 先读代码再改，改动必须有证据\n')
+    const session = new Session(dir)
+    // 记忆 / 技能 / 顾问三条来源都塞进提示词：任何一条绕过分段，都会被下面的审计点名。
+    const skills = new Map([['provenance-demo', {
+      name: 'provenance-demo',
+      description: '来源举证用的最小技能',
+      file: path.join(dir, 'SKILL.md'),
+    }]])
+    const memory = [{ date: '2026-12-14', text: '本项目答复统一使用中文 #provenance', tags: ['provenance'] }]
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      runtime: { hooks: {}, skills, memory },
+      advisorEnabled: true,
+      output: () => {},
+      ask: async () => 'y',
+    })
+    await agent.init()
+
+    const requests = []
+    const originalStream = agent.client.createMessageStream.bind(agent.client)
+    agent.client.createMessageStream = async request => {
+      requests.push(request)
+      return originalStream(request)
+    }
+    agent.client.setScenario([{ role: 'assistant', content: [{ type: 'text', text: '来源已核对' }] }])
+    await agent.send('核对一下提示词来源')
+
+    assert.equal(requests.length, 1, '这一轮只应发生一次模型请求')
+    const request = requests[0]
+
+    const events = (await readFile(session.file, 'utf8'))
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line))
+    const injection = events.find(event => event.type === 'ledger' && event.event === 'injection' && event.reason === 'turn_start')
+    assert.ok(injection, 'turn_start 必须留下 injection 账本，否则事后无从对账')
+    const sessionMessages = events.filter(event => event.type === 'message').map(event => event.message)
+
+    const audit = auditRequestProvenance({
+      system: request.system,
+      systemParts: agent.systemParts,
+      runtimeParts: agent.runtimeParts,
+      messages: request.messages,
+      contextMessage: agent.contextMessage,
+      recordedSections: injection.sections,
+      sessionMessages,
+    })
+    assert.deepEqual(audit.problems, [], `请求里有找不到来源的片段：${JSON.stringify(audit.problems)}`)
+
+    const names = injection.sections.map(section => section.name)
+    for (const expected of ['base', 'Project instructions (AGENTS.md)', 'Skills', 'Advisor', 'Memory (long-term)', 'Environment']) {
+      assert.ok(names.includes(expected), `注入账本必须记下来源「${expected}」，实际只记了 ${names.join(' / ')}`)
+    }
+
+    // 反向验证：审计必须真的能拒绝"偷偷多出来的一段"，否则它只是在复述自己。
+    const drifted = auditRequestProvenance({
+      system: `${request.system}\n\n# 隐藏来源\n\n这段没人记账`,
+      systemParts: agent.systemParts,
+    })
+    assert.deepEqual(drifted.problems.map(problem => problem.code), ['system-drift'])
+    assert.match(drifted.problems[0].detail, /隐藏来源/, '要指出多出来的是什么')
+
+    const missing = auditRequestProvenance({
+      system: request.system,
+      systemParts: agent.systemParts,
+      runtimeParts: agent.runtimeParts,
+      recordedSections: injection.sections.filter(section => section.name !== 'Skills'),
+    })
+    assert.ok(missing.problems.some(problem => problem.code === 'unrecorded-section'), '没被记账的分段要被点名')
+
+    const extraMessage = auditRequestProvenance({
+      messages: [...request.messages, { role: 'user', content: '这条消息没有落过盘' }],
+      contextMessage: agent.contextMessage,
+      sessionMessages,
+    })
+    assert.ok(extraMessage.problems.some(problem => problem.code === 'unrecorded-message'), '没落盘的消息要被点名')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('replay: a recorded session reproduces its transcript', async () => {
+  const { runReplay } = await import('./session-replay.js')
+  const snapshot = await runReplay()
+  assert.match(snapshot.transcript, /^user: /)
+  assert.deepEqual(snapshot.toolCalls, ['Glob', 'Read'])
+})
+
+function decisionProblems(text) {
+  const problems = []
+  if (!/^- 状态：/m.test(text)) problems.push('缺少「状态」行')
+  if (!/^## 备选方案$/m.test(text)) problems.push('缺少「备选方案」一节')
+  return problems
+}
+
+await check('decisions: new records carry status and alternatives', async () => {
+  // 既有 10 篇是既有格式，不追溯；新篇目必须带状态与备选方案，否则同一个问题会被反复重开。
+  const legacy = new Set([
+    '0001-dual-end-core.md',
+    '0002-tui-scrollbar-lane.md',
+    '0003-install-command.md',
+    '0004-tui-document-layout.md',
+    '0005-tui-document-resize-replay.md',
+    '0006-tui-composer-bottom-rule.md',
+    '0007-tui-markdown-tables.md',
+    '0008-ledger.md',
+    '0009-web-prose-code-and-mindmap.md',
+    '0010-mermaid-rendering.md',
+  ])
+  const dir = path.join(path.resolve(fileURLToPath(import.meta.url), '../..'), 'docs', 'decisions')
+  const files = (await readdir(dir)).filter(name => name.endsWith('.md'))
+  for (const name of files) {
+    if (name === 'TEMPLATE.md' || legacy.has(name)) continue
+    const problems = decisionProblems(await readFile(path.join(dir, name), 'utf8'))
+    assert.deepEqual(problems, [], `docs/decisions/${name} ${problems.join('、')}`)
+  }
+
+  const template = await readFile(path.join(dir, 'TEMPLATE.md'), 'utf8')
+  assert.deepEqual(decisionProblems(template), [], '模板本身必须示范这两项')
+
+  // 反向验证：只有结论、没有状态与备选方案的记录必须被拦下。
+  assert.deepEqual(
+    decisionProblems('# 0011 某决定\n\n## 决策\n做了\n\n## 后果\n还行\n'),
+    ['缺少「状态」行', '缺少「备选方案」一节'],
+  )
+})
+
+await check('ledger: guard verdicts are recorded with their rule and rendered in why', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-guard-ledger-'))
+  try {
+    await mkdir(path.join(dir, 'keep'), { recursive: true })
+    await writeFile(path.join(dir, 'keep', 'x.txt'), 'stay')
+    const session = new Session(dir)
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      ask: async () => 'n',
+    })
+    await agent.init()
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'g_deny', name: 'Bash', input: { command: 'rm -rf keep' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'g_ask', name: 'Bash', input: { command: 'git reset --hard' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ])
+    await agent.send('go')
+
+    const events = (await readFile(session.file, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    const verdicts = events.filter(event => event.type === 'ledger' && event.event === 'guard_verdict')
+    assert.equal(verdicts.length, 2, 'deny 与 ask 各记一条')
+    assert.equal(verdicts[0].action, 'deny')
+    assert.match(verdicts[0].reason, /递归强删/)
+    assert.match(verdicts[0].command, /rm -rf keep/)
+    assert.equal(verdicts[1].action, 'ask')
+    assert.match(verdicts[1].reason, /丢弃所有未提交修改/)
+
+    // 人拒绝了也要能查出来：判定与人的回答是两件事，判定先落账。
+    assert.equal(await readFile(path.join(dir, 'keep', 'x.txt'), 'utf8'), 'stay')
+
+    const why = renderWhy(groupTurns(events))
+    assert.match(why, /guard {2}deny · Bash/)
+    assert.match(why, /guard {2}ask · Bash/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('sandbox: mode and network are validated, and off stays quiet', () => {
+  assert.deepEqual(normalizeSandbox(undefined), { mode: 'off', network: 'host' })
+  assert.deepEqual(normalizeSandbox('require'), { mode: 'require', network: 'host' })
+  assert.deepEqual(normalizeSandbox({ mode: 'auto', network: 'none' }), { mode: 'auto', network: 'none' })
+  // 笔误当场报错：静默当成 off 会让人以为已经开了隔离。
+  assert.throws(() => normalizeSandbox({ mode: 'required' }), /sandbox\.mode 无效/)
+  assert.throws(() => normalizeSandbox({ network: 'no' }), /sandbox\.network 无效/)
+
+  // 默认保持安静；只有"被人显式关掉"时才必须说一句。
+  assert.equal(formatSandboxNotice({ mode: 'off' }), '')
+  assert.match(formatSandboxNotice({ mode: 'off', source: 'flag' }), /--no-sandbox/)
+  assert.match(formatSandboxNotice({ mode: 'off', source: 'job' }), /不受沙箱约束/)
+  assert.match(formatSandboxNotice({ mode: 'auto', available: true, backend: 'bwrap' }), /bwrap 已启用/)
+
+  // 要求隔离却拿不到：说清不可用，并且承认命令会以无隔离方式执行（不能假装有边界）。
+  const missing = formatSandboxNotice({ mode: 'require', available: false, reason: 'Windows 未提供文件系统级隔离' })
+  assert.match(missing, /不可用/)
+  assert.match(missing, /命令将以无隔离方式执行/)
+})
+
+await check('ledger: sandbox verdict is recorded once per session and shown in why', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sandbox-ledger-'))
+  try {
+    const session = new Session(dir)
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', sandbox: { mode: 'require' } },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      ask: async () => 'y',
+    })
+    await agent.init()
+    agent.client.setScenario([{ role: 'assistant', content: [{ type: 'text', text: 'ok' }] }])
+    await agent.send('第一轮')
+    await agent.send('第二轮')
+
+    const events = (await readFile(session.file, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    const verdicts = events.filter(event => event.type === 'ledger' && event.event === 'sandbox_verdict')
+    assert.equal(verdicts.length, 1, '每个会话只记一次，不能每轮刷屏')
+    assert.equal(verdicts[0].mode, 'require')
+    assert.equal(verdicts[0].network, 'host')
+    assert.equal(typeof verdicts[0].available, 'boolean')
+    assert.equal(verdicts[0].degraded, !verdicts[0].available, '降级只由"要求隔离却没隔离上"决定')
+
+    const turns = groupTurns(events)
+    assert.equal(turns[0].start.sandbox.mode, 'require', 'turn_start 也要带上沙箱状态')
+    assert.match(renderWhy(turns), /sandbox {2}mode=require/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('sandbox: bwrap and seatbelt wrap a command with the right policy', () => {
+  const args = bwrapArgv({ cwd: '/work/repo', network: 'none' })
+  const joined = args.join(' ')
+  assert.match(joined, /--ro-bind \/ \//, '根必须只读')
+  assert.match(joined, /--bind \/work\/repo \/work\/repo/, '工作区必须可写')
+  assert.match(joined, /--bind \/tmp \/tmp/, '临时目录必须可写，否则工具链寸步难行')
+  assert.ok(args.includes('--unshare-net'), 'network=none 才 unshare')
+  assert.equal(bwrapArgv({ cwd: '/work/repo', network: 'host' }).includes('--unshare-net'), false)
+
+  const active = { mode: 'require', network: 'host', backend: 'bwrap', available: true }
+  const wrapped = wrapWithSandbox({ command: '/bin/sh', args: ['-c', 'echo hi'], cwd: '/work/repo' }, active)
+  assert.equal(wrapped.command, 'bwrap')
+  assert.equal(wrapped.sandboxed, true)
+  assert.deepEqual(wrapped.args.slice(-4), ['--', '/bin/sh', '-c', 'echo hi'])
+
+  // 三种"没包上"都必须是原样返回 + 带原因，绝不能假装隔离生效。
+  const off = wrapWithSandbox({ command: '/bin/sh', args: ['-c', 'x'], cwd: '/w' }, { mode: 'off', available: true, backend: 'bwrap' })
+  assert.equal(off.sandboxed, false)
+  const missing = wrapWithSandbox({ command: '/bin/sh', args: ['-c', 'x'], cwd: '/w' }, { mode: 'require', available: false, backend: 'none', reason: '没有可用的后端' })
+  assert.equal(missing.sandboxed, false)
+  assert.match(missing.reason, /没有可用的后端/)
+  const seatbelt = wrapWithSandbox({ command: '/bin/zsh', args: ['-c', 'echo hi'], cwd: '/work/repo' }, { mode: 'auto', available: true, backend: 'seatbelt' })
+  assert.equal(seatbelt.command, 'sandbox-exec')
+  assert.equal(seatbelt.sandboxed, true)
+  assert.equal(seatbelt.args[0], '-p', '策略必须用 -p 内联传入')
+  assert.match(seatbelt.args[1], /\(deny file-write\*\)/)
+  assert.deepEqual(seatbelt.args.slice(2), ['/bin/zsh', '-c', 'echo hi'])
+})
+
+await check('sandbox: seatbelt profile allows writes only in the workspace and temp dirs', () => {
+  const profile = formatSeatbeltProfile({ cwd: '/Users/me/repo', tmpDirs: seatbeltTmpDirs(), network: 'host' })
+  assert.match(profile, /^\(version 1\)/)
+  // 顺序有语义：SBPL 最后匹配的规则生效，所以 allow default 必须在 deny 之前。
+  assert.ok(profile.indexOf('(allow default)') < profile.indexOf('(deny file-write*)'))
+  assert.match(profile, /\(subpath "\/Users\/me\/repo"\)/)
+  assert.match(profile, /\(subpath "\/private\/tmp"\)/, '/tmp 是符号链接，真实路径也要放行')
+  assert.match(profile, /\(literal "\/dev\/null"\)/)
+  assert.equal(profile.includes('(deny network*)'), false, 'network=host 不能禁网')
+
+  const offline = formatSeatbeltProfile({ cwd: '/Users/me/repo', tmpDirs: [], network: 'none' })
+  assert.match(offline, /\(deny network\*\)/)
+
+  // 路径里的引号与反斜杠必须转义，否则策略语法错位、静默变成另一套规则。
+  const odd = formatSeatbeltProfile({ cwd: '/Users/me/wei"rd\\dir', tmpDirs: [] })
+  assert.match(odd, /\(subpath "\/Users\/me\/wei\\"rd\\\\dir"\)/)
+})
+
+await check('sandbox: seatbelt really confines writes on macOS', async () => {
+  if (process.env.GEINI_SANDBOX_INSIDE === '1') {
+    console.log('       skip: 已在沙箱内运行，不做嵌套探测')
+    return
+  }
+  const status = detectSandbox()
+  if (process.platform !== 'darwin' || status.backend !== 'seatbelt' || status.available !== true) {
+    console.log(`       skip: ${status.reason || '当前不是 macOS，或没有可用的 sandbox-exec'}`)
+    return
+  }
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-seatbelt-smoke-'))
+  try {
+    await writeFile(path.join(dir, 'input.txt'), 'hello')
+    await writeFile(
+      path.join(dir, 'probe.mjs'),
+      [
+        "import { readFileSync, writeFileSync } from 'node:fs'",
+        "import { homedir } from 'node:os'",
+        "import path from 'node:path'",
+        "import net from 'node:net'",
+        "const marks = []",
+        "marks.push(readFileSync('input.txt', 'utf8') === 'hello' ? 'read' : 'read-broken')",
+        "writeFileSync('out.txt', 'ok')",
+        "marks.push('write')",
+        "try { writeFileSync(path.join(homedir(), '.geini-sandbox-probe'), 'x'); marks.push('home-open') } catch { marks.push('home-denied') }",
+        "const netOk = await new Promise(done => {",
+        "  const socket = net.connect({ host: '1.1.1.1', port: 80 })",
+        "  const finish = value => { socket.destroy(); done(value) }",
+        "  socket.setTimeout(1500, () => finish(false))",
+        "  socket.on('connect', () => finish(true))",
+        "  socket.on('error', () => finish(false))",
+        "})",
+        "marks.push(netOk ? 'net-open' : 'net-denied')",
+        "console.log(marks.join('-'))",
+      ].join('\n'),
+    )
+
+    const run = network => {
+      const wrapped = wrapWithSandbox(
+        { command: process.execPath, args: ['probe.mjs'], cwd: dir },
+        { mode: 'require', network, backend: 'seatbelt', available: true },
+      )
+      return spawnSync(wrapped.command, wrapped.args, { cwd: dir, encoding: 'utf8', timeout: 60_000 })
+    }
+
+    const hosted = run('host')
+    assert.equal(hosted.status, 0, `沙箱内脚本失败：${hosted.stderr ?? ''}`)
+    assert.match(hosted.stdout, /read-write-home-denied/, '读得到、写得了工作区、写不了家目录')
+
+    const isolated = run('none')
+    assert.equal(isolated.status, 0, `沙箱内脚本失败：${isolated.stderr ?? ''}`)
+    assert.match(isolated.stdout, /net-denied/, 'network=none 时连接必须失败')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('sandbox: bwrap really confines writes (and the network when asked)', async () => {
+  if (process.env.GEINI_SANDBOX_INSIDE === '1') {
+    console.log('       skip: 已在沙箱内运行，不做嵌套探测')
+    return
+  }
+  const status = detectSandbox()
+  if (status.backend !== 'bwrap' || status.available !== true) {
+    console.log(`       skip: ${status.reason || `${status.backend} 后端未实现包装`}`)
+    return
+  }
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sandbox-smoke-'))
+  try {
+    await writeFile(path.join(dir, 'input.txt'), 'hello')
+    await writeFile(
+      path.join(dir, 'probe.mjs'),
+      [
+        "import { readFileSync, writeFileSync } from 'node:fs'",
+        "import net from 'node:net'",
+        "const marks = []",
+        "marks.push(readFileSync('input.txt', 'utf8') === 'hello' ? 'read' : 'read-broken')",
+        "writeFileSync('out.txt', 'ok')",
+        "marks.push('write')",
+        "try { writeFileSync('/probe-denied', 'x'); marks.push('root-open') } catch { marks.push('root-denied') }",
+        "const netOk = await new Promise(done => {",
+        "  const socket = net.connect({ host: '1.1.1.1', port: 80 })",
+        "  const finish = value => { socket.destroy(); done(value) }",
+        "  socket.setTimeout(1500, () => finish(false))",
+        "  socket.on('connect', () => finish(true))",
+        "  socket.on('error', () => finish(false))",
+        "})",
+        "marks.push(netOk ? 'net-open' : 'net-denied')",
+        "console.log(marks.join('-'))",
+      ].join('\n'),
+    )
+
+    const run = network => spawnSync(
+      'bwrap',
+      [...bwrapArgv({ cwd: dir, network }), '--', process.execPath, 'probe.mjs'],
+      { cwd: dir, encoding: 'utf8', timeout: 60_000 },
+    )
+
+    const hosted = run('host')
+    assert.equal(hosted.status, 0, `沙箱内脚本失败：${hosted.stderr ?? ''}`)
+    assert.match(hosted.stdout, /read-write-root-denied/, '读得到、写得了工作区、写不了根')
+    assert.match(hosted.stdout, /net-open/, 'network=host 时保留宿主网络')
+
+    const isolated = run('none')
+    assert.equal(isolated.status, 0, `沙箱内脚本失败：${isolated.stderr ?? ''}`)
+    assert.match(isolated.stdout, /net-denied/, 'network=none 时连接必须失败')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('sandbox: the full suite runs inside bwrap', async () => {
+  if (process.env.GEINI_SANDBOX_INSIDE === '1') {
+    console.log('       skip: 已在沙箱内运行，避免递归')
+    return
+  }
+  if (process.env.GEINI_SANDBOX_SUITE !== '1') {
+    console.log('       skip: 默认不跑（整套约数分钟）；设 GEINI_SANDBOX_SUITE=1 启用这一条')
+    return
+  }
+  const status = detectSandbox()
+  if (status.backend !== 'bwrap' || status.available !== true) {
+    console.log(`       skip: ${status.reason || `${status.backend} 后端未实现包装`}`)
+    return
+  }
+  const repoRoot = path.resolve(fileURLToPath(import.meta.url), '../..')
+  const home = await mkdtemp(path.join(tmpdir(), 'geini-sandbox-suite-'))
+  try {
+    const result = spawnSync(
+      'bwrap',
+      [...bwrapArgv({ cwd: repoRoot, network: 'host' }), '--', process.execPath, path.join(repoRoot, 'test', 'verify.js')],
+      {
+        cwd: repoRoot,
+        env: { ...process.env, GEINI_SANDBOX_INSIDE: '1', GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') },
+        encoding: 'utf8',
+        timeout: 20 * 60 * 1000,
+        maxBuffer: 128 * 1024 * 1024,
+      },
+    )
+    const tail = `${(result.stdout ?? '').slice(-2000)}\n${(result.stderr ?? '').slice(-2000)}`
+    assert.equal(result.status, 0, `沙箱内跑完整套件失败：\n${tail}`)
+    assert.match(result.stdout, /\d+ passed, 0 failed/, '沙箱内必须同样 0 failed')
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('tool pipeline: pre-execute merges guard and hook with deny first', () => {
+  assert.deepEqual(mergePreDecisions({}), { action: 'allow', source: null, reason: '' })
+  assert.equal(mergePreDecisions({ guard: { ask: true, askReason: '守卫要确认' } }).action, 'ask')
+  // 同一档里守卫优先：守卫是安全底线，钩子是用户配置。
+  assert.equal(mergePreDecisions({ guard: { ask: true, askReason: 'g' }, hook: { ask: true, askReason: 'h' } }).source, 'guard')
+
+  const denied = mergePreDecisions({ guard: { blocked: true, reason: '守卫拒绝' }, hook: { ask: true } })
+  assert.equal(denied.action, 'deny', 'deny 压过 ask，顺序无所谓')
+  assert.equal(denied.source, 'guard')
+  assert.equal(denied.reason, '守卫拒绝')
+  assert.equal(mergePreDecisions({ hook: { blocked: true, reason: '钩子拒绝' } }).action, 'deny')
+})
+
+await check('tool pipeline: post-execute can replace or block a result', () => {
+  const result = { type: 'tool_result', tool_use_id: 't1', content: '原始内容' }
+  assert.equal(applyPostDecision(result, null), result)
+  assert.equal(applyPostDecision(result, { replace: '替换后' }).content, '替换后')
+  assert.equal(result.content, '原始内容', '不能就地改：账本要记模型真正看到的那一份')
+
+  const blocked = applyPostDecision(result, { blocked: true, reason: '结果不可信' })
+  assert.equal(blocked.is_error, true)
+  assert.match(blocked.content, /结果不可信/)
+})
+
+await check('agent: a PostToolUse hook can replace or block the tool result', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-post-hook-'))
+  const hook = path.join(path.resolve(fileURLToPath(import.meta.url), '..'), 'fixtures', 'post-hook.mjs')
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      runtime: { hooks: { PostToolUse: [{ command: `"${process.execPath}" "${hook}"`, timeout: 10_000 }] } },
+      output: () => {},
+      ask: async () => 'y',
+    })
+    await agent.init()
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'h_write', name: 'Write', input: { file_path: 'a.txt', content: 'x' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'h_glob', name: 'Glob', input: { pattern: '*' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ])
+    await agent.send('go')
+
+    const blocks = agent.messages
+      .filter(message => Array.isArray(message.content))
+      .flatMap(message => message.content)
+      .filter(block => block.type === 'tool_result')
+    const replaced = blocks.find(block => block.tool_use_id === 'h_write')
+    assert.equal(replaced.content, '被钩子替换的内容', '替换必须真的进入模型侧的消息')
+    const blocked = blocks.find(block => block.tool_use_id === 'h_glob')
+    assert.equal(blocked.is_error, true, 'post-execute 的阻断要变成错误结果')
+    assert.match(blocked.content, /glob 结果不可信/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('session format: new sessions carry the marker, v0 still resumes, future is refused', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-session-format-'))
+  try {
+    const session = new Session(dir)
+    await session.appendMessage({ role: 'user', content: 'hi' })
+    const first = JSON.parse((await readFile(session.file, 'utf8')).split('\n')[0])
+    assert.equal(first.f, 1, '新事件必须带格式标记')
+
+    // 手写一份没有 f 的旧会话：必须照常恢复。
+    const legacy = new Session(dir, { id: 'legacy-v0' })
+    await legacy.ready
+    await writeFile(legacy.file, `${JSON.stringify({ ts: new Date().toISOString(), type: 'message', message: { role: 'user', content: '旧会话' } })}\n`)
+    const resumed = await Session.resumeMessages(dir, 'legacy-v0')
+    assert.equal(resumed.length, 1)
+    assert.equal(resumed[0].content, '旧会话')
+
+    // 未来版本必须明确拒绝，而不是按旧含义解释。
+    const future = new Session(dir, { id: 'future-v9' })
+    await future.ready
+    await writeFile(future.file, `${JSON.stringify({ ts: new Date().toISOString(), f: 9, type: 'message', message: { role: 'user', content: 'x' } })}\n`)
+    await assert.rejects(() => Session.load(dir, 'future-v9'), /格式版本是 v9.*只支持到 v1/s)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('sandbox: network=ask turns network-needing commands into a permission request', () => {
+  assert.equal(matchNetworkCommand('ls -la'), null)
+  assert.match(matchNetworkCommand('npm install lodash'), /包安装/)
+  assert.match(matchNetworkCommand('git clone https://x/y.git'), /git 远端操作/)
+  assert.match(matchNetworkCommand('curl -s https://example.com'), /下载/)
+
+  // 不是拒绝，是"问一次"；deny 仍然压过它。
+  assert.deepEqual(mergePreDecisions({ network: '包安装（npm install）' }), {
+    action: 'ask',
+    source: 'network',
+    reason: '命令可能需要联网：包安装（npm install）',
+  })
+  assert.equal(mergePreDecisions({ guard: { blocked: true, reason: 'r' }, network: 'npm install' }).action, 'deny')
+  assert.equal(mergePreDecisions({ hook: { ask: true, askReason: 'h' }, network: 'npm install' }).source, 'hook')
+
+  // ask 的语义是"默认断网、要人点头"，所以后端层面也必须真的断。
+  assert.ok(bwrapArgv({ cwd: '/w', network: 'ask' }).includes('--unshare-net'))
+  assert.match(formatSeatbeltProfile({ cwd: '/w', tmpDirs: [], network: 'ask' }), /\(deny network\*\)/)
+})
+
+await check('agent: network=ask asks before letting a command out', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-network-ask-'))
+  try {
+    let asked = 0
+    let question = ''
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      // 显式注入"沙箱可用"，否则在没有 bwrap 的机器上这条路径会被跳过。
+      sandbox: { mode: 'require', network: 'ask', backend: 'bwrap', available: true, degraded: false, reason: '', source: 'test' },
+      output: () => {},
+      ask: async text => {
+        asked += 1
+        question = String(text)
+        return 'n'
+      },
+    })
+    await agent.init()
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'n1', name: 'Bash', input: { command: 'curl -s https://example.com' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ])
+    await agent.send('go')
+
+    assert.equal(asked, 1, '联网命令必须先问一次')
+    assert.match(question, /联网/)
+    const result = agent.messages
+      .filter(message => Array.isArray(message.content))
+      .flatMap(message => message.content)
+      .find(block => block.type === 'tool_result')
+    assert.equal(result.is_error, true)
+    assert.match(result.content, /Permission denied/)
+  } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
@@ -17257,6 +17898,453 @@ await check('assistant: 任务上下文只带这个任务需要的那部分', as
 
   assert.match(workerSystemBlock({ project: { name: 'alpha', path: '/tmp/alpha' } }), /Router/)
   assert.match(summarizeResult({ id: 'a', project: 'alpha', agent: 'coder' }, { ok: true, text: 'done', durationMs: 5 }), /\[a\]/)
+  // 验证状态必须出现在第一行：否则"改完没验证"与"改完已验证"在 Router 眼里长得一样。
+  assert.match(summarizeResult({ id: 'a' }, { ok: true, text: 'x', verification: 'unverified' }), /· 未验证/)
+  assert.match(summarizeResult({ id: 'a' }, { ok: true, text: 'x', verification: 'verified' }), /· 已验证/)
+  assert.doesNotMatch(summarizeResult({ id: 'a' }, { ok: true, text: 'x' }), /验证/)
+})
+
+await check('assistant: 工具轮次预算只压调查，并行批算一轮，到上限只拒调查类调用', async () => {
+  const { openRoundBudget, observeBatch, roundRefusal, isRoundCounted, budgetSummary } = await import(
+    '../core/assistant/budget.js'
+  )
+
+  const budget = openRoundBudget()
+  // 编排与收尾工具免费：把它们算进预算，等于在 Router 最该派活的时刻把它卡住。
+  for (const name of ['Route', 'TodoWrite', 'Memory', 'AskUserQuestion', 'CronCreate', 'VersionRollback']) {
+    assert.equal(isRoundCounted(name), false, `${name} 不占轮次`)
+  }
+  assert.equal(observeBatch(budget, [{ name: 'Route' }, { name: 'TodoWrite' }]).counted, false)
+  assert.equal(budget.rounds, 0)
+
+  // 一次 assistant step 里的并行调用算一轮：读三个文件与读一个文件对"派不派活"没有区别。
+  assert.equal(observeBatch(budget, [{ name: 'Perceive' }, { name: 'Recall' }]).counted, true)
+  assert.equal(budget.rounds, 1)
+  assert.equal(observeBatch(budget, [{ name: 'Perceive' }]).reminder, '', '第 2 轮还不提醒')
+  const third = observeBatch(budget, [{ name: 'VersionTrace' }])
+  assert.match(third.reminder, /本轮已用 3 轮工具调查/)
+  assert.equal(observeBatch(budget, [{ name: 'Perceive' }]).reminder, '', '提醒只插一次')
+  observeBatch(budget, [{ name: 'Perceive' }])
+  observeBatch(budget, [{ name: 'Perceive' }])
+  assert.equal(budget.rounds, 6)
+  assert.equal(roundRefusal(budget, 'Perceive'), '', '第 6 批本身仍然放行')
+
+  observeBatch(budget, [{ name: 'Perceive' }])
+  assert.match(roundRefusal(budget, 'Perceive'), /超过 6 轮上限/)
+  assert.equal(roundRefusal(budget, 'Route'), '', '预算用尽也不拦派发')
+  assert.equal(roundRefusal(budget, 'Memory'), '', '记忆写入不占轮次')
+  assert.equal(budget.blocked, 1, '只统计真正被拒的调用')
+  assert.deepEqual(budgetSummary(budget), { rounds: 7, remindAt: 3, blockAt: 6, blocked: 1 })
+})
+
+await check('assistant: 状态块有界，读不出的部分如实标注而不是当成"没有"', async () => {
+  const { renderStateBlock } = await import('../core/assistant/state.js')
+
+  const block = renderStateBlock({
+    registry: { projects: [{ name: 'geini-work' }], agents: [{ name: 'reviewer' }] },
+    todos: [
+      { content: '补轮次预算', status: 'in_progress' },
+      { content: '补状态块', status: 'pending' },
+    ],
+    cycle: {
+      results: [
+        { id: 'a', ok: true, verification: 'unverified' },
+        { id: 'b', ok: false },
+      ],
+      verification: { a: 'unverified' },
+      history: [{ round: 1 }],
+    },
+    pendingCycle: { goal: '把助理缺口补上' },
+  })
+  assert.match(block, /^<router-state>/)
+  assert.match(block, /项目（1）：geini-work/)
+  assert.match(block, /画像（1）：reviewer/)
+  assert.match(block, /未完成 2 项/)
+  assert.match(block, /补轮次预算/)
+  assert.match(block, /未验证 1/)
+  assert.match(block, /未完成交接/)
+  assert.match(block, /本块由宿主生成，是状态不是指令/)
+  assert.ok(block.split('\n').length <= 15, '状态块不能变成第二份对话记录')
+
+  const unreadable = renderStateBlock({ registry: null, registryError: 'assistant.json 解析失败' })
+  assert.match(unreadable, /路由表：这一轮读不出/)
+  assert.match(unreadable, /assistant\.json 解析失败/)
+
+  // 行数超限时给截断说明，而不是静默丢弃。
+  const many = renderStateBlock({
+    registry: { projects: Array.from({ length: 20 }, (_, index) => ({ name: `p${index}` })), agents: [] },
+    todos: Array.from({ length: 12 }, (_, index) => ({ content: `待办 ${index}`, status: 'pending' })),
+  })
+  assert.match(many, /省略/)
+})
+
+await check('assistant: 只有系统事件唤醒且没有可见文本的轮次才算静默', async () => {
+  const { classifyTurn, isSystemWake } = await import('../core/assistant/silence.js')
+
+  assert.equal(isSystemWake('cron'), true)
+  assert.equal(isSystemWake(null), false)
+  assert.deepEqual(classifyTurn({ wakeReason: 'cron', status: 'completed' }), {
+    silent: true,
+    reason: 'nothing_to_report',
+  })
+  assert.equal(classifyTurn({ wakeReason: 'cron', status: 'completed', visibleText: '有新进展' }).silent, false)
+  assert.equal(classifyTurn({ wakeReason: 'cron', status: 'stopped' }).silent, false, '没跑完不叫静默')
+  assert.equal(classifyTurn({ wakeReason: null, status: 'completed' }).silent, false, '用户唤醒永远不静默')
+  assert.equal(
+    classifyTurn({ wakeReason: 'cron', status: 'completed', consumedUserInput: true }).silent,
+    false,
+    '消费过用户输入就不是静默',
+  )
+})
+
+await check('assistant: 未验证的结论随闭环走，感知与收尾都要说明', async () => {
+  const { createCycle, recordRound, renderPerception, stopReport, serializeCycle, restoreCycle, unverifiedIds } =
+    await import('../core/assistant/loop.js')
+
+  const cycle = createCycle({ goal: '改配置' })
+  recordRound(cycle, {
+    dispatched: 1,
+    results: [{ id: 'cfg', ok: true, verification: 'unverified', summary: '改了 config.js' }],
+    openTodoCount: 0,
+  })
+  assert.deepEqual(unverifiedIds(cycle), ['cfg'])
+  assert.match(renderPerception(cycle, { todos: [] }), /未验证结论（1）/)
+  // 正常完成（goal_met）原本不打印收尾行；有未验证结论时必须打印。
+  assert.match(stopReport(cycle, { reason: 'goal_met' }, { todos: [] }), /只给了未验证结论/)
+
+  const restored = restoreCycle(JSON.parse(JSON.stringify(serializeCycle(cycle))))
+  assert.deepEqual(unverifiedIds(restored), ['cfg'], '验证状态要跨会话留存')
+
+  recordRound(cycle, { dispatched: 1, results: [{ id: 'ok', ok: true, verification: 'verified' }], openTodoCount: 0 })
+  assert.deepEqual(unverifiedIds(cycle), ['cfg'], '跨轮累积：上一轮的未验证结论不会因为这一轮做了别的事就消失')
+})
+
+await check('assistant: 事项简报七分区，局部写入只换传进来的分区，revision 过期要冲突', async () => {
+  const { SPACE_SECTIONS, applyWrite, parseContext, revisionOf, spaceIdFromName, spaceExcerpt } = await import(
+    '../core/assistant/space.js'
+  )
+
+  assert.equal(SPACE_SECTIONS.length, 7)
+  const first = applyWrite('', { sections: { 最新进展: '开场卡片改版', 下一步: '补测试' } })
+  assert.equal(first.ok, true)
+  assert.match(first.text, /## 最新进展\n开场卡片改版/)
+  assert.match(first.text, /## 约定\n无/, '没写的分区显式留空，不是消失')
+  assert.equal(Object.keys(parseContext(first.text)).length, 7)
+
+  // 局部写入：没传的分区保持原样，传了的分区整段替换。
+  const partial = applyWrite(first.text, { sections: { 最新进展: '已合并上线' }, revision: first.revision })
+  assert.equal(partial.ok, true)
+  assert.equal(partial.sections.下一步, '补测试')
+  assert.equal(partial.sections.最新进展, '已合并上线')
+
+  // revision 过期：拒绝并回传当前内容，让调用方在最新版本上合并。
+  const stale = applyWrite(partial.text, { sections: { 最新进展: '直接覆盖' }, revision: first.revision })
+  assert.equal(stale.ok, false)
+  assert.equal(stale.conflict, true)
+  assert.equal(stale.revision, revisionOf(partial.text))
+  assert.match(stale.currentText, /已合并上线/)
+
+  assert.equal(applyWrite('', { sections: { 心情: '好' } }).ok, false, '不认识的分区直接拒绝')
+  assert.equal(applyWrite('', { sections: { 推进建议: '一\n二\n三' } }).ok, false, '推进建议最多两条')
+  assert.equal(applyWrite('', { sections: { 最新进展: '进'.repeat(61) } }).ok, false, '用户可见分区有字数上限')
+
+  // 目录名要能承载纯中文事项名，且不同名字不会撞进同一个目录。
+  const id = spaceIdFromName('Bunny 开场卡片改版')
+  assert.match(id, /^bunny-[a-z0-9]+$/)
+  assert.notEqual(spaceIdFromName('Bunny 开场卡片改版'), spaceIdFromName('Bunny 开场卡片改造'))
+
+  const excerpt = spaceExcerpt(
+    { name: '发布检查', goal: '发版前跑一遍', projects: ['geini-work'] },
+    { 最新进展: '脚本就位', 约定: '只在周二发版', 待定问题: '灰度比例', 下一步: '补回滚脚本' },
+    { maxChars: 400 },
+  )
+  assert.match(excerpt, /事项：发布检查/)
+  assert.match(excerpt, /约定：只在周二发版/)
+  assert.match(excerpt, /下一步：补回滚脚本/)
+})
+
+await check('assistant: 任务记录按安全切点裁剪，续用块带上结论与验证状态', async () => {
+  const { trimConversation, recordCarry, serializeTaskRecord, restoreTaskRecord } = await import(
+    '../core/assistant/task-record.js'
+  )
+
+  const messages = [
+    { role: 'user', content: '原始任务说明' },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a.md' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'x'.repeat(2000) }] },
+    { role: 'assistant', content: [{ type: 'text', text: '第一轮结论' }] },
+    { role: 'user', content: '继续' },
+    { role: 'assistant', content: [{ type: 'text', text: '第二轮结论' }] },
+  ]
+  const trimmed = trimConversation(messages, { maxChars: 300 })
+  assert.equal(trimmed[0], messages[0], '第一条任务说明必须留住')
+  assert.ok(!trimmed.includes(messages[2]), '超预算的工具回执被裁掉')
+  // 除保留下来的第一条任务说明外，切口必须落在普通 user 消息上：tool_use / tool_result 不能被打散。
+  const firstTail = trimmed[1]
+  assert.equal(firstTail?.role, 'user')
+  assert.equal(typeof firstTail?.content, 'string')
+
+  const carry = recordCarry({
+    id: 'edit',
+    goal: '改配置',
+    conclusion: '已把超时改成 30s',
+    verification: 'unverified',
+    files: ['config.js'],
+    openTodos: ['补回归测试'],
+  })
+  assert.match(carry, /已把超时改成 30s/)
+  assert.match(carry, /未验证/)
+  assert.match(carry, /config\.js/)
+  assert.match(carry, /补回归测试/)
+  assert.match(carry, /不要重复已经做完的事/)
+
+  const record = restoreTaskRecord(
+    JSON.parse(JSON.stringify(serializeTaskRecord({ id: 'edit', goal: 'g', messages, conclusion: 'c', updatedAt: 1 }))),
+  )
+  assert.equal(record.id, 'edit')
+  assert.ok(record.messages.length > 0, '记录还原后仍可续用')
+})
+
+await check('assistant: 事项落盘可读写，冲突错误带回当前简报', async () => {
+  const { createSpace, listSpaces, readSpace, writeSpace, spacesRoot, SpaceError } = await import('../src/spaces.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-space-'))
+  try {
+    const created = await createSpace(dir, { name: 'Bunny 开场卡片', goal: '把开场卡片改到能用', projects: ['geini-work'] })
+    assert.equal(created.name, 'Bunny 开场卡片')
+    const listed = await listSpaces(dir)
+    assert.equal(listed.length, 1)
+    assert.equal(listed[0].goal, '把开场卡片改到能用')
+
+    const wrote = await writeSpace(dir, 'Bunny 开场卡片', { sections: { 最新进展: '卡片改版', 下一步: '补测试' } })
+    const read = await readSpace(dir, created.id)
+    assert.equal(read.sections.下一步, '补测试')
+    assert.equal(read.revision, wrote.revision)
+
+    await assert.rejects(
+      () => writeSpace(dir, 'Bunny 开场卡片', { sections: { 最新进展: '覆盖' }, revision: 'stale' }),
+      error =>
+        error instanceof SpaceError &&
+        error.code === 'space_conflict' &&
+        /卡片改版/.test(error.detail.currentText),
+      '冲突要回传当前内容，模型才能在最新版本上合并',
+    )
+    await assert.rejects(() => readSpace(dir, '不存在的事项'), /没有事项/)
+    const brief = await readFile(path.join(spacesRoot(dir), created.id, 'context.md'), 'utf8')
+    assert.match(brief, /## 下一步\n补测试/, '简报真的落盘了')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('assistant: Space 工具覆盖建/读/写/冲突，且只装在 Router 上', async () => {
+  const { createSpaceTool } = await import('../src/space-tool.js')
+  const { ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.js')
+  const { WORKER_EXCLUDED } = await import('../src/worker-tools.js')
+  assert.ok(ROUTER_TOOLS.includes('Space') && ROUTER_ONLY_TOOLS.has('Space'))
+  assert.ok(WORKER_EXCLUDED.has('Space'), '执行 Agent 拿不到 Space：简报只能由 Router 写')
+
+  const tool = createSpaceTool()
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-space-tool-'))
+  const ctx = { assistant: { agent: { cwd: dir } } }
+  try {
+    assert.match(await tool.run({ action: 'list' }, ctx), /还没有事项/)
+    assert.match(await tool.run({ action: 'create', name: '发布检查', goal: '发版前跑一遍' }, ctx), /已建事项/)
+    const read = await tool.run({ action: 'read', space: '发布检查' }, ctx)
+    const revision = /revision：(\w+)/.exec(read)?.[1]
+    assert.ok(revision, 'read 要给出 revision')
+    assert.match(await tool.run({ action: 'write', space: '发布检查', sections: { 最新进展: '脚本就位' }, revision }, ctx), /已写入/)
+    await assert.rejects(
+      () => tool.run({ action: 'write', space: '发布检查', sections: { 最新进展: '覆盖' }, revision: 'stale' }, ctx),
+      error => {
+        assert.match(error.message, /SPACE_CONTEXT_CONFLICT/)
+        assert.match(error.message, /脚本就位/, '冲突要把当前内容带回去')
+        return true
+      },
+    )
+    assert.match(await tool.run({ action: 'get', space: '发布检查' }, ctx), /最新进展：脚本就位/)
+    await assert.rejects(() => tool.run({ action: 'nope', space: '发布检查' }, ctx), /未知的 action/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('insights: 遗忘墓碑按语义匹配，期望计数按 key 累加', async () => {
+  const { addTombstone, findTombstone, removeTombstone, parseForgotten, serializeForgotten } = await import(
+    '../core/insights/tombstone.js'
+  )
+  const first = addTombstone([], '提交信息统一用中文写', { date: '2026-12-01' })
+  assert.equal(first.added, true)
+  assert.ok(findTombstone('提交信息统一用中文写', first.entries), '字面相同要命中')
+  assert.ok(findTombstone('提交信息统一用中文写就行', first.entries), '换个说法也算同一条')
+  assert.equal(findTombstone('部署统一走 docker', first.entries), null, '不同的事不能误伤')
+  assert.equal(addTombstone(first.entries, '提交信息统一用中文写', {}).added, false, '同一条只记一次')
+  assert.equal(parseForgotten(serializeForgotten(first.entries)).length, 1)
+  assert.equal(removeTombstone(first.entries, 1).entries.length, 0)
+
+  const { bumpEvidence, evidenceFor, evidenceLabel, parseEvidence, serializeEvidence } = await import(
+    '../core/insights/memory-evidence.js'
+  )
+  let state = { version: 1, entries: {} }
+  state = bumpEvidence(state, '提交信息统一用中文写', { now: 1 }).state
+  state = bumpEvidence(state, '提交信息统一用中文写', { now: 2 }).state
+  assert.equal(evidenceFor(state, '提交信息统一用中文写').support, 2)
+  assert.match(evidenceLabel(evidenceFor(state, '提交信息统一用中文写')), /已出现 2 次/)
+  const key = Object.keys(state.entries)[0]
+  assert.equal(parseEvidence(serializeEvidence(state)).entries[key].support, 2)
+  assert.deepEqual(parseEvidence('not json').entries, {}, '计数文件坏了不能拖垮记忆')
+})
+
+await check('memory: 删除即遗忘，换措辞也写不回；遗忘清单可以显式撤销', async () => {
+  const { createMemoryTool } = await import('../src/memory-tool.js')
+  const tool = createMemoryTool()
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-forgotten-'))
+  const ctx = { cwd: dir }
+  const text = '提交信息统一用中文写'
+  try {
+    assert.match(await tool.run({ action: 'add', text }, ctx), /Added project memory/)
+    // 重复写入不新增，但期望次数要涨：出现两次才算模式。
+    await assert.rejects(() => tool.run({ action: 'add', text }, ctx), /已出现 2 次/)
+    assert.match(await tool.run({ action: 'list' }, ctx), /已出现 2 次/)
+
+    assert.match(await tool.run({ action: 'remove', index: 1 }, ctx), /已记入遗忘清单/)
+    await assert.rejects(() => tool.run({ action: 'add', text }, ctx), /被删除过/)
+    await assert.rejects(() => tool.run({ action: 'add', text: '提交信息统一用中文写就行' }, ctx), /被删除过/)
+
+    assert.match(await tool.run({ action: 'forgotten' }, ctx), /Project \(1\)/)
+    assert.match(await tool.run({ action: 'unforget', index: 1 }, ctx), /Unforgot/)
+    // 全局清单可能带着别的用例留下的条目，这里只断言这一条确实从项目清单里消失了。
+    assert.doesNotMatch(await tool.run({ action: 'forgotten' }, ctx), /提交信息统一用中文写/)
+    assert.match(await tool.run({ action: 'add', text }, ctx), /Added project memory/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('memory: 被删过的内容不会再从候选队列写回', async () => {
+  const { enqueueMemoryMirrors } = await import('../core/insights/candidates.js')
+  const { reviewCandidates, saveCandidates } = await import('../src/memory-candidates.js')
+  const { forgetText } = await import('../src/forgotten.js')
+  const { loadProjectMemory } = await import('../src/memory.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-forgotten-candidate-'))
+  try {
+    await forgetText(dir, '提交信息统一用中文写', { date: '2026-12-14' })
+    const seeded = enqueueMemoryMirrors(
+      { version: 1, updatedAt: '', candidates: [], rejected: [] },
+      [{ text: '提交信息统一用中文写' }],
+      { now: 1 },
+    )
+    await saveCandidates(dir, seeded.state)
+    const id = seeded.state.candidates[0].id
+    const result = await reviewCandidates(dir, { accept: [id], now: 2 })
+    assert.deepEqual(result.accepted, [], '墓碑拦住候选写回')
+    assert.equal(result.skipped[0].reason, 'forgotten')
+    assert.equal((await loadProjectMemory(dir)).length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('cron: 空闲触发只在用户安静够久、且当天没跑过时执行', async () => {
+  const { idleDue } = await import('../core/cron-idle.js')
+  const now = Date.parse('2026-12-14T10:00:00')
+  const job = { idleMs: 30 * 60_000, lastRun: 0, enabled: true }
+  assert.equal(idleDue(job, { now, lastActivityAt: now - 5 * 60_000 }).due, false, '刚有活动不跑')
+  assert.equal(idleDue(job, { now, lastActivityAt: now - 31 * 60_000 }).due, true)
+  assert.equal(idleDue({ ...job, lastRun: now - 60_000 }, { now, lastActivityAt: 0 }).due, false, '当天跑过不再跑')
+  assert.equal(idleDue({ ...job, enabled: false }, { now, lastActivityAt: 0 }).due, false)
+  assert.equal(idleDue({ idleMs: 0 }, { now, lastActivityAt: 0 }).due, false, '不是空闲任务')
+
+  await saveCron({ jobs: [] })
+  const { addJob: addIdleJob, runDueJobs } = await import('../src/cron.js')
+  const created = await addIdleJob({ kind: 'memory-consolidate', idleMs: 30 * 60_000 })
+  assert.equal(created.nextRun, null, '空闲任务没有固定触发时间')
+  assert.equal(created.idleMs, 30 * 60_000)
+  const calls = []
+  const run = async (prompt, { job: current }) => {
+    calls.push(current.id)
+    return 'ok'
+  }
+  // 用真实时钟：lastRun 由 runDueJobs 写成 Date.now()，硬编码 now 会跨天误判"当天跑过"。
+  const realNow = Date.now()
+  const first = await runDueJobs({ run, now: realNow, lastActivityAt: realNow - 60_000 })
+  assert.equal(first.length, 0, '用户还在用，不跑')
+  const second = await runDueJobs({ run, now: realNow, lastActivityAt: realNow - 31 * 60_000 })
+  assert.equal(second.length, 1)
+  assert.equal(second[0].trigger, 'idle')
+  const third = await runDueJobs({ run, now: realNow + 1000, lastActivityAt: 0 })
+  assert.equal(third.length, 0, '当天最多一次')
+  assert.equal(calls.length, 1)
+  await saveCron({ jobs: [] })
+})
+
+await check('assistant: 关掉可选提示块后系统提示逐字节还原', async () => {
+  const { enterAssistant, leaveAssistant, setAssistantAutonomy } = await import('../src/assistant.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-prompt-'))
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const coder = agent.system
+    await enterAssistant(agent)
+    const routerOff = agent.system
+    assert.match(routerOff, /助理（Router）/)
+
+    await setAssistantAutonomy(agent, { enabled: true })
+    const routerOn = agent.system
+    assert.notEqual(routerOn, routerOff, '开启全权代理必须改变提示')
+    assert.match(routerOn, /全权代理/)
+
+    await setAssistantAutonomy(agent, { enabled: false })
+    assert.equal(agent.system, routerOff, '开关往返后必须逐字节回到原样')
+
+    await leaveAssistant(agent)
+    assert.equal(agent.system, coder, '退出助理模式后回到进入前的提示')
+  } finally {
+    const { uninstallAssistantTools } = await import('../src/assistant.js')
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('shadow: 影子评测按可观察行为评分，拼错的期望项不会静默通过', async () => {
+  const { gradeOutcome, renderShadowReport, sameBehavior } = await import('../core/shadow.js')
+  const ok = gradeOutcome({ dispatched: 1, failed: 0, unverified: 0, toolRounds: 3, cycles: 1 }, { dispatched: 1 })
+  assert.equal(ok.pass, true)
+  const bad = gradeOutcome({ dispatched: 2, failed: 1, unverified: 1, toolRounds: 9 }, { dispatched: 1, maxToolRounds: 8 })
+  assert.equal(bad.pass, false)
+  assert.match(bad.failures.join('；'), /派发 2 个/)
+  assert.match(bad.failures.join('；'), /工具轮次 9/)
+  assert.match(gradeOutcome({}, { dispached: 1 }).failures.join('；'), /未知的期望项/)
+  assert.equal(sameBehavior({ dispatched: 1 }, { dispatched: 1 }), true)
+  assert.equal(sameBehavior({ dispatched: 1 }, { dispatched: 2 }), false)
+  const report = renderShadowReport([
+    { name: 'case-a', baseline: { grade: { pass: true, failures: [] } }, variant: { grade: { pass: false, failures: ['x'] } } },
+  ])
+  assert.match(report, /变体未通过 1 个 case/)
+})
+
+await check('shadow: prompt-shadow 用两版提示跑完全部 case', async () => {
+  const repo = path.join(import.meta.dirname, '..')
+  const result = spawnSync(process.execPath, ['scripts/prompt-shadow.mjs', '--json'], {
+    cwd: repo,
+    encoding: 'utf8',
+    timeout: 180_000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  const parsed = JSON.parse(result.stdout)
+  assert.equal(parsed.rows.length, 3)
+  assert.ok(parsed.rows.every(row => row.baseline.grade.pass), '基线必须全部通过')
+  assert.ok(parsed.rows.every(row => row.variant.grade.pass), '变体必须全部通过')
+  const withRule = parsed.rows.find(row => row.variant.outcome.systemChars > row.baseline.outcome.systemChars)
+  assert.ok(withRule, '带 variant 的 case 必须真的把规则写进系统提示')
 })
 
 await check('assistant: 时间线按来源区分，超限丢最旧的', async () => {

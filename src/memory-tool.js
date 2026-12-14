@@ -13,6 +13,9 @@ import {
 } from './memory.js'
 import { validateMemoryText } from '../core/insights/guards.js'
 import { normalizeMemoryKey } from '../core/insights/memory-rank.js'
+import { evidenceFor, evidenceLabel } from '../core/insights/memory-evidence.js'
+import { findForgotten, forgetText, listForgotten, loadForgotten, unforget } from './forgotten.js'
+import { loadEvidence, recordEvidence } from './memory-evidence.js'
 
 const SCOPE_LABEL = { project: '项目', global: '全局' }
 
@@ -24,8 +27,8 @@ function resolveScope(input) {
   return scope
 }
 
-function entryLine(entry, index) {
-  return `${index}. ${entry.date ? `[${entry.date}] ` : ''}${entry.text}`
+function entryLine(entry, index, evidence = null) {
+  return `${index}. ${entry.date ? `[${entry.date}] ` : ''}${entry.text}${evidenceLabel(evidenceFor(evidence, entry.text))}`
 }
 
 function filterEntries(entries, query) {
@@ -38,9 +41,9 @@ function filterEntries(entries, query) {
   )
 }
 
-function groupBlock(label, entries, query) {
+function groupBlock(label, entries, query, evidence = null) {
   const rows = filterEntries(entries, query)
-  return { label, rows, lines: rows.map((entry, index) => entryLine(entry, index + 1)) }
+  return { label, rows, lines: rows.map((entry, index) => entryLine(entry, index + 1, evidence)) }
 }
 
 function compactLine(result) {
@@ -63,7 +66,7 @@ export function createMemoryTool() {
       properties: {
         action: {
           type: 'string',
-          enum: ['add', 'list', 'remove', 'compress', 'recall'],
+          enum: ['add', 'list', 'remove', 'compress', 'recall', 'forgotten', 'unforget'],
           description: 'what to do with memory',
         },
         scope: {
@@ -85,9 +88,10 @@ export function createMemoryTool() {
       const action = input?.action
 
       if (action === 'list') {
+        const evidence = await loadEvidence(cwd)
         const groups = [
-          groupBlock('Project', await loadProjectMemory(cwd), input.query),
-          groupBlock('Global', await loadGlobalMemory(), input.query),
+          groupBlock('Project', await loadProjectMemory(cwd), input.query, evidence),
+          groupBlock('Global', await loadGlobalMemory(), input.query, evidence),
         ]
         if (groups.every(group => group.rows.length === 0)) return '(no memory entries)'
         return groups
@@ -100,23 +104,34 @@ export function createMemoryTool() {
         if (!check.ok) throw new Error(`记忆写入被拒绝（${check.reason}）：${check.hint}`)
         const scope = resolveScope(input)
         const other = scope === 'global' ? 'project' : 'global'
+        // 用户删过的条目：换个说法也不写回去。要恢复得显式 unforget，不能靠模型猜。
+        const tombstone = await findForgotten(cwd, check.text)
+        if (tombstone) {
+          throw new Error(
+            `这条记忆在 ${tombstone.date || '之前'} 被删除过（${tombstone.scope === 'global' ? '全局' : '项目'}遗忘清单），` +
+              '换个说法也不会写回。用户明确要求重新记住时，先用 action: "unforget" 从遗忘清单移除它。',
+          )
+        }
         const key = normalizeMemoryKey(check.text)
         const target = scope === 'global' ? await loadGlobalMemory() : await loadProjectMemory(cwd)
         const duplicate = target.findIndex(entry => normalizeMemoryKey(entry.text) === key)
         if (duplicate !== -1) {
+          const evidence = await recordEvidence(cwd, check.text)
           throw new Error(
-            `已有等价记忆在${SCOPE_LABEL[scope]}第 ${duplicate + 1} 条，不需要重复写入；要改内容先 remove 再 add`,
+            `已有等价记忆在${SCOPE_LABEL[scope]}第 ${duplicate + 1} 条${evidenceLabel(evidence)}，不需要重复写入；要改内容先 remove 再 add`,
           )
         }
         const otherEntries = other === 'global' ? await loadGlobalMemory() : await loadProjectMemory(cwd)
         const crossDuplicate = otherEntries.findIndex(entry => normalizeMemoryKey(entry.text) === key)
         if (crossDuplicate !== -1) {
+          const evidence = await recordEvidence(cwd, check.text)
           throw new Error(
-            `已有等价记忆在${SCOPE_LABEL[other]}第 ${crossDuplicate + 1} 条，不需要重复写入；要改内容先 remove 再 add`,
+            `已有等价记忆在${SCOPE_LABEL[other]}第 ${crossDuplicate + 1} 条${evidenceLabel(evidence)}，不需要重复写入；要改内容先 remove 再 add`,
           )
         }
         await addMemory(cwd, check.text, { date: today(), scope })
-        return `Added ${scope} memory #${target.length + 1}`
+        const evidence = await recordEvidence(cwd, check.text)
+        return `Added ${scope} memory #${target.length + 1}${evidenceLabel(evidence)}`
       }
 
       if (action === 'remove') {
@@ -130,7 +145,26 @@ export function createMemoryTool() {
           )
         }
         const removed = await removeMemory(cwd, index, { scope })
-        return `Removed memory #${index}: ${removed.text}`
+        // 删除即遗忘：写一条墓碑，之后换个说法写回也会被拦下。
+        await forgetText(cwd, removed.text, { scope, date: today() })
+        return `Removed memory #${index}: ${removed.text}（已记入遗忘清单，换个说法也不会再写回）`
+      }
+
+      if (action === 'forgotten') {
+        const [project, global] = await Promise.all([loadForgotten(cwd, 'project'), loadForgotten(cwd, 'global')])
+        if (project.length === 0 && global.length === 0) return '(没有遗忘清单条目)'
+        return [
+          `Project (${project.length}):`,
+          ...project.map((entry, index) => entryLine(entry, index + 1)),
+          `Global (${global.length}):`,
+          ...global.map((entry, index) => entryLine(entry, index + 1)),
+        ].join('\n')
+      }
+
+      if (action === 'unforget') {
+        const scope = resolveScope(input)
+        const removed = await unforget(cwd, Number(input?.index), { scope })
+        return `Unforgot #${input?.index}: ${removed.text}（现在可以重新写入这条记忆）`
       }
 
       if (action === 'recall') {
@@ -166,7 +200,7 @@ export function createMemoryTool() {
         return compactLine(result)
       }
 
-      throw new Error(`未知 action "${action}"（只支持 add、list、remove、compress、recall）`)
+      throw new Error(`未知 action "${action}"（只支持 add、list、remove、compress、recall、forgotten、unforget）`)
     },
   }
 }

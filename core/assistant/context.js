@@ -25,10 +25,14 @@ export function dependencyResults(task, results = {}) {
 }
 
 // brief 是执行 Agent 唯一能看到的任务说明：它没有本次对话的记忆，写不清就做不对。
-export function buildTaskBrief(task, { project = null, agent = null, todos = [], results = {}, budgetChars = 6000 } = {}) {
+export function buildTaskBrief(task, { project = null, agent = null, todos = [], results = {}, budgetChars = 6000, space = '', carry = '' } = {}) {
   const sections = []
   sections.push(`# 任务\n\n${clip(task.goal, Math.floor(budgetChars * 0.4))}`)
   if (task.context) sections.push(`## 背景与意图\n\n${clip(task.context, Math.floor(budgetChars * 0.15))}`)
+  // 续用块放在最前面：它解释"为什么现在还要再来一次"，比新的验收标准更该先读。
+  if (carry) sections.push(`## 这件事之前做到哪了\n\n${clip(carry, Math.floor(budgetChars * 0.3))}`)
+  // 事项简报摘录：跨任务的约定与待定问题不该靠 Router 每次口头复述。
+  if (space) sections.push(`## 事项简报\n\n${clip(space, Math.floor(budgetChars * 0.2))}`)
   sections.push(
     `## 验收标准\n\n${task.acceptance
       ? clip(task.acceptance, Math.floor(budgetChars * 0.2))
@@ -90,8 +94,11 @@ export function taskMemoryBlock(entries, task, { budgetChars = 2000, now = 0, ma
 }
 
 // Router 自己看的进度摘要：只保留结论与状态，不带执行细节，控制 Router 的 token 成本。
-export function summarizeResult(task, { ok = true, text = '', durationMs = 0, error = '' } = {}) {
-  const head = `[${task.id}] ${task.project || '(当前项目)'}/${task.agent || 'worker'} · ${ok ? '完成' : '失败'} · ${durationMs}ms`
+// 验证状态必须出现在第一行：否则"改完没验证"与"改完已验证"在 Router 眼里长得一样。
+export function summarizeResult(task, { ok = true, text = '', durationMs = 0, error = '', verification = null, resumed = false } = {}) {
+  const mark = verification === 'verified' ? ' · 已验证' : verification === 'unverified' ? ' · 未验证' : ''
+  const carried = resumed ? ' · 续用上次对话' : ''
+  const head = `[${task.id}] ${task.project || '(当前项目)'}/${task.agent || 'worker'} · ${ok ? '完成' : '失败'}${mark}${carried} · ${durationMs}ms`
   const body = ok ? clip(text, 1200) : clip(error || text, 600)
   return body ? `${head}\n${body}` : head
 }

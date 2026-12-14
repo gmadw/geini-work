@@ -1,0 +1,25 @@
+{
+  "transcript": "user: 看一下 src 下有哪些文件，再读一下 app.js\nassistant: · Glob\nuser: [tool_result]\nassistant: · Read\nuser: [tool_result]\nassistant: src 下有 2 个文件，app.js 导出 answer = 42。",
+  "roles": [
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+    "user",
+    "assistant"
+  ],
+  "toolCalls": [
+    "Glob",
+    "Read"
+  ],
+  "ledgerEvents": [
+    "turn_start",
+    "injection",
+    "sandbox_verdict",
+    "model_request",
+    "model_response",
+    "tool_call",
+    "tool_result",
+    "turn_end"
+  ]
+}

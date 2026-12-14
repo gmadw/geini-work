@@ -82,7 +82,7 @@ function namesOf(value) {
 
 export async function runHooks(entries, payload, { cwd, timeout = 10_000 } = {}) {
   const enable = { mcp: [], skills: [] }
-  if (!entries || entries.length === 0) return { blocked: false, ask: false, results: [], context: '', enable }
+  if (!entries || entries.length === 0) return { blocked: false, ask: false, results: [], context: '', enable, replaceOutput: null }
 
   const applicable = entries.filter(entry => matches(entry.matcher, payload.tool_name))
   const results = []
@@ -91,6 +91,7 @@ export async function runHooks(entries, payload, { cwd, timeout = 10_000 } = {})
   let ask = false
   let askReason = ''
   const contexts = []
+  let replaceOutput = null
 
   for (const entry of applicable) {
     const result = await runOne(entry, payload, cwd, entry.timeout ?? timeout)
@@ -103,6 +104,10 @@ export async function runHooks(entries, payload, { cwd, timeout = 10_000 } = {})
     // hookSpecificOutput 是规范位置；顶层同名字段一并接受，容忍手写配置。
     enable.mcp.push(...namesOf(specific?.enableMcp ?? decision?.enableMcp))
     enable.skills.push(...namesOf(specific?.enableSkills ?? decision?.enableSkills))
+
+    // post-execute 的"替换结果"：先到先得，后续钩子看到的是同一个原始结果。
+    const replaced = specific?.updatedToolOutput ?? decision?.replaceOutput
+    if (typeof replaced === 'string' && replaceOutput === null) replaceOutput = replaced
 
     const permission = specific?.permissionDecision ?? decision?.permissionDecision
     if (permission === 'ask') {
@@ -122,7 +127,7 @@ export async function runHooks(entries, payload, { cwd, timeout = 10_000 } = {})
     }
   }
 
-  return { blocked, reason: blockReason, ask, askReason, results, context: contexts.join('\n\n'), enable }
+  return { blocked, reason: blockReason, ask, askReason, results, context: contexts.join('\n\n'), enable, replaceOutput }
 }
 
 export async function loadHooks() {

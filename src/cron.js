@@ -1,9 +1,11 @@
 
-import { readFile, writeFile, mkdir, rename, rm, stat } from 'node:fs/promises'
+import { readFile, readdir, stat, writeFile, mkdir, rename, rm } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { CONFIG_DIR, geiniPath } from './config.js'
+import path from 'node:path'
+import { CONFIG_DIR, geiniPath, sessionsDir } from './config.js'
 import { MODES, parseUnattendedGrant } from './permissions.js'
 import { assertSessionId } from './session.js'
+import { idleDue } from '../core/cron-idle.js'
 
 const CRON_FILE = 'cron.json'
 const cronFile = () => geiniPath(CRON_FILE)
@@ -16,6 +18,16 @@ export const CRON_DEFAULT_BUDGETS = Object.freeze({
   turnCostBudget: 0,
   turnTimeBudgetMs: 30 * 60_000,
 })
+
+// 空闲间隔：空车时间超过它才跑，0 表示这不是空闲任务。
+function normalizeIdle(value) {
+  if (value === null || value === undefined || String(value).trim() === '') return 0
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new Error(`idleMs 必须为非负毫秒数（0 表示不使用空闲触发），收到 "${value}"`)
+  }
+  return Math.floor(parsed)
+}
 
 function normalizeBudget(value, key, { integer = false } = {}) {
   const parsed = typeof value === 'string' && value.trim() ? Number(value) : value
@@ -220,12 +232,19 @@ function buildJob({
   deadline = null,
   model = null,
   permissionMode = null,
+  idleMs = null,
   turnTokenBudget = null,
   turnCostBudget = null,
   turnTimeBudgetMs = null,
   createdAt = Date.now(),
 }) {
-  const normalized = normalizeSchedule(schedule)
+  const idle = normalizeIdle(idleMs)
+  // 空闲触发只给内置任务：模型任务在用户安静时自己跑一遍，多半会做用户没要求的事。
+  if (idle > 0 && !kind) {
+    throw new Error('idle 只能用于内置任务（例如 --kind memory-consolidate）：模型任务请用固定时间或间隔')
+  }
+  // 空闲任务没有固定触发点：schedule 留空，是否该跑由"用户安静了多久"决定。
+  const normalized = idle > 0 ? null : normalizeSchedule(schedule)
   // 授权值在写入前就校验：存进去一个笔误（比如 "bypass"）会让运行时静默按"未授权"处理，
   // 使用者以为开关生效了，实际整轮被拒。
   const grant = parseUnattendedGrant(unattendedApproval)
@@ -258,8 +277,8 @@ function buildJob({
     until = at
   }
   // 下一次触发就落在截止日期之后时报错：存一个永远不会跑的任务，界面上却显示已创建。
-  const nextRun = computeNextRun(normalized, Date.now(), until)
-  if (until !== null && nextRun === null) {
+  const nextRun = normalized ? computeNextRun(normalized, Date.now(), until) : null
+  if (normalized && until !== null && nextRun === null) {
     throw new Error('这个截止日期早于下一次触发时间：任务永远不会运行')
   }
   const modelName = String(model ?? '').trim()
@@ -283,6 +302,7 @@ function buildJob({
   if (label) job.name = label
   if (grant.length) job.unattendedApproval = grant
   if (kind) job.kind = kind
+  if (idle > 0) job.idleMs = idle
   if (sessionId) job.sessionId = sessionId
   if (goalText) job.goal = goalText
   if (goalContinue) job.goalContinue = true
@@ -334,6 +354,11 @@ export async function removeJob(id) {
 
 // 跑完之后重排：不重复任务与越过截止日期的重复任务都停用，而不是留一个 nextRun 为空的启用任务。
 function reschedule(job, from) {
+  // 空闲任务没有"下一次触发时间"：跑完只更新 lastRun，下次该不该跑由安静时长与日期决定。
+  if (Number(job.idleMs) > 0) {
+    job.nextRun = null
+    return
+  }
   const schedule = normalizeSchedule(job.schedule)
   if (schedule.type === 'at') {
     job.nextRun = null
@@ -397,13 +422,15 @@ async function saveCronChanges(data, pendingWrites) {
   await saveCron({ ...fresh, jobs })
 }
 
-export async function runDueJobs({ run, now = Date.now(), persist = true }) {
+export async function runDueJobs({ run, now = Date.now(), persist = true, lastActivityAt = 0 }) {
   const data = await loadCron()
   const results = []
   const pendingWrites = new Map()
 
   for (const job of data.jobs) {
-    const due = isDue(job, now)
+    // 固定时刻与空闲触发是两条独立入口：前者看 nextRun，后者看"用户安静了多久 + 今天跑过没有"。
+    const idle = idleDue(job, { now, lastActivityAt })
+    const due = isDue(job, now) || idle.due
     const queuedBefore = job.pendingRun ?? null
     if (!due && !queuedBefore) continue
     const release = await acquireJobLock(job)
@@ -438,7 +465,14 @@ export async function runDueJobs({ run, now = Date.now(), persist = true }) {
       const started = Date.now()
       try {
         const output = await run(job.prompt, { job })
-        results.push({ id: job.id, ok: true, started, durationMs: Date.now() - started, output })
+        results.push({
+          id: job.id,
+          ok: true,
+          started,
+          durationMs: Date.now() - started,
+          output,
+          trigger: idle.due ? 'idle' : 'schedule',
+        })
         // 本轮收尾后把排队的那次补上：只补一次，过期的直接作废。
         const pending = takePendingRun(job)
         if (pending) pendingWrites.set(job.id, null)
@@ -471,8 +505,7 @@ export async function runDueJobs({ run, now = Date.now(), persist = true }) {
   return results
 }
 
-export async function runJobById({ id, run }) {
-  const data = await loadCron()
+export async function runJobById({ id, run }) {  const data = await loadCron()
   const job = data.jobs.find(item => item.id === id)
   if (!job) throw new Error(`no cron job "${id}"`)
   const release = await acquireJobLock(job)
@@ -487,4 +520,21 @@ export async function runJobById({ id, run }) {
   } finally {
     await release()
   }
+}
+
+// 最近一次用户活动：会话文件的修改时间是最便宜的信号，不需要额外埋点。
+// 空闲任务靠它判断"用户已经安静多久"，读不到就当一直安静（返回 0）。
+export async function latestActivityAt(cwd) {
+  const dir = sessionsDir(cwd)
+  let newest = 0
+  try {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue
+      const info = await stat(path.join(dir, entry.name)).catch(() => null)
+      if (info && info.mtimeMs > newest) newest = info.mtimeMs
+    }
+  } catch {
+    // 还没有会话目录：没有活动就是没有活动，静默任务到点会自己跑。
+  }
+  return newest
 }

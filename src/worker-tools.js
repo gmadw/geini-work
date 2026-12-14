@@ -8,6 +8,7 @@ import { toolDefinitions } from './tools.js'
 export const WORKER_EXCLUDED = new Set([
   'Route',
   'Perceive',
+  'Space',
   'CronCreate',
   'VersionTrace',
   'VersionRollback',

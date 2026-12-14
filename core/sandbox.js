@@ -1,0 +1,106 @@
+// 沙箱的第一层：配置校验、策略文本、以及"这次运行有没有隔离"的表述。
+// 真正的隔离由外部程序执行（Linux 的 bwrap、macOS 的 sandbox-exec），
+// 探测与包装在 src/sandbox.js；这里只放纯逻辑，便于在任何平台上测试。
+
+export const SANDBOX_MODES = ['off', 'auto', 'require']
+export const SANDBOX_NETWORKS = ['host', 'ask', 'none']
+
+export const SANDBOX_MODE_HELP = {
+  off: '不隔离（默认）',
+  auto: '能隔离就隔离，不可用则降级并提示',
+  require: '必须隔离，不可用时不提供无人值守高权限',
+}
+
+// 认不出的取值直接报错：把 "required"、"bwrap" 这类笔误静默当成 off，
+// 会让人以为已经开了隔离，而实际什么都没做。
+export function normalizeSandbox(raw) {
+  const input = typeof raw === 'string' ? { mode: raw } : (raw && typeof raw === 'object' ? raw : {})
+  const mode = input.mode ?? 'off'
+  if (!SANDBOX_MODES.includes(mode)) {
+    throw new Error(`sandbox.mode 无效："${mode}"。只能是 ${SANDBOX_MODES.join(' / ')}。`)
+  }
+  const network = input.network ?? 'host'
+  if (!SANDBOX_NETWORKS.includes(network)) {
+    throw new Error(`sandbox.network 无效："${network}"。只能是 ${SANDBOX_NETWORKS.join(' / ')}。`)
+  }
+  return { mode, network }
+}
+
+// 账本里存的紧凑形态：只留判断"这次有没有隔离"需要的事实。
+export function sandboxSummary(status = {}) {
+  return {
+    mode: status.mode ?? 'off',
+    network: status.network ?? 'host',
+    backend: status.backend ?? 'none',
+    available: status.available === true,
+  }
+}
+
+// 启动提示只在"有话说"时返回文本：off 且没有被显式关掉时保持安静，
+// 否则每个会话都先刷一行"没有沙箱"，很快会被当成噪声忽略，等于没提示。
+export function formatSandboxNotice(status = {}) {
+  const mode = status.mode ?? 'off'
+  if (mode === 'off') {
+    if (status.source === 'flag') return '[sandbox] 已按 --no-sandbox 关闭隔离，本次命令不受沙箱约束'
+    if (status.source === 'job') return '[sandbox] 该任务声明不使用沙箱，命令不受沙箱约束'
+    return ''
+  }
+  const where = `mode=${mode} · network=${status.network ?? 'host'}`
+  if (status.available) return `[sandbox] ${status.backend} 已启用（${where}）`
+  return `[sandbox] 不可用：${status.reason || '没有可用的后端'}（${where}）；命令将以无隔离方式执行`
+}
+
+// 会联网的命令：`network: ask` 时把它们拦成"要人点头"。
+// 只认包管理器与传输类动词，不猜脚本内部行为——`node -e "fetch(...)"` 这类留给守卫与人工。
+// 命中只是"问一次"，不是拒绝；误报的代价是多点一次确认，漏报的代价是悄悄联网。
+const NETWORK_COMMANDS = [
+  [/\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci|create|publish|update)\b/i, '包安装/发布'],
+  [/\b(?:pip|pip3|python3?\s+-m\s+pip)\s+install\b/i, 'pip 安装'],
+  [/\b(?:apt|apt-get|yum|dnf|apk|brew|choco|scoop|winget)\s+(?:install|update|upgrade|add)\b/i, '系统包安装'],
+  [/\bgit\s+(?:clone|fetch|pull|push|ls-remote|submodule)\b/i, 'git 远端操作'],
+  [/\b(?:curl|wget|aria2c)\b/i, '下载'],
+  [/\b(?:ssh|scp|sftp|rsync)\b/i, '远程传输'],
+  [/\b(?:docker|podman)\s+(?:pull|push|login)\b/i, '镜像拉取'],
+  [/\b(?:go|cargo|gem|composer|dotnet|nuget|mvn|gradle)\s+(?:get|install|restore|publish)\b/i, '依赖下载'],
+  [/\bnpx\s/i, 'npx 拉取'],
+  [/\b(?:aws|az|gcloud|gsutil|kubectl|terraform)\b/i, '云/集群命令'],
+]
+
+// 返回命中的类别名（写进提问原因），没命中返回 null。
+export function matchNetworkCommand(command) {
+  const text = String(command ?? '')
+  if (!text.trim()) return null
+  for (const [pattern, label] of NETWORK_COMMANDS) {
+    const match = pattern.exec(text)
+    if (match) return `${label}（${match[0].trim()}）`
+  }
+  return null
+}
+
+// 把路径塞进 SBPL 字符串字面量：反斜杠与双引号不转义会让整份策略语法错位，
+// 而语法错的策略在 macOS 上不会被拒绝——它会静默变成另一套规则。
+function sbplString(value) {
+  return `"${String(value ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+// macOS 的 seatbelt：内核按策略强制，不支持"换一个文件系统视图"，只支持"允许/拒绝某类操作"。
+// 所以这里用 `(allow default)` 打底再收窄 —— 反过来写 `(deny default)` 要逐条放行
+// dyld、mach lookup、sysctl 等一大堆东西，挂一漏万，命令几乎跑不起来。
+// SBPL 的规则是"最后匹配的生效"，因此 deny 必须写在 allow 之后。
+export function formatSeatbeltProfile({ cwd, tmpDirs = [], network = 'host' } = {}) {
+  const writable = [cwd, ...tmpDirs].filter(Boolean)
+  const lines = [
+    '(version 1)',
+    '(allow default)',
+  ]
+  // network=ask 的语义是"默认断网，联网要人点头"：所以它也断，与 none 同档。
+  if (network !== 'host') lines.push('(deny network*)')
+  lines.push('(deny file-write*)')
+  lines.push('(allow file-write*')
+  for (const dir of writable) lines.push(`  (subpath ${sbplString(dir)})`)
+  // /dev/null 与 shell 重定向：不放行会让 `cmd > /dev/null` 这类日常写法直接失败。
+  lines.push('  (literal "/dev/null")', '  (literal "/dev/stdout")', '  (literal "/dev/stderr")')
+  lines.push('  (subpath "/dev/fd")')
+  lines.push(')')
+  return `${lines.join('\n')}\n`
+}

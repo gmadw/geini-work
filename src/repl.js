@@ -192,6 +192,13 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
   }
 
   const enqueue = input => {
+    // 运行中的普通发言优先走"下一步"：用户是在补充或纠正当前任务，不是在开新任务。
+    // 插不进去（这一轮正在收尾）就退回排队，消息不丢，也不用让用户记住两种语法。
+    if (!input.startsWith('/') && agent.turnActive && agent.interject(input)) {
+      output('\x1b[2m已插话：下一次模型请求前送达，不打断当前请求\x1b[0m')
+      nextPrompt()
+      return
+    }
     queuedInputs += 1
     chain = chain
       .then(() => {

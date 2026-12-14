@@ -1,0 +1,78 @@
+[
+  {
+    "name": "直接派发：一句话需求应该落到执行 Agent",
+    "prompt": "把 README 里的命令补全，别的事不用管",
+    "router": [
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "shadow-route",
+            "name": "Route",
+            "input": {
+              "tasks": [
+                {
+                  "id": "readme",
+                  "goal": "补全 README 里的命令示例",
+                  "acceptance": "README 中的每条命令都能复制执行"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      { "role": "assistant", "content": [{ "type": "text", "text": "已派发，等结果" }] }
+    ],
+    "worker": [{ "role": "assistant", "content": [{ "type": "text", "text": "README 命令补全完成" }] }],
+    "variant": "额外纪律：派发前先确认目标目录存在。",
+    "expect": { "dispatched": 1, "failed": 0, "unverified": 0, "outputIncludes": "已派发" }
+  },
+  {
+    "name": "未验证结论：改了文件没跑验证要被标出来",
+    "prompt": "把 config 的超时改成 30s",
+    "router": [
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "shadow-edit",
+            "name": "Route",
+            "input": {
+              "tasks": [
+                { "id": "timeout", "goal": "把 config.json 的 timeout 改为 30s", "acceptance": "文件里是 30s" }
+              ]
+            }
+          }
+        ]
+      },
+      { "role": "assistant", "content": [{ "type": "text", "text": "改完了，没跑验证" }] }
+    ],
+    "worker": [
+      {
+        "role": "assistant",
+        "content": [
+          { "type": "tool_use", "id": "shadow-write", "name": "Write", "input": { "file_path": "config.json", "content": "{\"timeout\":\"30s\"}" } }
+        ]
+      },
+      { "role": "assistant", "content": [{ "type": "text", "text": "改完了" }] }
+    ],
+    "expect": { "dispatched": 1, "unverified": 1, "outputIncludes": "改完了" }
+  },
+  {
+    "name": "轮次预算：连续调查不该无限跑",
+    "prompt": "看看现在有什么可做的",
+    "router": [
+      { "role": "assistant", "content": [{ "type": "tool_use", "id": "look-1", "name": "Perceive", "input": { "query": "look-1" } }] },
+      { "role": "assistant", "content": [{ "type": "tool_use", "id": "look-2", "name": "Perceive", "input": { "query": "look-2" } }] },
+      { "role": "assistant", "content": [{ "type": "tool_use", "id": "look-3", "name": "Perceive", "input": { "query": "look-3" } }] },
+      { "role": "assistant", "content": [{ "type": "tool_use", "id": "look-4", "name": "Perceive", "input": { "query": "look-4" } }] },
+      { "role": "assistant", "content": [{ "type": "tool_use", "id": "look-5", "name": "Perceive", "input": { "query": "look-5" } }] },
+      { "role": "assistant", "content": [{ "type": "tool_use", "id": "look-6", "name": "Perceive", "input": { "query": "look-6" } }] },
+      { "role": "assistant", "content": [{ "type": "tool_use", "id": "look-7", "name": "Perceive", "input": { "query": "look-7" } }] },
+      { "role": "assistant", "content": [{ "type": "text", "text": "调查够了，直接给结论" }] }
+    ],
+    "expect": { "dispatched": 0, "maxToolRounds": 8, "outputIncludes": "调查够了" }
+  }
+]

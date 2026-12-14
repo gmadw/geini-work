@@ -6,6 +6,7 @@ import { readdir } from 'node:fs/promises'
 import path from 'node:path'
 import readline from 'node:readline'
 import { resolveRgPath, runRipgrep } from './ripgrep.js'
+import { wrapWithSandbox } from './sandbox.js'
 import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from './process-utils.js'
 import { WEB_TOOLS } from './web-tools.js'
 import { DB_TOOLS } from './db-tools.js'
@@ -207,16 +208,23 @@ async function grepTool(input, ctx) {
   return grepBuiltin(input, ctx)
 }
 
-function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowBackground = false }) {
+function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowBackground = false, sandbox = null }) {
   return new Promise(resolve => {
     const shell = selectShell(command, { requested: requestedShell })
+    // 沙箱只包"真的要走 shell"的那条路径；cmd 分支在 Windows 上，本来也没有可用后端。
+    const wrapped = shell.kind === 'cmd'
+      ? { command: normalizeShellCommand(command), args: null, detached: false, sandboxed: false }
+      : wrapWithSandbox(
+          { command: shell.command, args: ['-c', command], cwd, detached: shell.kind === 'posix' },
+          sandbox,
+        )
     const child = shell.kind === 'cmd'
-      ? spawn(normalizeShellCommand(command), { cwd, env: process.env, windowsHide: true, shell: true })
-      : spawn(shell.command, ['-c', command], {
+      ? spawn(wrapped.command, { cwd, env: process.env, windowsHide: true, shell: true })
+      : spawn(wrapped.command, wrapped.args, {
           cwd,
           env: process.env,
           windowsHide: true,
-          detached: shell.kind === 'posix',
+          detached: wrapped.detached,
         })
 
     // 按字节收集，等子进程结束后再逐行判断 UTF-8 / GBK：cmd 与 javac 的中文
@@ -258,6 +266,10 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
       }
       const { parts } = collect(code)
       if (killed) parts.push(`[killed after ${timeoutMs}ms]`)
+      // 沙箱里的失败常长成 EROFS / EACCES：不说清是被沙箱挡的，模型会当成环境坏了去瞎猜。
+      if (wrapped.sandboxed && code !== 0) {
+        parts.push(`[sandbox] 该命令在 bwrap 内执行：根只读，只有工作区与 /tmp 可写${sandbox?.network !== 'host' ? '，且无网络' : ''}`)
+      }
       parts.push(`[exit code: ${code}]`)
       resolve({ text: truncate(parts.join('\n')), background: null })
     }
@@ -328,6 +340,7 @@ async function bashTool(input, ctx) {
     timeout,
     shell: input.shell,
     allowBackground,
+    sandbox: ctx?.sandbox ?? null,
   })
   if (remaining !== null && Date.now() >= deadline && result.text.includes('[killed after')) {
     throw new Error(`Bash 超过本轮墙钟预算，已在剩余 ${timeout}ms 额度内中止`)

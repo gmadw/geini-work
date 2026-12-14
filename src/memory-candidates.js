@@ -9,6 +9,8 @@ import { MEMORY_SCOPES, addMemory, loadGlobalMemory, loadMemory, loadProjectMemo
 import { validateMemoryText } from '../core/insights/guards.js'
 import { normalizeMemoryKey } from '../core/insights/memory-rank.js'
 import { findConflictingEntries } from '../core/insights/memory-conflict.js'
+import { findForgotten, forgetText } from './forgotten.js'
+import { recordEvidence } from './memory-evidence.js'
 import {
   candidateMemoryText,
   decideCandidate,
@@ -87,9 +89,21 @@ export async function reviewCandidates(cwd, { accept = [], reject = [], reopen =
     const check = validateMemoryText(candidateMemoryText(candidate))
     if (!check.ok) throw new Error(`候选 "${id}" 不能写进记忆（${check.reason}）：${check.hint}`)
     const key = normalizeMemoryKey(check.text)
+    // 用户删过的东西不写回：候选是系统提的，但删过一次就说明"这条不要"。
+    const forgotten = await findForgotten(cwd, check.text)
+    if (forgotten) {
+      state = decideCandidate(state, id, 'reject', {
+        now,
+        note: `${note} 用户删过这条（${forgotten.date || '此前'}），不再写回`.trim(),
+      })
+      skipped.push({ id, reason: 'forgotten' })
+      continue
+    }
     const memory = await loadMemory(cwd)
     const duplicate = memory.find(entry => normalizeMemoryKey(entry.text) === key)
     if (duplicate) {
+      // 同一期望再次出现：不重复写，但把次数记下来，供 review 判断它是不是稳定偏好。
+      await recordEvidence(cwd, check.text, { now })
       state = decideCandidate(state, id, 'accept', { now, note: `${note} 已有等价记忆，未重复写入`.trim() })
       skipped.push({ id, reason: 'duplicate-memory' })
       continue
@@ -108,6 +122,7 @@ export async function reviewCandidates(cwd, { accept = [], reject = [], reopen =
       continue
     }
     await addMemory(cwd, check.text, { date: today() })
+    await recordEvidence(cwd, check.text, { now })
     state = decideCandidate(state, id, 'accept', { now, note })
     accepted.push(id)
   }
@@ -115,6 +130,10 @@ export async function reviewCandidates(cwd, { accept = [], reject = [], reopen =
   for (const id of reject) {
     const candidate = state.candidates.find(item => item.id === id)
     const retiredEntry = candidate?.kind === 'memory' ? await retireMemoryText(cwd, candidate.rule) : null
+    // 拒绝镜像候选就是"这件事别再记"：墓碑让它无法被下一轮整固换个说法再提出来。
+    if (candidate?.kind === 'memory') {
+      await forgetText(cwd, candidateMemoryText(candidate), { date: today() })
+    }
     state = decideCandidate(state, id, 'reject', { now, note })
     rejected.push(id)
     if (retiredEntry) retired.push({ id, ...retiredEntry })

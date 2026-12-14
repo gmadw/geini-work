@@ -97,6 +97,16 @@ function compactionLines(turn, full) {
   return lines
 }
 
+// 守卫命中：拦了什么、因为哪条规则。deny 是终态，ask 之后可能被放行，所以两条都要能查。
+function guardLines(turn) {
+  const lines = []
+  for (const event of turn.guards ?? []) {
+    const target = event.command ? `  ${event.command}` : ''
+    lines.push(`guard  ${event.action} · ${event.name ?? '?'}${target}  ← ${short(event.reason, 160)}`)
+  }
+  return lines
+}
+
 export function renderWhy(turns = [], { session = '', workspace = '', full = false } = {}) {
   const totals = sessionTotals(turns)
   const lines = [
@@ -111,6 +121,12 @@ export function renderWhy(turns = [], { session = '', workspace = '', full = fal
     lines.push(`prompt   ${full ? String(start.prompt ?? '') : short(start.prompt, 100)}`)
     if (start.mode || start.model) {
       lines.push(`started  mode ${start.mode ?? '-'} · ${start.model ?? '-'}${start.provider ? ` (${start.provider})` : ''}`)
+    }
+    // 没有沙箱也是一种需要能查的事实：别让"这次运行其实没有任何隔离"只存在于启动提示里。
+    if (start.sandbox) {
+      const sandbox = start.sandbox
+      const state = sandbox.mode === 'off' ? 'off' : (sandbox.available ? 'on' : 'unavailable')
+      lines.push(`sandbox  mode=${sandbox.mode} · ${state}${sandbox.backend && sandbox.backend !== 'none' ? ` · ${sandbox.backend}` : ''} · network=${sandbox.network}`)
     }
     lines.push(...injectionLines(turn.injection))
 
@@ -142,6 +158,7 @@ export function renderWhy(turns = [], { session = '', workspace = '', full = fal
       }
     }
 
+    lines.push(...guardLines(turn))
     lines.push(...compactionLines(turn, full))
     const end = turn.end
     if (end) {

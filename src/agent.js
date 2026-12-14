@@ -19,6 +19,7 @@ import {
   nextBreakerState,
 } from '../core/breaker.js'
 import { COMPLETION_GATE_NUDGE, gateCompletion } from '../core/completion-gate.js'
+import { classifyTurn } from '../core/assistant/silence.js'
 import {
   budgetLedgerRemaining,
   budgetPressure,
@@ -69,6 +70,9 @@ import {
   resolvePricing,
   systemSectionStats,
 } from '../core/ledger.js'
+import { matchNetworkCommand, sandboxSummary } from '../core/sandbox.js'
+import { applyPostDecision, mergePreDecisions } from '../core/tool-pipeline.js'
+import { announceSandbox, resolveSandbox } from './sandbox.js'
 
 // maxRounds 是一个工作窗口的工具往返预算；有真实进展的窗口才允许自动接续。
 const MAX_ROUNDS = 40
@@ -243,7 +247,7 @@ function clipGoal(text, max = 800) {
 }
 
 export class Agent {
-  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null }) {
+  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, wakeReason = null }) {
     this.config = config
     this.cwd = cwd
     this.output = output
@@ -256,6 +260,11 @@ export class Agent {
     // 宿主显式给出的无人值守授权（--allow-unattended / cron 任务的 unattendedApproval）。
     // 子代理只能继承，不能自己扩大：Task 是父会话的一部分，父会话没被授权时子代理也不该有。
     this.unattendedGrant = parseUnattendedGrant(unattendedGrant)
+    // 这轮是谁唤起的：cron / 定时提醒 / 任务回报属于系统事件，没有可见文本时允许静默收尾。
+    // 用户直接输入没有 wakeReason，静默判定因此不会把"用户问了却没答"当成静默。
+    this.wakeReason = wakeReason ? String(wakeReason) : null
+    // 工具轮次预算（助理模式由宿主安装）：只压调查，不压派发与收尾。
+    this.toolBudget = null
     // 宿主的提问能力（可选）：没有它就说明当前无人可问，工具必须立刻返回而不是挂起。
     this.askChoice = askChoice
     this.questionsAsked = 0
@@ -288,6 +297,9 @@ export class Agent {
     this.budgetOwner = !budgetLedger
     this.runtime = runtime ?? { hooks: {}, skills: new Map() }
     this.hooks = this.runtime.hooks ?? {}
+    // 沙箱状态是"宿主的事实"：探测一次、每轮随 turn_start 落账，子代理继承父会话的同一份。
+    this.sandbox = sandbox ?? resolveSandbox(config?.sandbox)
+    this.sandboxLogged = false
     this.client = createClient(config)
     this.rootCwd = cwd
     this.allowedTools = allowedTools ?? null
@@ -303,6 +315,8 @@ export class Agent {
     this.contextRefresh = Promise.resolve()
     this.ctx = {
       cwd,
+      // 工具执行时要知道"这次运行有没有沙箱、要不要包进去"；两者是同一份事实。
+      sandbox: this.sandbox,
       config,
       todos: [],
       // ToolSearch 必须知道当前会话能用哪些工具，否则会把子代理被收窄掉的 Task / Verify 定义漏出去。
@@ -961,6 +975,8 @@ export class Agent {
 
   async init() {
     this.throwIfAborted()
+    // 沙箱状态决定"这次运行能干什么"，启动时说一句；默认 off 且没人显式关过就保持安静。
+    announceSandbox(this.sandbox)
     // web / acp 每个回合都会换一个 Agent；cwd 变了就重新发现技能目录（不读正文）。
     const extensions = this.runtime.extensions
     if (extensions?.rescan && extensions.cwd !== this.cwd) {
@@ -2315,6 +2331,15 @@ export class Agent {
         return result
       }
 
+      // 助理模式的工具轮次预算：调查到上限后只拒调查类调用，派发/待办/记忆/提问照样放行。
+      // 拒绝也要给配对结果并说清"现在该派发"，否则 Router 只会换一个调查工具重试。
+      const budgetRefusal = this.toolBudget?.refuse?.(name, input)
+      if (budgetRefusal) {
+        blockedBy = 'round_budget'
+        result = { type: 'tool_result', tool_use_id: id, content: budgetRefusal, is_error: true }
+        return result
+      }
+
       // 同一调用在本轮已经失败够多次：再放行只会让模型在"改个参数再试一次"里空转。
       const key = toolKey(name, input)
       const failures = this.turnFailures.get(key) ?? 0
@@ -2342,13 +2367,27 @@ export class Agent {
         return result
       }
 
-      // 内置安全守卫先于外部钩子，且不受权限模式影响：危险命令没有“放行开关”。
+      // 内置安全守卫先于外部钩子，且不受权限模式影响：危险命令没有"放行开关"。
+      // deny 是终态——这里直接结束调用；下面 authorize 仍然收到同一条守卫结论，
+      // 即使将来有人把这段提前返回挪走，"deny 不被高权限模式覆盖"也不会失效。
       const guard = await runBuiltinHooks(
         'PreToolUse',
         { event: 'PreToolUse', tool_name: name, tool_input: input ?? {}, cwd: this.cwd },
         { cwd: this.cwd, config: this.config },
       )
       this.throwIfAborted()
+      // 守卫命中要能事后查：只记在 tool_result 文本里，`geini why` 看不出"是谁拦的、命中了哪条规则"。
+      // 这里只记判定，不记人的回答——拒绝/放行的结果已经落在 tool_result 与 turn_end 里。
+      if (guard.blocked || guard.ask) {
+        await this.logLedger('guard_verdict', {
+          round: this.round,
+          id,
+          name,
+          action: guard.blocked ? 'deny' : 'ask',
+          reason: guard.blocked ? guard.reason : guard.askReason,
+          command: name === 'Bash' ? preview(String(input?.command ?? ''), 200) : null,
+        })
+      }
       if (guard.blocked) {
         blockedBy = 'hook'
         result = {
@@ -2379,8 +2418,16 @@ export class Agent {
         return result
       }
 
-      const needsAsk = guard.ask === true || pre.ask === true
-      const askReason = guard.askReason || pre.askReason
+      // sandbox.network=ask：命令看起来要联网时，把"放不放它出网"交给人；放行后这一条带网执行。
+      const networkWanted =
+        this.sandbox?.mode !== 'off' && this.sandbox?.available && this.sandbox?.network === 'ask' && name === 'Bash'
+          ? matchNetworkCommand(input?.command)
+          : null
+      // pre-execute 的最终决定：守卫、钩子、网络需求取最严。deny 已在上面先行返回，
+      // 这里通常只剩 ask；用同一个函数表达优先级，避免又写一遍 || 的隐含顺序。
+      const preDecision = mergePreDecisions({ guard, hook: pre, network: networkWanted })
+      const needsAsk = preDecision.action === 'ask'
+      const askReason = preDecision.reason
       let hookApproved = false
       if (needsAsk) {
         const answer = await this.requestPermission({
@@ -2391,11 +2438,14 @@ export class Agent {
         this.throwIfAborted()
         const normalized = String(answer ?? '').trim().toLowerCase()
         if (!['y', 'yes', 'a', 'always'].includes(normalized)) {
-          blockedBy = 'hook_ask'
+          // 归属要分清：网络放行被拒不是钩子拦的，事后要能从 blockedBy 看出是哪一类。
+          blockedBy = preDecision.source === 'network' ? 'network' : 'hook_ask'
           result = {
             type: 'tool_result',
             tool_use_id: id,
-            content: `Permission denied by hook: ${askReason}`,
+            content: preDecision.source === 'network'
+              ? `Permission denied: ${askReason}`
+              : `Permission denied by hook: ${askReason}`,
             is_error: true,
           }
           return result
@@ -2408,6 +2458,7 @@ export class Agent {
           toolName: name,
           input,
           mode: this.mode,
+          guard: guard.blocked ? { action: 'deny', reason: guard.reason } : undefined,
           ask: args => (hookApproved ? Promise.resolve('y') : this.requestPermission(args)),
         })
         this.throwIfAborted()
@@ -2418,7 +2469,8 @@ export class Agent {
         }
       } catch (error) {
         if (error instanceof PermissionError) {
-          blockedBy = 'plan'
+          // 归属由判定处给出：守卫拒绝不能被记成"计划模式拦下"，否则事后查不出是谁拦的。
+          blockedBy = error.blockedBy ?? 'plan'
           result = { type: 'tool_result', tool_use_id: id, content: error.message, is_error: true }
           return result
         }
@@ -2427,7 +2479,9 @@ export class Agent {
 
       try {
         if (!TOOL_BY_NAME.has(name)) throw new Error(this.missingToolMessage(name))
-        const output = await executeTool(name, input, this.ctx)
+        // 联网放行只对这一次调用生效：换一份 ctx，别把 host 网络永久写到 agent 上。
+        const toolCtx = networkWanted ? { ...this.ctx, sandbox: { ...this.sandbox, network: 'host' } } : this.ctx
+        const output = await executeTool(name, input, toolCtx)
         await this.contextRefresh
         // Extensions 工具可能在本轮中间开启技能/MCP：下一轮工具调用前必须同步状态提示。
         await this.syncSystem()
@@ -2461,13 +2515,20 @@ export class Agent {
       }
 
       if (!this.signal.aborted) {
-        await this.fireHooks('PostToolUse', {
+        const post = await this.fireHooks('PostToolUse', {
           event: 'PostToolUse',
           tool_name: name,
           tool_input: input ?? {},
           tool_output: String(result.content ?? '').slice(0, 4000),
           tool_is_error: Boolean(result.is_error),
           cwd: this.cwd,
+        })
+        // post-execute 决定"结果长什么样"：钩子可以替换内容或阻断。改动落在 result 上，
+        // 账本记的就是模型看到的那一份，不会出现"日志与事实两份"。
+        result = applyPostDecision(result, {
+          blocked: post.blocked,
+          reason: post.reason,
+          replace: post.replaceOutput,
         })
       }
       return result
@@ -2721,7 +2782,7 @@ export class Agent {
     return toolUses.map(use => byId.get(use.id))
   }
 
-  async send(userText, { media = [] } = {}) {
+  async send(userText, { media = [], contextBlock = '' } = {}) {
     const prompt = String(userText ?? '').trim()
     if (!Array.isArray(media)) throw new Error('多媒体附件列表格式无效')
     if (!prompt && media.length === 0) throw new Error('消息内容不能为空')
@@ -2808,12 +2869,15 @@ export class Agent {
       ? usableBudget(configuredTimeBudget, this.config?.wrapUpReserve)
       : 0
     this.ctx.deadline = usableTimeBudget > 0 ? turnStarted + usableTimeBudget : null
+    // 工具轮次预算按轮重置：它回答的是"这一轮该派活了吗"，跨轮累加会把长任务的正常调查也耗光。
+    this.toolBudget?.reset?.()
     await this.logLedger('turn_start', {
       prompt: promptText,
       mode: this.mode,
       model: this.config.model,
       provider: this.config.provider ?? null,
       cwd: this.cwd,
+      sandbox: sandboxSummary(this.sandbox),
       // 无人值守 + 高权限必须能在事后查出来：光看 mode 分不清"人在旁边"和"有人签了字"。
       unattended: this.unattended,
       unattendedGrant: this.unattended ? this.unattendedGrant : [],
@@ -2829,6 +2893,17 @@ export class Agent {
       })
     }
     await this.recordInjection('turn_start')
+    // 沙箱状态每次运行记一次（放在 turn_start 与 injection 之后，不打断既有的"开头两条"约定）。
+    // 子代理没有自己的会话，状态由父会话承担，不重复记账。
+    if (!this.sandboxLogged && this.session) {
+      this.sandboxLogged = true
+      await this.logLedger('sandbox_verdict', {
+        ...sandboxSummary(this.sandbox),
+        degraded: this.sandbox?.degraded === true,
+        source: this.sandbox?.source ?? 'config',
+        reason: this.sandbox?.reason ?? '',
+      })
+    }
 
     // 续跑后的第一轮先复述校验：只发一次，之后的轮次按正常节奏走。
     this.resumeCheckPending = false
@@ -2839,6 +2914,16 @@ export class Agent {
       this.messages.push(restate)
       await this.session?.appendMessage(restate)
       await this.logLedger('resume_restate', { messages: this.messages.length })
+    }
+
+    // 宿主生成的状态块（助理模式）：作为单独一条已记录的 user 消息放在用户输入之前。
+    // 必须落会话与账本——"进入模型请求的内容都要能溯源"，而且不能改写用户原话。
+    const stateBlock = String(contextBlock ?? '').trim()
+    if (stateBlock) {
+      const injected = { role: 'user', content: stateBlock }
+      this.messages.push(injected)
+      await this.session?.appendMessage(injected)
+      await this.logLedger('injection', { reason: 'state_block', chars: stateBlock.length })
     }
 
     const messageContent = media.length
@@ -2880,6 +2965,8 @@ export class Agent {
     // 完成闸门的原料：宿主自己统计的写入与验证顺序，不读模型自述。
     // 用单调序号而不是轮次：同一批里 Write 之后紧跟的 Verify 才算证据，之前的不算。
     let turnToolCalls = 0
+    // 静默判定只认"这一轮有没有对用户说过话"，与工具调用次数无关。
+    let turnSaidChars = 0
     let turnWrites = 0
     let evidenceSeq = 0
     let lastWriteSeq = 0
@@ -3078,6 +3165,7 @@ export class Agent {
           .join('\n')
           .trim()
         this.currentReason = said
+        turnSaidChars += said.length
         const toolUses = (response.content ?? []).filter(b => b.type === 'tool_use')
         const usage = normalizeUsage(response.usage ?? {})
         const pricing = resolvePricing(this.config ?? {}, this.config?.model ?? '', process.env)
@@ -3201,9 +3289,22 @@ export class Agent {
         }
 
         outputContinuations = 0
+        // 轮次预算在批前问一次：一个 assistant step 里的并行调用算一轮，只有调查类调用才计数。
+        const budgetNote = this.toolBudget?.observe?.(toolUses) ?? null
         const results = await this.runToolBatch(toolUses)
         this.throwIfAborted()
         turnToolCalls += toolUses.length
+        if (budgetNote?.reminder && results.length > 0) {
+          // 提醒贴在最后一个 tool_result 尾部：与复诵、目标重申走同一条近端通道，不额外插一条 user 消息。
+          const last = results[results.length - 1]
+          last.content = `${last.content}\n\n${budgetNote.reminder}`
+          this.print('\n\x1b[2m[router round budget: asked the router to delegate instead of investigating]\x1b[0m')
+          await this.logLedger('router_round_budget', {
+            round: rounds,
+            action: 'remind',
+            calls: toolUses.map(use => use.name),
+          })
+        }
         // 写入与验证都按执行顺序记序号：验证必须晚于最后一次写入才算证据。
         for (let index = 0; index < results.length; index += 1) {
           const call = toolUses[index]
@@ -3386,7 +3487,26 @@ export class Agent {
       this.ctx.deadline = null
       // 没来得及送达的插话不能漏到下一轮：宿主会把它当普通排队消息重新提交。
       this.pendingInput = []
-      this.lastTurn = { status, endReason, rounds, roundWindow, maxRoundWindows, budget: budgetHit }
+      // 静默轮：系统事件唤醒 + 没消费用户输入 + 没有可见文本 + 正常结束。
+      // 由宿主判定并随 turn_end 留痕，cron 因此不必为了"有输出"编一句没信息量的话。
+      const silence = classifyTurn({
+        wakeReason: this.wakeReason,
+        consumedUserInput: false,
+        visibleText: turnSaidChars > 0 ? 'said' : '',
+        status,
+      })
+      this.lastTurn = {
+        status,
+        endReason,
+        rounds,
+        roundWindow,
+        maxRoundWindows,
+        budget: budgetHit,
+        // 完成闸门的结论必须随轮次带出去：否则"改了文件但没验证"到了调用方那里与"已验证"无法区分。
+        gate: gateOutcome,
+        silent: silence.silent,
+        silentReason: silence.reason,
+      }
       await this.logLedger('turn_end', {
         rounds,
         roundWindow,
@@ -3396,6 +3516,11 @@ export class Agent {
         maxRounds,
         maxRoundWindows,
         budget: budgetHit,
+        wake: this.wakeReason,
+        silent: silence.silent,
+        silentReason: silence.reason,
+        visibleChars: turnSaidChars,
+        gate: gateOutcome,
         treeBudget: this.budgetLedger
           ? {
               limit: this.budgetLedger.limit,

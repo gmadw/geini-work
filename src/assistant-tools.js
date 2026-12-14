@@ -5,7 +5,9 @@
 import { describeRegistry, resolveAgent, resolveProject } from '../core/assistant/registry.js'
 import { failedDependencies, mapWithLimit, normalizeTasks, taskLevels } from '../core/assistant/plan.js'
 import { summarizeResult } from '../core/assistant/context.js'
+import { spaceExcerpt } from '../core/assistant/space.js'
 import { openTodos, repeatedTasks } from '../core/assistant/loop.js'
+import { readSpace, listSpaces } from './spaces.js'
 import { gitLog, gitStatus } from './versions.js'
 import { loadGlobalMemory, loadMemory, loadProjectMemory } from './memory.js'
 import { queryOverlap, selectMemory } from '../core/insights/memory-rank.js'
@@ -101,6 +103,13 @@ export function createPerceiveTool() {
       lines.push('', `## 待办（未完成 ${open.length}）`)
       for (const todo of open) lines.push(`- [${todo.status}] ${todo.content}`)
 
+      // 事项是跨任务的工作单位：先摆名字与目标，细节由 Space get / read 深挖。
+      const spaces = await listSpaces(state.agent.cwd).catch(() => [])
+      lines.push('', `## 事项（${spaces.length}）`)
+      for (const space of spaces.slice(0, 12)) {
+        lines.push(`- ${space.name}${space.goal ? `：${space.goal}` : ''}`)
+      }
+
       const cycle = state.cycle
       if (cycle) {
         lines.push('', `## 闭环状态`)
@@ -144,6 +153,14 @@ export function createRouteTool() {
               files: { type: 'array', items: { type: 'string' }, description: 'paths worth reading first' },
               notes: { type: 'string', description: 'extra context only this task needs' },
               depends_on: { type: 'array', items: { type: 'string' }, description: 'ids of tasks that must finish first' },
+              space: {
+                type: 'string',
+                description: '事项名或 id：任务归到这件事下，执行 Agent 会拿到简报摘录（约定、待定问题、下一步）',
+              },
+              continues: {
+                type: 'string',
+                description: '上一次这件事的任务 id：返工或续做时复用它的对话与结论，不要从零重读材料',
+              },
             },
             required: ['goal', 'acceptance'],
           },
@@ -199,6 +216,17 @@ export function createRouteTool() {
 
       const inherited = {}
       const summaries = []
+      // 事项简报每件事只读一次：同一批任务落在同一件事下时，不要每个任务各读一遍。
+      const spaceTexts = new Map()
+      for (const task of tasks) {
+        if (!task.space || spaceTexts.has(task.space)) continue
+        try {
+          const { space, sections } = await readSpace(state.agent.cwd, task.space)
+          spaceTexts.set(task.space, spaceExcerpt(space, sections))
+        } catch (error) {
+          throw new Error(`任务 "${task.id}" 指向的事项「${task.space}」读不出：${error.message}`)
+        }
+      }
       const failed = new Set()
       const maxParallel = Math.max(1, Number(state.maxParallel) || DEFAULT_MAX_PARALLEL)
       // 同一个项目派多个任务时，记忆只读一次；并发 worker 各自读一遍只是重复 IO。
@@ -228,6 +256,7 @@ export function createRouteTool() {
             memory: await memoryFor(target.project),
             results: inherited,
             todos: ctx.todos,
+            space: spaceTexts.get(task.space) ?? '',
           })
           return { task, outcome, durationMs: Date.now() - started }
         })
@@ -248,6 +277,8 @@ export function createRouteTool() {
             status: outcome.status ?? (outcome.ok ? 'completed' : 'error'),
             endReason: outcome.endReason ?? (outcome.ok ? 'completed' : 'error'),
             openTodos: outcome.openTodos ?? [],
+            verification: outcome.verification ?? null,
+            resumed: outcome.resumed === true,
             summary: outcome.ok ? (outcome.text ?? '').split('\n')[0].slice(0, 120) : '',
           }
           if (!outcome.ok) failed.add(task.id)

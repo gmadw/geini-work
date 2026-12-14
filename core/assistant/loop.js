@@ -31,6 +31,9 @@ export function createCycle({ goal = '', maxCycles = DEFAULT_MAX_CYCLES } = {}) 
     // 任务 id → { goal, round }：已经成功过的任务。重复派发同 id 同 goal 会把副作用再做一遍
     // （写文件、发消息、跑迁移），所以 Route 必须能认出来并拒绝。
     completed: {},
+    // 任务 id → verified / unverified：验证状态跨轮累积。只看最后一轮的话，
+    // 上一轮改了文件没验证、这一轮做了别的，收尾时那条未验证结论就消失了。
+    verification: {},
     continued: false,
   }
 }
@@ -73,6 +76,9 @@ export function recordRound(cycle, { dispatched = 0, results = [], askedUser = f
     if (result?.ok) {
       delete cycle.failures[id]
       cycle.completed[id] = { goal: String(result?.goal ?? ''), round: cycle.rounds }
+      if (result?.verification === 'verified' || result?.verification === 'unverified') {
+        cycle.verification[id] = result.verification
+      }
     } else {
       cycle.failures[id] = (cycle.failures[id] ?? 0) + 1
     }
@@ -140,6 +146,7 @@ export function carryCycle(previous, { goal = '', maxCycles = DEFAULT_MAX_CYCLES
   cycle.history = [...(previous.history ?? [])]
   cycle.failures = { ...(previous.failures ?? {}) }
   cycle.completed = { ...(previous.completed ?? {}) }
+  cycle.verification = { ...(previous.verification ?? {}) }
   return cycle
 }
 
@@ -161,10 +168,13 @@ export function serializeCycle(cycle) {
       ok: result?.ok === true,
       summary: String(result?.summary ?? '').slice(0, 200),
       error: String(result?.error ?? '').slice(0, 400),
+      // 验证状态要跨会话留存：续跑后的收尾仍然不能说成"已核对"。
+      verification: result?.verification ?? null,
     })),
     history: (cycle.history ?? []).map(round => ({ ...round })),
     failures: { ...(cycle.failures ?? {}) },
     completed: { ...(cycle.completed ?? {}) },
+    verification: { ...(cycle.verification ?? {}) },
     continued: cycle.continued === true,
   }
 }
@@ -184,8 +194,17 @@ export function restoreCycle(raw) {
   cycle.history = Array.isArray(raw.history) ? raw.history.map(round => ({ ...round })) : []
   cycle.failures = raw.failures && typeof raw.failures === 'object' ? { ...raw.failures } : {}
   cycle.completed = raw.completed && typeof raw.completed === 'object' ? { ...raw.completed } : {}
+  cycle.verification = raw.verification && typeof raw.verification === 'object' ? { ...raw.verification } : {}
   cycle.continued = raw.continued === true
   return cycle
+}
+
+// 未验证的结论：worker 改了东西却没跑验证就收尾。验证状态按任务 id 跨轮累积，
+// 只看最后一轮会漏掉更早的未验证结论——而那正是收尾时最该说出来的部分。
+export function unverifiedIds(cycle) {
+  return Object.entries(cycle?.verification ?? {})
+    .filter(([, state]) => state === 'unverified')
+    .map(([id]) => id)
 }
 
 const STOP_TEXT = {
@@ -198,9 +217,18 @@ const STOP_TEXT = {
 // 收尾时给用户的一句话：为什么停、跑了多少、还剩什么、下一条消息会怎样。
 // 正常完成（goal_met / nothing_to_do）没有可报告的，返回空串。
 export function stopReport(cycle, verdict, { todos = [] } = {}) {
+  const lines = []
   const describe = STOP_TEXT[verdict?.reason]
-  if (!describe) return ''
-  const lines = [`[router] 收尾：${describe(cycle, verdict)}，${cycleSummary(cycle)}`]
+  if (describe) lines.push(`[router] 收尾：${describe(cycle, verdict)}，${cycleSummary(cycle)}`)
+  // 正常完成也要说：宿主知道哪些结论没验证，Router 不能用"已完成"盖过去。
+  const unverified = unverifiedIds(cycle)
+  if (unverified.length) {
+    lines.push(
+      `其中 ${unverified.length} 个任务只给了未验证结论（${unverified.join('、')}）：` +
+        '转述给用户时要说明还没跑验证，不能说成已核对。',
+    )
+  }
+  if (lines.length === 0) return ''
   const open = openTodos(todos)
   if (open.length) {
     lines.push(`未完成待办 ${open.length} 项：${open.map(todo => todo.content).join('；')}`)
@@ -228,6 +256,11 @@ export function renderPerception(cycle, { todos = [], maxTaskFailures = DEFAULT_
   if (done.length) {
     lines.push(`上一轮完成（${done.length}）：`)
     for (const result of done) lines.push(`- [${result.id}] ${result.summary || '已完成'}`)
+  }
+  const unverified = unverifiedIds(cycle)
+  if (unverified.length) {
+    lines.push(`未验证结论（${unverified.length}）：改了文件但没跑验证，转述给用户时必须说明`)
+    for (const id of unverified) lines.push(`- [${id}] 未验证`)
   }
 
   const repeated = Object.entries(cycle.failures ?? {}).filter(([, count]) => count >= maxTaskFailures)

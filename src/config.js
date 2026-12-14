@@ -86,6 +86,9 @@ export const DEFAULTS = {
   searchProvider: 'bing',
   searchBaseUrl: '',
   webAllowPrivateNetwork: false,
+  // 沙箱：默认 off（与历史行为一致）。auto / require 只是把"有没有隔离"变成可查的事实，
+  // 真正的隔离后端还没接，这一版不拦截任何命令。字段校验在 core/sandbox.js。
+  sandbox: { mode: 'off', network: 'host' },
   webTimeoutMs: 15_000,
   webMaxBytes: 2_000_000,
   // 数据飞轮：记忆排序、经验注入与洞察扫描的开关和预算。

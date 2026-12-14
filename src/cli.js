@@ -14,7 +14,7 @@ import {
   formatUnattendedNotice,
 } from './permissions.js'
 import { createRuntime, shutdownRuntime } from './runtime.js'
-import { addJob, loadCron, runDueJobs, runJobById, CRON_DEFAULT_BUDGETS } from './cron.js'
+import { addJob, loadCron, runDueJobs, runJobById, latestActivityAt, parseDuration, CRON_DEFAULT_BUDGETS } from './cron.js'
 import { runGoalLoop } from './goal-loop.js'
 import { DEFAULT_GOAL_CONTINUES } from '../core/goal.js'
 import { loadModelRegistry } from './model-registry.js'
@@ -150,6 +150,8 @@ Options:
   --mock                   offline backend backed by a scripted scenario
   --no-mcp                 skip connecting MCP servers
   --no-plugins             skip loading plugins
+  --no-sandbox             turn off sandboxing for this run (sandbox.mode=off);
+                           the choice is printed and recorded in the ledger
   --resume <id>            resume session by id
   --advisor <name|off>     explicitly enable the advisor for this run, or turn it off;
                            <name> is a models.json entry (provider/model also accepted).
@@ -221,6 +223,7 @@ export function parseArgs(argv) {
     else if (arg === '--fullscreen' || arg === '-fs') opts.fullscreen = true
     else if (arg === '--no-mcp') opts.noMcp = true
     else if (arg === '--no-plugins') opts.noPlugins = true
+    else if (arg === '--no-sandbox') opts.noSandbox = true
     else if (arg === '--open') opts.open = true
     else if (arg === '--show') opts.show = true
     else if (arg === '--dry-run') opts.dryRun = true
@@ -372,6 +375,13 @@ function buildConfigFrom(opts) {
     tui: opts.tui,
     mock: opts.mock,
     assistantAutonomy: opts.assistantAutonomy,
+  }).then(config => {
+    // --no-sandbox 是"这一次"的决定：写进配置对象并标来源，启动提示与账本都靠它说清是谁关的。
+    if (opts.noSandbox) {
+      const base = typeof config.sandbox === 'string' ? { mode: config.sandbox } : (config.sandbox ?? {})
+      config.sandbox = { ...base, mode: 'off', source: 'flag' }
+    }
+    return config
   })
 }
 
@@ -450,6 +460,8 @@ function makeAgentRunner({ config, cwd, runtime }) {
       unattended: true,
       // job 级授权要跟着 Agent 走：账本按它留痕，Task 子代理也只能从这里继承。
       unattendedGrant: allow,
+      // cron 是系统事件唤醒：没有可见文本时可以静默收尾，不必为了"有输出"编一句话。
+      wakeReason: 'cron',
       output: text => process.stdout.write(text + '\n'),
       rawOutput: text => process.stdout.write(text),
       ask: async () => 'n',
@@ -492,7 +504,8 @@ function makeAgentRunner({ config, cwd, runtime }) {
       // 被钩子、跨轮熔断或目标预算挡下的任务不能记成 'ok'：无人值守时这是唯一能看出来的痕迹。
       if (outcome?.blocked) return `blocked: ${outcome.reason ?? 'blocked'}`
     }
-    return 'ok'
+    // 静默轮要报出来：任务成功但没有需要用户读的内容，与"跑完什么也没干"不是一回事。
+    return agent.lastTurn?.silent ? 'ok (silent)' : 'ok'
   }
 }
 
@@ -508,6 +521,7 @@ async function runCronCommand(opts) {
     }
     for (const job of jobs) {
       const next = job.nextRun ? new Date(job.nextRun).toISOString() : '-'
+      const idle = job.idleMs ? `\n  idle: ${job.idleMs}ms（用户安静这么久才跑，一天最多一次）` : ''
       const grant = (job.unattendedApproval ?? []).length
         ? `\n  unattendedApproval: ${JSON.stringify(job.unattendedApproval)}`
         : ''
@@ -523,21 +537,25 @@ async function runCronCommand(opts) {
       const deadline = job.deadline ? `\n  deadline: ${new Date(job.deadline).toISOString()}` : ''
       const model = job.model ? `\n  model: ${job.model}` : ''
       const permission = job.permissionMode ? `\n  permissionMode: ${job.permissionMode}` : ''
+      const schedule = job.schedule ? JSON.stringify(job.schedule) : '(空闲触发)'
       process.stdout.write(
-        `${job.id}${job.name ? `  ${job.name}` : ''}  enabled=${job.enabled !== false}  next=${next}\n  schedule: ${JSON.stringify(job.schedule)}\n  prompt: ${job.prompt ?? '(内置任务，无 prompt)'}${kind}${bound}${goal}${goalLoop}${pending}${deadline}${model}${permission}${grant}\n`,
+        `${job.id}${job.name ? `  ${job.name}` : ''}  enabled=${job.enabled !== false}  next=${next}\n  schedule: ${schedule}${idle}\n  prompt: ${job.prompt ?? '(内置任务，无 prompt)'}${kind}${bound}${goal}${goalLoop}${pending}${deadline}${model}${permission}${grant}\n`,
       )
     }
     return 0
   }
 
   if (action === 'add') {
-    if (!opts.schedule) throw new Error('cron add needs --schedule')
+    // 空闲任务没有固定时刻：--idle 30m 表示"用户安静 30 分钟后跑，一天最多一次"。
+    const idleMs = opts.idle ? parseDuration(String(opts.idle)) : null
+    if (!opts.schedule && !idleMs) throw new Error('cron add needs --schedule（或用 --idle 30m 做空闲触发）')
     if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate)')
     // 授权跟着任务走：写在 cron.json 里，list 能看见，改任务就能撤销。
     const unattendedApproval = grantFromOpts(opts)
     const job = await addJob({
       id: opts.id,
       schedule: opts.schedule,
+      idleMs,
       prompt: opts.prompt,
       kind: opts.kind ?? null,
       sessionId: opts.session ?? null,
@@ -550,8 +568,10 @@ async function runCronCommand(opts) {
       turnCostBudget: opts.costBudget ?? null,
       turnTimeBudgetMs: opts.timeBudgetMs ?? null,
     })
-    process.stdout.write(`Added ${job.id}, next run ${new Date(job.nextRun).toISOString()}\n`)
+    const next = job.nextRun ? new Date(job.nextRun).toISOString() : `空闲 ${job.idleMs}ms 后（一天最多一次）`
+    process.stdout.write(`Added ${job.id}, next run ${next}\n`)
     if (job.kind) process.stdout.write(`  内置任务：${job.kind}（不跑模型，只产出候选，不写 memory.md）\n`)
+    if (job.idleMs) process.stdout.write('  空闲触发：用户安静满这个时长才跑；当天跑过就不再跑\n')
     if (job.sessionId) {
       process.stdout.write(
         `  绑定会话：${job.sessionId}${job.assistant ? '（助理模式，下一次触发会 carryCycle 接上未完成的闭环）' : ''}\n`,
@@ -583,18 +603,18 @@ async function runCronCommand(opts) {
     }
 
     if (action === 'run-due') {
-      const results = await runDueJobs({ run })
+      const results = await runDueJobs({ run, lastActivityAt: await latestActivityAt(cwd) })
       if (results.length === 0) process.stdout.write('(nothing due)\n')
-      else process.stdout.write(results.map(r => `[cron ${r.id}] ${r.ok ? 'ok' : 'failed'}`).join('\n') + '\n')
+      else process.stdout.write(results.map(r => `[cron ${r.id}] ${r.ok ? (r.output ?? 'ok') : 'failed'}`).join('\n') + '\n')
       return 0
     }
 
     const interval = Math.max(5, opts.interval ?? 60) * 1000
     process.stdout.write(`cron daemon polling every ${interval}ms (Ctrl+C to stop)\n`)
     for (;;) {
-      const results = await runDueJobs({ run })
+      const results = await runDueJobs({ run, lastActivityAt: await latestActivityAt(cwd) })
       for (const result of results) {
-        process.stdout.write(`[cron ${result.id}] ${result.ok ? 'ok' : 'failed'}\n`)
+        process.stdout.write(`[cron ${result.id}] ${result.ok ? (result.output ?? 'ok') : 'failed'}\n`)
       }
       await new Promise(resolve => setTimeout(resolve, interval))
     }

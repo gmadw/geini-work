@@ -29,6 +29,10 @@ export function normalizeTask(raw, index, { defaultProject = '', defaultAgent = 
     notes: String(raw.notes ?? '').trim(),
     files: stringList(raw.files),
     dependsOn: stringList(raw.depends_on ?? raw.dependsOn),
+    // 事项：任务归属的跨任务工作单位。它的简报摘录会随任务下发，执行 Agent 不用重新问一遍背景。
+    space: String(raw.space ?? '').trim(),
+    // 续用：同一个任务 id 的返工复用上一次的会话与判断，而不是从零重读材料。
+    continues: String(raw.continues ?? '').trim(),
   }
 }
 
