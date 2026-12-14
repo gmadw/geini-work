@@ -156,14 +156,27 @@ function requireKey(config) {
   }
 }
 
+// 网关对 cache_control 的拒绝要能自动降级：断点是优化不是功能，不认它的端点去掉断点重试一次，
+// 可用性优先。400/422 是"请求被拒、无副作用"，重试安全；超时 / 限流 / 认证错误不重试。
+// 只有重试成功才记住：那说明 400 就是断点引起的，该 config 之后不再重发断点，退回隐式前缀缓存。
+const cacheControlRejected = new WeakSet()
+
+async function sendMessages(config, { payload, stream, headers, signal }) {
+  const caching = shouldCachePrompt(config) && !cacheControlRejected.has(config)
+  const body = withCache =>
+    buildAnthropicBody(withCache ? config : { ...config, promptCaching: 'off' }, payload, stream)
+  const url = apiUrl(config.baseUrl, '/v1/messages')
+  const response = await fetch(url, { method: 'POST', headers, body: body(caching), signal })
+  if (response.ok || !caching || (response.status !== 400 && response.status !== 422)) return response
+  await response.text() // 错误体必须消费掉，连接才可复用
+  const retry = await fetch(url, { method: 'POST', headers, body: body(false), signal })
+  if (retry.ok) cacheControlRejected.add(config)
+  return retry
+}
+
 export async function callAnthropic(config, payload, signal) {
   requireKey(config)
-  const response = await fetch(apiUrl(config.baseUrl, '/v1/messages'), {
-    method: 'POST',
-    headers: requestHeaders(config),
-    body: buildAnthropicBody(config, payload, false),
-    signal,
-  })
+  const response = await sendMessages(config, { payload, stream: false, headers: requestHeaders(config), signal })
   if (!response.ok) {
     const text = await response.text()
     throw new LlmError(`Anthropic API ${response.status}: ${text.slice(0, 500)}`, {
@@ -263,10 +276,10 @@ function createAssembler(onDelta) {
 
 export async function callAnthropicStream(config, payload, onDelta, signal) {
   requireKey(config)
-  const response = await fetch(apiUrl(config.baseUrl, '/v1/messages'), {
-    method: 'POST',
+  const response = await sendMessages(config, {
+    payload,
+    stream: true,
     headers: { ...requestHeaders(config), accept: 'text/event-stream' },
-    body: buildAnthropicBody(config, payload, true),
     signal,
   })
   if (!response.ok) {

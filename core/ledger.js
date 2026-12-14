@@ -51,7 +51,31 @@ function count(value) {
 
 // 三种协议共用：Messages / Chat Completions / Responses。
 // cacheRead 的字段名三种协议各不相同，必须全部认，否则命中率会静默变成 0。
-export function normalizeUsage(usage = {}) {
+// 网关常见错配：字段名是 Messages 风格（input_tokens / cache_read_input_tokens），语义却是
+// Chat 风格——input 已含缓存读、从不报缓存写。只按字段名判口径会把 cacheRead 双计进分母，
+// 命中率凭空腰斩。三个信号同时成立才认定"input 已含缓存"：input ≥ cacheRead、cacheWrite 为 0、
+// cacheRead 是服务端隐式块缓存的 128 整数倍。真实 Messages 的 cache_read 是精确 token 数、
+// 写缓存必报 cache_creation，同一响应很少三条全中。
+function looksLikeInputIncludesCache({ input, cacheRead, cacheWrite }) {
+  return cacheRead > 0 && cacheWrite === 0 && input >= cacheRead && cacheRead % 128 === 0
+}
+
+// 记录上"input 是否已含缓存"的生效口径。落盘标记可能是按字段名判出来的（网关错配时会判错），
+// 读取时用同一特征自愈；inputExcludesCacheForced 是配置强制的口径，自愈不许翻回去。
+function inputIncludesCacheOf(usage = {}) {
+  if (usage.inputExcludesCacheForced) return false
+  if (usage.inputExcludesCache !== true) return true
+  return looksLikeInputIncludesCache({
+    input: count(usage.input),
+    cacheRead: count(usage.cacheRead),
+    cacheWrite: count(usage.cacheWrite),
+  })
+}
+
+// options.inputIncludesCache（config usageInputIncludesCache）可强制口径：'auto'（默认）按特征
+// 识别；true / false 直接指定，覆盖特征判定。字段名是 Chat / Responses 风格时无需判定：
+// prompt_tokens 按协议就已含 cached_tokens。
+export function normalizeUsage(usage = {}, options = {}) {
   const messagesStyle = usage.input_tokens !== undefined && usage.cache_read_input_tokens !== undefined
   const input = count(usage.input_tokens ?? usage.prompt_tokens)
   const output = count(usage.output_tokens ?? usage.completion_tokens)
@@ -63,14 +87,25 @@ export function normalizeUsage(usage = {}) {
   )
   // 只有 Messages 单独报告缓存写入量；Chat / Responses 把写入算进 prompt_tokens。
   const cacheWrite = count(usage.cache_creation_input_tokens)
+  const override = options.inputIncludesCache
+  const forced = override === true || override === false || override === 'true' || override === 'false'
+  const includesCache = !messagesStyle
+    ? true
+    : forced
+      ? override === true || override === 'true'
+      : looksLikeInputIncludesCache({ input, cacheRead, cacheWrite })
+  const inputExcludesCache = messagesStyle && !includesCache
+  // 配置强制出的 Messages 口径留记号：读取侧的特征自愈不许把强制口径再翻回去。
+  const forcedExcludes = inputExcludesCache && forced
   return {
     input,
     output,
     total,
     cacheRead,
     cacheWrite,
-    inputTotal: inputTotalOf({ input, cacheRead, cacheWrite, inputExcludesCache: messagesStyle }),
-    inputExcludesCache: messagesStyle,
+    inputTotal: inputTotalOf({ input, cacheRead, cacheWrite, inputExcludesCache, inputExcludesCacheForced: forcedExcludes }),
+    inputExcludesCache,
+    ...(forcedExcludes ? { inputExcludesCacheForced: true } : {}),
     known: input > 0 || output > 0,
   }
 }
@@ -81,11 +116,15 @@ export function normalizeUsage(usage = {}) {
 // 旧会话没有 inputTotal，所以这里要能从老字段推出来，不能要求调用方先归一。
 export function inputTotalOf(usage = {}) {
   if (!usage) return 0
-  if (usage.inputTotal !== undefined) return count(usage.inputTotal)
   const input = count(usage.input)
   const cacheRead = count(usage.cacheRead)
   const cacheWrite = count(usage.cacheWrite)
-  return usage.inputExcludesCache ? input + cacheRead + cacheWrite : Math.max(input, cacheRead)
+  const includesCache = inputIncludesCacheOf(usage)
+  // 老记录的 inputTotal 按旧口径落的盘（网关错配时分母双计了 cacheRead）：口径被自愈翻转就重算，
+  // 否则老会话的命中率永远停在腰斩值上；其余情况直接用落盘值，不和写入口径打架。
+  const healed = usage.inputExcludesCache === true && includesCache
+  if (usage.inputTotal !== undefined && !healed) return count(usage.inputTotal)
+  return includesCache ? Math.max(input, cacheRead) : input + cacheRead + cacheWrite
 }
 
 // 上下文窗口的拆分：输入 / 输出 / 缓存 / 调用工具四行，各自占上限多少。
@@ -258,7 +297,9 @@ export function estimateCost(usage, pricing) {
   const cacheWrite = count(usage.cacheWrite)
   // 未命中部分按全价；缓存读写按各自单价，避免把缓存读也按全价算。
   const fresh = Math.max(0, total - cacheRead - cacheWrite)
-  const style = usage.inputExcludesCache ? 'messages' : 'openai'
+  // 计价跟随生效口径（含老记录自愈）：被判定为"input 已含缓存"的记录按 Chat 系缓存价折算，
+  // 不再套 Messages 的 0.1× 读取系数。
+  const style = inputIncludesCacheOf(usage) ? 'openai' : 'messages'
   const readPrice = pricing.cacheRead ?? pricing.input * CACHE_READ_FACTOR[style]
   const writePrice = pricing.cacheWrite ?? pricing.input * CACHE_WRITE_FACTOR[style]
   const input = (fresh * pricing.input) / pricing.per

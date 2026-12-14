@@ -104,6 +104,8 @@ function createSwitch({ button, menu, onPick, render, beforeOpen = () => {} }) {
 
 export function createDockSwitch({ api, onChanged, onAdvisorChanged = () => {} }) {
   const els = {
+    toggleButton: $('#dock-switch-toggle'),
+    toggleLabel: $('#dock-switch-toggle-label'),
     modelButton: $('#dock-model'),
     modelLabel: $('#dock-model-label'),
     modelMenu: $('#dock-model-menu'),
@@ -130,6 +132,9 @@ export function createDockSwitch({ api, onChanged, onAdvisorChanged = () => {} }
     els.advisorButton.title = advisor.enabled
       ? `顾问：${advisor.modelName} · 证据发送到 ${advisor.baseUrl || '已配置端点'} · 点击更换或关闭`
       : '顾问协作：默认关闭 · 点击选择只读顾问模型'
+    // 输入坞窄到折叠时，这颗按钮就是那一组的全部信息，模型名跟着上面那颗一起走。
+    els.toggleLabel.textContent = modelName
+    els.toggleButton.title = `模型：${modelName} · 思考 ${THINKING_LABELS[thinking] ?? thinking} · 顾问 ${advisor.enabled ? advisor.modelName || '开' : '关'}`
   }
 
   const modelSwitch = createSwitch({

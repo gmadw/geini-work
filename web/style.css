@@ -1871,6 +1871,9 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   background: var(--paper);
   box-shadow: var(--shadow-soft);
   transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+  /* 动作区收不收折看的是输入坞自己的宽度，不是窗口宽度：左右两栏都打开时窗口还很宽，
+     输入坞却已经被挤到 400px 上下。所以拿它当容器查询的参照物。 */
+  container: dock / inline-size;
 }
 .dock-box:focus-within {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
@@ -2697,11 +2700,10 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 .dock-bar {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
-  padding: 6px 8px 8px 14px;
+  padding: 6px 8px 8px;
 }
-.dock-hint { flex: 1; font-size: 11px; color: var(--ink-3); }
-.dock-hint kbd { background: transparent; }
 .dock-actions { display: flex; align-items: center; gap: 6px; }
 .send .ico { width: 14px; height: 14px; }
 /* 插队只在任务运行中出现：和停止按钮并排，不能和“发送（排队）”混淆。 */
@@ -4395,6 +4397,60 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
   transform: rotate(90deg);
   color: var(--ink-3);
 }
+/* ——— 输入坞的两组动作：模型/思考/顾问 与 插队/停止 ———
+   宽输入坞里两组都用 display: contents 原地摊开，和原来一样排成一行。
+   输入坞窄下来时各自收成一颗按钮，点开在输入坞上沿纵向展开一张卡片：
+   三颗切换本来就是一圈圈设下去的配置，插队与停止是运行中才出现的次要动作，
+   都不该把「发送」挤出输入坞。 */
+.dock-cluster { display: contents; }
+.dock-cluster-tray { display: contents; }
+.dock-switch.dock-cluster-toggle { display: none; }
+/* 三个点是实心的：.ico 整体填 none、只描边，这么小的圆描出来会糊成一团。 */
+.dock-cluster-dots { width: 15px; height: 15px; fill: currentColor; stroke: none; }
+
+@container dock (max-width: 600px) {
+  .dock-cluster {
+    position: relative;
+    display: inline-flex;
+    min-width: 0;
+  }
+  .dock-cluster-tray { display: none; }
+  .dock-switch.dock-cluster-toggle { display: inline-flex; }
+  .dock-cluster-toggle { padding: 0 8px; }
+  .dock-cluster[data-open="true"] > .dock-cluster-tray {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 8px);
+    z-index: 45;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    width: max-content;
+    min-width: 196px;
+    max-width: min(272px, calc(100vw - 24px));
+    padding: 8px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--paper);
+    box-shadow: var(--shadow-lift);
+    animation: fade .14s var(--ease);
+  }
+  /* 卡片里的切换不再卡 168px：卡片宽度跟着最宽的一行走。 */
+  .dock-cluster-tray .dock-switch { max-width: 100%; }
+  /* 窄屏那条「藏掉思考/顾问两个字」的规则进了卡片就不适用了：
+     卡片里没有行首上下文，只剩「默认」「关」看不出是什么。 */
+  .dock-cluster-tray .dock-switch-key { display: inline; }
+  .dock-cluster-tray .btn { align-self: stretch; justify-content: center; }
+  /* 收起时折角朝下，展开后朝上，指向卡片展开的方向。 */
+  .dock-cluster[data-open="true"] > .dock-cluster-toggle .dock-switch-caret { transform: rotate(-90deg); }
+}
+
+@container dock (max-width: 420px) {
+  /* 再窄就只剩模型名和发送：卡片与切换都跟着收，别顶出窗口。 */
+  .dock-cluster[data-open="true"] > .dock-cluster-tray { min-width: 0; }
+  .dock-switch { max-width: 132px; }
+}
 .dock-menu {
   position: absolute;
   bottom: calc(100% + 6px);
@@ -4528,8 +4584,6 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
 }
 
 @media (max-width: 520px) {
-  .dock-hint { display: none; }
-  .dock-bar { justify-content: flex-end; }
   /* 窄屏放不下四个数字：允许折成两行，行距收紧，别把输入坞顶上去。 */
   .status-bar { gap: 0 12px; padding: 6px 14px 8px; }
   /* 窄屏只剩动作按钮与两颗切换：「思考」两个字让位给当前值，模型名仍然优先保留。 */

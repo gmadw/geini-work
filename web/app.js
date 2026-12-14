@@ -38,6 +38,8 @@ const els = {
   send: $('#send'),
   stop: $('#stop'),
   interject: $('#interject'),
+  runToggle: $('#dock-run-toggle'),
+  runGroup: $('#dock-run-group'),
   queue: $('#send-queue'),
   newChat: $('#new-chat'),
   sessionList: $('#session-list'),
@@ -280,6 +282,61 @@ const acpPanel = createAcpPanel({ api })
 
 const statusBar = createStatusBar()
 
+// 输入坞的两组动作（模型/思考/顾问、插队/停止）：收不收折由 CSS 的容器查询按输入坞宽度决定，
+// 这里只管点开的那张卡片。宽输入坞下卡片根节点是 display: contents，开合状态不参与布局。
+const dockClusters = [...document.querySelectorAll('.dock-cluster')].map(group => {
+  const toggle = group.querySelector('.dock-cluster-toggle')
+  const tray = group.querySelector('.dock-cluster-tray')
+
+  function close() {
+    if (group.dataset.open !== 'true') return
+    group.dataset.open = 'false'
+    toggle.setAttribute('aria-expanded', 'false')
+  }
+
+  function open() {
+    for (const other of dockClusters) if (other.group !== group) other.close()
+    group.dataset.open = 'true'
+    toggle.setAttribute('aria-expanded', 'true')
+  }
+
+  toggle.addEventListener('click', () => (group.dataset.open === 'true' ? close() : open()))
+  // 卡片是浮层：Tab 走出去就收起。点在卡片空白处（焦点落到 body）不算走出去。
+  tray.addEventListener('focusout', event => {
+    if (!event.relatedTarget || group.contains(event.relatedTarget)) return
+    close()
+  })
+
+  return { group, toggle, tray, close }
+})
+
+const runCluster = dockClusters.find(cluster => cluster.group.id === 'dock-run-group')
+
+function closeDockClusters() {
+  for (const cluster of dockClusters) cluster.close()
+}
+
+document.addEventListener('mousedown', event => {
+  if (event.target.closest('.dock-cluster')) return
+  closeDockClusters()
+})
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') closeDockClusters()
+})
+// 插队与停止只在这一轮运行里有意义：点完就收起，别把卡片留在正文上方。
+runCluster?.tray.addEventListener('click', event => {
+  if (event.target.closest('.btn')) runCluster.close()
+})
+
+// 变宽后两组摊回行内，清掉展开状态；否则下次再变窄会凭空挂出一张没人打开的卡片。
+const dockBox = $('.dock-box')
+if (dockBox && dockClusters.length) {
+  new ResizeObserver(() => {
+    if (getComputedStyle(dockClusters[0].toggle).display !== 'none') return
+    closeDockClusters()
+  }).observe(dockBox)
+}
+
 // 会话标题下面那行是工作区路径，点一下用系统文件管理器打开它。
 // 归档、断连这类「显示的不是当前工作区」的状态下按钮保持禁用。
 function paintWorkspacePath(text, { actionable = true } = {}) {
@@ -385,6 +442,11 @@ function setBusy(busy) {
   els.attachHint.disabled = busy || state.readOnly
   els.stop.classList.toggle('hidden', !busy)
   els.interject.classList.toggle('hidden', !busy || state.readOnly)
+  // 输入坞窄下来时插队与停止折进一颗按钮：只有运行中才有这颗按钮，收工顺手把卡片收掉。
+  // 整组一起藏，免得空闲时那一组只剩一个空槽位占着行间距。
+  els.runToggle.classList.toggle('hidden', !busy)
+  els.runGroup.classList.toggle('hidden', !busy)
+  if (!busy) runCluster?.close()
   // 新会话始终可用：运行中的任务会留在后台继续，和当前页互不影响。
   // 运行中的“发送”实际是排队，按钮文案说清楚，避免用户以为会打断任务。
   const sendLabel = els.send.querySelector('span')
@@ -1727,10 +1789,11 @@ async function refreshState() {
     statusBar.paint(info.usage)
     setFacts(info)
     sidePanel.mergeFiles(info.files, { full: true })
-    // 当前会话有没有在跑的任务：有就保持进度，没有就清掉上一轮的待办，免得右栏一直停在旧清单。
+    // 当前会话有没有在跑的任务：有就保持进度，没有就画这轮收工时留下的待办清单。
+    // 清单落盘在会话旁边，不跟着某一轮消失，所以这里不能用 reset 把它一起清掉。
     // 必须放在 setFacts 之后：sessionId 是那里更新的，提前判断会拿旧 id 误清掉正在跑的清单。
     const liveTask = (info.tasks ?? []).some(task => task.running && task.id === state.sessionId)
-    if (!liveTask) sidePanel.resetProgress()
+    if (!liveTask) sidePanel.setPlan(info.todos)
     syncTaskList(info.tasks)
     closeModeMenu()
     paintMode()

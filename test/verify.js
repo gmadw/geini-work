@@ -315,6 +315,7 @@ import {
   sessionTotals,
   buildTurnMeta,
   contextBreakdown,
+  inputTotalOf,
 } from '../core/ledger.js'
 import { renderWhy, renderReplay, renderMarkdown, renderPatch } from '../core/ledger-render.js'
 import { buildReport, readSessionFile } from '../src/ledger.js'
@@ -3424,6 +3425,47 @@ await check('background: a timed-out Bash moves to the background and the host i
   }
 })
 
+await check('background: 回注落在工具批次边界，不插进 tool_use 与结果之间', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-background-edge-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      artifactsDir: path.join(dir, 'artifacts'),
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    agent.client.setScenario([
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'edge-run', name: 'Bash', input: { command: `node -e "setTimeout(()=>console.log('x'),400)"` } }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ])
+    let release
+    const completion = new Promise(resolve => { release = resolve })
+    agent.startBackgroundJob({ command: 'edge-note', completion })
+    // 让后台任务恰在工具批次执行中途结束：tool_use 已入列、tool_result 还没入列。
+    setTimeout(() => release({ code: 0, durationMs: 10, output: 'edge-note-done' }), 150)
+    await agent.send('跑一个慢命令')
+    const messages = agent.messages
+    const toolUseIndex = messages.findIndex(message =>
+      Array.isArray(message.content) && message.content.some(block => block.type === 'tool_use' && block.id === 'edge-run'))
+    const resultIndex = messages.findIndex(message =>
+      Array.isArray(message.content) && message.content.some(block => block.type === 'tool_result' && block.tool_use_id === 'edge-run'))
+    const noteIndex = messages.findIndex(message => message.meta?.kind === 'background')
+    assert.equal(resultIndex, toolUseIndex + 1, 'tool_result 必须紧跟 tool_use：中间插消息既破坏配对又撕开前缀')
+    assert.equal(noteIndex, resultIndex + 1, '后台回注按序落在批次边界')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
 await check('wait: a background handle completes, times out, and yields to user input', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-wait-'))
   try {
@@ -4670,6 +4712,115 @@ await check('agent: open todos are recited at the tail of each round and survive
     assert.equal(compacted.compacted, true)
     assert.match(compacted.messages[0].content, /## 当前待办/, '压缩后的摘要必须带回待办')
     assert.match(compacted.messages[0].content, /第二步/)
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('agent: 干活却没动清单时提醒一次，让待办跟上实际进展', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-todo-nudge-'))
+  const script = path.join(dir, 'scenario.json')
+  await writeFile(path.join(dir, 'probe.txt'), 'fixed\n')
+  await writeFile(
+    script,
+    JSON.stringify([
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 't1',
+            name: 'TodoWrite',
+            input: { todos: [{ content: '装依赖', status: 'completed' }, { content: '跑测试', status: 'pending' }] },
+          },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: path.join(dir, 'probe.txt') } }],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'r2', name: 'Read', input: { file_path: path.join(dir, 'probe.txt') } }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ]),
+  )
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = script
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: new Session(dir),
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+    })
+    await agent.init()
+    await agent.send('装依赖并跑测试')
+
+    const results = agent.messages
+      .filter(message => Array.isArray(message.content))
+      .flatMap(message => message.content)
+      .filter(block => block.type === 'tool_result')
+    assert.match(String(results[1].content), /\[harness\] 这一轮已经有落地的动作/, '没动清单就干活时提醒一次')
+    assert.doesNotMatch(String(results[2].content), /这一轮已经有落地的动作/, '同一个回合只提醒一次')
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('agent: 清单都已完成时不拿提醒打扰模型', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-todo-quiet-'))
+  const script = path.join(dir, 'scenario.json')
+  await writeFile(path.join(dir, 'probe.txt'), 'fixed\n')
+  await writeFile(
+    script,
+    JSON.stringify([
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 't1',
+            name: 'TodoWrite',
+            input: { todos: [{ content: '装依赖', status: 'completed' }, { content: '跑测试', status: 'completed' }] },
+          },
+        ],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: path.join(dir, 'probe.txt') } }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ]),
+  )
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = script
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: new Session(dir),
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+    })
+    await agent.init()
+    await agent.send('装依赖并跑测试')
+
+    const results = agent.messages
+      .filter(message => Array.isArray(message.content))
+      .flatMap(message => message.content)
+      .filter(block => block.type === 'tool_result')
+    assert.doesNotMatch(String(results[1].content), /这一轮已经有落地的动作/, '没有未完成项就不提醒')
   } finally {
     if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
     else process.env.GEINI_MOCK_SCRIPT = previous
@@ -11552,6 +11703,47 @@ await check('web ui: 顶栏是带齿轮的「模型设置」入口，输入坞�
   assert.match(app, /dockSwitch\.setModel\(state\.modelName, state\.model\)/, '当前模型显示在输入坞那颗按钮上')
 })
 
+await check('web ui: 输入坞窄了把模型组与插队/停止组各收成一颗按钮，点开纵向展开', async () => {
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
+
+  // 两组各自「一颗触发器 + 一张卡片」：模型/思考/顾问 归模型组，插队/停止 归运行组。
+  const actions = html.slice(html.indexOf('class="dock-actions"'), html.indexOf('id="send"'))
+  assert.match(
+    actions,
+    /id="dock-switch-toggle"[\s\S]{0,700}?id="dock-switch-tray"[\s\S]{0,1800}?id="dock-advisor"/,
+    '模型、思考与顾问折进同一组，卡片里有这三颗切换',
+  )
+  assert.match(
+    actions,
+    /id="dock-run-toggle"[\s\S]{0,500}?id="dock-run-tray"[\s\S]{0,600}?id="stop"/,
+    '插队与停止折进同一组',
+  )
+  assert.match(actions, /id="dock-switch-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="dock-switch-tray"/, '触发器要说明展开状态与控制目标')
+  assert.match(actions, /id="dock-run-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="dock-run-tray"/, '运行组的触发器同理')
+  assert.match(actions, /id="dock-run-toggle" class="dock-switch dock-cluster-toggle hidden"/, '空闲时运行组那颗按钮不占位')
+
+  // 收折看的是输入坞自己的宽度：左右两栏都打开时窗口还很宽，按视口宽度收折会漏掉这种情形。
+  assert.match(css, /container: dock \/ inline-size;/, '用容器查询跟着输入坞的宽度走')
+  assert.match(css, /\.dock-cluster \{ display: contents; \}/, '宽输入坞下两组原地摊开，布局与原来一致')
+  assert.match(css, /\.dock-cluster-tray \{ display: contents; \}/)
+  const narrow = css.slice(css.indexOf('@container dock (max-width: 600px)'), css.indexOf('@container dock (max-width: 420px)'))
+  assert.match(narrow, /\.dock-cluster \{[\s\S]{0,120}?display: inline-flex;/, '窄了就各自收成一颗按钮')
+  assert.match(narrow, /\.dock-cluster-tray \{ display: none; \}/)
+  assert.match(narrow, /bottom: calc\(100% \+ 8px\);/, '点开的卡片在输入坞上沿向上展开')
+  assert.match(narrow, /flex-direction: column;/, '展开后纵向排列')
+  assert.match(narrow, /\.dock-cluster-tray \.dock-switch-key \{ display: inline; \}/, '卡片里要保留「思考」「顾问」这两个词')
+
+  // 开合状态与无障碍属性归 app.js 管；变宽后要清掉，否则再变窄会凭空挂出一张卡片。
+  assert.match(app, /group\.dataset\.open = 'true'/, '点开写入展开状态')
+  assert.match(app, /toggle\.setAttribute\('aria-expanded', 'false'\)/)
+  assert.match(app, /event\.target\.closest\('\.dock-cluster'\)/, '点别处收起')
+  assert.match(app, /event\.key === 'Escape'\) closeDockClusters\(\)/, 'Esc 收起')
+  assert.match(app, /getComputedStyle\(dockClusters\[0\]\.toggle\)\.display !== 'none'/, '变宽后清掉展开状态')
+  assert.match(app, /els\.runGroup\.classList\.toggle\('hidden', !busy\)/, '运行组的按钮跟着任务状态出现')
+})
+
 await check('web ui: 选完模型自动按模型名起显示名称，重名加序号', async () => {
   const { displayNameFor } = await import('../web/model-name.js')
   const provider = await readFile(new URL('../web/provider.js', import.meta.url), 'utf8')
@@ -13641,6 +13833,100 @@ await check('web ui: TodoWrite reaches the output pane as progress events', asyn
   }
 })
 
+await check('web ui: 待办跨轮可见——新一轮开局就带上一轮的清单，空闲时也返回它', async () => {
+  const webRoot = await mkdtemp(path.join(tmpdir(), 'geini-web-todos-'))
+  const scenarioFile = path.join(webRoot, 'scenario.json')
+  // 第一轮：模型写了清单（第 1 步等授权、第 2 步已完成），清单落盘在会话旁边。
+  await writeFile(
+    scenarioFile,
+    JSON.stringify([
+      {
+        role: 'assistant',
+        content: [
+          {
+            type: 'tool_use',
+            id: 'tu_plan_1',
+            name: 'TodoWrite',
+            input: {
+              todos: [
+                { content: '装依赖', status: 'pending', activeForm: '正在装依赖' },
+                { content: '跑测试', status: 'completed', activeForm: '正在跑测试' },
+              ],
+            },
+          },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '第一步等授权，先收工。' }] },
+    ]),
+  )
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: '',
+    mock: true,
+    permissionMode: 'bypassPermissions',
+    maxContextTokens: 10_000,
+    maxTokens: 1000,
+    thinkingMode: 'auto',
+    reasoningEffort: 'medium',
+    thinkingBudgetTokens: 100,
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = scenarioFile
+  const server = await startGeiniWebServer({ cwd: webRoot, config, runtime, port: 0 })
+  const runTurn = async message => {
+    const chat = await fetch(`${server.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message }),
+    })
+    const frames = []
+    for await (const chunk of sseMessages(chat.body)) {
+      frames.push({ event: chunk.event, data: JSON.parse(chunk.data) })
+      if (chunk.event === 'done') break
+    }
+    return frames
+  }
+  try {
+    await runTurn('做个改动')
+
+    // 收工后清单仍然在：右栏不能因为这一轮结束就退回 0/0。
+    const idle = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(idle.todos.length, 2, '空闲快照也要带上会话的待办清单')
+    assert.equal(idle.todos[1].status, 'completed', '已完成的那一步不能被写成待办')
+
+    // 第二轮模型一句话都没调清单：开局那帧就必须已经是上一轮的清单，
+    // 否则界面显示 0/0、模型却说「还剩 1 项待办」，两边对不上。
+    await writeFile(
+      scenarioFile,
+      JSON.stringify([{ role: 'assistant', content: [{ type: 'text', text: '这一轮不碰清单。' }] }]),
+    )
+    const frames = await runTurn('继续')
+    const progress = frames.filter(frame => frame.event === 'progress').map(frame => frame.data)
+    assert.ok(progress.length > 0, '第二轮也要有进度帧')
+    assert.equal(progress[0].todos.length, 2, '新一轮的第一帧就带上一轮恢复出来的清单')
+    assert.equal(progress[0].counts.completed, 1)
+    assert.equal(progress[0].percent, 50)
+    assert.equal(progress[0].live, true, '第一帧仍是运行中的帧')
+
+    // 前端：没有在跑的任务时画清单，别把它当成“清空”。
+    const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
+    const view = await readFile(new URL('../web/progress-view.js', import.meta.url), 'utf8')
+    const panel = await readFile(new URL('../web/panel.js', import.meta.url), 'utf8')
+    assert.match(app, /if \(!liveTask\) sidePanel\.setPlan\(info\.todos\)/, '空闲时按会话清单重画右栏')
+    assert.match(panel, /setPlan = todos => progressView\.setPlan\(todos\)/, '面板暴露 setPlan 给 app 接线')
+    assert.match(view, /function setPlan\(todos\)/, '只带清单的快照单独走一条路')
+    assert.match(view, /if \(!snapshot\.live && !snapshot\.startedAt\) return '空闲'/, '只有清单时不报「已结束」')
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await server.close()
+    await rm(webRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('tools: TodoWrite 缺 status 时清单照常生效并把缺口告诉模型', async () => {
   const local = { cwd: root, todos: [] }
   const missing = await executeTool('TodoWrite', {
@@ -14280,6 +14566,47 @@ await check('ledger: cache hit rate respects each protocol input semantics', () 
   assert.equal(cacheHitRate({ input: 80, cacheRead: 20, inputExcludesCache: false, known: true }), 20 / 80)
 })
 
+await check('ledger: 网关错配的 usage 不把 cacheRead 双计进分母', () => {
+  // 字段名是 Messages 风格、语义是 Chat 风格：input 已含缓存读、从不报缓存写（实测某网关 215/215 条命中特征）。
+  const gateway = normalizeUsage({ input_tokens: 12_237, output_tokens: 300, cache_read_input_tokens: 11_136 })
+  assert.equal(gateway.inputExcludesCache, false, '特征命中时按"input 已含缓存"记账')
+  assert.equal(gateway.inputTotal, 12_237, '分母不能再加一次 cacheRead，否则命中率凭空腰斩')
+  assert.equal(cacheHitRate(gateway), 11_136 / 12_237)
+
+  // 特征闸门：cacheRead 不是 128 块倍数、有缓存写、或 input 小于缓存读，都不翻，真 Messages 口径不受误伤。
+  assert.equal(normalizeUsage({ input_tokens: 120, output_tokens: 30, cache_read_input_tokens: 40 }).inputTotal, 160)
+  assert.equal(normalizeUsage({ input_tokens: 120, output_tokens: 30, cache_read_input_tokens: 128, cache_creation_input_tokens: 8 }).inputTotal, 256)
+  assert.equal(normalizeUsage({ input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 300 }).inputTotal, 400)
+
+  // 配置兜底：usageInputIncludesCache 强制两种口径，覆盖特征判定。
+  const forcedMessages = normalizeUsage(
+    { input_tokens: 12_237, output_tokens: 300, cache_read_input_tokens: 11_136 },
+    { inputIncludesCache: false },
+  )
+  assert.equal(forcedMessages.inputTotal, 23_373, '强制 Messages 口径时按"不含缓存"相加')
+  assert.equal(forcedMessages.inputExcludesCacheForced, true, '强制口径留记号，读取侧自愈不许翻回去')
+  assert.equal(
+    normalizeUsage({ input_tokens: 120, output_tokens: 30, cache_read_input_tokens: 40 }, { inputIncludesCache: true }).inputTotal,
+    120,
+  )
+
+  // 老记录自愈：落盘 inputTotal 是双计值，读取时按特征纠正，老会话不用重放数据也能显示正确命中率。
+  const legacy = {
+    input: 12_237, output: 300, total: 12_537, cacheRead: 11_136, cacheWrite: 0,
+    inputTotal: 23_373, inputExcludesCache: true, known: true,
+  }
+  assert.equal(inputTotalOf(legacy), 12_237)
+  assert.equal(cacheHitRate(legacy), 11_136 / 12_237)
+  assert.equal(inputTotalOf({ ...legacy, inputExcludesCacheForced: true }), 23_373, '配置强制过的口径自愈不许翻')
+
+  // 计价跟随生效口径：自愈后的记录按 Chat 系缓存价（0.5×）折算，不再套 Messages 的 0.1×。
+  const pricing = resolvePricing({ pricing: { 'm-1': { input: 10, output: 40 } } }, 'm-1', {})
+  const healed = estimateCost(legacy, pricing)
+  const chatStyle = estimateCost({ ...legacy, inputExcludesCache: false, inputTotal: 12_237 }, pricing)
+  assert.equal(healed.cache, chatStyle.cache)
+  assert.equal(healed.total, chatStyle.total)
+})
+
 await check('ledger: pricing comes from config or env and costs are per million', () => {
   const pricing = resolvePricing({ pricing: { 'm-1': { input: 2, output: 8 } } }, 'm-1', {})
   assert.equal(pricing.input, 2)
@@ -14477,6 +14804,94 @@ await check('anthropic: prompt caching puts breakpoints on the stable prefix onl
     }, false),
   )
   assert.equal(thinking.messages[0].content[0].cache_control, undefined, '不可缓存的块不打断点，而不是发非法请求')
+})
+
+await check('anthropic: 网关拒绝 cache_control 时自动去断点重试并记住', async () => {
+  const { callAnthropic } = await import('../core/providers/anthropic.js')
+  let rejectCacheControl = true
+  const seen = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      const withCacheControl = body.includes('cache_control')
+      seen.push(withCacheControl)
+      if (withCacheControl && rejectCacheControl) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({
+          type: 'error',
+          error: { type: 'invalid_request_error', message: "Extra inputs are not permitted: 'cache_control'" },
+        }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        id: 'msg_1', type: 'message', role: 'assistant', model: 'gw',
+        content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 10, output_tokens: 5 },
+      }))
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  const payload = { system: 'sys', messages: [{ role: 'user', content: 'hi' }], tools: [] }
+  try {
+    const config = { provider: 'anthropic', apiKey: 'test-key', baseUrl, model: 'gw-model', promptCaching: 'on', maxTokens: 64 }
+    const first = await callAnthropic(config, payload)
+    assert.deepEqual(seen, [true, false], '带断点被 400 拒绝后，去掉断点重试一次')
+    assert.equal(first.content[0].text, 'ok')
+    await callAnthropic(config, payload)
+    assert.deepEqual(seen, [true, false, false], '同一 config 判定端点不认断点后不再重发')
+
+    // 认 cache_control 的端点不受影响：一次请求就成功，断点照发。
+    rejectCacheControl = false
+    seen.length = 0
+    await callAnthropic({ ...config }, payload)
+    assert.deepEqual(seen, [true], '新 config 照常发断点，降级记忆只绑定失败过的 config')
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+await check('anthropic: 流式请求同样享受去断点降级', async () => {
+  const { callAnthropicStream } = await import('../core/providers/anthropic.js')
+  const seen = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      const withCacheControl = body.includes('cache_control')
+      seen.push(withCacheControl)
+      if (withCacheControl) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'cache_control not supported' } }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write('event: message_start\ndata: {"type":"message_start","message":{"id":"m1","model":"gw","usage":{"input_tokens":1}}}\n\n')
+      res.write('event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n')
+      res.write('event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hi"}}\n\n')
+      res.write('event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}\n\n')
+      res.write('event: message_stop\ndata: {"type":"message_stop"}\n\n')
+      res.end()
+    })
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const config = {
+    provider: 'anthropic', apiKey: 'test-key',
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    model: 'gw-model', promptCaching: 'on', maxTokens: 64,
+  }
+  try {
+    const result = await callAnthropicStream(config, { system: 'sys', messages: [{ role: 'user', content: 'hi' }], tools: [] }, () => {})
+    assert.deepEqual(seen, [true, false], '流式同样先带断点、被拒后去断点重试')
+    assert.equal(result.content[0].text, 'hi')
+    assert.equal(result.stop_reason, 'end_turn')
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+  }
 })
 
 await check('tui: status meta carries the token and cache hit summary', async () => {
@@ -16731,6 +17146,13 @@ await check('config: memory automation flags and limits load and validate', asyn
       else process.env[key] = saved[key]
     }
   }
+})
+
+await check('config: usageInputIncludesCache 归一 auto / true / false 并拒绝其他值', async () => {
+  assert.equal((await loadConfig({})).usageInputIncludesCache, 'auto')
+  assert.equal((await loadConfig({ usageInputIncludesCache: 'true' })).usageInputIncludesCache, true, '字符串 true 归一成布尔')
+  assert.equal((await loadConfig({ usageInputIncludesCache: false })).usageInputIncludesCache, false)
+  await assert.rejects(() => loadConfig({ usageInputIncludesCache: 'yes' }), /usageInputIncludesCache 必须是 auto \/ true \/ false/)
 })
 
 await check('memory: tool stays behind the permission gate and is not read-only', () => {
@@ -21595,6 +22017,14 @@ await check('agent: 长会话周期性重申目标，验收标准落到环境验
     const restate = (await ledgerOf(drift)).find(event => event.event === 'goal_restate')
     assert.ok(restate, '重申必须留在账本里')
     assert.equal(restate.turn, 1)
+
+    // 重申降频：距上次重申不足间隔（6 轮）时不重申，避免高频往历史里塞目标块。
+    const quiet = make()
+    await quiet.init()
+    quiet.goal = '把登录流程改成 OAuth'
+    quiet.goalRestatedAt = -2
+    await quiet.send('顺手改个小处')
+    assert.equal((await ledgerOf(quiet)).some(event => event.event === 'goal_restate'), false, '间隔不足时不重申')
 
     // 压缩摘要要把目标一起带走：否则压缩一次，目标就彻底沉底。
     const compacted = await drift.maybeCompact({ force: true })

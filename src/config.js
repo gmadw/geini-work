@@ -79,6 +79,9 @@ export const DEFAULTS = {
   thinkingBudgetTokens: 8192,
   // 显式 prompt caching：auto 只对官方 Anthropic 端点加 cache_control 断点，on / off 强制。
   promptCaching: 'auto',
+  // usage 口径兜底：网关用 Anthropic 字段名报 Chat 语义（input 已含缓存读、从不报缓存写）时，
+  // auto 按特征识别，true / false 强制指定，修的是缓存命中率被双计腰斩的问题。
+  usageInputIncludesCache: 'auto',
   // 流式是否要求网关回传 usage（OpenAI 兼容协议默认不带，缺了就没有缓存命中率与成本）。
   streamUsage: true,
   tui: true,
@@ -224,6 +227,11 @@ function validate(config) {
   }
   if (!PROMPT_CACHING_MODES.includes(config.promptCaching)) {
     throw new Error(`promptCaching 必须是以下值之一：${PROMPT_CACHING_MODES.join(', ')}`)
+  }
+  if (config.usageInputIncludesCache === 'true') config.usageInputIncludesCache = true
+  if (config.usageInputIncludesCache === 'false') config.usageInputIncludesCache = false
+  if (!['auto', true, false].includes(config.usageInputIncludesCache)) {
+    throw new Error('usageInputIncludesCache 必须是 auto / true / false')
   }
   if (!['default', 'acceptEdits', 'bypassPermissions', 'plan'].includes(config.permissionMode)) {
     throw new Error('permissionMode 无效')

@@ -1,3 +1,4 @@
+// AI生成
 
 import './fixtures/temp-home.mjs'
 
@@ -144,17 +145,79 @@ await check('continuous output truncation has an independent safety cap', async 
   assert.equal(agent.lastTurn.endReason, 'continuation_cap')
 })
 
-await check('ledger-shaped run continues after 40 model calls and 59 tool calls', async () => {
-  const todo = first => ({
+await check('missing stop reason is retried as an interrupted stream', async () => {
+  const { agent, calls } = await createAgent({ maxRounds: 4, maxRoundWindows: 1 }, call => {
+    if (call === 1) return { content: [] }
+    return text('断流重试后完成任务')
+  })
+  await agent.send('模拟上游未返回 stop_reason 和 usage 就结束响应')
+  assert.equal(calls(), 2, '缺失终止原因不能直接记为完成')
+  assert.equal(agent.lastTurn.status, 'completed')
+  assert.equal(agent.lastTurn.endReason, 'completed')
+})
+
+await check('unfinished todos reject a premature end_turn and continue the same task', async () => {
+  const contents = ['完成第一步', '完成剩余步骤', '验证全部结果']
+  const todo = (id, complete) => ({
     content: [{
       type: 'tool_use',
-      id: first ? 'todo-initial' : 'todo-status',
+      id,
+      name: 'TodoWrite',
+      input: {
+        todos: contents.map((content, index) => ({
+          content,
+          activeForm: content,
+          status: complete || index === 0 ? 'completed' : index === 1 ? 'in_progress' : 'pending',
+        })),
+      },
+    }],
+    stop_reason: 'tool_use',
+  })
+  const { agent, calls } = await createAgent({ maxRounds: 8, maxRoundWindows: 1 }, call => {
+    if (call === 1) return todo('todo-start', false)
+    if (call === 2) return text('第一步已完成，剩余步骤稍后继续')
+    if (call === 3) return glob('finish-remaining-work')
+    if (call === 4) return todo('todo-complete', true)
+    return text('所有待办和验证均已完成')
+  })
+  await agent.send('一次完成清单中的所有任务')
+  assert.equal(calls(), 5, '进度汇报不能提前结束仍有两项待办的任务')
+  assert.equal(agent.lastTurn.status, 'completed')
+  assert.equal(agent.lastTurn.endReason, 'completed')
+  assert.ok((agent.ctx.todos ?? []).every(todo => todo.status === 'completed'))
+})
+
+await check('repeated progress reports stop as unfinished instead of completed', async () => {
+  const initialTodo = {
+    content: [{
+      type: 'tool_use',
+      id: 'todo-stuck',
+      name: 'TodoWrite',
+      input: { todos: [{ content: '仍未执行的任务', activeForm: '正在执行', status: 'in_progress' }] },
+    }],
+    stop_reason: 'tool_use',
+  }
+  const { agent, calls } = await createAgent({ maxRounds: 8, maxRoundWindows: 1 }, call => {
+    if (call === 1) return initialTodo
+    return text('还没有完成，稍后继续')
+  })
+  await agent.send('模拟模型只汇报进度但不采取动作')
+  assert.equal(calls(), 4, '两次续跑提醒后应明确停下，不能无限请求')
+  assert.equal(agent.lastTurn.status, 'stopped')
+  assert.equal(agent.lastTurn.endReason, 'unfinished_todos')
+})
+
+await check('ledger-shaped run continues after 40 model calls and 59 tool calls', async () => {
+  const todo = (first, complete = false) => ({
+    content: [{
+      type: 'tool_use',
+      id: complete ? 'todo-complete' : first ? 'todo-initial' : 'todo-status',
       name: 'TodoWrite',
       input: {
         todos: ['安装 GraalVM', '准备 native-image', '补充配置', '编译 exe', '验证产物'].map((content, index) => ({
           content,
           activeForm: content,
-          status: first && index > 0 ? undefined : index === 0 ? 'in_progress' : 'pending',
+          status: complete ? 'completed' : first && index > 0 ? undefined : index === 0 ? 'in_progress' : 'pending',
         })),
       },
     }],
@@ -173,7 +236,10 @@ await check('ledger-shaped run continues after 40 model calls and 59 tool calls'
       const content = [bash(call)]
       // 前 19 轮各多一个工具：前 40 次模型调用正好对应账本中的 59 次工具调用。
       if (call <= 19) content.push(bash(`${call}-extra`))
-      if (call === 41) content[0].input.command = 'echo verify-after-40'
+      if (call === 41) {
+        content[0].input.command = 'echo verify-after-40'
+        content.push(...todo(false, true).content)
+      }
       return { content, stop_reason: 'tool_use' }
     }
     return text('已跨过第 40 轮并执行后续验证')
@@ -187,25 +253,25 @@ await check('ledger-shaped run continues after 40 model calls and 59 tool calls'
     .filter(message => Array.isArray(message.content))
     .flatMap(message => message.content)
     .filter(block => block.type === 'tool_result')
-  assert.equal(results.length, 60, '账本中的 59 次工具调用，加上跨窗口后的第 60 次验证')
+  assert.equal(results.length, 61, '账本中的 59 次工具调用，加上跨窗口验证与完成待办')
   assert.ok(results.some(result => String(result.content).includes('verify-after-40')))
   assert.doesNotMatch(printed.join('\n'), /exceeded 40 rounds/)
 })
 
 await check('one long user turn restates the goal by tool round', async () => {
   const { agent, calls } = await createAgent({ maxRounds: 8, maxRoundWindows: 1 }, call => {
-    if (call <= 4) return glob(`goal-${call}`)
+    if (call <= 6) return glob(`goal-${call}`)
     return text('长回合执行完成')
   })
   await agent.send('在单个长回合里持续执行并守住原始目标')
-  assert.equal(calls(), 5)
+  assert.equal(calls(), 7)
   const results = agent.messages
     .filter(message => Array.isArray(message.content))
     .flatMap(message => message.content)
     .filter(block => block.type === 'tool_result')
   assert.ok(
     results.some(result => String(result.content).includes('## 会话目标') && String(result.content).includes('守住原始目标')),
-    '第三次工具往返后必须把首条用户目标重新推到上下文近端',
+    '第六次工具往返后必须把首条用户目标重新推到上下文近端',
   )
   assert.equal(agent.lastTurn.endReason, 'completed')
 })

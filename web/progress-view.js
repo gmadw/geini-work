@@ -1,7 +1,7 @@
 // 产出栏里的「待办与实时进度」区：把服务端进度快照画成标题计数、进度条、状态行和待办列表。
 // 单独成文件既是为了让 panel.js 不超出行数上限，也是为了把这块 UI 的输入输出收在一处：
 // createProgressView({ els }) 只认 DOM 元素和快照，不碰网络、不碰会话状态。
-import { isStalledAt } from '/core/progress.js'
+import { countTodos, isStalledAt, todoProgress } from '/core/progress.js'
 
 const TICK_MS = 5_000
 
@@ -35,6 +35,8 @@ export function createProgressView({ els }) {
 
   function statusLine(snapshot, now) {
     if (!snapshot || (!snapshot.startedAt && !(snapshot.todos ?? []).length)) return '空闲'
+    // 清单还在、但这一轮已经收工：报「已结束」会让人以为计划也做完了。
+    if (!snapshot.live && !snapshot.startedAt) return '空闲'
     // 等确认时安静是正常的，不能报卡住；这里要给的是人能判断的下一步。
     if (snapshot.awaiting) return '等你确认'
     if (stalled(snapshot, now)) return '可能卡住了：很久没有新动作'
@@ -101,6 +103,30 @@ export function createProgressView({ els }) {
     paint()
   }
 
+  // 空闲时也要画清单：待办落盘在会话旁边，任务收工、刷新页面、甚至重启服务之后都还在。
+  // 这里只给清单，不给计时与状态行——没有在跑的一轮，就别假装它还在跑。
+  function setPlan(todos) {
+    const list = Array.isArray(todos) ? todos : []
+    if (!list.length) {
+      reset()
+      return
+    }
+    state.turn = 0
+    state.snapshot = {
+      seq: 0,
+      turn: 0,
+      startedAt: 0,
+      live: false,
+      awaiting: false,
+      failures: 0,
+      running: null,
+      todos: list,
+      counts: countTodos(list),
+      percent: todoProgress(list),
+    }
+    paint()
+  }
+
   // 本地心跳只刷新时长和卡住提示，不碰服务端状态。
   function start() {
     if (state.ticker) return
@@ -113,5 +139,5 @@ export function createProgressView({ els }) {
     paint()
   }
 
-  return { set, reset, paint, start }
+  return { set, setPlan, reset, paint, start }
 }

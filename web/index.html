@@ -47,6 +47,7 @@
     <symbol id="i-open" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10M19.5 4.5 11 13"/><path d="M18 14.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3.5"/></symbol>
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4V20a.5.5 0 0 1-.5.5H6.5A.5.5 0 0 1 6 20V4a.5.5 0 0 1 .5-.5Z"/><path d="M13.5 3.5V8h4"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.4V12l3.1 1.9"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
   </svg>
 
   <div class="shell" id="shell">
@@ -267,41 +268,61 @@
             <textarea id="input" rows="1" placeholder="问点什么，或输入 / 查看命令…" autocomplete="off" aria-label="输入消息"></textarea>
           </div>
           <div class="dock-bar">
-            <span class="dock-hint"><kbd>Enter</kbd> 发送 · <kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
             <span class="dock-actions">
-              <span class="dock-switch-field">
-                <button id="dock-model" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
-                        aria-label="切换模型" title="模型：点击切换">
-                  <span id="dock-model-label" class="dock-switch-val">—</span>
+              <!-- 两组可折叠的动作。宽输入坞用 display: contents 原地摊开；
+                   窄到放不下时各自收成一颗按钮，点开在输入坞上沿纵向展开（见 style.css 的 @container dock）。 -->
+              <span id="dock-switch-group" class="dock-cluster">
+                <button id="dock-switch-toggle" class="dock-switch dock-cluster-toggle" type="button"
+                        aria-expanded="false" aria-controls="dock-switch-tray"
+                        aria-label="模型、思考与顾问" title="模型 · 思考 · 顾问">
+                  <span id="dock-switch-toggle-label" class="dock-switch-val">—</span>
                   <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
                 </button>
-                <div id="dock-model-menu" class="dock-menu hidden" role="listbox" aria-label="已登记的模型"></div>
+                <span id="dock-switch-tray" class="dock-cluster-tray" role="group" aria-label="模型、思考与顾问">
+                  <span class="dock-switch-field">
+                    <button id="dock-model" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
+                            aria-label="切换模型" title="模型：点击切换">
+                      <span id="dock-model-label" class="dock-switch-val">—</span>
+                      <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+                    </button>
+                    <div id="dock-model-menu" class="dock-menu hidden" role="listbox" aria-label="已登记的模型"></div>
+                  </span>
+                  <span class="dock-switch-field">
+                    <button id="dock-thinking" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
+                            aria-label="切换思考强度" title="思考强度：点击切换">
+                      <span class="dock-switch-key">思考</span>
+                      <span id="dock-thinking-label" class="dock-switch-val">默认</span>
+                      <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+                    </button>
+                    <div id="dock-thinking-menu" class="dock-menu hidden" role="listbox" aria-label="思考强度"></div>
+                  </span>
+                  <span class="dock-switch-field">
+                    <button id="dock-advisor" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
+                            aria-label="切换顾问协作" title="顾问协作：默认关闭">
+                      <span class="dock-switch-key">顾问</span>
+                      <span id="dock-advisor-label" class="dock-switch-val">关</span>
+                      <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+                    </button>
+                    <div id="dock-advisor-menu" class="dock-menu hidden" role="listbox" aria-label="顾问协作"></div>
+                  </span>
+                </span>
               </span>
-              <span class="dock-switch-field">
-                <button id="dock-thinking" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
-                        aria-label="切换思考强度" title="思考强度：点击切换">
-                  <span class="dock-switch-key">思考</span>
-                  <span id="dock-thinking-label" class="dock-switch-val">默认</span>
-                  <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+              <span id="dock-run-group" class="dock-cluster">
+                <button id="dock-run-toggle" class="dock-switch dock-cluster-toggle hidden" type="button"
+                        aria-expanded="false" aria-controls="dock-run-tray"
+                        aria-label="任务操作：插队与停止" title="插队 · 停止">
+                  <svg class="ico dock-cluster-dots" aria-hidden="true"><use href="#i-more"/></svg>
                 </button>
-                <div id="dock-thinking-menu" class="dock-menu hidden" role="listbox" aria-label="思考强度"></div>
+                <span id="dock-run-tray" class="dock-cluster-tray" role="group" aria-label="任务操作">
+                  <button id="interject" class="btn quiet interject hidden" type="button" title="插队：立即送达正在运行的任务（Ctrl+Enter）">
+                    <span>插队</span>
+                  </button>
+                  <button id="stop" class="btn solid stop hidden" type="button">
+                    <svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg>
+                    <span>停止</span>
+                  </button>
+                </span>
               </span>
-              <span class="dock-switch-field">
-                <button id="dock-advisor" class="dock-switch" type="button" aria-haspopup="listbox" aria-expanded="false"
-                        aria-label="切换顾问协作" title="顾问协作：默认关闭">
-                  <span class="dock-switch-key">顾问</span>
-                  <span id="dock-advisor-label" class="dock-switch-val">关</span>
-                  <svg class="ico dock-switch-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
-                </button>
-                <div id="dock-advisor-menu" class="dock-menu hidden" role="listbox" aria-label="顾问协作"></div>
-              </span>
-              <button id="interject" class="btn quiet interject hidden" type="button" title="插队：立即送达正在运行的任务（Ctrl+Enter）">
-                <span>插队</span>
-              </button>
-              <button id="stop" class="btn solid stop hidden" type="button">
-                <svg class="ico" aria-hidden="true"><use href="#i-stop"/></svg>
-                <span>停止</span>
-              </button>
               <button id="send" class="btn solid send" type="button">
                 <span>发送</span>
                 <svg class="ico" aria-hidden="true"><use href="#i-arrow"/></svg>

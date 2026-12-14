@@ -365,6 +365,7 @@ export function createSidePanel({
   const progressView = createProgressView({ els })
 
   const setProgress = snapshot => progressView.set(snapshot)
+  const setPlan = todos => progressView.setPlan(todos)
   const resetProgress = () => progressView.reset()
 
   function paintExtensions() {
@@ -1218,6 +1219,7 @@ export function createSidePanel({
     beginTask,
     taskFiles,
     setProgress,
+    setPlan,
     resetProgress,
     loadExtensions,
     paintSplit,

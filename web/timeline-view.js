@@ -1,4 +1,5 @@
 
+import { inputTotalOf } from '../core/ledger.js'
 import { CURRENCY_SIGNS, DEFAULT_CURRENCY } from './format.js'
 
 export function el(tag, className, text) {
@@ -36,15 +37,9 @@ export function money(cost) {
 
 export function cacheHitRate(usage) {
   if (!usage?.known) return null
-  const input = Number(usage.input) || 0
   const cacheRead = Number(usage.cacheRead) || 0
-  const cacheWrite = Number(usage.cacheWrite) || 0
-  // 与 core/ledger.js 同口径：优先用归一后的 inputTotal，老数据再按协议推。
-  const total = usage.inputTotal !== undefined
-    ? Number(usage.inputTotal) || 0
-    : usage.inputExcludesCache
-      ? input + cacheRead + cacheWrite
-      : Math.max(input, cacheRead)
+  // 与 core/ledger.js 同口径：总输入直接用 inputTotalOf（含老记录的口径自愈），不在这里另推一套。
+  const total = inputTotalOf(usage)
   if (total === 0 && cacheRead === 0) return null
   if (total <= 0 || cacheRead <= 0) return 0
   return Math.min(1, cacheRead / total)

@@ -53,3 +53,4 @@ vendor/rg/*
 .DS_Store
 Thumbs.db
 desktop.ini
+verify-out.txt

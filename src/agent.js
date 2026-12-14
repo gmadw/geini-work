@@ -1,3 +1,4 @@
+// AI生成
 
 import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult } from './tools.js'
 import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } from './permissions.js'
@@ -79,12 +80,15 @@ const MAX_ROUNDS = 40
 const MAX_ROUND_WINDOWS = 3
 // 截断续跑不占工具预算，但必须有独立上限，避免模型永远输出不完。
 const MAX_OUTPUT_CONTINUATIONS = 8
+// 有待办时只接受实际行动，不接受重复的进度汇报；连续两次提醒后明确按未完成停止。
+const MAX_UNFINISHED_COMPLETION_NUDGES = 2
 // 单轮向用户提问的次数上限：问多了就变成把决策成本推给用户，模型该按已有信息自己定。
 const MAX_QUESTIONS_PER_TURN = 3
 // 收尾轮只留记账工具：模型能把剩余步骤写进待办，但不能再动工作区。
 const WRAP_UP_TOOLS = new Set(['TodoWrite'])
 // 目标每这么多轮重申一次：比复诵稀疏（复诵每轮都发），否则长会话里目标块会盖过工具输出。
-const GOAL_RESTATE_TURNS = 3
+// 3 轮一次实测单会话重申 60+ 次、把历史持续增肥；6 轮足以拦住中后段的目标漂移。
+const GOAL_RESTATE_TURNS = 6
 // 同一轮内同一调用失败到这个次数就不再放行：模型会陷在"改个参数再试一次"的循环里。
 const MAX_SAME_TOOL_FAILURES = 2
 // 批次指纹抓不到"换参数重试同一件事"和"读了一堆文件但什么都没动"，工作区状态连续这么多轮
@@ -363,6 +367,8 @@ export class Agent {
     this.round = 0
     this.currentReason = ''
     this.turnUsage = null
+    // 这一轮有没有给过“该更新清单了”的提醒（每轮最多一次）。
+    this.todoNudged = false
     this.turnCost = null
     // 压缩计量：lastInputTotal 是服务端上一请求的真实 input（含 cache），
     // lastInputMessageTokens 是同一请求的本地消息估算，用来只把“之后新增的消息”加回去。
@@ -412,6 +418,11 @@ export class Agent {
     // 已结束任务的短生命周期结果：Wait 晚到一步时还能拿到 exit code / 输出，而不是只看到“找不到”。
     this.backgroundFinished = new Map()
     this.backgroundSeq = 0
+    // 后台完成的回注排队区：tool_use 配对未闭合（awaitingToolResults）时先攒着，工具批次边界
+    // 统一按序追加。直接 push 会插进 assistant(tool_use) 与 tool_result 之间，既让配对失效，
+    // 又把已发送的前缀从中间撕开。
+    this.pendingBackgroundNotes = []
+    this.awaitingToolResults = false
     // Wait 的用户打断信号：只在 turnActive 时由 interject() 触发；每轮开始重置。
     this.inputAbort = new AbortController()
     // 可续跑的子代理：Task append=true 复用同一个子会话，而不是重新给它讲一遍背景。
@@ -1719,7 +1730,9 @@ export class Agent {
   todoSection() {
     const recitation = renderRecitation(this.ctx.todos ?? [])
     if (!recitation) return ''
-    return `## 当前待办（宿主从 TodoWrite 记录生成，权威，勿改写）\n${recitation}`
+    // 标题里那句提醒是有来由的：用户在后续请求里把某一步做掉了，清单就得跟着改。
+    // 任务已经完成、界面还挂着未完成，比没有清单更误导。
+    return `## 当前待办（宿主记录的清单快照，可能落后于实际进展；某项已完成或计划有变就用 TodoWrite 更新）\n${recitation}`
   }
 
   // 目标只会在会话开头被声明一次；压缩与长会话都会让它沉到上下文中段。
@@ -2175,7 +2188,12 @@ export class Agent {
     await this.session?.appendMessage(instruction)
 
     const pairTools = async toolUses => {
-      if (toolUses.length === 0) return
+      if (toolUses.length === 0) {
+        // 没有 tool_use 就没有配对窗口：清标志并落掉攒着的回注，队列不能卡在这里。
+        this.awaitingToolResults = false
+        await this.flushBackgroundNotes()
+        return
+      }
       const results = []
       for (const use of toolUses) {
         results.push(
@@ -2192,6 +2210,8 @@ export class Agent {
       const toolResultMessage = { role: 'user', content: results }
       this.messages.push(toolResultMessage)
       await this.session?.appendMessage(toolResultMessage)
+      this.awaitingToolResults = false
+      await this.flushBackgroundNotes()
     }
 
     const request = async (tools, attempt) => {
@@ -2203,6 +2223,8 @@ export class Agent {
           tools,
         }, this.signal, WRAP_UP_REQUEST_TIMEOUT_MS, () => new Error(`预算收尾请求超过 ${WRAP_UP_REQUEST_TIMEOUT_MS}ms`))
         this.throwIfAborted()
+        // 与主循环同规则：tool_use 配对未闭合前，后台回注先排队（见 injectBackgroundNote）。
+        this.awaitingToolResults = (response.content ?? []).some(block => block.type === 'tool_use')
         const assistantMessage = { role: 'assistant', content: response.content }
         this.messages.push(assistantMessage)
         await this.session?.appendMessage(assistantMessage)
@@ -2211,7 +2233,7 @@ export class Agent {
           .map(block => block.text.trim())
           .join('\n')
         if (said) this.print(`\n${said}`)
-        const usage = normalizeUsage(response.usage ?? {})
+        const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: this.config?.usageInputIncludesCache })
         const cost = estimateCost(usage, resolvePricing(this.config ?? {}, this.config?.model ?? '', process.env))
         const durationMs = Date.now() - requestStarted
         this.mainUsage = addUsage(this.mainUsage, usage)
@@ -2618,8 +2640,7 @@ export class Agent {
           '不要轮询：这条消息是宿主在它结束时自动注入的；需要更多细节就按上面的路径读文件。',
         ].filter(Boolean)
         const message = { role: 'user', content: lines.join('\n'), meta: { kind: 'background', id } }
-        this.messages.push(message)
-        await this.session?.appendMessage(message)
+        await this.injectBackgroundNote(message)
         await this.logLedger('background_done', {
           id,
           code: outcome?.code ?? null,
@@ -2641,6 +2662,26 @@ export class Agent {
         await this.logLedger('background_done', { id, error: preview(error?.message ?? String(error), 300) })
       })
     return { id, command, startedAt }
+  }
+
+  // 后台完成的回注只能落在完整消息边界：插进 assistant(tool_use) 与 tool_result 之间，下一轮
+  // 请求的配对直接不合法，也把已发送的前缀从中间撕开（缓存命中率掉一截）。工具批次执行窗口内
+  // 先攒进 pendingBackgroundNotes，批次尾部随 tool_result 一起按序追加，其余时机照旧立刻追加。
+  async injectBackgroundNote(message) {
+    if (this.awaitingToolResults) {
+      this.pendingBackgroundNotes.push(message)
+      return
+    }
+    this.messages.push(message)
+    await this.session?.appendMessage(message)
+  }
+
+  async flushBackgroundNotes() {
+    while (this.pendingBackgroundNotes.length > 0) {
+      const message = this.pendingBackgroundNotes.shift()
+      this.messages.push(message)
+      await this.session?.appendMessage(message)
+    }
   }
 
   rememberBackgroundResult(id, result) {
@@ -2848,6 +2889,8 @@ export class Agent {
     this.currentReason = ''
     // 失败计数同样按轮清零：用户可能已经在两轮之间修好了环境。
     this.turnFailures = new Map()
+    // 待办提醒按轮清零：这一轮有没有提醒过。
+    this.todoNudged = false
     this.budgetReminders.clear()
     this.turnUsage = { input: 0, output: 0, total: 0, cacheRead: 0, cacheWrite: 0, inputTotal: 0, known: false }
     // 根会话每轮重置树级预算；子代理共享父 ledger，不能重置。
@@ -2972,6 +3015,7 @@ export class Agent {
     let lastWriteSeq = 0
     let lastVerifySeq = 0
     let gateNudged = false
+    let unfinishedCompletionNudges = 0
     // 完成闸门的结论会交给目标结算：goal complete 必须有验证证据，否则保持 active。
     let gateOutcome = null
     // 全局无进展计数：第一次重复提醒，连续第二次重复停止；出现新结果立即清零。
@@ -3127,6 +3171,10 @@ export class Agent {
             continue
           }
           this.throwIfAborted()
+          // 第三方网关可能在网络中断时不给 stop_reason / usage；缺失终止原因与显式断流同等处理。
+          if (response && !response.budgetBreach && !response.stop_reason) {
+            response = { ...response, stop_reason: 'stream_interrupted' }
+          }
           if (response?.stop_reason !== 'stream_interrupted' || attempt >= 2) break
           this.print('\n\x1b[33m[model stream interrupted: retrying]\x1b[0m')
         }
@@ -3144,6 +3192,9 @@ export class Agent {
           throw new Error('Model stream ended before the response completed')
         }
 
+        // 后台回注在 tool_use 配对未闭合前先排队（见 injectBackgroundNote）。置位必须在 push 之前，
+        // 否则 completion 恰好落在 assistant 入列与 tool_result 入列之间时照样会插队。
+        this.awaitingToolResults = (response.content ?? []).some(block => block.type === 'tool_use')
         const assistantMessage = { role: 'assistant', content: response.content }
         this.messages.push(assistantMessage)
         await this.session?.appendMessage(assistantMessage)
@@ -3167,7 +3218,7 @@ export class Agent {
         this.currentReason = said
         turnSaidChars += said.length
         const toolUses = (response.content ?? []).filter(b => b.type === 'tool_use')
-        const usage = normalizeUsage(response.usage ?? {})
+        const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: this.config?.usageInputIncludesCache })
         const pricing = resolvePricing(this.config ?? {}, this.config?.model ?? '', process.env)
         const cost = estimateCost(usage, pricing)
         // 同一个数既进账本也进用量事件：回答末尾的速率靠它，不能在两处各测一次。
@@ -3250,6 +3301,42 @@ export class Agent {
             this.print(`\n\x1b[33m[model output reached max_tokens: continuing ${outputContinuations}/${maxOutputContinuations}]\x1b[0m`)
             continue
           }
+          // 待办是宿主持有的未完成事实，不能被模型的一句“稍后继续”覆盖成 completed。
+          const openTodos = (this.ctx.todos ?? []).filter(todo => todo?.status !== 'completed')
+          if (openTodos.length > 0) {
+            if (unfinishedCompletionNudges >= MAX_UNFINISHED_COMPLETION_NUDGES) {
+              completed = true
+              status = 'stopped'
+              endReason = 'unfinished_todos'
+              await this.logLedger('completion_gate', {
+                action: 'unfinished_stop',
+                round: rounds,
+                openTodos: openTodos.map(todo => todo.content),
+              })
+              this.print(`\n\x1b[33m[stopped: ${openTodos.length} 项待办仍未完成；模型连续只汇报进度，未标记为完成]\x1b[0m`)
+              break
+            }
+            unfinishedCompletionNudges += 1
+            await this.logLedger('completion_gate', {
+              action: 'unfinished_nudge',
+              round: rounds,
+              openTodos: openTodos.map(todo => todo.content),
+            })
+            const reminder = {
+              role: 'user',
+              content: [
+                `[harness] 当前还有 ${openTodos.length} 项待办未完成，刚才的 end_turn 不能被接受为任务完成。`,
+                renderRecitation(this.ctx.todos ?? []),
+                '现在继续调用工具完成剩余事项；如果清单已过时，先用 TodoWrite 把实际已完成或取消的项更新掉。',
+                '如果确实需要用户决策或外部条件，明确说出具体阻塞；不要再用进度汇报结束本轮。',
+              ].filter(Boolean).join('\n'),
+            }
+            this.messages.push(reminder)
+            await this.session?.appendMessage(reminder)
+            this.print(`\n\x1b[33m[completion gate: ${openTodos.length} todos remain; continuing ${unfinishedCompletionNudges}/${MAX_UNFINISHED_COMPLETION_NUDGES}]\x1b[0m`)
+            continue
+          }
+          unfinishedCompletionNudges = 0
           // 完成闸门：改过文件却没跑过任何验证就收尾，宿主先要一次证据，再接受并记账。
           const gate = gateCompletion({
             writes: turnWrites,
@@ -3289,6 +3376,8 @@ export class Agent {
         }
 
         outputContinuations = 0
+        // 只有连续、无工具的提前收尾才累计提醒；任何实际行动都重新给它完整的工作机会。
+        unfinishedCompletionNudges = 0
         // 轮次预算在批前问一次：一个 assistant step 里的并行调用算一轮，只有调查类调用才计数。
         const budgetNote = this.toolBudget?.observe?.(toolUses) ?? null
         const results = await this.runToolBatch(toolUses)
@@ -3411,6 +3500,21 @@ export class Agent {
           const last = results[results.length - 1]
           if (last) last.content = `${last.content}\n\n${recitation}`
         }
+        // 清单只有模型主动调 TodoWrite 才会变。这一轮已经落了成功的动作、又没动清单时，
+        // 上面那句「还剩 N 项」很容易被当成“与我这一轮无关”，于是活干完了、界面上还挂着未完成。
+        // 提醒挂在已有的工具结果上，不发新请求、不多花 token，每轮最多一次。
+        if (!this.todoNudged
+          && !toolUses.some(use => use.name === 'TodoWrite')
+          && results.some(result => !result?.is_error)
+          && (this.ctx.todos ?? []).some(todo => todo?.status !== 'completed')) {
+          this.todoNudged = true
+          const last = results[results.length - 1]
+          if (last) {
+            last.content +=
+              '\n\n[harness] 这一轮已经有落地的动作了。如果其中某项待办因此完成、或者计划变了，' +
+              '现在就调 TodoWrite 把状态改过来再继续；确认没有变化就不用动。'
+          }
+        }
 
         // 复诵只说"还剩什么"，不说"要去哪"：每隔几轮把原始目标推回近端。
         if (this.round - this.goalRestatedAt >= GOAL_RESTATE_TURNS) {
@@ -3435,6 +3539,9 @@ export class Agent {
         }
         this.messages.push(toolResultMessage)
         await this.session?.appendMessage(toolResultMessage)
+        // 批次边界：排队的后台回注在这里按序追加，不打断 tool_use / tool_result 的相邻配对。
+        this.awaitingToolResults = false
+        await this.flushBackgroundNotes()
 
         if (hardStop) {
           completed = true
@@ -3485,6 +3592,9 @@ export class Agent {
     } finally {
       this.turnActive = false
       this.ctx.deadline = null
+      // 中断 / 异常也不能把攒着的后台回注漏在队列里：按序追加到消息末尾再收轮。
+      this.awaitingToolResults = false
+      await this.flushBackgroundNotes()
       // 没来得及送达的插话不能漏到下一轮：宿主会把它当普通排队消息重新提交。
       this.pendingInput = []
       // 静默轮：系统事件唤醒 + 没消费用户输入 + 没有可见文本 + 正常结束。

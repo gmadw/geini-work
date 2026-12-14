@@ -18,7 +18,9 @@ import {
   REASONING_EFFORTS,
   THINKING_MODES,
   saveConfig,
+  sessionsDir,
 } from './config.js'
+import { loadTodos, todoFile } from './todos.js'
 import { listModels } from '../core/model-probe.js'
 import { openFile } from './browser.js'
 import {
@@ -110,6 +112,12 @@ const MAX_TASK_FRAMES = 20_000
 const TASK_TTL_MS = 10 * 60 * 1000
 // 进度心跳：即使模型不调 TodoWrite，产出栏也要能显示“还在跑 / 已经安静多久”。
 const PROGRESS_TICK_MS = 5_000
+
+// 待办是会话级事实（<session>.todos.json）：一轮跑完、刷新页面、重启服务之后它都还在。
+// 进度里的 todos 只是“这一轮看到的版本”，读清单要以这里为准。
+async function sessionTodos(sessionFile) {
+  return (await loadTodos(todoFile(sessionFile))) ?? []
+}
 
 // 模型面板写回的三组字段：长度、思考强度、单价（含空闲时段）。
 // 校验放在服务端：浏览器表单是最方便被绕过的一层。
@@ -1302,6 +1310,12 @@ export async function startWebServer({
       task.agent = agent
       await agent.init()
       agent.applyCheckpoint(task.checkpoint ?? task.messages?.checkpoint)
+      // 每次发消息都是一个新的 task、空 progress，而 Agent 会从 <session>.todos.json 恢复清单：
+      // 不在这里对齐，界面上就会出现「还剩 3 项待办」却 0/0 的错位，模型这一轮不动清单时也会一直是空的。
+      if (!task.progress.todos.length && (agent.ctx.todos ?? []).length) {
+        applyTodos(task.progress, agent.ctx.todos, Date.now())
+        emitProgress(task)
+      }
       if (routerMode) {
         // 时间线交给浏览器渲染：条目走独立事件，不再混进 Router 的正文流。
         await enterAssistant(agent, {
@@ -1456,6 +1470,8 @@ export async function startWebServer({
           starting: !readyDone && !readyError,
           runtimeError: readyError ? readyError.message : null,
           sessionId: state.session.id,
+          // 空闲时右栏也要看得见“还剩什么没做”：清单落盘在会话旁边，不跟着某一轮消失。
+          todos: await sessionTodos(state.session.file),
           // 状态栏：刷新页面也要看到这一轮已经花掉的词元，而不是从零开始。
           usage: { ...usage, maxContextTokens: contextLimit() },
           files: [...state.files.values()],
@@ -1925,6 +1941,8 @@ export async function startWebServer({
           cwd: found.workspace ?? null,
           title: record?.title ?? '',
           archived: record?.archived === true || record?.workspaceArchived === true,
+          // 换到别的会话时右栏要换成它自己的清单，而不是留着上一个会话的。
+          todos: await sessionTodos(path.join(sessionsDir(found.workspace ?? state.cwd), `${id}.jsonl`)),
           messages,
           checkpoint: view.checkpoint,
           timeline: await sessionTimeline(found.workspace ?? state.cwd, id),
