@@ -1,6 +1,6 @@
 // AI生成
 
-import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult } from './tools.js'
+import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.js'
 import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } from './permissions.js'
 import { buildSystemPromptParts, buildStableSystemParts, buildRuntimeContextParts } from './system-prompt.js'
 import { createClient, isContextOverflowError } from './llm.js'
@@ -21,6 +21,7 @@ import {
 } from '../core/breaker.js'
 import { COMPLETION_GATE_NUDGE, gateCompletion } from '../core/completion-gate.js'
 import { classifyTurn } from '../core/assistant/silence.js'
+import { mapWithLimit } from '../core/parallel.js'
 import {
   budgetLedgerRemaining,
   budgetPressure,
@@ -56,7 +57,10 @@ import { Session } from './session.js'
 import { runAdvisor, resolveAdvisorEntry } from './advisor.js'
 import { advisorGuidance, advisorIdentity, advisorSteerError, ADVISOR_DEFAULTS } from '../core/advisor.js'
 import { createSubagentTrace } from './subagent-trace.js'
-import { loadModelRegistry } from './model-registry.js'
+import { applyModelEntry, loadModelRegistry, resolveModelEntry } from './model-registry.js'
+import { loadAssistantRegistry } from './assistant-config.js'
+import { resolveAgent as resolveProfile } from '../core/assistant/registry.js'
+import { resolveWorkerTools } from './worker-tools.js'
 import { lessonContext } from './insights.js'
 import { lessonsForInjection, renderLessonLine } from '../core/insights/lessons.js'
 import { normalizeAnswer } from '../core/question.js'
@@ -107,6 +111,25 @@ const MAX_BACKGROUND_FINISHED = 8
 // 子代理续跑（append）：只留最近几个，退出内存不落盘——它是"还能接着问"的缓存，不是会话记录。
 const MAX_RETAINED_SUBAGENTS = 4
 const SUBAGENT_ROLES = new Set(['worker', 'explore', 'verifier'])
+// 同一轮并行 Task 子代理上限：一次发太多会把限流、费用与本机负载一起放大。
+const DEFAULT_SUBAGENT_MAX_PARALLEL = 4
+// 子代理运行记录（状态视图）上限：运行中的不丢，已结束的按时间淘汰。
+const MAX_SUBAGENT_RUNS = 50
+// 子代理不能再派发/管理子代理，也不能借验证/消化工具绕开不可递归约束。
+const SUBAGENT_EXCLUDED_TOOLS = new Set(['Task', 'TaskManage', 'Verify', 'Digest', 'Goal'])
+// 连续的无副作用只读工具可以并行：并行读多个文件/搜索不该串行等。
+const MAX_PARALLEL_READ_TOOLS = 4
+const PARALLEL_READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'ViewMedia', 'Recall', 'ToolSearch', 'PortCheck', 'ProjectProfile'])
+// 子代理的系统提示补丁：它只知道自己的任务，不知道主对话，也不该向用户提问。
+const SUBAGENT_SYSTEM_BLOCK = [
+  '# 子代理任务',
+  '',
+  '你是主代理派发的子代理，只负责本次提示里交代的子任务；你没有主对话的记忆，也不能向用户提问或再派发子代理。',
+  '任务说明里没写的背景就是不知道：需要时自己用只读工具查文件、搜索或运行检查命令，不要猜测路径或行为。',
+  '只做任务范围内的改动；发现范围外的问题在结论里报告，不要顺手改。',
+  '只读角色不能修改文件，需要改动时在结论里写清应该改什么。',
+  '结论要自足：做了什么、关键证据（文件路径/行号、命令、输出）、验证状态（已验证/未验证）和遗留问题；不要复述任务。',
+].join('\n')
 // 自带分页或截断的工具不归档：Read 有 offset/limit，Grep / Glob 有 head_limit，Bash 自己截到 30k。
 // 对它们再归档一次，只会让模型为了拿到同一段内容反复重读同一份输出。
 const PAGED_TOOL_NAMES = new Set(['Read', 'Grep', 'Glob', 'Bash'])
@@ -251,7 +274,7 @@ function clipGoal(text, max = 800) {
 }
 
 export class Agent {
-  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, wakeReason = null }) {
+  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, wakeReason = null }) {
     this.config = config
     this.cwd = cwd
     this.output = output
@@ -284,6 +307,9 @@ export class Agent {
     this.ledgerSink = ledgerSink
     // 当前 Agent 派出的子代理结果，供 Advisor 按任务 ID 下钻；原始事件仍写父会话账本。
     this.subagentResults = new Map()
+    // 子代理运行记录：按 run_id 索引，承载状态查询、取消与同名并行任务的区分。
+    this.subagentRuns = new Map()
+    this.subagentSeq = 0
     // 跨压缩存活的确定性事实：改过哪些文件、哪些调用失败过。消息被摘要掉之后它们仍然在。
     this.artifactTrace = new Map()
     this.failureTrace = new Map()
@@ -309,6 +335,8 @@ export class Agent {
     this.allowedTools = allowedTools ?? null
     // 角色与提示补丁：助理模式下由 /assistant 切换，普通模式保持 null（行为与旧版一致）。
     this.role = role
+    // 提示裁剪变体：coder（完整）/ router / worker / subagent；null 跟随 role 推断。
+    this.promptRole = promptRole
     this.promptOverrides = promptOverrides
     this.controller = new AbortController()
     this.signal = this.controller.signal
@@ -332,6 +360,7 @@ export class Agent {
         return this.contextRefresh
       },
       spawnSubAgent: options => this.spawnSubAgent(options),
+      manageSubagents: input => this.manageSubagents(input),
       consultAdvisor: input => this.consultAdvisor(input),
       // 验证等工具需要把结论写进账本；会话不存在时 logLedger 自己会跳过。
       logLedger: (event, data) => this.logLedger(event, data),
@@ -569,12 +598,14 @@ export class Agent {
     if (this.advisorEnabled && this.role !== 'router') {
       extraBlocks.push({ name: 'Advisor', content: advisorGuidance(this.config.advisorMaxCallsPerTurn) })
     }
+    const promptRole = this.promptRole ?? (this.role === 'router' ? 'router' : this.role === 'worker' ? 'worker' : 'coder')
     const options = {
       skillsBlock: skillsIndex(this.runtime.skills),
       memoryBlock: this.memorySelection ? rankedMemoryBlock(this.memorySelection) : memoryBlock(entries),
       extensionsBlock: this.runtime.extensions?.promptBlock?.() ?? '',
       lessonsBlock: await this.buildLessonsBlock(),
       extraBlocks,
+      role: promptRole,
     }
     // 静态块进入 system 字段——会话内逐字节稳定，是 KV cache 的前缀主体。
     this.systemParts = await buildStableSystemParts(this.cwd, options)
@@ -877,6 +908,8 @@ export class Agent {
     try {
       const { events } = await Session.load(this.session.cwd, this.session.id)
       const calls = new Map()
+      const subagentStarts = new Map()
+      const subagentEnded = new Set()
       let breaker = null
       let goal = null
       for (const event of events) {
@@ -908,9 +941,37 @@ export class Agent {
             blockedBy: event.blockedBy,
             round: event.round ?? call.round,
           })
+        } else if (event.event === 'subagent_start' && event.id) {
+          const key = event.runId || event.id
+          subagentStarts.set(key, event)
         } else if (event.event === 'subagent_end' && event.id) {
           this.subagentResults.set(event.id, event)
+          const key = event.runId || event.id
+          subagentEnded.add(key)
+          this.restoreRunRecord(key, event, subagentStarts.get(key))
         }
+      }
+      // 会话结束时还没收到 subagent_end 的子代理在重启后无法继续：恢复成 interrupted，
+      // 让 TaskManage / 后续决策知道它没有回报，而不是假装还在运行或从未存在。
+      for (const [key, start] of subagentStarts) {
+        if (subagentEnded.has(key)) continue
+        const result = {
+          kind: 'task',
+          id: start.id,
+          runId: key,
+          role: start.role ?? 'worker',
+          background: start.background === true,
+          ok: false,
+          endReason: 'interrupted',
+          rounds: null,
+          usage: null,
+          cost: null,
+          durationMs: null,
+          budget: null,
+          trace: [],
+        }
+        if (!this.subagentResults.has(start.id)) this.subagentResults.set(start.id, result)
+        this.restoreRunRecord(key, result, start)
       }
       if (breaker) this.breaker = { ...createBreakerState(), ...breaker }
       if (goal) {
@@ -923,6 +984,36 @@ export class Agent {
     } catch (error) {
       await this.logLedger('trace_restore_degraded', { error: preview(error?.message ?? String(error), 600) })
     }
+  }
+
+  // 从账本恢复一条子代理运行记录：状态只读展示与决策用，不再驱动真实子代理。
+  restoreRunRecord(runId, result, start = null) {
+    const status = result.ok
+      ? 'completed'
+      : result.endReason === 'cancelled'
+        ? 'cancelled'
+        : result.endReason === 'timeout'
+          ? 'timeout'
+          : result.endReason === 'interrupted'
+            ? 'interrupted'
+            : 'failed'
+    this.subagentRuns.set(runId, {
+      runId,
+      description: result.id ?? start?.id ?? '',
+      role: result.role ?? start?.role ?? 'worker',
+      mode: result.mode ?? start?.mode ?? 'default',
+      background: result.background === true || start?.background === true,
+      status,
+      startedAt: null,
+      finishedAt: null,
+      child: null,
+      model: result.model ?? start?.model ?? null,
+      profile: result.profile ?? start?.profile ?? null,
+      result,
+      output: '',
+      backgroundId: start?.backgroundId ?? null,
+      cancelRequested: false,
+    })
   }
 
   // 只恢复压缩基线，不恢复授权：checkpoint.grants 是审计快照，权限必须由宿主重新判定。
@@ -981,6 +1072,14 @@ export class Agent {
     this.failureTrace.clear()
     this.turnFailures.clear()
     this.subagentResults.clear()
+    // 换工作区时旧后台任务不再属于当前会话：先中止仍在跑的子代理，再清空后台句柄与运行记录。
+    for (const run of this.subagentRuns.values()) {
+      if (run.status === 'running') run.child?.abort?.()
+    }
+    this.subagentRuns.clear()
+    this.backgroundJobs.clear()
+    this.backgroundFinished.clear()
+    this.pendingBackgroundNotes = []
     this.pendingInput = []
     this.turnActive = false
     this.turn = 0
@@ -1380,11 +1479,375 @@ export class Agent {
     }
   }
 
-  async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false, role = 'worker', append = false }) {
+  newSubagentRunId() {
+    this.subagentSeq = (this.subagentSeq ?? 0) + 1
+    return `run-${Date.now().toString(36)}-${this.subagentSeq}`
+  }
+
+  rememberSubagentRun(run) {
+    this.subagentRuns.set(run.runId, run)
+    while (this.subagentRuns.size > MAX_SUBAGENT_RUNS) {
+      const oldest = [...this.subagentRuns.values()].find(item => item.status !== 'running')
+      if (!oldest) break
+      this.subagentRuns.delete(oldest.runId)
+    }
+    return run
+  }
+
+  finishSubagentRun(runId, result, output = '') {
+    const run = this.subagentRuns.get(runId)
+    if (!run) return
+    run.finishedAt = Date.now()
+    run.status = result.ok
+      ? 'completed'
+      : result.endReason === 'cancelled'
+        ? 'cancelled'
+        : result.endReason === 'timeout'
+          ? 'timeout'
+          : result.endReason === 'interrupted'
+            ? 'interrupted'
+            : 'failed'
+    run.result = result
+    run.output = String(output ?? '')
+    run.child = null
+  }
+
+  normalizeSubagentTimeout(requested) {
+    const raw = requested === undefined || requested === null || requested === '' ? this.config?.subagentTimeoutMs : requested
+    if (raw === undefined || raw === null || raw === '') return 0
+    const value = Number(raw)
+    if (!Number.isFinite(value) || value < 0) {
+      throw new Error(`子代理超时无效："${requested ?? raw}"。timeout_ms 必须是非负毫秒数（0 表示不限制）`)
+    }
+    return Math.floor(value)
+  }
+
+  // 子代理运行时对父会话可见的文本：从 from 开始取 assistant 文本块。
+  subagentText(child, from = 0) {
+    return [...(child.messages ?? []).slice(from)]
+      .filter(message => message.role === 'assistant' && Array.isArray(message.content))
+      .flatMap(message => message.content)
+      .filter(block => block.type === 'text')
+      .map(block => block.text)
+      .join('\n')
+      .trim()
+  }
+
+  // 解析任务级画像与模型：画像来自 assistant.json，模型来自 ~/.geini/models.json。
+  // 两者都只影响这个子代理自己的工具/提示/client，不修改父会话的配置与工具表。
+  async resolveSubagentProfile({ agent: profileName = '', model = '' } = {}) {
+    let profile = null
+    const wanted = String(profileName ?? '').trim()
+    if (wanted) {
+      const registry = await loadAssistantRegistry({ cwd: this.cwd })
+      profile = resolveProfile(registry, wanted)
+      if (!profile) {
+        throw new Error(`画像 "${wanted}" 不在路由表里：在 assistant.json 里注册它，或省略 agent 用默认子代理`)
+      }
+    }
+    let config = this.config
+    let modelName = String(model ?? '').trim()
+    if (!modelName && profile?.model) modelName = profile.model
+    let resolvedModel = profile?.model || null
+    if (modelName) {
+      const entry = await resolveModelEntry(modelName)
+      config = applyModelEntry(this.config, entry)
+      resolvedModel = entry.name
+    }
+    return { profile, config, model: resolvedModel }
+  }
+
+  subagentTools({ readOnlyOnly = false, profile = null } = {}) {
+    const available = this.availableTools()
+    const readOnly = new Map(available.map(tool => [tool.name, tool.readOnly === true]))
+    let names = available.map(tool => tool.name)
+    if (profile) {
+      // 画像写错工具名/把编排工具写进画像时当场报错，与 Route worker 保持同一套校验。
+      const resolved = resolveWorkerTools(profile)
+      names = names.filter(name => resolved.has(name))
+    }
+    return new Set(
+      names
+        .filter(name => !SUBAGENT_EXCLUDED_TOOLS.has(name))
+        .filter(name => !readOnlyOnly || readOnly.get(name) === true),
+    )
+  }
+
+  subagentExtraBlocks(profile = null) {
+    const blocks = [{ name: 'Sub-agent', content: SUBAGENT_SYSTEM_BLOCK }]
+    if (profile?.prompt || profile?.description) {
+      blocks.push({
+        name: `Agent profile (${profile.name})`,
+        content: [profile.description, profile.prompt].filter(Boolean).join('\n\n'),
+      })
+    }
+    return blocks
+  }
+
+  createSubagentAgent({ config, mode, allowedTools, extraBlocks, collected, traceSink, tree }) {
+    return new Agent({
+      config,
+      cwd: this.cwd,
+      output: text => collected.push(text),
+      rawOutput: text => collected.push(text),
+      ask: async () => 'n',
+      session: null,
+      ledgerSink: traceSink,
+      mode,
+      unattended: this.unattended,
+      unattendedGrant: this.unattendedGrant,
+      runtime: this.runtime,
+      allowedTools,
+      promptOverrides: { extraBlocks },
+      promptRole: 'subagent',
+      artifactsDir: this.artifactsDir,
+      signal: this.signal,
+      budgetLedger: tree.ledger,
+    })
+  }
+
+  // 执行一次子代理对话（init + send），统一处理独立超时、取消与部分输出提取。
+  // 不负责持久化、append 句柄或账本；调用方按返回的 ok/endReason/text/output 收尾。
+  async runSubagentExchange({ child, prompt, timeoutMs = 0, from = 0, append = false, label, run = null }) {
+    let timedOut = false
+    let timer = null
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true
+        child.abort()
+      }, timeoutMs)
+    }
+    let thrown = null
+    try {
+      if (!run?.initialized) {
+        await child.init()
+        if (run) run.initialized = true
+      }
+      await child.send(prompt)
+    } catch (error) {
+      thrown = error
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+    const cancelled = run?.cancelRequested === true
+    const text = this.subagentText(child, from)
+    if (!thrown) {
+      let endReason = child.lastTurn?.endReason ?? 'unknown'
+      // 部分客户端在 abort 时可能正常返回最后一段文本；仍按超时/取消收口，不能算完成。
+      if (cancelled) endReason = 'cancelled'
+      else if (timedOut) endReason = 'timeout'
+      const header = append
+        ? `[sub-agent "${label}" 续跑${endReason === 'completed' ? '' : `，未完成: ${endReason}`}]`
+        : endReason === 'completed'
+          ? `[sub-agent "${label}"]`
+          : `[sub-agent "${label}"] 未完成: ${endReason}`
+      const ok = !(cancelled || timedOut)
+      return {
+        ok,
+        endReason,
+        text,
+        output: text ? `${header}\n${text}` : `${header}\n(no text output)`,
+        error: cancelled ? '已取消' : timedOut ? `超过 ${timeoutMs}ms 超时` : null,
+        thrown: null,
+      }
+    }
+    if (cancelled || timedOut) {
+      const endReason = cancelled ? 'cancelled' : 'timeout'
+      const header = `[sub-agent "${label}"]${append ? ' 续跑' : ''} 未完成: ${endReason}`
+      return {
+        ok: false,
+        endReason,
+        text,
+        output: text ? `${header}\n${text}` : `${header}\n(no text output)`,
+        error: cancelled ? '已取消' : `超过 ${timeoutMs}ms 超时`,
+        thrown: null,
+      }
+    }
+    return {
+      ok: false,
+      endReason: child.lastTurn?.endReason ?? 'error',
+      text,
+      output: '',
+      error: thrown?.message ?? String(thrown),
+      thrown,
+    }
+  }
+
+  buildSubagentResult(run, child, exchange, { durationMs, trace, append = false } = {}) {
+    return {
+      kind: 'task',
+      id: run.description,
+      runId: run.runId,
+      role: run.role,
+      ...(append ? { append: true } : {}),
+      background: run.background === true,
+      ...(run.model ? { model: run.model } : {}),
+      ...(run.profile ? { profile: run.profile } : {}),
+      ok: exchange.ok === true,
+      endReason: exchange.endReason ?? child.lastTurn?.endReason ?? null,
+      rounds: child.lastTurn?.rounds ?? null,
+      usage: child.turnUsage,
+      cost: child.turnCost,
+      durationMs,
+      budget: {
+        limit: child.config?.turnTokenBudget ?? 0,
+        used: child.turnUsage?.total ?? 0,
+        rootUsed: this.budgetLedger?.used ?? null,
+        rootLimit: this.budgetLedger?.limit ?? null,
+      },
+      trace,
+      ...(exchange.error ? { error: String(exchange.error) } : {}),
+    }
+  }
+
+  async settleSubagentExchange({ run, child, exchange, trace, append = false, startedAt }) {
+    if (!exchange.thrown) {
+      // 成功的子代理留在内存里，后续 Task append=true 可以接着问它，不必重讲背景；
+      // 同时落一份到磁盘，进程重启后 append 仍能接上（内存只是缓存）。
+      child.subagentMeta = { description: run.description, role: run.role, mode: run.mode }
+      if ((child.messages?.length ?? 0) > 0) {
+        this.rememberSubAgent(run.description, child)
+        await this.persistSubAgent(run.description, child)
+      }
+    }
+    const result = this.buildSubagentResult(run, child, exchange, {
+      durationMs: Date.now() - startedAt,
+      trace,
+      append,
+    })
+    this.subagentResults.set(run.description, result)
+    this.finishSubagentRun(run.runId, result, exchange.output)
+    await this.logLedger('subagent_end', result)
+    return result
+  }
+
+  formatBackgroundStartMessage(handle, run, append = false) {
+    return `[background ${handle.id}] 后台子代理 "${run.description}"${append ? ' 续跑' : ''}已启动（run_id ${run.runId}）。`
+      + `不要轮询：它结束时宿主会自动把结果注入本会话；需要等待用 Wait("${handle.id}")，查看状态或取消用 TaskManage。`
+  }
+
+  // 后台子代理：立即把句柄交回，completion 在结束时写入账本并交给后台任务框架自动回注。
+  // 树级预算预留必须一直占着到后台作业结束，否则并行 spawn 会按"子代理已释放"重复透支。
+  async startBackgroundSubagent({ run, child, tree, trace, prompt, append = false, before = 0, timeoutMs = 0, startedAt, startEvent, startData, reservation = undefined }) {
+    const reserved = reservation ?? reserveBudgetLedger(tree.ledger, tree.budget)
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true
+      releaseBudgetLedger(tree.ledger, reserved)
+    }
+    if (this.backgroundJobs.size >= MAX_BACKGROUND_JOBS) {
+      release()
+      throw new Error(`后台任务已达上限（${MAX_BACKGROUND_JOBS}）：先用 Wait / TaskManage 等一个结束，或去掉 run_in_background`)
+    }
+    const label = run.description
+    let resolveCompletion
+    const completion = new Promise(resolve => {
+      resolveCompletion = resolve
+    })
+    let handle = null
+    try {
+      handle = this.startBackgroundJob({
+        kind: 'task',
+        label,
+        command: `Task "${label}"`,
+        startedAt,
+        completion,
+        meta: { runId: run.runId, description: label },
+        cancel: () => {
+          run.cancelRequested = true
+          child.abort()
+        },
+      })
+      if (!handle) throw new Error(`后台任务已满，无法启动后台子代理 "${label}"`)
+      run.backgroundId = handle.id
+      await this.logLedger(startEvent, {
+        ...startData,
+        runId: run.runId,
+        background: true,
+        backgroundId: handle.id,
+      })
+      void (async () => {
+        let exchange
+        try {
+          exchange = await this.runSubagentExchange({
+            child,
+            prompt,
+            timeoutMs,
+            from: before,
+            append,
+            label,
+            run,
+          })
+        } catch (error) {
+          exchange = {
+            ok: false,
+            endReason: 'error',
+            text: this.subagentText(child, before),
+            output: '',
+            error: error?.message ?? String(error),
+            thrown: error,
+          }
+        }
+        try {
+          const result = await this.settleSubagentExchange({ run, child, exchange, trace, append, startedAt })
+          const ok = result.ok === true
+          const output =
+            exchange.output
+            || (exchange.error
+              ? `[sub-agent "${label}"]${append ? ' 续跑' : ''} 未完成: ${result.endReason}\n${exchange.error}`
+              : '')
+          resolveCompletion({
+            kind: 'task',
+            ok,
+            endReason: result.endReason,
+            code: ok ? 0 : 1,
+            durationMs: result.durationMs,
+            output,
+            error: exchange.error ?? '',
+          })
+        } catch (error) {
+          const message = error?.message ?? String(error)
+          resolveCompletion({
+            kind: 'task',
+            ok: false,
+            endReason: 'error',
+            code: 1,
+            durationMs: Date.now() - startedAt,
+            output: `[sub-agent "${label}"] 失败：${message}`,
+            error: message,
+          })
+        } finally {
+          release()
+        }
+      })()
+      return backgroundToolResult(handle, this.formatBackgroundStartMessage(handle, run, append))
+    } catch (error) {
+      if (handle) {
+        // 启动阶段（记完账前）失败：撤掉刚登记的后台句柄，避免留下无主任务。
+        this.backgroundJobs.delete(handle.id)
+        run.cancelRequested = true
+        child.abort?.()
+      }
+      release()
+      throw error
+    }
+  }
+
+  async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false, role = 'worker', append = false, background = false, timeoutMs: requestedTimeout, agent: profileName = '', model = '' }) {
     this.throwIfAborted()
     const label = String(description ?? '').trim()
     if (!label) throw new Error('子代理需要 description：它同时是 append 的句柄')
-    if (append) return this.appendSubAgent({ description: label, prompt })
+    const timeoutMs = this.normalizeSubagentTimeout(requestedTimeout)
+    if (append) {
+      return this.appendSubAgent({
+        description: label,
+        prompt,
+        background: background === true,
+        timeoutMs,
+        model,
+      })
+    }
     const roleName = role === undefined || role === null ? 'worker' : String(role)
     if (!SUBAGENT_ROLES.has(roleName)) {
       throw new Error(`子代理角色无效："${roleName}"（可用：${[...SUBAGENT_ROLES].join(' / ')}）`)
@@ -1411,113 +1874,193 @@ export class Agent {
       host: 'Task 子代理',
       allow: this.unattendedGrant,
     })
-    // Verify 也要排除：否则子代理可以通过“验证”再拉起下一层，绕过 Task 不可递归的约束。
-    // Digest 同样要排除：分块子代理不能再拉起下一层。readOnlyOnly 是它的硬要求——
-    // 子代理只拿只读工具，没有可放行的写操作。
-    const childTools = new Set(
-      this.availableTools()
-        .filter(tool => !readOnlyOnly || tool.readOnly === true)
-        .map(tool => tool.name)
-        .filter(name => name !== 'Task' && name !== 'Verify' && name !== 'Digest' && name !== 'Goal'),
-    )
-    const collected = []
-    // 子代理没有会话，它自己的工具调用默认哪儿都不留。收一份紧凑轨迹挂进父账本，
-    // 父代理与顾问才能下钻原始证据，而不是只能相信子代理的自述。
-    const { trace, sink: traceSink } = createSubagentTrace(summarizeInput)
     const tree = this.childBudget()
+    const runId = this.newSubagentRunId()
     if (tree.blocked) {
       await this.logLedger('subagent_refused', {
         kind: 'task',
         id: description,
+        runId,
         reason: 'tree_budget_exhausted',
         remaining: tree.remaining,
         limit: tree.limit,
       })
       throw new Error(`树级 token 预算已耗尽（剩余 ${tree.remaining}），拒绝启动子代理 "${description}"`)
     }
-    return await this.withTreeReservation(tree, async () => {
-    const childConfig = {
-      ...this.config,
-      ...(this.ctx.deadline ? { turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) } : {}),
-      ...(tree.budget > 0 ? { turnTokenBudget: tree.budget } : {}),
-    }
-    if (tree.ledger) tree.ledger.spawned += 1
-    const child = new Agent({
-      config: childConfig,
-      cwd: this.cwd,
-      output: text => collected.push(text),
-      rawOutput: text => collected.push(text),
-      ask: async () => 'n',
-      session: null,
-      ledgerSink: traceSink,
-      mode,
-      unattended: this.unattended,
-      unattendedGrant: this.unattendedGrant,
-      runtime: this.runtime,
-      allowedTools: childTools,
-      artifactsDir: this.artifactsDir,
-      signal: this.signal,
-      budgetLedger: tree.ledger,
-    })
-    // 子代理没有自己的会话（session: null），授权在它里面生效时父账本是唯一证据。
-    const startedAt = Date.now()
-    await this.logLedger('subagent_start', {
-      kind: 'task',
-      id: description,
-      mode,
-      unattended: this.unattended,
-      unattendedGrant: this.unattended ? this.unattendedGrant : [],
-      budget: { limit: tree.budget, rootRemaining: tree.remaining },
-    })
-    let ok = true
-    try {
-      await child.init()
-      await child.send(prompt)
-      // 成功的子代理留在内存里，后续 Task append=true 可以接着问它，不必重讲背景；
-      // 同时落一份到磁盘，进程重启后 append 仍能接上（内存只是缓存）。
-      child.subagentMeta = { description: label, role: roleName, mode }
-      this.rememberSubAgent(label, child)
-      await this.persistSubAgent(label, child)
-      this.throwIfAborted()
 
-      const text = [...child.messages]
-        .filter(message => message.role === 'assistant' && Array.isArray(message.content))
-        .flatMap(message => message.content)
-        .filter(block => block.type === 'text')
-        .map(block => block.text)
-        .join('\n')
-        .trim()
-
-      const header = `[sub-agent "${description}"]`
-      // 撞轮次上限或原地打转的子代理也会产出一段语气完整的自述，父代理分不出来。
-      const endReason = child.lastTurn?.endReason ?? 'unknown'
-      const heading = endReason === 'completed' ? header : `${header} 未完成: ${endReason}`
-      return text ? `${heading}\n${text}` : `${heading}\n(no text output)`
-    } catch (error) {
-      ok = false
-      throw error
-    } finally {
-      const result = {
-        kind: 'task',
-        id: description,
-        role: roleName,
-        ok,
-        endReason: child.lastTurn?.endReason ?? null,
-        rounds: child.lastTurn?.rounds ?? null,
-        usage: child.turnUsage,
-        cost: child.turnCost,
-        durationMs: Date.now() - startedAt,
-        budget: {
-          limit: child.config?.turnTokenBudget ?? 0,
-          used: child.turnUsage?.total ?? 0,
-          rootUsed: this.budgetLedger?.used ?? null,
-          rootLimit: this.budgetLedger?.limit ?? null,
-        },
-        trace,
+    if (background) {
+      if (this.backgroundJobs.size >= MAX_BACKGROUND_JOBS) {
+        await this.logLedger('subagent_refused', {
+          kind: 'task',
+          id: label,
+          runId,
+          reason: 'background_slots_full',
+          limit: MAX_BACKGROUND_JOBS,
+        })
+        throw new Error(`后台任务已达上限（${MAX_BACKGROUND_JOBS}）：先用 Wait / TaskManage 等一个结束，或去掉 run_in_background`)
       }
-      this.subagentResults.set(description, result)
-      await this.logLedger('subagent_end', result)
+      // 预留必须在第一个 await 之前完成：并发 spawn 同时看到同一份额度就会一起透支根预算。
+      const reserved = reserveBudgetLedger(tree.ledger, tree.budget)
+      let handedOff = false
+      let run = null
+      let child = null
+      try {
+        const setup = await this.resolveSubagentProfile({ agent: profileName, model })
+        const childTools = this.subagentTools({ readOnlyOnly, profile: setup.profile })
+        const extraBlocks = this.subagentExtraBlocks(setup.profile)
+        const { trace, sink: traceSink } = createSubagentTrace(summarizeInput)
+        const childConfig = {
+          ...setup.config,
+          ...(tree.budget > 0 ? { turnTokenBudget: tree.budget } : {}),
+        }
+        const baseStartData = {
+          kind: 'task',
+          id: label,
+          role: roleName,
+          mode,
+          unattended: this.unattended,
+          unattendedGrant: this.unattended ? this.unattendedGrant : [],
+          budget: { limit: tree.budget, rootRemaining: tree.remaining },
+          ...(setup.model ? { model: setup.model } : {}),
+          ...(setup.profile ? { profile: setup.profile.name } : {}),
+          ...(timeoutMs > 0 ? { timeoutMs } : {}),
+        }
+        if (tree.ledger) tree.ledger.spawned += 1
+        child = this.createSubagentAgent({
+          config: childConfig,
+          mode,
+          allowedTools: childTools,
+          extraBlocks,
+          collected: [],
+          traceSink,
+          tree,
+        })
+        run = this.rememberSubagentRun({
+          runId,
+          description: label,
+          role: roleName,
+          mode,
+          background: true,
+          status: 'running',
+          startedAt: Date.now(),
+          finishedAt: null,
+          child,
+          model: setup.model,
+          profile: setup.profile?.name ?? null,
+          result: null,
+          output: '',
+          backgroundId: null,
+          cancelRequested: false,
+          initialized: false,
+          trace,
+        })
+        handedOff = true
+        return await this.startBackgroundSubagent({
+          run,
+          child,
+          tree,
+          trace,
+          prompt,
+          append: false,
+          before: 0,
+          timeoutMs,
+          startedAt: run.startedAt,
+          startEvent: 'subagent_start',
+          startData: baseStartData,
+          reservation: reserved,
+        })
+      } catch (error) {
+        if (!handedOff) releaseBudgetLedger(tree.ledger, reserved)
+        if (run && this.subagentRuns.get(runId) === run) this.subagentRuns.delete(runId)
+        child?.abort?.()
+        throw error
+      }
     }
+
+    // 预算预留同步发生（withTreeReservation 在进入回调前就占住额度），
+    // 之后再 await 画像/模型解析，不会让并发 spawn 在等待期间超发。
+    return await this.withTreeReservation(tree, async () => {
+      const setup = await this.resolveSubagentProfile({ agent: profileName, model })
+      const childTools = this.subagentTools({ readOnlyOnly, profile: setup.profile })
+      const extraBlocks = this.subagentExtraBlocks(setup.profile)
+      // 子代理没有会话，它自己的工具调用默认哪儿都不留。收一份紧凑轨迹挂进父账本，
+      // 父代理与顾问才能下钻原始证据，而不是只能相信子代理的自述。
+      const { trace, sink: traceSink } = createSubagentTrace(summarizeInput)
+      const childConfig = {
+        ...setup.config,
+        ...(this.ctx.deadline ? { turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) } : {}),
+        ...(tree.budget > 0 ? { turnTokenBudget: tree.budget } : {}),
+      }
+      const baseStartData = {
+        kind: 'task',
+        id: label,
+        role: roleName,
+        mode,
+        unattended: this.unattended,
+        unattendedGrant: this.unattended ? this.unattendedGrant : [],
+        budget: { limit: tree.budget, rootRemaining: tree.remaining },
+        ...(setup.model ? { model: setup.model } : {}),
+        ...(setup.profile ? { profile: setup.profile.name } : {}),
+        ...(timeoutMs > 0 ? { timeoutMs } : {}),
+      }
+      if (tree.ledger) tree.ledger.spawned += 1
+      const child = this.createSubagentAgent({
+        config: childConfig,
+        mode,
+        allowedTools: childTools,
+        extraBlocks,
+        collected: [],
+        traceSink,
+        tree,
+      })
+      const startedAt = Date.now()
+      const run = this.rememberSubagentRun({
+        runId,
+        description: label,
+        role: roleName,
+        mode,
+        background: false,
+        status: 'running',
+        startedAt,
+        finishedAt: null,
+        child,
+        model: setup.model,
+        profile: setup.profile?.name ?? null,
+        result: null,
+        output: '',
+        backgroundId: null,
+        cancelRequested: false,
+        initialized: false,
+        trace,
+      })
+      // 子代理没有自己的会话（session: null），授权在它里面生效时父账本是唯一证据。
+      await this.logLedger('subagent_start', { ...baseStartData, runId, background: false })
+      let exchange = null
+      try {
+        exchange = await this.runSubagentExchange({ child, prompt, timeoutMs, from: 0, append: false, label, run })
+        if (exchange.thrown) throw exchange.thrown
+        this.throwIfAborted()
+        await this.settleSubagentExchange({ run, child, exchange, trace, append: false, startedAt })
+        return exchange.output
+      } catch (error) {
+        const failed =
+          exchange && !exchange.thrown
+            ? { ...exchange, ok: false, endReason: child.lastTurn?.endReason ?? 'error', error: error?.message ?? String(error) }
+            : exchange ?? {
+                ok: false,
+                endReason: 'error',
+                text: this.subagentText(child),
+                output: '',
+                error: error?.message ?? String(error),
+                thrown: error,
+              }
+        try {
+          await this.settleSubagentExchange({ run, child, exchange: failed, trace, append: false, startedAt })
+        } catch {
+          // 收尾记账失败不能盖过原始错误；原始错误下面照常抛出。
+        }
+        throw error
+      }
     })
   }
 
@@ -1533,17 +2076,34 @@ export class Agent {
 
   // Task append=true：接上同一个子代理继续做。它保留上一轮的工具结果与结论，
   // 因此不会像新建子代理那样把同一段背景再讲一遍；内存里没有就从磁盘恢复。
-  async appendSubAgent({ description, prompt }) {
+  async appendSubAgent({ description, prompt, background = false, timeoutMs: requestedTimeout = 0, model = '' }) {
     const child = this.subagents.get(description) ?? await this.restoreSubAgent(description)
     if (!child) {
       throw new Error(`没有名为 "${description}" 的子代理可续跑：append 只能接上已存在的子代理`)
     }
     this.throwIfAborted()
+    const running = [...this.subagentRuns.values()].find(
+      run => run.status === 'running' && run.description === description,
+    )
+    if (running) {
+      throw new Error(
+        `子代理 "${description}" 仍在运行（${running.runId}）：等它结束，或先用 TaskManage cancel 再续跑`,
+      )
+    }
+    const timeoutMs = this.normalizeSubagentTimeout(requestedTimeout)
+    const modelName = String(model ?? '').trim()
+    if (modelName) {
+      const entry = await resolveModelEntry(modelName)
+      child.config = applyModelEntry(child.config, entry)
+      child.reloadClient()
+    }
     const tree = this.childBudget()
+    const runId = this.newSubagentRunId()
     if (tree.blocked) {
       await this.logLedger('subagent_refused', {
         kind: 'task',
         id: description,
+        runId,
         reason: 'tree_budget_exhausted',
         append: true,
         remaining: tree.remaining,
@@ -1551,71 +2111,120 @@ export class Agent {
       })
       throw new Error(`树级 token 预算已耗尽（剩余 ${tree.remaining}），拒绝续跑子代理 "${description}"`)
     }
-    return await this.withTreeReservation(tree, async () => {
     child.budgetLedger = tree.ledger
     child.budgetShared = Boolean(tree.ledger)
     child.budgetOwner = !tree.ledger
     child.config = {
       ...child.config,
       turnTokenBudget: tree.budget,
-      ...(this.ctx.deadline ? { turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) } : {}),
+      ...(!background && this.ctx.deadline ? { turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) } : {}),
     }
     // 每次 append 都要换一份新轨迹：沿用上一轮的 sink 会把两段续跑的调用混在一起，
     // 也会漏掉本轮的工具证据。恢复出来的子代理原本也没有 sink。
     const { trace, sink: traceSink } = createSubagentTrace(summarizeInput)
     child.ledgerSink = traceSink
     const roleName = SUBAGENT_ROLES.has(child.subagentMeta?.role) ? child.subagentMeta.role : 'worker'
-    await this.logLedger('subagent_append', {
+    const startedAt = Date.now()
+    const run = this.rememberSubagentRun({
+      runId,
+      description,
+      role: roleName,
+      mode: child.mode,
+      background: background === true,
+      status: 'running',
+      startedAt,
+      finishedAt: null,
+      child,
+      model: modelName || child.subagentMeta?.model || null,
+      profile: null,
+      result: null,
+      output: '',
+      backgroundId: null,
+      cancelRequested: false,
+      // 子代理在 spawn/restore 时已经 init 过：append 不再重复 init。
+      initialized: true,
+      trace,
+    })
+    const startData = {
       kind: 'task',
       id: description,
       role: roleName,
       budget: { limit: tree.budget, rootRemaining: tree.remaining },
-    })
-    const before = child.messages.length
-    const startedAt = Date.now()
-    let ok = true
-    try {
-      await child.send(prompt)
-      this.throwIfAborted()
-      await this.persistSubAgent(description, child)
-      const text = child.messages
-        .slice(before)
-        .filter(message => message.role === 'assistant' && Array.isArray(message.content))
-        .flatMap(message => message.content)
-        .filter(block => block.type === 'text')
-        .map(block => block.text)
-        .join('\n')
-        .trim()
-      const endReason = child.lastTurn?.endReason ?? 'unknown'
-      const label = `[sub-agent "${description}" 续跑${endReason === 'completed' ? '' : `，未完成: ${endReason}`}]`
-      return text ? `${label}\n${text}` : `${label}\n(no text output)`
-    } catch (error) {
-      ok = false
-      throw error
-    } finally {
-      this.rememberSubAgent(description, child)
-      const result = {
-        kind: 'task',
-        id: description,
-        append: true,
-        role: roleName,
-        ok,
-        endReason: child.lastTurn?.endReason ?? null,
-        rounds: child.lastTurn?.rounds ?? null,
-        usage: child.turnUsage,
-        cost: child.turnCost,
-        durationMs: Date.now() - startedAt,
-        budget: {
-          limit: child.config?.turnTokenBudget ?? 0,
-          used: child.turnUsage?.total ?? 0,
-          rootUsed: this.budgetLedger?.used ?? null,
-          rootLimit: this.budgetLedger?.limit ?? null,
-        },
-        trace,
-      }
-      this.subagentResults.set(description, result)
-      await this.logLedger('subagent_end', result)
+      ...(modelName ? { model: modelName } : {}),
+      ...(timeoutMs > 0 ? { timeoutMs } : {}),
     }
+
+    if (background) {
+      if (this.backgroundJobs.size >= MAX_BACKGROUND_JOBS) {
+        this.subagentRuns.delete(runId)
+        await this.logLedger('subagent_refused', {
+          kind: 'task',
+          id: description,
+          runId,
+          reason: 'background_slots_full',
+          append: true,
+          limit: MAX_BACKGROUND_JOBS,
+        })
+        throw new Error(`后台任务已达上限（${MAX_BACKGROUND_JOBS}）：先用 Wait / TaskManage 等一个结束，或去掉 run_in_background`)
+      }
+      if (tree.ledger) tree.ledger.spawned += 1
+      try {
+        return await this.startBackgroundSubagent({
+          run,
+          child,
+          tree,
+          trace,
+          prompt,
+          append: true,
+          before: child.messages.length,
+          timeoutMs,
+          startedAt,
+          startEvent: 'subagent_append',
+          startData,
+        })
+      } catch (error) {
+        if (this.subagentRuns.get(runId) === run) this.subagentRuns.delete(runId)
+        throw error
+      }
+    }
+
+    return await this.withTreeReservation(tree, async () => {
+      await this.logLedger('subagent_append', { ...startData, runId })
+      const before = child.messages.length
+      let exchange = null
+      try {
+        exchange = await this.runSubagentExchange({
+          child,
+          prompt,
+          timeoutMs,
+          from: before,
+          append: true,
+          label: description,
+          run,
+        })
+        if (exchange.thrown) throw exchange.thrown
+        this.throwIfAborted()
+        await this.settleSubagentExchange({ run, child, exchange, trace, append: true, startedAt })
+        return exchange.output
+      } catch (error) {
+        const failed =
+          exchange && !exchange.thrown
+            ? { ...exchange, ok: false, endReason: child.lastTurn?.endReason ?? 'error', error: error?.message ?? String(error) }
+            : exchange ?? {
+                ok: false,
+                endReason: 'error',
+                text: this.subagentText(child, before),
+                output: '',
+                error: error?.message ?? String(error),
+                thrown: error,
+              }
+        try {
+          await this.settleSubagentExchange({ run, child, exchange: failed, trace, append: true, startedAt })
+        } catch {
+          // 收尾记账失败不能盖过原始错误；原始错误下面照常抛出。
+        }
+        throw error
+      }
     })
   }
 
@@ -1653,12 +2262,7 @@ export class Agent {
       allow: this.unattendedGrant,
     })
     const readOnlyOnly = roleName !== 'worker'
-    const childTools = new Set(
-      this.availableTools()
-        .filter(tool => !readOnlyOnly || tool.readOnly === true)
-        .map(tool => tool.name)
-        .filter(name => name !== 'Task' && name !== 'Verify' && name !== 'Digest' && name !== 'Goal'),
-    )
+    const childTools = this.subagentTools({ readOnlyOnly })
     const tree = this.childBudget()
     const child = new Agent({
       config: tree.budget > 0 ? { ...this.config, turnTokenBudget: tree.budget } : this.config,
@@ -1672,6 +2276,8 @@ export class Agent {
       unattendedGrant: this.unattendedGrant,
       runtime: this.runtime,
       allowedTools: childTools,
+      promptOverrides: { extraBlocks: this.subagentExtraBlocks(null) },
+      promptRole: 'subagent',
       artifactsDir: this.artifactsDir,
       signal: this.signal,
       budgetLedger: tree.ledger,
@@ -1688,6 +2294,81 @@ export class Agent {
       messages: loaded.messages.length,
     })
     return child
+  }
+
+  // TaskManage 的后端：查看运行中/最近的子代理（按 run_id 区分同名并行任务），按句柄/run_id/描述查询或取消。
+  async manageSubagents({ action = 'list', id } = {}) {
+    const act = String(action ?? 'list').toLowerCase()
+    const key = String(id ?? '').trim()
+    const find = () => {
+      if (!key) return null
+      if (this.subagentRuns.has(key)) return this.subagentRuns.get(key)
+      for (const run of this.subagentRuns.values()) {
+        if (run.backgroundId && run.backgroundId === key) return run
+      }
+      const matches = [...this.subagentRuns.values()].filter(run => run.description === key)
+      return matches.find(run => run.status === 'running') ?? matches.at(-1) ?? null
+    }
+    if (act === 'list') {
+      const runs = [...this.subagentRuns.values()]
+      if (runs.length === 0) return '当前没有子代理运行记录。'
+      const active = runs.filter(run => run.status === 'running').length
+      const lines = [`子代理运行（${runs.length} 条，运行中 ${active}）：`]
+      for (const run of runs.slice(-20)) {
+        const elapsed = run.finishedAt && run.startedAt ? run.finishedAt - run.startedAt : run.startedAt ? Date.now() - run.startedAt : 0
+        lines.push(
+          `- ${run.runId}  "${run.description}"  ${run.role}${run.background ? ' [后台]' : ''}  ${run.status}`
+            + `${run.backgroundId ? `  bg=${run.backgroundId}` : ''}`
+            + `${run.model ? `  model=${run.model}` : ''}`
+            + `${run.status === 'running' ? `  已运行 ${Math.round(elapsed / 1000)}s` : run.result ? `  耗时 ${run.result.durationMs ?? elapsed}ms` : ''}`,
+        )
+      }
+      return lines.join('\n')
+    }
+    if (act === 'status') {
+      if (!key) throw new Error('TaskManage status 需要 id：传 run_id、description 或后台句柄（bg-N）')
+      const run = find()
+      if (!run) throw new Error(`没有找到子代理运行 "${key}"：用 TaskManage list 查看可用 run_id`)
+      const lines = [
+        `run_id: ${run.runId}`,
+        `description: ${run.description}`,
+        `role: ${run.role}  status: ${run.status}  mode: ${run.mode}`,
+        `background: ${run.background ? '是' : '否'}${run.backgroundId ? `  handle: ${run.backgroundId}` : ''}`,
+      ]
+      if (run.model) lines.push(`model: ${run.model}`)
+      if (run.profile) lines.push(`profile: ${run.profile}`)
+      if (run.startedAt) lines.push(`startedAt: ${new Date(run.startedAt).toISOString()}`)
+      if (run.result) {
+        const result = run.result
+        lines.push(
+          `ok: ${result.ok === true}  endReason: ${result.endReason ?? '-'}  rounds: ${result.rounds ?? '-'}  usage: ${result.usage?.total ?? 0}`,
+        )
+        if (Array.isArray(result.trace)) lines.push(`trace: ${result.trace.length} 条工具调用`)
+        if (result.error) lines.push(`error: ${result.error}`)
+      }
+      const output = String(run.output ?? '').trim()
+      if (output) {
+        lines.push('', '结果：', output.length > 1200 ? `${output.slice(0, 1200)}\n[... ${output.length - 1200} 字省略 ...]` : output)
+      }
+      return lines.join('\n')
+    }
+    if (act === 'cancel') {
+      if (!key) throw new Error('TaskManage cancel 需要 id：传 run_id、description 或后台句柄（bg-N）')
+      const run = find()
+      if (!run) throw new Error(`没有找到子代理运行 "${key}"：用 TaskManage list 查看可用 run_id`)
+      if (run.status !== 'running') return `子代理 ${run.runId} 已结束（${run.status}），无需取消。`
+      run.cancelRequested = true
+      if (run.backgroundId && this.backgroundJobs.has(run.backgroundId)) {
+        const message = await this.cancelBackgroundJob({ id: run.backgroundId })
+        return `${message} run_id: ${run.runId}`
+      }
+      if (run.child?.abort) {
+        run.child.abort()
+        return `已请求取消子代理 "${run.description}"（${run.runId}）。`
+      }
+      throw new Error(`子代理 ${run.runId} 无法取消：没有可中止的运行句柄`)
+    }
+    throw new Error(`TaskManage action 无效："${action}"（可用：list / status / cancel）`)
   }
 
   async summarizeOlder(olderMessages, rendered, { anchor = null, summarizable = null } = {}) {
@@ -2573,9 +3254,8 @@ export class Agent {
             mediaType: item.mediaType,
           }))
         } else if (isBackgroundToolResult(output)) {
-          // 进程已经转后台跑着：句柄交给宿主，本轮只拿到一句"别轮询"的说明。
+          // 进程/子代理已经在后台跑着：登记在工具执行时已完成，本轮只拿到一行"别轮询"的说明。
           result.content = output.text
-          this.startBackgroundJob(output.handle)
         } else {
           const archived = await this.archiveToolResult(name, result.content)
           if (archived) result.content = archived
@@ -2660,78 +3340,193 @@ export class Agent {
     return `${head}\n\n[... ${content.length - head.length} chars archived to ${file}; read that file if you need the rest ...]`
   }
 
-  // 超时 Bash 转入后台后：立即记一笔账；进程结束时把输出落盘、回注成一条隐藏消息。
-  // 回注而不是让模型轮询——轮询会白白烧掉轮次和 token，还常常读不到最新输出。
-  startBackgroundJob({ command, startedAt = Date.now(), completion } = {}) {
+  // 后台任务（超时 Bash / 异步子代理）：立即记一笔账；结束时把结果落盘、回注成一条隐藏消息。
+  // 回注而不是让模型轮询——轮询会白白烧掉轮次和 token，还常常读不到最新结果。
+  startBackgroundJob({ command, label, kind = 'bash', startedAt = Date.now(), completion, cancel = null, meta = null } = {}) {
     if (!completion || typeof completion.then !== 'function') return null
     if (this.backgroundJobs.size >= MAX_BACKGROUND_JOBS) return null
     this.backgroundSeq += 1
     const id = `bg-${this.backgroundSeq}`
-    this.backgroundJobs.set(id, { id, command, startedAt, completion })
-    void this.logLedger('background_start', { id, command: preview(command, 200) })
+    const textLabel = String(label ?? command ?? id)
+    const job = { id, kind, command, label: textLabel, startedAt, completion, cancel, meta: meta ?? null }
+    this.backgroundJobs.set(id, job)
+    void this.logLedger('background_start', {
+      id,
+      kind,
+      command: preview(command ?? textLabel, 200),
+      ...(meta?.runId ? { runId: meta.runId } : {}),
+    })
     completion
-      .then(async outcome => {
-        this.backgroundJobs.delete(id)
-        this.rememberBackgroundResult(id, {
-          code: outcome?.code ?? null,
-          durationMs: outcome?.durationMs ?? null,
-          output: String(outcome?.output ?? ''),
-          at: Date.now(),
-        })
-        const output = String(outcome?.output ?? '')
-        let file = null
-        try {
-          file = await saveSessionArtifact(this.artifactsDir, output, { prefix: `background-${id}` })
-        } catch {
-          // 归档失败只影响事后回看，不影响回注本身。
-        }
-        const lines = [
-          `[background ${id}] 后台命令已结束：exit code ${outcome?.code ?? '?'}，耗时 ${Math.round((outcome?.durationMs ?? 0) / 1000)}s。`,
-          `命令：${preview(command, 200)}`,
-          file ? `完整输出：${file}` : '',
-          '最后 1500 字：',
-          output.length > 1_500 ? output.slice(-1_500) : (output || '(no output)'),
-          '不要轮询：这条消息是宿主在它结束时自动注入的；需要更多细节就按上面的路径读文件。',
-        ].filter(Boolean)
-        const message = { role: 'user', content: lines.join('\n'), meta: { kind: 'background', id } }
-        await this.injectBackgroundNote(message)
-        await this.logLedger('background_done', {
-          id,
-          code: outcome?.code ?? null,
-          durationMs: outcome?.durationMs ?? null,
-          path: file,
-        })
-        this.print(`\n\x1b[2m[background ${id} finished: exit ${outcome?.code ?? '?'}]\x1b[0m`)
-        this.events?.onBackgroundDone?.({ id, code: outcome?.code ?? null, file })
-      },
-      async error => {
-        this.backgroundJobs.delete(id)
-        const message = String(error?.message ?? error ?? '未知错误')
-        this.rememberBackgroundResult(id, {
-          code: null,
-          durationMs: null,
-          output: '',
-          error: message,
-          at: Date.now(),
-        })
-        // 失败也必须回注：模型等的是“它结束了”的宿主通知，不只是成功结果。
-        const lines = [
-          `[background ${id}] 后台命令失败：${preview(message, 300)}`,
-          `命令：${preview(command, 200)}`,
-          '不要轮询：这条消息是宿主在它失败时自动注入的；先检查命令或环境，再决定是否重试。',
-        ]
-        await this.injectBackgroundNote({ role: 'user', content: lines.join('\n'), meta: { kind: 'background', id } })
-        await this.logLedger('background_done', { id, error: preview(message, 300) })
-        this.print(`\n\x1b[31m[background ${id} failed: ${preview(message, 120)}]\x1b[0m`)
-        this.events?.onBackgroundDone?.({ id, code: null, error: message, file: null })
-      })
+      .then(
+        async outcome => {
+          this.backgroundJobs.delete(id)
+          const output = String(outcome?.output ?? '')
+          const isTask = kind === 'task' || outcome?.kind === 'task'
+          const taskLabel = outcome?.label ?? textLabel
+          if (isTask) {
+            const ok = outcome?.ok !== false && (outcome?.code ?? 0) === 0
+            const endReason = outcome?.endReason ?? (ok ? 'completed' : 'failed')
+            const error = String(outcome?.error ?? '')
+            this.rememberBackgroundResult(id, {
+              kind: 'task',
+              label: taskLabel,
+              ok,
+              endReason,
+              code: ok ? 0 : 1,
+              durationMs: outcome?.durationMs ?? null,
+              output,
+              error,
+              runId: meta?.runId ?? null,
+              at: Date.now(),
+            })
+            let file = null
+            try {
+              if (output) file = await saveSessionArtifact(this.artifactsDir, output, { prefix: `background-${id}` })
+            } catch {
+              // 归档失败只影响事后回看，不影响回注本身。
+            }
+            const stored = this.backgroundFinished.get(id)
+            if (stored) stored.file = file
+            const tail = output.length > 4_000 ? output.slice(-4_000) : output
+            const lines = [
+              `[background ${id}] 后台子代理 "${taskLabel}" ${ok ? '已完成' : `未完成（${endReason}）`}${error && !ok ? `：${preview(error, 300)}` : ''}，耗时 ${Math.round((outcome?.durationMs ?? 0) / 1000)}s${meta?.runId ? `，run_id ${meta.runId}` : ''}。`,
+              file ? `完整输出：${file}` : '',
+              '结果：',
+              tail || '(no output)',
+              '不要轮询：这条消息是宿主在后台子代理结束时自动注入的；需要继续追问用 Task append=true，查看状态用 TaskManage。',
+            ].filter(Boolean)
+            await this.injectBackgroundNote({
+              role: 'user',
+              content: lines.join('\n'),
+              meta: { kind: 'background', id, runId: meta?.runId ?? null, subagent: taskLabel },
+            })
+            await this.logLedger('background_done', {
+              id,
+              kind: 'task',
+              runId: meta?.runId ?? null,
+              ok,
+              endReason,
+              code: ok ? 0 : 1,
+              durationMs: outcome?.durationMs ?? null,
+              path: file,
+            })
+            this.print(`\n${ok ? '\x1b[2m' : '\x1b[33m'}[background ${id} subagent "${taskLabel}" ${ok ? 'finished' : `unfinished: ${endReason}`}]\x1b[0m`)
+            this.events?.onBackgroundDone?.({ id, kind: 'task', code: ok ? 0 : 1, ok, endReason, file, runId: meta?.runId ?? null })
+            return
+          }
+          this.rememberBackgroundResult(id, {
+            code: outcome?.code ?? null,
+            durationMs: outcome?.durationMs ?? null,
+            output,
+            at: Date.now(),
+          })
+          let file = null
+          try {
+            file = await saveSessionArtifact(this.artifactsDir, output, { prefix: `background-${id}` })
+          } catch {
+            // 归档失败只影响事后回看，不影响回注本身。
+          }
+          const stored = this.backgroundFinished.get(id)
+          if (stored) stored.file = file
+          const lines = [
+            `[background ${id}] 后台命令已结束：exit code ${outcome?.code ?? '?'}，耗时 ${Math.round((outcome?.durationMs ?? 0) / 1000)}s。`,
+            `命令：${preview(command, 200)}`,
+            file ? `完整输出：${file}` : '',
+            '最后 1500 字：',
+            output.length > 1_500 ? output.slice(-1_500) : (output || '(no output)'),
+            '不要轮询：这条消息是宿主在它结束时自动注入的；需要更多细节就按上面的路径读文件。',
+          ].filter(Boolean)
+          const message = { role: 'user', content: lines.join('\n'), meta: { kind: 'background', id } }
+          await this.injectBackgroundNote(message)
+          await this.logLedger('background_done', {
+            id,
+            code: outcome?.code ?? null,
+            durationMs: outcome?.durationMs ?? null,
+            path: file,
+          })
+          this.print(`\n\x1b[2m[background ${id} finished: exit ${outcome?.code ?? '?'}]\x1b[0m`)
+          this.events?.onBackgroundDone?.({ id, code: outcome?.code ?? null, file })
+        },
+        async error => {
+          this.backgroundJobs.delete(id)
+          const message = String(error?.message ?? error ?? '未知错误')
+          if (kind === 'task') {
+            this.rememberBackgroundResult(id, {
+              kind: 'task',
+              label: textLabel,
+              ok: false,
+              endReason: 'error',
+              code: null,
+              durationMs: null,
+              output: '',
+              error: message,
+              runId: meta?.runId ?? null,
+              at: Date.now(),
+            })
+            const lines = [
+              `[background ${id}] 后台子代理 "${textLabel}" 失败：${preview(message, 300)}`,
+              ...(meta?.runId ? [`run_id：${meta.runId}`] : []),
+              '不要轮询：这条消息是宿主在它失败时自动注入的；用 TaskManage 查看状态。',
+            ]
+            await this.injectBackgroundNote({
+              role: 'user',
+              content: lines.join('\n'),
+              meta: { kind: 'background', id, runId: meta?.runId ?? null, subagent: textLabel },
+            })
+            await this.logLedger('background_done', {
+              id,
+              kind: 'task',
+              runId: meta?.runId ?? null,
+              ok: false,
+              endReason: 'error',
+              error: preview(message, 300),
+            })
+            this.print(`\n\x1b[31m[background ${id} subagent "${textLabel}" failed: ${preview(message, 120)}]\x1b[0m`)
+            this.events?.onBackgroundDone?.({ id, kind: 'task', code: null, ok: false, endReason: 'error', error: message, file: null, runId: meta?.runId ?? null })
+            return
+          }
+          this.rememberBackgroundResult(id, {
+            code: null,
+            durationMs: null,
+            output: '',
+            error: message,
+            at: Date.now(),
+          })
+          // 失败也必须回注：模型等的是“它结束了”的宿主通知，不只是成功结果。
+          const lines = [
+            `[background ${id}] 后台命令失败：${preview(message, 300)}`,
+            `命令：${preview(command, 200)}`,
+            '不要轮询：这条消息是宿主在它失败时自动注入的；先检查命令或环境，再决定是否重试。',
+          ]
+          await this.injectBackgroundNote({ role: 'user', content: lines.join('\n'), meta: { kind: 'background', id } })
+          await this.logLedger('background_done', { id, error: preview(message, 300) })
+          this.print(`\n\x1b[31m[background ${id} failed: ${preview(message, 120)}]\x1b[0m`)
+          this.events?.onBackgroundDone?.({ id, code: null, error: message, file: null })
+        },
+      )
       .catch(error => {
         // 成功/失败两条路径自己出错时不能再制造未捕获拒绝，只把原因记进账本。
         return this.logLedger('background_handler_error', { id, error: preview(error?.message ?? String(error), 300) }).catch(() => {
           // 账本本身不可用时没有别的恢复通道了。
         })
       })
-    return { id, command, startedAt }
+    return { id, command, label: textLabel, kind, startedAt }
+  }
+
+  // 取消一个后台任务：目前支持带 cancel 回调的后台子代理（中止 child）；Bash 句柄不提供取消。
+  async cancelBackgroundJob({ id, handle } = {}) {
+    const key = String(id ?? handle ?? '').trim()
+    if (!key) throw new Error('取消后台任务需要 handle（例如 bg-1）')
+    const job = this.backgroundJobs.get(key)
+    if (!job) {
+      const finished = this.backgroundFinished.get(key)
+      if (finished) throw new Error(`后台任务 ${key} 已经结束，无需取消`)
+      throw new Error(`没有找到后台任务 ${key}`)
+    }
+    if (typeof job.cancel !== 'function') throw new Error(`后台任务 ${key} 不支持取消`)
+    job.cancel()
+    await this.logLedger('background_cancel', { id: key, kind: job.kind, runId: job.meta?.runId ?? null })
+    return `已请求取消后台任务 ${key}${job.kind === 'task' ? '（结果仍会按取消状态回注）' : ''}。`
   }
 
   // 后台完成的回注只能落在完整消息边界：插进 assistant(tool_use) 与 tool_result 之间，下一轮
@@ -2763,6 +3558,19 @@ export class Agent {
   }
 
   formatBackgroundResult(id, result) {
+    if (result?.kind === 'task') {
+      const label = result.label ?? 'task'
+      if (result?.error && result.ok === false) {
+        return `[wait ${id}] 后台子代理 "${label}" 未完成${result.endReason ? `（${result.endReason}）` : ''}：${result.error}`
+      }
+      const output = String(result?.output ?? '')
+      const body = output.length > 4_000 ? output.slice(-4_000) : (output || '(no output)')
+      return [
+        `[wait ${id}] 后台子代理 "${label}" ${result?.ok === false ? `未完成（${result?.endReason ?? 'failed'}）` : '已完成'}，耗时 ${Math.round((result?.durationMs ?? 0) / 1000)}s。`,
+        ...(result?.runId ? [`run_id: ${result.runId}`] : []),
+        body,
+      ].join('\n')
+    }
     if (result?.error) return `[wait ${id}] 后台任务失败：${result.error}`
     const output = String(result?.output ?? '')
     const tail = output.length > 1_500 ? output.slice(-1_500) : (output || '(no output)')
@@ -2832,10 +3640,15 @@ export class Agent {
       return `[wait ${id}] 后台任务失败：${outcome.error?.message ?? String(outcome.error)}`
     }
     await this.logLedger('background_wait', { id, status: 'done', waitMs, code: outcome.value?.code ?? null })
+    const stored = this.backgroundFinished.get(id) ?? {}
     return this.formatBackgroundResult(id, {
-      code: outcome.value?.code ?? null,
-      durationMs: outcome.value?.durationMs ?? null,
-      output: String(outcome.value?.output ?? ''),
+      ...stored,
+      ...(outcome.value?.kind ? { kind: outcome.value.kind } : {}),
+      ...(outcome.value?.endReason ? { endReason: outcome.value.endReason } : {}),
+      ...(typeof outcome.value?.ok === 'boolean' ? { ok: outcome.value.ok } : {}),
+      code: outcome.value?.code ?? stored.code ?? null,
+      durationMs: outcome.value?.durationMs ?? stored.durationMs ?? null,
+      output: outcome.value?.output ?? stored.output ?? '',
     })
   }
 
@@ -2874,20 +3687,35 @@ export class Agent {
 
   async runToolBatch(toolUses) {
     this.throwIfAborted()
-    const tasks = toolUses.filter(use => use.name === 'Task')
-    const serial = toolUses.filter(use => use.name !== 'Task')
     const byId = new Map()
-
-    await Promise.all(
-      tasks.map(async use => {
-        const result = await this.runToolWithPreview(use)
-        byId.set(use.id, result)
-      }),
-    )
+    const tasks = toolUses.filter(use => use.name === 'Task')
+    const limit = Math.max(1, Math.floor(Number(this.config?.subagentMaxParallel) || DEFAULT_SUBAGENT_MAX_PARALLEL))
+    await mapWithLimit(tasks, limit, async use => {
+      byId.set(use.id, await this.runToolWithPreview(use))
+    })
 
     this.throwIfAborted()
-    for (const use of serial) {
-      byId.set(use.id, await this.runToolWithPreview(use))
+    // 其余工具按原顺序执行；连续的无副作用只读工具可以限量并行（如同时读多个文件/搜索），
+    // 写操作与未知工具仍是串行屏障，避免后一个调用看到前一个调用的半成品状态。
+    const rest = toolUses.filter(use => use.name !== 'Task')
+    let index = 0
+    while (index < rest.length) {
+      const use = rest[index]
+      if (!PARALLEL_READ_TOOLS.has(use.name)) {
+        byId.set(use.id, await this.runToolWithPreview(use))
+        index += 1
+        continue
+      }
+      let end = index
+      while (end < rest.length && PARALLEL_READ_TOOLS.has(rest[end].name)) end += 1
+      const group = rest.slice(index, end)
+      if (group.length === 1) byId.set(group[0].id, await this.runToolWithPreview(group[0]))
+      else {
+        await mapWithLimit(group, MAX_PARALLEL_READ_TOOLS, async item => {
+          byId.set(item.id, await this.runToolWithPreview(item))
+        })
+      }
+      index = end
     }
 
     return toolUses.map(use => byId.get(use.id))

@@ -14,6 +14,7 @@ export const WORKER_EXCLUDED = new Set([
   'VersionRollback',
   'AskUserQuestion',
   'Task',
+  'TaskManage',
 ])
 
 const EXCLUDED_KEYS = new Set([...WORKER_EXCLUDED].map(name => name.toLowerCase()))

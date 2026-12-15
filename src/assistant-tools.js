@@ -3,7 +3,8 @@
 // 工具本身不实现执行，执行由 ctx.assistant 注入的 spawnWorker 完成。
 
 import { describeRegistry, resolveAgent, resolveProject } from '../core/assistant/registry.js'
-import { failedDependencies, mapWithLimit, normalizeTasks, taskLevels } from '../core/assistant/plan.js'
+import { normalizeTasks, taskLevels } from '../core/assistant/plan.js'
+import { runTaskGraph } from '../core/parallel.js'
 import { summarizeResult } from '../core/assistant/context.js'
 import { spaceExcerpt } from '../core/assistant/space.js'
 import { openTodos, repeatedTasks } from '../core/assistant/loop.js'
@@ -12,6 +13,7 @@ import { gitLog, gitStatus } from './versions.js'
 import { loadGlobalMemory, loadMemory, loadProjectMemory } from './memory.js'
 import { queryOverlap, selectMemory } from '../core/insights/memory-rank.js'
 import { resolveWorkerTools } from './worker-tools.js'
+import { resolveModelEntry } from './model-registry.js'
 
 // 执行 Agent 的结论超过这个长度就整篇落盘：Router 的上下文只留摘要，
 // 需要全文时按路径读回，避免长任务的结论把 Router 的窗口挤爆。
@@ -134,7 +136,7 @@ export function createRouteTool() {
     name: 'Route',
     readOnly: false,
     description:
-      'Dispatch self-contained tasks to projects and sub-agents. Tasks in one call that do not depend on each other run in parallel; a task with depends_on waits for those tasks and receives their conclusions. Each worker only sees its own task brief plus the memory relevant to that task, so every goal must be complete on its own.',
+      'Dispatch self-contained tasks to projects and sub-agents. Tasks in one call that do not depend on each other run in parallel; a task with depends_on waits for those tasks and receives their conclusions. Each worker only sees its own task brief plus the memory relevant to that task, so every goal must be complete on its own. A task can pick agent (profile), model (registered model name/id), timeout_ms, and retry/fallback options: retries, fallback_agent, fallback_model.',
     input_schema: {
       type: 'object',
       properties: {
@@ -146,6 +148,7 @@ export function createRouteTool() {
               id: { type: 'string', description: 'short id used by depends_on and in the timeline' },
               project: { type: 'string', description: 'registered project name; defaults to the current workspace' },
               agent: { type: 'string', description: 'registered agent profile name; defaults to the built-in worker' },
+              model: { type: 'string', description: '模型登记表里的名称或模型 ID；覆盖画像与 Router 模型' },
               goal: { type: 'string', description: 'complete instructions; the worker has no memory of this conversation' },
               context: { type: 'string', description: 'user intent, background and confirmed facts needed by this task' },
               acceptance: { type: 'string', description: 'verifiable completion conditions, tests or expected output' },
@@ -161,6 +164,10 @@ export function createRouteTool() {
                 type: 'string',
                 description: '上一次这件事的任务 id：返工或续做时复用它的对话与结论，不要从零重读材料',
               },
+              timeout_ms: { type: 'number', description: '这个任务的执行超时毫秒数（覆盖 assistantWorkerTimeoutMs）' },
+              retries: { type: 'number', description: '首次失败或超时后最多再试几次（默认 0，不自动重试）' },
+              fallback_agent: { type: 'string', description: '重试时改用的画像名' },
+              fallback_model: { type: 'string', description: '重试时改用的模型登记名或 ID' },
             },
             required: ['goal', 'acceptance'],
           },
@@ -195,7 +202,32 @@ export function createRouteTool() {
             profileErrors.push(`任务 "${task.id}"：${error.message}`)
           }
         }
-        targets.set(task.id, { project, agent })
+        // 重试降级画像与任务/画像模型都在派发前校验，缺哪项当场说清，不让整批任务跑到一半才失败。
+        const fallbackAgent = task.fallbackAgent ? resolveAgent(state.registry, task.fallbackAgent) : null
+        if (task.fallbackAgent && !fallbackAgent) {
+          throw new Error(`任务 "${task.id}" 的 fallback_agent "${task.fallbackAgent}" 不在路由表里：可用画像见 Perceive`)
+        }
+        if (fallbackAgent) {
+          try {
+            resolveWorkerTools(fallbackAgent)
+          } catch (error) {
+            profileErrors.push(`任务 "${task.id}" 的 fallback_agent：${error.message}`)
+          }
+        }
+        const modelNames = [
+          task.model,
+          task.model ? '' : agent?.model,
+          task.fallbackModel,
+          task.fallbackModel ? '' : fallbackAgent?.model,
+        ].filter(Boolean)
+        for (const wanted of modelNames) {
+          try {
+            await resolveModelEntry(wanted)
+          } catch (error) {
+            profileErrors.push(`任务 "${task.id}"：${error.message}`)
+          }
+        }
+        targets.set(task.id, { project, agent, fallbackAgent })
       }
       if (profileErrors.length) throw new Error(`派发计划有误：\n${profileErrors.join('\n')}`)
 
@@ -227,7 +259,6 @@ export function createRouteTool() {
           throw new Error(`任务 "${task.id}" 指向的事项「${task.space}」读不出：${error.message}`)
         }
       }
-      const failed = new Set()
       const maxParallel = Math.max(1, Number(state.maxParallel) || DEFAULT_MAX_PARALLEL)
       // 同一个项目派多个任务时，记忆只读一次；并发 worker 各自读一遍只是重复 IO。
       const memoryByProject = new Map()
@@ -237,60 +268,101 @@ export function createRouteTool() {
         }
         return memoryByProject.get(project.path)
       }
-      for (const level of levels) {
-        const settled = await mapWithLimit(level, maxParallel, async task => {
-          const blocked = failedDependencies(task, failed)
-          if (blocked.length) {
-            // 上游失败就跳过：让 Router 看到"这一批没跑完"，重新拆任务或先修上游。
-            return {
-              task,
-              durationMs: 0,
-              skipped: true,
-              outcome: { ok: false, text: '', error: `上游任务 ${blocked.join('、')} 失败，已跳过` },
-            }
-          }
+      const records = new Map()
+      // 任务一结束就把结果记进 inherited：下游任务依赖它，必须在被调度前就绪。
+      const recordOutcome = async (task, outcome, durationMs, skipped = false, attempts = 1) => {
+        const artifact =
+          !skipped && outcome.ok && typeof ctx.saveArtifact === 'function' && (outcome.text ?? '').length > ARTIFACT_THRESHOLD
+            ? await ctx.saveArtifact(outcome.text, { prefix: `task-${task.id}` }).catch(() => null)
+            : null
+        const record = {
+          id: task.id,
+          goal: task.goal,
+          ok: outcome.ok,
+          text: outcome.text ?? '',
+          error: outcome.error ?? '',
+          durationMs,
+          attempts,
+          skipped,
+          artifact: artifact ?? '',
+          status: outcome.status ?? (outcome.ok ? 'completed' : 'error'),
+          endReason: outcome.endReason ?? (outcome.ok ? 'completed' : 'error'),
+          openTodos: outcome.openTodos ?? [],
+          verification: outcome.verification ?? null,
+          resumed: outcome.resumed === true,
+          summary: outcome.ok ? (outcome.text ?? '').split('\n')[0].slice(0, 120) : '',
+        }
+        records.set(task.id, record)
+        inherited[task.id] = outcome.ok
+          ? artifact
+            ? `${outcome.text}\n\n（全文已落盘：${artifact}）`
+            : outcome.text
+          : `（上游任务 ${task.id} 失败：${outcome.error}）`
+        return record
+      }
+
+      // 依赖感知调度：一个任务的上游一完成，下游就启动，不等同批的其他慢任务；
+      // 上游失败时下游仍按原语义跳过并写明原因。
+      const settled = await runTaskGraph(tasks, {
+        limit: maxParallel,
+        run: async task => {
           const started = Date.now()
           const target = targets.get(task.id)
-          const outcome = await state.spawnWorker(task, {
-            ...target,
-            memory: await memoryFor(target.project),
-            results: inherited,
-            todos: ctx.todos,
-            space: spaceTexts.get(task.space) ?? '',
-          })
-          return { task, outcome, durationMs: Date.now() - started }
-        })
-        for (const { task, outcome, durationMs, skipped = false } of settled) {
-          const artifact =
-            outcome.ok && typeof ctx.saveArtifact === 'function' && (outcome.text ?? '').length > ARTIFACT_THRESHOLD
-              ? await ctx.saveArtifact(outcome.text, { prefix: `task-${task.id}` }).catch(() => null)
-              : null
-          const record = {
-            id: task.id,
-            goal: task.goal,
-            ok: outcome.ok,
-            text: outcome.text ?? '',
-            error: outcome.error ?? '',
-            durationMs,
-            skipped,
-            artifact: artifact ?? '',
-            status: outcome.status ?? (outcome.ok ? 'completed' : 'error'),
-            endReason: outcome.endReason ?? (outcome.ok ? 'completed' : 'error'),
-            openTodos: outcome.openTodos ?? [],
-            verification: outcome.verification ?? null,
-            resumed: outcome.resumed === true,
-            summary: outcome.ok ? (outcome.text ?? '').split('\n')[0].slice(0, 120) : '',
+          const memory = await memoryFor(target.project)
+          const maxRetries = Math.max(0, Number(task.retries) || 0)
+          let attempt = 0
+          let outcome = null
+          let current = {
+            project: target.project,
+            agent: target.agent,
+            model: task.model || target.agent?.model || '',
+            timeoutMs: task.timeoutMs || 0,
           }
-          if (!outcome.ok) failed.add(task.id)
-          inherited[task.id] = outcome.ok
-            ? artifact
-              ? `${outcome.text}\n\n（全文已落盘：${artifact}）`
-              : outcome.text
-            : `（上游任务 ${task.id} 失败：${outcome.error}）`
-          summaries.push(record)
-          if (!skipped) state.round.dispatched += 1
-          state.round.results.push(record)
-        }
+          // 失败/超时可显式重试（retries）；fallback_agent / fallback_model 只在重试时替换，
+          // 首次仍按原画像与模型执行，避免悄悄换掉用户预期的执行者。
+          while (true) {
+            attempt += 1
+            outcome = await state.spawnWorker(task, {
+              ...current,
+              memory,
+              results: inherited,
+              todos: ctx.todos,
+              space: spaceTexts.get(task.space) ?? '',
+              attempt,
+            })
+            if (outcome.ok || attempt > maxRetries) break
+            const nextAgent = target.fallbackAgent ?? current.agent
+            const nextModel = task.fallbackModel || (target.fallbackAgent ? target.fallbackAgent.model : '') || current.model
+            await state.agent.logLedger?.('route_task_retry', {
+              id: task.id,
+              attempt,
+              error: String(outcome.error ?? '').slice(0, 300),
+              endReason: outcome.endReason ?? null,
+              agent: nextAgent?.name ?? null,
+              model: nextModel || null,
+            })
+            current = { ...current, agent: nextAgent, model: nextModel }
+          }
+          const durationMs = Date.now() - started
+          await recordOutcome(task, outcome, durationMs, false, attempt)
+          return { task, outcome, durationMs, skipped: false, attempts: attempt }
+        },
+        isFailure: entry => entry?.skipped === true || entry?.outcome?.ok === false,
+        skip: (task, blocked) => ({
+          task,
+          durationMs: 0,
+          skipped: true,
+          outcome: { ok: false, text: '', error: `上游任务 ${blocked.join('、')} 失败，已跳过` },
+        }),
+      })
+      for (const { task, outcome, durationMs, skipped } of settled) {
+        const record = skipped
+          ? await recordOutcome(task, outcome, durationMs, true)
+          : records.get(task.id)
+        if (!record) continue
+        summaries.push(record)
+        if (!skipped) state.round.dispatched += 1
+        state.round.results.push(record)
       }
 
       const done = summaries.filter(item => item.ok).length

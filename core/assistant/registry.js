@@ -39,6 +39,8 @@ export function normalizeAgent(raw, index = 0) {
     description: String(raw.description ?? '').trim(),
     tools,
     prompt: String(raw.prompt ?? '').trim(),
+    // 画像可以指定模型登记名：任务级 model 优先，其次是画像的 model，最后用父会话模型。
+    model: String(raw.model ?? '').trim(),
   }
 }
 
@@ -103,7 +105,8 @@ export function describeRegistry(registry) {
     lines.push(`Agents (${agents.length}):`)
     for (const agent of agents) {
       const tools = agent.tools.length ? `  tools: ${agent.tools.join(', ')}` : ''
-      lines.push(`- ${agent.name}${agent.description ? `  — ${agent.description}` : ''}${tools}`)
+      const model = agent.model ? `  model: ${agent.model}` : ''
+      lines.push(`- ${agent.name}${agent.description ? `  — ${agent.description}` : ''}${tools}${model}`)
     }
   }
   return lines.join('\n')

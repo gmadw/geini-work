@@ -15,7 +15,7 @@ export const BASE_URL_GROUPS = [
         endpoints: {
           openai: 'https://api.deepseek.com',
           responses: 'https://api.deepseek.com',
-          anthropic: 'https://api.deepseek.com/anthropic',
+          anthropic: 'https://api.deepseek.com',
         },
       },
       {
@@ -82,9 +82,9 @@ export const BASE_URL_GROUPS = [
       {
         name: '百度千帆',
         endpoints: {
-          openai: 'https://qianfan.baidubce.com/v2',
-          responses: 'https://qianfan.baidubce.com/v2',
-          anthropic: 'https://qianfan.baidubce.com/v2',
+          openai: 'https://qianfan.baidubce.com',
+          responses: 'https://qianfan.baidubce.com',
+          anthropic: 'https://qianfan.baidubce.com',
         },
       },
       {

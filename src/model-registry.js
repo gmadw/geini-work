@@ -3,7 +3,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { geiniPath } from './config.js'
-import { configEntry, findActiveEntry, normalizeModelEntry } from '../core/model-registry.js'
+import { configEntry, entryConfigPatch, findActiveEntry, normalizeModelEntry } from '../core/model-registry.js'
 
 export function modelRegistryFile() {
   return process.env.GEINI_MODEL_REGISTRY || geiniPath('models.json')
@@ -87,4 +87,53 @@ export async function removeModelEntry(name, { file = modelRegistryFile() } = {}
   if (kept.length === loaded.models.length) throw new Error(`没有名为「${name}」的模型`)
   const saved = await saveModelRegistry(kept, { file })
   return { file, removed: name, models: saved.models }
+}
+
+// 按登记名（精确、再大小写不敏感）、provider/model 或唯一的模型 ID 找条目。
+// 子任务/画像/cron/顾问共用这一份解析，避免各处内联出不同规则。
+export function findModelEntry(models = [], wanted) {
+  const needle = String(wanted ?? '').trim()
+  if (!needle) return null
+  const list = Array.isArray(models) ? models : []
+  const exact = list.find(entry => entry?.name === needle)
+  if (exact) return exact
+  const lower = needle.toLowerCase()
+  const byName = list.find(entry => String(entry?.name ?? '').toLowerCase() === lower)
+  if (byName) return byName
+  const slash = needle.indexOf('/')
+  if (slash > 0) {
+    const provider = needle.slice(0, slash).toLowerCase()
+    const model = needle.slice(slash + 1)
+    const byProvider = list.filter(
+      entry => String(entry?.provider ?? '').toLowerCase() === provider && entry?.model === model,
+    )
+    if (byProvider.length) return byProvider[0]
+  }
+  const byModel = list.filter(entry => entry?.model === needle)
+  return byModel.length === 1 ? byModel[0] : null
+}
+
+export async function resolveModelEntry(wanted, { file = modelRegistryFile() } = {}) {
+  const loaded = await loadModelRegistry({ file })
+  const entry = findModelEntry(loaded.models, wanted)
+  if (!entry) {
+    throw new Error(`模型 "${wanted}" 不在模型登记表里：先运行 geini models 登记，或检查 ${loaded.file}`)
+  }
+  return entry
+}
+
+// 把模型条目叠加到现有配置上，返回新对象：并发子任务各自换 client，绝不修改宿主共享的 config。
+export function applyModelEntry(baseConfig = {}, entry) {
+  const pricing = entry?.pricing
+    ? { ...(baseConfig.pricing ?? {}), [entry.model]: entry.pricing }
+    : baseConfig.pricing
+  return {
+    ...baseConfig,
+    ...entryConfigPatch(entry),
+    maxTokens: entry.maxTokens ?? baseConfig.maxTokens,
+    maxContextTokens: entry.maxContextTokens ?? baseConfig.maxContextTokens,
+    pricing,
+    // mock 是整机离线模式：测试与离线演示不能因为指定了登记模型就访问网络。
+    mock: baseConfig.mock === true,
+  }
 }

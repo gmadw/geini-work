@@ -1,4 +1,8 @@
 
+import { mapWithLimit } from '../parallel.js'
+
+export { mapWithLimit }
+
 // 派发计划：把 Router 给的任务列表归一化，并按依赖切成可并行的批次。
 // Router 只描述"要做什么"和"谁先谁后"，具体怎么并行由这里算出来。
 
@@ -33,6 +37,15 @@ export function normalizeTask(raw, index, { defaultProject = '', defaultAgent = 
     space: String(raw.space ?? '').trim(),
     // 续用：同一个任务 id 的返工复用上一次的会话与判断，而不是从零重读材料。
     continues: String(raw.continues ?? '').trim(),
+    // 任务级模型：模型登记名或模型 ID；覆盖画像的 model 与 Router 自身的模型。
+    model: String(raw.model ?? '').trim(),
+    // 失败/超时重试：retries 是首次之外最多再试几次；fallback 只在重试时替换画像或模型。
+    retries: Number.isInteger(Number(raw.retries)) && Number(raw.retries) >= 0 ? Math.floor(Number(raw.retries)) : 0,
+    fallbackAgent: String(raw.fallback_agent ?? raw.fallbackAgent ?? '').trim(),
+    fallbackModel: String(raw.fallback_model ?? raw.fallbackModel ?? '').trim(),
+    timeoutMs: Number.isFinite(Number(raw.timeout_ms ?? raw.timeoutMs)) && Number(raw.timeout_ms ?? raw.timeoutMs) > 0
+      ? Math.floor(Number(raw.timeout_ms ?? raw.timeoutMs))
+      : 0,
   }
 }
 
@@ -46,6 +59,18 @@ export function normalizeTasks(input, options = {}) {
     if (!task) {
       errors.push(`第 ${index + 1} 个任务缺少 goal（或 prompt）：每个任务都要写清要做什么`)
       return
+    }
+    if (raw?.retries !== undefined && raw?.retries !== null && raw?.retries !== '') {
+      const value = Number(raw.retries)
+      if (!Number.isInteger(value) || value < 0) {
+        errors.push(`任务 "${task.id}" 的 retries 必须是非负整数（0 表示不自动重试）`)
+      }
+    }
+    if (raw?.timeout_ms !== undefined && raw?.timeout_ms !== null && raw?.timeout_ms !== '') {
+      const value = Number(raw.timeout_ms)
+      if (!Number.isFinite(value) || value <= 0) {
+        errors.push(`任务 "${task.id}" 的 timeout_ms 必须是正数（毫秒）或省略`)
+      }
     }
     if (tasks.some(existing => existing.id === task.id)) {
       errors.push(`任务 id "${task.id}" 重复：id 用来表达依赖，必须唯一`)
@@ -100,26 +125,7 @@ export function failedDependencies(task, failed) {
   return ids.filter(id => failed.has(id))
 }
 
-// 同一批任务并行跑，但并发数有上限：一次 Route 派 10 个任务就同时开 10 个执行 Agent，
-// 每个都在发模型请求，费用、限流与本机负载一起失控。返回顺序与输入一致。
-export async function mapWithLimit(items, limit, worker) {
-  const list = [...(items ?? [])]
-  const size = Math.max(1, Math.floor(Number(limit) || 1))
-  const results = new Array(list.length)
-  let next = 0
-  const runners = Array.from({ length: Math.min(size, list.length) }, async () => {
-    for (;;) {
-      const index = next
-      next += 1
-      if (index >= list.length) return
-      results[index] = await worker(list[index], index)
-    }
-  })
-  await Promise.all(runners)
-  return results
-}
-
-// levels[0] 是没有任何依赖的任务：同一层并行跑，层与层之间串行。
+// levels[0] 是没有任何依赖的任务：同一层可并行跑，层与层之间有顺序。
 export function taskLevels(tasks) {
   const cycle = findCycle(tasks)
   if (cycle) {

@@ -5,7 +5,7 @@ import { createExtensionRegistry } from './extensions.js'
 import { loadMcpConfig, loadProjectMcpServers, mergeMcpServers } from './mcp.js'
 import { registerTool, TOOL_BY_NAME } from './tools.js'
 import { createWorktreeTools } from './worktree.js'
-import { createTaskTool } from './subagent.js'
+import { createTaskTool, createTaskManageTool } from './subagent.js'
 import { createAcpTool } from './acp.js'
 import { createVerifyTool } from './verify.js'
 import { loadAcpRunners } from './acp-runners.js'
@@ -48,6 +48,7 @@ export async function createRuntime({ cwd, enableMcp = true, enablePlugins = tru
   extensions.bindTools(extraTools)
   extraTools.push(...createWorktreeTools())
   extraTools.push(createTaskTool())
+  extraTools.push(createTaskManageTool())
   const acpRunners = await readAcpRunners()
   extraTools.push(createAcpTool({ runners: acpRunners }))
   extraTools.push(createVerifyTool({ runners: acpRunners }))

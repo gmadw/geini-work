@@ -63,6 +63,9 @@ import {
   enrichMcpServers,
   loadMcpCatalog,
   rememberMcpCatalog,
+  loadMcpToolCache,
+  rememberMcpToolsCache,
+  cachedToolsFor,
 } from '../src/mcp.js'
 import { extractSymbols, familyOf, toPosix } from '../mcp/_lib/symbols.mjs'
 import { loadPlugins } from '../src/plugins.js'
@@ -299,7 +302,7 @@ import { checkPort, findFreePort, listListeningPorts } from '../src/ports.js'
 import { expandHome, resolveDirectory, checkDirectory, isInside } from '../src/workdir.js'
 import { conversationText, lastAssistantText, transcriptText } from '../src/transcript.js'
 import { browserCommand, fileCommand, hyperlink, openBrowser, openFile } from '../src/browser.js'
-import { buildSystemPromptParts } from '../src/system-prompt.js'
+import { buildSystemPromptParts, basePromptFor } from '../src/system-prompt.js'
 import { unifiedPatch, patchFromToolCall } from '../core/diff.js'
 import {
   groupTurns,
@@ -6019,7 +6022,7 @@ await check('tools: MCP tools ship as an index and ToolSearch hands back the ful
     const fetched = await executeTool('ToolSearch', { names: [name, 'Read', 'mcp__demo__nope'] }, agent.ctx)
     assert.match(fetched, /## mcp__demo__query/)
     assert.match(fetched, /第二行细节/, 'ToolSearch 返回完整说明')
-    assert.match(fetched, /"required": \[\s*"filter"\s*\]/, 'ToolSearch 返回完整 schema')
+    assert.match(fetched, /"required":\s*\[\s*"filter"\s*\]/, 'ToolSearch 返回完整 schema')
     assert.match(fetched, /## Read/)
     assert.match(fetched, /## mcp__demo__nope\n未注册/)
 
@@ -11664,7 +11667,7 @@ await check('config: 配置里的端点与密钥压过厂商环境变量，GEINI
           GEINI_CONFIG_FILE: configFile,
           GEINI_BASE_URL: '',
           GEINI_API_KEY: '',
-          ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
+          ANTHROPIC_BASE_URL: 'https://api.deepseek.com',
           ANTHROPIC_API_KEY: 'env-key',
           ...extra,
         },
@@ -11688,7 +11691,7 @@ await check('config: 配置里的端点与密钥压过厂商环境变量，GEINI
     // 配置文件里没写这两项时，厂商环境变量照旧当兜底：只 export 一个 key 就能跑。
     await writeFile(configFile, JSON.stringify({ provider: 'anthropic', model: 'x/y' }), 'utf8')
     const fallback = run({})
-    assert.equal(fallback.baseUrl, 'https://api.deepseek.com/anthropic', '没配端点时仍读 ANTHROPIC_BASE_URL')
+    assert.equal(fallback.baseUrl, 'https://api.deepseek.com', '没配端点时仍读 ANTHROPIC_BASE_URL')
     assert.equal(fallback.apiKey, 'env-key')
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -12183,7 +12186,7 @@ await check('web ui: 厂商预设按 API 类型一一对应，地址落在各自
   }
 
   // 换协议时地址跟着走：同一家的该协议端点优先，其次是该协议的默认地址；自建网关不动。
-  assert.equal(rewireUrl('https://api.deepseek.com/anthropic', 'openai'), 'https://api.deepseek.com')
+  assert.equal(rewireUrl('https://api.deepseek.com', 'openai'), 'https://api.deepseek.com')
   assert.equal(rewireUrl('https://api.siliconflow.cn/v1', 'anthropic'), 'https://api.siliconflow.cn/v1')
   assert.equal(rewireUrl('https://open.bigmodel.cn/api/paas/v4', 'anthropic'), 'https://api.anthropic.com')
   assert.equal(rewireUrl('https://gateway.internal/proxy', 'anthropic'), undefined)
@@ -22581,13 +22584,25 @@ await check('memory: 写入前检测语义冲突，冲突双方都进候选队�
   }
 })
 
-await check('subagent: Task 工具不再声明做不到的 run_in_background', async () => {
-  const { createTaskTool } = await import('../src/subagent.js')
+await check('subagent: Task 工具声明真实可用的后台、模型、画像与超时参数', async () => {
+  const { createTaskTool, createTaskManageTool } = await import('../src/subagent.js')
   const tool = createTaskTool()
-  assert.equal('run_in_background' in tool.input_schema.properties, false, '留一个假参数比没有更糟')
-  assert.deepEqual(Object.keys(tool.input_schema.properties).sort(), ['append', 'description', 'prompt', 'role'])
+  assert.deepEqual(Object.keys(tool.input_schema.properties).sort(), [
+    'agent',
+    'append',
+    'description',
+    'model',
+    'prompt',
+    'role',
+    'run_in_background',
+    'timeout_ms',
+  ])
   assert.deepEqual(tool.input_schema.required, ['description', 'prompt'])
   assert.deepEqual(tool.input_schema.properties.role.enum, ['worker', 'explore', 'verifier'])
+  assert.equal(tool.input_schema.properties.run_in_background.type, 'boolean')
+  const manage = createTaskManageTool()
+  assert.deepEqual(manage.input_schema.properties.action.enum, ['list', 'status', 'cancel'])
+  assert.equal(manage.readOnly, true)
 })
 
 await check('session: fork 复制历史到新会话，原会话不动，--turn 停在指定轮', async () => {
@@ -22987,6 +23002,739 @@ await check('digest: CLI 导出清单不调模型，mock 下失败块如实列�
   } finally {
     await rm(base, { recursive: true, force: true, maxRetries: 200 })
   }
+})
+
+await check('core: 并发调度按依赖提前启动下游，不做整层栅栏，失败会连锁跳过', async () => {
+  const { mapWithLimit, runTaskGraph } = await import('../core/parallel.js')
+  const { mapWithLimit: planMap } = await import('../core/assistant/plan.js')
+  assert.equal(planMap, mapWithLimit, 'plan.js 复用 core/parallel 的同一份实现')
+
+  let running = 0
+  let peak = 0
+  const ordered = await mapWithLimit([20, 5, 10], 2, async (delay, index) => {
+    running += 1
+    peak = Math.max(peak, running)
+    await new Promise(resolve => setTimeout(resolve, delay))
+    running -= 1
+    return index
+  })
+  assert.deepEqual(ordered, [0, 1, 2], '结果顺序与输入一致')
+  assert.equal(peak, 2, '并发不超过上限')
+
+  let releaseSlow
+  const slowGate = new Promise(resolve => {
+    releaseSlow = resolve
+  })
+  const started = []
+  const pending = runTaskGraph(
+    [
+      { id: 'slow', dependsOn: [] },
+      { id: 'a', dependsOn: [] },
+      { id: 'b', dependsOn: ['a'] },
+    ],
+    {
+      limit: 2,
+      run: async task => {
+        started.push(task.id)
+        if (task.id === 'slow') await slowGate
+        return { ok: true, id: task.id }
+      },
+    },
+  )
+  await new Promise(resolve => setTimeout(resolve, 5))
+  assert.ok(started.includes('a') && started.includes('b'), 'a 完成后 b 立刻启动，不等同批的 slow')
+  releaseSlow()
+  const results = await pending
+  assert.deepEqual(results.map(item => item.id), ['slow', 'a', 'b'], '结果按输入顺序返回')
+
+  const ran = []
+  const skipped = []
+  const settled = await runTaskGraph(
+    [
+      { id: 'a', dependsOn: [] },
+      { id: 'b', dependsOn: ['a'] },
+      { id: 'c', dependsOn: ['b'] },
+      { id: 'd', dependsOn: [] },
+    ],
+    {
+      limit: 2,
+      run: async task => {
+        ran.push(task.id)
+        return task.id === 'a' ? { ok: false } : { ok: true }
+      },
+      skip: (task, blocked) => {
+        skipped.push([task.id, blocked])
+        return { skipped: true, ok: false }
+      },
+    },
+  )
+  assert.deepEqual(ran.slice().sort(), ['a', 'd'], '被失败上游挡住的任务不会被执行')
+  assert.deepEqual(skipped, [['b', ['a']], ['c', ['b']]], '跳过沿依赖链连锁传播')
+  assert.deepEqual(settled.map(item => item?.skipped === true), [false, true, true, false])
+})
+
+await check('agent: 连续只读工具并行执行且受上限约束，写工具保持串行屏障', async () => {
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  const events = []
+  let running = 0
+  let peak = 0
+  agent.runToolWithPreview = async use => {
+    running += 1
+    peak = Math.max(peak, running)
+    events.push(`start:${use.id}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    events.push(`end:${use.id}`)
+    running -= 1
+    return { type: 'tool_result', tool_use_id: use.id, content: use.id }
+  }
+  const uses = [
+    { id: 'r1', name: 'Read', input: {} },
+    { id: 'r2', name: 'Grep', input: {} },
+    { id: 'r3', name: 'Glob', input: {} },
+    { id: 'w1', name: 'Write', input: {} },
+    { id: 'r4', name: 'Read', input: {} },
+  ]
+  const results = await agent.runToolBatch(uses)
+  assert.equal(peak, 3, '连续三个只读工具并行执行')
+  assert.deepEqual(results.map(result => result.content), ['r1', 'r2', 'r3', 'w1', 'r4'], '结果仍按调用顺序返回')
+  const firstGroupEnd = Math.max(events.indexOf('end:r1'), events.indexOf('end:r2'), events.indexOf('end:r3'))
+  assert.ok(events.indexOf('start:w1') > firstGroupEnd, '写工具必须等前面的只读组全部结束')
+  assert.ok(events.indexOf('start:r4') > events.indexOf('end:w1'), '写之后的读取不会越过写操作')
+})
+
+await check('subagent: Task 批处理受 subagentMaxParallel 约束并按原顺序返回', async () => {
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', subagentMaxParallel: 2 },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  let running = 0
+  let peak = 0
+  agent.runToolWithPreview = async use => {
+    running += 1
+    peak = Math.max(peak, running)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    running -= 1
+    return { type: 'tool_result', tool_use_id: use.id, content: use.input.description }
+  }
+  const uses = [1, 2, 3, 4, 5].map(n => ({
+    type: 'tool_use',
+    id: `task-${n}`,
+    name: 'Task',
+    input: { description: `job-${n}`, prompt: 'p' },
+  }))
+  const results = await agent.runToolBatch(uses)
+  assert.equal(peak, 2, '同一轮并行 Task 受配置上限约束')
+  assert.deepEqual(
+    results.map(result => result.content),
+    ['job-1', 'job-2', 'job-3', 'job-4', 'job-5'],
+    '结果仍按调用顺序返回',
+  )
+  const configured = await loadConfig({ subagentMaxParallel: 2 })
+  assert.equal(configured.subagentMaxParallel, 2)
+  assert.equal((await loadConfig({})).subagentMaxParallel, 4, '默认上限是 4')
+  await assert.rejects(() => loadConfig({ subagentMaxParallel: 0 }), /subagentMaxParallel 必须为正整数/)
+})
+
+await check('subagent: 子代理拿到自足提示块，主提示与 Router 提示写明并行编排准则', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-prompt-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    await agent.spawnSubAgent({ description: 'probe', prompt: 'look around', role: 'explore' })
+    const child = agent.subagents.get('probe')
+    assert.match(child.system, /# 子代理任务/)
+    assert.match(child.system, /结论要自足/)
+
+    const prompt = await buildSystemPrompt(dir)
+    assert.match(prompt, /## 解决问题/)
+    assert.match(prompt, /## 子代理与并行编排/)
+    assert.match(prompt, /role=explore/)
+    assert.match(prompt, /append=true/)
+    const { ROUTER_PROMPT } = await import('../core/assistant/prompt.js')
+    assert.match(ROUTER_PROMPT, /并行拆分与汇合/)
+    assert.match(ROUTER_PROMPT, /上游一完成/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('subagent: run_in_background 立即返回句柄，完成后自动回注并记账', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-bg-'))
+  const events = []
+  const script = path.join(dir, 'child-bg.json')
+  await writeFile(script, JSON.stringify([
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: `node -e "setTimeout(()=>console.log('child-bg-ok'),300)"` } }] },
+    { role: 'assistant', content: [{ type: 'text', text: '后台子代理结果 ok' }] },
+  ]))
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = script
+  const { createTaskTool: makeTaskTool, createTaskManageTool: makeManageTool } = await import('../src/subagent.js')
+  for (const tool of [makeTaskTool(), makeManageTool()]) {
+    if (!TOOL_BY_NAME.has(tool.name)) registerTool(tool)
+  }
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      artifactsDir: path.join(dir, 'artifacts'),
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+      ledgerSink: (event, data) => events.push({ event, ...data }),
+    })
+    await agent.init()
+    agent.client.setScenario([
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'bg1', name: 'Task', input: { description: 'bg job', prompt: 'go', run_in_background: true } }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '我先做别的' }] },
+    ])
+    await agent.send('start')
+    assert.equal(agent.lastTurn.endReason, 'waiting', '后台子代理没结束时本轮是 waiting')
+    const toolResult = agent.messages
+      .flatMap(message => (Array.isArray(message.content) ? message.content : []))
+      .find(block => block.type === 'tool_result' && block.tool_use_id === 'bg1')
+    assert.match(toolResult.content, /background bg-\d+/)
+    assert.match(toolResult.content, /run_id/)
+    assert.match(toolResult.content, /不要轮询/)
+    const handleId = toolResult.content.match(/background (bg-\d+)/)[1]
+
+    const deadline = Date.now() + 10_000
+    let note = null
+    while (!note && Date.now() < deadline) {
+      note = agent.messages.find(message => message.meta?.kind === 'background')
+      if (!note) await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.ok(note, '后台子代理结束时必须回注隐藏消息')
+    assert.match(note.content, /后台子代理 "bg job"/)
+    assert.match(note.content, /后台子代理结果 ok/)
+    assert.match(note.content, /run_id/)
+
+    const run = [...agent.subagentRuns.values()].find(item => item.description === 'bg job')
+    assert.ok(run?.runId)
+    assert.equal(run.status, 'completed')
+    assert.equal(run.background, true)
+    assert.equal(run.backgroundId, handleId)
+    assert.equal(run.result.runId, run.runId)
+    assert.equal(run.result.background, true)
+    const start = events.find(event => event.event === 'subagent_start' && event.runId === run.runId)
+    const end = events.find(event => event.event === 'subagent_end' && event.runId === run.runId)
+    assert.ok(start?.background === true && start.backgroundId === handleId, '账本 run_id 关联后台句柄')
+    assert.equal(end.ok, true)
+    assert.ok(events.some(event => event.event === 'background_start' && event.runId === run.runId))
+    assert.ok(events.some(event => event.event === 'background_done' && event.kind === 'task' && event.runId === run.runId))
+
+    const waited = await executeTool('Wait', { handle: handleId, timeout: 1_000 }, agent.ctx)
+    assert.match(waited, /后台子代理 "bg job"/)
+    assert.match(waited, /后台子代理结果 ok/)
+    const status = await executeTool('TaskManage', { action: 'status', id: run.runId }, agent.ctx)
+    assert.match(status, new RegExp(run.runId))
+    assert.match(status, /status: completed/)
+    assert.match(status, /后台子代理结果 ok/)
+    const list = await executeTool('TaskManage', { action: 'list' }, agent.ctx)
+    assert.match(list, /"bg job"/)
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('subagent: 后台子代理在完成前一直占住树级预算预留', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-bg-budget-'))
+  const script = path.join(dir, 'child-budget.json')
+  await writeFile(script, JSON.stringify([
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: `node -e "setTimeout(()=>console.log('budget-done'),150)"` } }] },
+    { role: 'assistant', content: [{ type: 'text', text: '预算测试完成' }] },
+  ]))
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = script
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', turnTokenBudget: 400 },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    const launched = await agent.spawnSubAgent({ description: 'budget-bg', prompt: 'go', background: true })
+    assert.match(launched.text, /background/)
+    assert.equal(agent.budgetLedger.reserved, 400, '后台子代理完成前预留不能被释放')
+    const waited = await executeTool('Wait', { handle: launched.handle.id, timeout: 5_000 }, agent.ctx)
+    assert.match(waited, /budget-bg/)
+    const deadline = Date.now() + 2_000
+    while (agent.budgetLedger.reserved !== 0 && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    }
+    assert.equal(agent.budgetLedger.reserved, 0, '子代理结束后释放预留额度')
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('subagent: 独立超时、取消与运行状态（run_id）管理', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-life-'))
+  const events = []
+  const script = path.join(dir, 'slow-child.json')
+  await writeFile(script, JSON.stringify([
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'slow1', name: 'Bash', input: { command: `node -e "setTimeout(()=>console.log('slow-child-done'),220)"` } }] },
+    { role: 'assistant', content: [{ type: 'text', text: '慢子代理完成' }] },
+  ]))
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = script
+  const { createTaskTool: makeTaskTool, createTaskManageTool: makeManageTool } = await import('../src/subagent.js')
+  for (const tool of [makeTaskTool(), makeManageTool()]) {
+    if (!TOOL_BY_NAME.has(tool.name)) registerTool(tool)
+  }
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+      ledgerSink: (event, data) => events.push({ event, ...data }),
+    })
+    await agent.init()
+
+    const timedOut = await executeTool('Task', { description: 'slow timeout', prompt: 'go', timeout_ms: 20 }, agent.ctx)
+    assert.match(timedOut, /未完成: timeout/)
+    const timeoutRun = [...agent.subagentRuns.values()].find(run => run.description === 'slow timeout')
+    assert.equal(timeoutRun.status, 'timeout')
+    const timeoutEnd = events.filter(event => event.event === 'subagent_end' && event.id === 'slow timeout').at(-1)
+    assert.equal(timeoutEnd.endReason, 'timeout')
+    assert.equal(timeoutEnd.ok, false)
+
+    const launched = await agent.spawnSubAgent({ description: 'cancellable', prompt: 'go', background: true })
+    const handleId = launched.handle.id
+    const cancelMessage = await executeTool('TaskManage', { action: 'cancel', id: handleId }, agent.ctx)
+    assert.match(cancelMessage, /已请求取消/)
+    const cancelRun = [...agent.subagentRuns.values()].find(run => run.description === 'cancellable')
+    const deadline = Date.now() + 6_000
+    let cancelNote = null
+    while ((cancelRun.status !== 'cancelled' || !cancelNote) && Date.now() < deadline) {
+      cancelNote = agent.messages.find(message => message.meta?.kind === 'background' && message.meta?.subagent === 'cancellable')
+      if (cancelRun.status !== 'cancelled' || !cancelNote) await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.equal(cancelRun.status, 'cancelled')
+    assert.ok(cancelNote, '取消后也必须回注结果')
+    assert.match(cancelNote.content, /cancelled|已取消/)
+    assert.ok(events.some(event => event.event === 'background_cancel' && event.id === handleId))
+
+    const [first, second] = await Promise.all([
+      agent.spawnSubAgent({ description: 'same', prompt: 'one' }),
+      agent.spawnSubAgent({ description: 'same', prompt: 'two' }),
+    ])
+    assert.match(first, /sub-agent "same"/)
+    assert.match(second, /sub-agent "same"/)
+    const sameRuns = [...agent.subagentRuns.values()].filter(run => run.description === 'same')
+    assert.equal(sameRuns.length, 2, '同名并行任务各自保留 run_id')
+    assert.notEqual(sameRuns[0].runId, sameRuns[1].runId)
+    const status = await executeTool('TaskManage', { action: 'status', id: sameRuns[0].runId }, agent.ctx)
+    assert.match(status, new RegExp(sameRuns[0].runId))
+    const listed = await executeTool('TaskManage', { action: 'list' }, agent.ctx)
+    assert.match(listed, new RegExp(sameRuns[1].runId))
+    await assert.rejects(
+      () => agent.spawnSubAgent({ description: 'bad-timeout', prompt: 'x', timeoutMs: -5 }),
+      /子代理超时无效/,
+    )
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('subagent: 画像与任务级模型选择复用 assistant.json 与模型登记表', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-model-'))
+  const modelsFile = path.join(dir, 'models.json')
+  await writeFile(modelsFile, JSON.stringify({
+    models: [
+      { name: 'light', provider: 'openai', baseUrl: 'https://light.example/v1', apiKey: 'k1', model: 'light-id', maxContextTokens: 64000, maxTokens: 4096 },
+      { name: 'heavy', provider: 'openai', baseUrl: 'https://heavy.example/v1', apiKey: 'k2', model: 'heavy-id', maxContextTokens: 128000, maxTokens: 8192 },
+    ],
+  }))
+  await writeFile(path.join(dir, 'assistant.json'), JSON.stringify({
+    agents: {
+      scout: {
+        description: '只读侦察',
+        tools: ['Read', 'Grep'],
+        prompt: '只做只读分析',
+        model: 'light',
+      },
+    },
+  }))
+  const previous = process.env.GEINI_MODEL_REGISTRY
+  process.env.GEINI_MODEL_REGISTRY = modelsFile
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    await agent.spawnSubAgent({ description: 'scout-light', prompt: 'look', role: 'explore', agent: 'scout' })
+    const light = agent.subagents.get('scout-light')
+    assert.equal(light.config.model, 'light-id', '画像 model 生效')
+    assert.equal(light.config.baseUrl, 'https://light.example/v1')
+    assert.equal(light.config.mock, true, 'mock 离线模式不能被登记模型带成联网')
+    assert.deepEqual([...light.allowedTools].sort(), ['Grep', 'Read'])
+    assert.match(light.system, /只做只读分析/, '画像提示进入子代理系统提示')
+
+    await agent.spawnSubAgent({ description: 'scout-heavy', prompt: 'look', agent: 'scout', model: 'heavy' })
+    const heavy = agent.subagents.get('scout-heavy')
+    assert.equal(heavy.config.model, 'heavy-id', '任务级 model 覆盖画像 model')
+    assert.equal(heavy.config.baseUrl, 'https://heavy.example/v1')
+
+    const { normalizeRegistry, describeRegistry } = await import('../core/assistant/registry.js')
+    const registry = normalizeRegistry({
+      agents: [{ name: 'scout', description: '只读侦察', tools: ['Read'], prompt: 'p', model: 'light' }],
+    })
+    assert.equal(registry.agents[0].model, 'light')
+    assert.match(describeRegistry(registry), /model: light/)
+
+    await assert.rejects(
+      () => agent.spawnSubAgent({ description: 'bad-profile', prompt: 'x', agent: 'nope' }),
+      /不在路由表/,
+    )
+    await assert.rejects(
+      () => agent.spawnSubAgent({ description: 'bad-model', prompt: 'x', model: 'nope' }),
+      /不在模型登记表/,
+    )
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MODEL_REGISTRY
+    else process.env.GEINI_MODEL_REGISTRY = previous
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('assistant: Route 任务级模型、失败/超时重试与降级画像/模型', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-route-retry-'))
+  const modelsFile = path.join(dir, 'models.json')
+  await writeFile(modelsFile, JSON.stringify({
+    models: [
+      { name: 'light', provider: 'openai', baseUrl: 'https://light.example/v1', apiKey: 'k1', model: 'light-id' },
+      { name: 'heavy', provider: 'openai', baseUrl: 'https://heavy.example/v1', apiKey: 'k2', model: 'heavy-id' },
+    ],
+  }))
+  await writeFile(path.join(dir, 'assistant.json'), JSON.stringify({
+    projects: [{ name: 'proj', path: '.' }],
+    agents: [
+      { name: 'coder', description: '写代码', tools: ['Read'], model: 'heavy' },
+      { name: 'reviewer', description: '复核', tools: ['Read'], model: 'heavy' },
+    ],
+  }))
+  const previous = process.env.GEINI_MODEL_REGISTRY
+  process.env.GEINI_MODEL_REGISTRY = modelsFile
+  const events = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+    ledgerSink: (event, data) => events.push({ event, ...data }),
+  })
+  let uninstall = null
+  try {
+    await agent.init()
+    const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+    uninstall = uninstallAssistantTools
+    const state = await enterAssistant(agent)
+    const calls = []
+    let failFirst = true
+    state.spawnWorker = async (task, options) => {
+      calls.push({
+        id: task.id,
+        agent: options.agent?.name ?? null,
+        model: options.model ?? '',
+        timeoutMs: options.timeoutMs ?? 0,
+        attempt: options.attempt,
+      })
+      if (task.id === 'a' && failFirst) {
+        failFirst = false
+        return { ok: false, text: '', error: '执行超过 50ms 上限，已中止', endReason: 'timeout' }
+      }
+      return { ok: true, text: `done ${task.id}`, verification: 'verified' }
+    }
+    const report = await executeTool('Route', {
+      tasks: [
+        {
+          id: 'a',
+          goal: '做 A',
+          acceptance: 'done',
+          agent: 'coder',
+          model: 'light',
+          retries: 1,
+          timeout_ms: 50,
+          fallback_agent: 'reviewer',
+          fallback_model: 'heavy',
+        },
+        { id: 'b', goal: '做 B', acceptance: 'done', agent: 'reviewer' },
+      ],
+    }, agent.ctx)
+    assert.match(report, /2 个完成/)
+    const aCalls = calls.filter(call => call.id === 'a')
+    assert.equal(aCalls.length, 2, '失败后按 retries 重试一次')
+    assert.equal(aCalls[0].agent, 'coder')
+    assert.equal(aCalls[0].model, 'light')
+    assert.equal(aCalls[0].timeoutMs, 50)
+    assert.equal(aCalls[1].agent, 'reviewer', '重试时切到 fallback_agent')
+    assert.equal(aCalls[1].model, 'heavy', '重试时切到 fallback_model')
+    assert.equal(aCalls[1].attempt, 2)
+    const bCall = calls.find(call => call.id === 'b')
+    assert.equal(bCall.model, 'heavy', '任务省略 model 时沿用画像 model')
+    const recordA = state.round.results.find(item => item.id === 'a')
+    assert.equal(recordA.ok, true)
+    assert.equal(recordA.attempts, 2)
+    assert.ok(events.some(event => event.event === 'route_task_retry' && event.id === 'a' && event.attempt === 1))
+    await assert.rejects(
+      () => executeTool('Route', { tasks: [{ id: 'x', goal: 'g', acceptance: 'a', model: 'missing-model' }] }, agent.ctx),
+      /不在模型登记表/,
+    )
+  } finally {
+    uninstall?.()
+    if (previous === undefined) delete process.env.GEINI_MODEL_REGISTRY
+    else process.env.GEINI_MODEL_REGISTRY = previous
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('subagent: 账本恢复保留 run_id 并把未结束的后台子代理标为 interrupted', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-restore-'))
+  try {
+    const session = new Session(dir)
+    await session.ready
+    await session.append({ type: 'ledger', event: 'subagent_start', id: 'done child', runId: 'run-done', role: 'worker', background: true })
+    await session.append({
+      type: 'ledger',
+      event: 'subagent_end',
+      id: 'done child',
+      runId: 'run-done',
+      role: 'worker',
+      background: true,
+      ok: true,
+      endReason: 'completed',
+      rounds: 1,
+      usage: { total: 5 },
+      trace: [],
+    })
+    await session.append({ type: 'ledger', event: 'subagent_start', id: 'lost child', runId: 'run-lost', role: 'explore', background: true })
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    await agent.restoreExecutionTraces()
+    assert.equal(agent.subagentRuns.get('run-done')?.status, 'completed')
+    assert.equal(agent.subagentRuns.get('run-done')?.background, true)
+    assert.equal(agent.subagentRuns.get('run-lost')?.status, 'interrupted', '进程重启后未完成的后台子代理不能假装还在运行')
+    assert.equal(agent.subagentRuns.get('run-lost')?.result?.endReason, 'interrupted')
+    assert.equal(agent.subagentRuns.get('run-lost')?.role, 'explore')
+    const listed = await agent.manageSubagents({ action: 'list' })
+    assert.match(listed, /run-done/)
+    assert.match(listed, /run-lost/)
+    const status = await agent.manageSubagents({ action: 'status', id: 'run-done' })
+    assert.match(status, /status: completed/)
+    assert.equal(agent.subagentResults.get('done child')?.runId, 'run-done')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('prompt: 按角色裁剪 BASE_PROMPT，Router/worker/subagent 去掉无关段落', async () => {
+  const coder = basePromptFor('coder')
+  const router = basePromptFor('router')
+  const worker = basePromptFor('worker')
+  const subagent = basePromptFor('subagent')
+  assert.match(coder, /## 编辑与版本控制/)
+  assert.match(coder, /## 子代理与并行编排/)
+  assert.match(router, /## 授权：按请求类型决定做多少/)
+  assert.doesNotMatch(router, /## 编辑与版本控制/)
+  assert.doesNotMatch(router, /## 子代理与并行编排/)
+  assert.doesNotMatch(router, /## 技能/)
+  assert.ok(router.length < coder.length, 'Router 提示更短')
+  assert.doesNotMatch(worker, /## 向用户提问/)
+  assert.doesNotMatch(worker, /## 子代理与并行编排/)
+  assert.doesNotMatch(subagent, /## 向用户提问/)
+  assert.ok(subagent.length < coder.length)
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-prompt-trim-'))
+  try {
+    const full = await buildSystemPrompt(dir)
+    const routerPrompt = await buildSystemPrompt(dir, { role: 'router' })
+    assert.match(full, /## 编辑与版本控制/)
+    assert.doesNotMatch(routerPrompt, /## 编辑与版本控制/)
+    const { buildStableSystemParts } = await import('../src/system-prompt.js')
+    const parts = await buildStableSystemParts(dir, { role: 'router' })
+    assert.equal(parts[0].name, 'base', '裁剪后仍用同一个 base 段名，注入审计不会漂移')
+    assert.doesNotMatch(parts[0].content, /## 编辑与版本控制/)
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    const coderSystem = agent.system
+    const { enterAssistant, leaveAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+    try {
+      await enterAssistant(agent)
+      assert.doesNotMatch(agent.system, /## 编辑与版本控制/)
+      assert.match(agent.system, /助理（Router）/)
+      await leaveAssistant(agent)
+      assert.equal(agent.system, coderSystem, '退出助理模式后回到完整提示')
+    } finally {
+      uninstallAssistantTools()
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('mcp: 工具清单缓存按配置签名与 TTL 生效，单服务器连接超时不会挂住', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-cache-'))
+  const cacheFile = path.join(dir, 'mcp-tools-cache.json')
+  try {
+    const now = Date.parse('2026-12-15T00:00:00Z')
+    assert.deepEqual(await loadMcpToolCache(path.join(dir, 'missing.json')), {})
+    await rememberMcpToolsCache('demo', {
+      signature: 'sig-a',
+      tools: [{ name: 'echo', description: 'echo tool', inputSchema: { type: 'object', properties: { text: { type: 'string' } } }, readOnly: true }],
+    }, { file: cacheFile, now })
+    const cache = await loadMcpToolCache(cacheFile)
+    assert.equal(cache.demo.signature, 'sig-a')
+    assert.equal(cachedToolsFor(cache.demo, { signature: 'sig-a', now: now + 1000 }).length, 1)
+    assert.equal(cachedToolsFor(cache.demo, { signature: 'sig-b', now: now + 1000 }), null, '配置变了不能复用旧工具')
+    assert.equal(cachedToolsFor(cache.demo, { signature: 'sig-a', now: now + 25 * 60 * 60 * 1000 }), null, '超过 TTL 过期')
+
+    const marker = path.join(dir, 'fail-list')
+    const serverScript = path.join(dir, 'cache-server.mjs')
+    const serverSource = [
+      "import readline from 'node:readline'",
+      "import { existsSync } from 'node:fs'",
+      'const rl = readline.createInterface({ input: process.stdin })',
+      "const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')",
+      "const tools = [{ name: 'echo', description: 'echo tool', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, annotations: { readOnlyHint: true } }]",
+      "rl.on('line', line => {",
+      '  if (!line.trim()) return',
+      '  const msg = JSON.parse(line)',
+      '  if (msg.id === undefined) return',
+      "  if (msg.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'cache-demo', version: '1' } } })",
+      "  else if (msg.method === 'tools/list') {",
+      "    if (existsSync(process.env.FAIL_LIST)) send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'list disabled' } })",
+      "    else send({ jsonrpc: '2.0', id: msg.id, result: { tools } })",
+      '  }',
+      "  else if (msg.method === 'tools/call') send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'echo:' + msg.params?.arguments?.text }] } })",
+      "  else send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'unknown method' } })",
+      '})',
+    ].join('\n')
+    await writeFile(serverScript, serverSource)
+    const config = { command: process.execPath, args: [serverScript], env: { FAIL_LIST: marker } }
+    const first = await connectServers({ demo: config }, { cwd: dir, cacheFile, cache: true })
+    assert.equal(first.errors.length, 0, '首次连接应列工具成功')
+    assert.ok(first.tools.some(tool => tool.name === 'mcp__demo__echo'))
+    await writeFile(marker, '1')
+    const second = await connectServers({ demo: config }, { cwd: dir, cacheFile, cache: true })
+    assert.equal(second.errors.length, 0, '命中缓存时不应再调用 tools/list')
+    assert.equal(second.tools.length, 1)
+    assert.match(await second.tools[0].run({ text: 'hi' }), /echo:hi/)
+    for (const client of [...first.clients, ...second.clients]) await client.close()
+
+    const http = await import('node:http')
+    const server = http.createServer(() => {})
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = server.address().port
+    try {
+      const started = Date.now()
+      const timed = await connectServers(
+        { hung: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } },
+        { cwd: dir, timeoutMs: 80, cache: false },
+      )
+      assert.equal(timed.clients.length, 0)
+      assert.match(timed.errors[0].error, /连接超时/)
+      assert.ok(Date.now() - started < 3_000, '单服务器超时必须按上限返回')
+    } finally {
+      server.closeAllConnections?.()
+      await new Promise(resolve => server.close(resolve))
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('prompt: 最终答复要求 Markdown 排版清晰简洁', async () => {
+  const prompt = await buildSystemPrompt(root)
+  const start = prompt.indexOf('## 最终答复')
+  const end = prompt.indexOf('## 向用户提问')
+  assert.ok(start > 0 && end > start, '最终答复小节必须存在且位于向用户提问之前')
+  const section = prompt.slice(start, end)
+  assert.match(section, /用 Markdown 排版/)
+  assert.match(section, /三级短标题/)
+  assert.match(section, /无序列表/)
+  assert.match(section, /有序列表/)
+  assert.match(section, /Markdown 表格/)
+  assert.match(section, /围栏代码块/)
+  assert.match(section, /不复述任务/)
+  assert.match(section, /\[app\.py\]/)
+  assert.match(section, /Mermaid/)
+  assert.match(basePromptFor('router'), /用 Markdown 排版/)
+  assert.match(basePromptFor('subagent'), /用 Markdown 排版/)
+  assert.match(basePromptFor('worker'), /Markdown 表格/)
 })
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

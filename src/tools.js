@@ -465,7 +465,7 @@ function toolSearchTool({ names }, ctx) {
       out.push(`## ${name}\n当前会话不可用。`)
       continue
     }
-    out.push(`## ${name}\n${tool.description}\n\`\`\`json\n${JSON.stringify(tool.input_schema ?? {}, null, 2)}\n\`\`\``)
+    out.push(`## ${name}\n${tool.description}\n\`\`\`json\n${JSON.stringify(tool.input_schema ?? {})}\n\`\`\``)
   }
   return out.join('\n\n')
 }
@@ -713,7 +713,7 @@ export function toolDefinitions() {
 // 模型也不会引用到一个已经不在清单里的工具。
 export function toolIndexForm(tool) {
   if (!tool.name.startsWith('mcp__')) return tool
-  const short = String(tool.description ?? '').split('\n')[0].slice(0, 200)
+  const short = String(tool.description ?? '').split('\n')[0].slice(0, 120)
   return {
     name: tool.name,
     description: `${short}（完整参数用 ToolSearch 按工具名取回）`,

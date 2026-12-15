@@ -120,6 +120,10 @@ export const DEFAULTS = {
   assistantMaxCycles: 6,
   assistantMaxParallel: 3,
   assistantWorkerTimeoutMs: 0,
+  // 同一轮里并行 Task 子代理的上限：与 Route 并发一样，避免一次派发放大限流、费用与负载。
+  subagentMaxParallel: 4,
+  // 单个 Task 子代理的超时（毫秒，0 表示不限制）；任务可用 timeout_ms 覆盖。
+  subagentTimeoutMs: 0,
   // 只委托方案选择与安全审查，不提升工具权限，也不替代高危操作授权。
   assistantAutonomy: false,
   // 顾问模型选择可持久化；是否启用只属于当前会话，不在这里保存开关。
@@ -241,7 +245,7 @@ function validate(config) {
   if (typeof config.webAllowPrivateNetwork !== 'boolean') {
     throw new Error('webAllowPrivateNetwork 必须是布尔值')
   }
-  for (const key of ['maxTokens', 'maxContextTokens', 'thinkingBudgetTokens', 'webTimeoutMs', 'webMaxBytes', 'lessonBudgetChars', 'insightsMaxSessions', 'memoryMaxEntries', 'memoryRetentionDays', 'maxRounds', 'maxOutputContinuations', 'assistantMaxCycles', 'assistantMaxParallel', 'advisorMaxCallsPerTurn', 'advisorEvidenceMaxChars', 'advisorTimeoutMs']) {
+  for (const key of ['maxTokens', 'maxContextTokens', 'thinkingBudgetTokens', 'webTimeoutMs', 'webMaxBytes', 'lessonBudgetChars', 'insightsMaxSessions', 'memoryMaxEntries', 'memoryRetentionDays', 'maxRounds', 'maxOutputContinuations', 'assistantMaxCycles', 'assistantMaxParallel', 'subagentMaxParallel', 'advisorMaxCallsPerTurn', 'advisorEvidenceMaxChars', 'advisorTimeoutMs']) {
     const raw = config[key]
     const value = typeof raw === 'string' && raw.trim() ? Number(raw) : raw
     if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
@@ -249,7 +253,7 @@ function validate(config) {
     }
     config[key] = value
   }
-  for (const key of ['maxRoundWindows', 'assistantWorkerTimeoutMs', 'turnTokenBudget', 'turnTimeBudgetMs']) {
+  for (const key of ['maxRoundWindows', 'assistantWorkerTimeoutMs', 'subagentTimeoutMs', 'turnTokenBudget', 'turnTimeBudgetMs']) {
     // 0 对窗口数表示不限窗口，对超时与预算表示不限时；负数与小数始终非法。
     const raw = config[key]
     const value = typeof raw === 'string' && raw.trim() ? Number(raw) : raw

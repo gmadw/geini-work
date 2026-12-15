@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { mkdir, open, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import readline from 'node:readline'
 import path from 'node:path'
@@ -394,6 +395,91 @@ export async function rememberMcpCatalog(name, entry, { file = geiniPath(MCP_CAT
   return catalog
 }
 
+// 工具清单缓存：同一份服务器配置（命令/参数/URL/headers/env 的哈希）在 TTL 内命中时，
+// 连接仍拉起进程/会话，但跳过 tools/list 往返。写入失败只当没有缓存，不影响开启。
+const MCP_TOOLS_CACHE_FILE = 'mcp-tools-cache.json'
+const DEFAULT_MCP_CONNECT_TIMEOUT_MS = 15_000
+const DEFAULT_MCP_TOOLS_CACHE_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_MCP_CACHE_ENTRIES = 50
+const MAX_CACHED_TOOLS = 100
+
+function mcpServerSignature(config = {}) {
+  const payload = JSON.stringify({
+    transport: isHttpServer(config) ? 'http' : 'stdio',
+    url: String(config.url ?? ''),
+    command: String(config.command ?? ''),
+    args: Array.isArray(config.args) ? config.args.map(item => String(item ?? '')) : [],
+    headers: config.headers && typeof config.headers === 'object' ? config.headers : {},
+    env: config.env && typeof config.env === 'object' ? config.env : {},
+  })
+  return createHash('sha256').update(payload).digest('hex')
+}
+
+function cacheableTool(tool) {
+  return {
+    name: String(tool?.name ?? '').trim(),
+    description: typeof tool?.description === 'string' ? tool.description : '',
+    inputSchema:
+      tool?.inputSchema && typeof tool.inputSchema === 'object' && !Array.isArray(tool.inputSchema)
+        ? tool.inputSchema
+        : { type: 'object', properties: {} },
+    readOnly: tool?.annotations?.readOnlyHint === true,
+  }
+}
+
+export async function loadMcpToolCache(file = geiniPath(MCP_TOOLS_CACHE_FILE)) {
+  let parsed
+  try {
+    parsed = JSON.parse(await readFile(file, 'utf8'))
+  } catch {
+    // 缺失或损坏都当空缓存：它只影响连接速度，不能影响启动。
+    return {}
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  const cache = {}
+  for (const [name, entry] of Object.entries(parsed)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    if (typeof entry.signature !== 'string' || !Array.isArray(entry.tools)) continue
+    const tools = []
+    for (const tool of entry.tools.slice(0, MAX_CACHED_TOOLS)) {
+      if (!tool || typeof tool !== 'object' || typeof tool.name !== 'string' || !tool.name.trim()) continue
+      tools.push(cacheableTool(tool))
+    }
+    cache[name] = {
+      signature: entry.signature,
+      updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : '',
+      tools,
+    }
+  }
+  return cache
+}
+
+export async function rememberMcpToolsCache(name, { signature, tools }, { file = geiniPath(MCP_TOOLS_CACHE_FILE), now = Date.now() } = {}) {
+  const cache = await loadMcpToolCache(file)
+  cache[name] = {
+    signature: String(signature ?? ''),
+    updatedAt: new Date(now).toISOString(),
+    tools: (tools ?? []).map(cacheableTool).filter(tool => tool.name).slice(0, MAX_CACHED_TOOLS),
+  }
+  const entries = Object.entries(cache).sort((a, b) => String(a[1]?.updatedAt ?? '').localeCompare(String(b[1]?.updatedAt ?? '')))
+  while (entries.length > MAX_MCP_CACHE_ENTRIES) entries.shift()
+  const payload = Object.fromEntries(entries)
+  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+  await mkdir(path.dirname(file), { recursive: true })
+  await writeFile(temp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: 'utf8' })
+  await rename(temp, file)
+  return payload
+}
+
+export function cachedToolsFor(entry, { signature, ttlMs = DEFAULT_MCP_TOOLS_CACHE_TTL_MS, now = Date.now() } = {}) {
+  if (!entry || entry.signature !== signature || !Array.isArray(entry.tools)) return null
+  if (ttlMs > 0) {
+    const updated = Date.parse(entry.updatedAt || '')
+    if (!Number.isFinite(updated) || now - updated > ttlMs) return null
+  }
+  return entry.tools
+}
+
 // 分层合并：越靠后的层优先级越高。null 或 { "disabled": true } 是墓碑，
 // 会把前面层里的同名服务器删掉——这样用户级配置可以屏蔽项目内置服务器，反之不行。
 export function mergeMcpServers(...layers) {
@@ -573,8 +659,9 @@ function isHttpServer(config) {
   return config?.type === 'http' || config?.type === 'sse' || (!config?.command && Boolean(config?.url))
 }
 
-export async function connectServers(servers, { cwd } = {}) {
+export async function connectServers(servers, { cwd, timeoutMs = DEFAULT_MCP_CONNECT_TIMEOUT_MS, cache = true, cacheFile, cacheTtlMs = DEFAULT_MCP_TOOLS_CACHE_TTL_MS, now = Date.now() } = {}) {
   const entries = Object.entries(servers ?? {})
+  const toolCache = cache ? await loadMcpToolCache(cacheFile) : {}
 
   const started = await Promise.all(
     entries.map(async ([name, config]) => {
@@ -592,9 +679,43 @@ export async function connectServers(servers, { cwd } = {}) {
             cwd,
           })
 
-      try {
+      const signature = mcpServerSignature(config)
+      const cached = cache ? cachedToolsFor(toolCache[name], { signature, ttlMs: cacheTtlMs, now }) : null
+      const limit = Number(config.timeout_ms ?? config.timeoutMs) > 0 ? Number(config.timeout_ms ?? config.timeoutMs) : Number(timeoutMs) || 0
+      let timer = null
+      const connect = (async () => {
         await client.start()
-        const listed = await client.listTools()
+        if (Array.isArray(cached)) {
+          // 缓存命中：跳过 tools/list 往返，仍拉起进程/会话保证 callTool 可用。
+          client.tools = cached.map(tool => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+            annotations: { readOnlyHint: tool.readOnly === true },
+          }))
+          return client.tools
+        }
+        return await client.listTools()
+      })()
+      void connect.catch(() => {
+        // 超时先返回时 connect 仍可能稍后失败：这里挂空处理避免未捕获拒绝。
+      })
+      try {
+        const listed = await (limit > 0
+          ? Promise.race([
+              connect,
+              new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`${name}: 连接超时（超过 ${limit}ms）`)), limit)
+              }),
+            ])
+          : connect)
+        if (!Array.isArray(cached) && cache) {
+          try {
+            await rememberMcpToolsCache(name, { signature, tools: listed }, { file: cacheFile, now })
+          } catch {
+            // 工具缓存写失败只影响下次连接速度，不能影响本次开启。
+          }
+        }
         return { name, client, definitions: listed.map(tool => mcpToolDefinition(client, tool)) }
       } catch (error) {
         try {
@@ -602,6 +723,8 @@ export async function connectServers(servers, { cwd } = {}) {
         } catch {
         }
         return { name, error: error.message }
+      } finally {
+        if (timer) clearTimeout(timer)
       }
     }),
   )

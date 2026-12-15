@@ -12,6 +12,7 @@ import { createCronTool } from './cron-tool.js'
 import { createSpaceTool } from './space-tool.js'
 import { createVersionTools } from './versions.js'
 import { loadMemory } from './memory.js'
+import { applyModelEntry, resolveModelEntry } from './model-registry.js'
 import { ROUTER_PROMPT, routerAutonomyBlock, routerRegistryBlock } from '../core/assistant/prompt.js'
 import { describeRegistry } from '../core/assistant/registry.js'
 import { buildTaskBrief, taskMemoryBlock, workerSystemBlock } from '../core/assistant/context.js'
@@ -147,9 +148,19 @@ function createAskGate(agent) {
   }
 }
 
-async function spawnWorker(state, task, { project, agent: profile, results = {}, todos = [], memory: providedMemory = null, space = '' }) {
+async function spawnWorker(state, task, { project, agent: profile, model = '', timeoutMs: requestedTimeout = 0, attempt = 1, results = {}, todos = [], memory: providedMemory = null, space = '' }) {
   const router = state.agent
   const source = `agent:${task.id}`
+  // 任务级 model > 画像 model > Router 自身模型；换模型只影响这个 worker 自己的 client，
+  // 绝不修改 router.config（并发的其他 worker 还在共用它）。
+  const wantedModel = String(model || profile?.model || '').trim()
+  let workerConfig = router.config
+  let resolvedModel = null
+  if (wantedModel) {
+    const entry = await resolveModelEntry(wantedModel)
+    workerConfig = applyModelEntry(router.config, entry)
+    resolvedModel = entry.name
+  }
   // Route 已经按项目读过一遍记忆就复用：同一批任务并发时各读一次只是重复 IO。
   const memory = providedMemory ?? (await loadMemory(project.path).catch(() => []))
   // 执行 Agent 只拿"这个任务用得上的记忆"：全量记忆既稀释注意力又烧 token。
@@ -170,7 +181,7 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
   })
   const { trace, sink: traceSink } = createSubagentTrace()
   const worker = new Agent({
-    config: router.config,
+    config: workerConfig,
     cwd: project.path,
     session: null,
     ledgerSink: traceSink,
@@ -179,6 +190,7 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
     unattended: router.unattended,
     unattendedGrant: router.unattendedGrant,
     allowedTools: allowed,
+    promptRole: 'worker',
     artifactsDir: router.artifactsDir,
     output: text => state.sink.line(source, text),
     rawOutput: text => state.sink.delta(source, text),
@@ -201,7 +213,8 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
     },
   })
   // 单个任务也要有上限：卡死的执行 Agent 会把整批派发拖成永远等不到结果。
-  const timeoutMs = Number(state.workerTimeoutMs) || 0
+  // 任务级 timeout_ms 优先于全局 assistantWorkerTimeoutMs。
+  const timeoutMs = Number(requestedTimeout) || Number(state.workerTimeoutMs) || 0
   let timedOut = false
   const timer = timeoutMs > 0
     ? setTimeout(() => {
@@ -216,6 +229,8 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
     id: task.id,
     project: project.name,
     agent: profile?.name ?? null,
+    ...(resolvedModel ? { model: resolvedModel } : {}),
+    attempt,
     mode,
     unattended: router.unattended,
     unattendedGrant: router.unattended ? router.unattendedGrant : [],
@@ -261,7 +276,7 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
   } catch (error) {
     if (router.signal.aborted) throw error
     if (timedOut) {
-      return { ok: false, text: '', error: `执行超过 ${timeoutMs}ms 上限，已中止` }
+      return { ok: false, text: '', error: `执行超过 ${timeoutMs}ms 上限，已中止`, status: 'timeout', endReason: 'timeout' }
     }
     return { ok: false, text: '', error: error.message }
   } finally {
@@ -289,6 +304,8 @@ async function spawnWorker(state, task, { project, agent: profile, results = {},
     const result = {
       kind: 'route',
       id: task.id,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      attempt,
       ok,
       endReason: worker.lastTurn?.endReason ?? (timedOut ? 'timeout' : null),
       // 完成闸门的结论：verified / unverified / null。Router 不能把"派了任务"当成"结论已核对"。
