@@ -222,15 +222,46 @@ export function parseClock(value) {
 }
 
 // 空闲时段（谷时价）：from / to 都是 HH:MM，允许跨零点（22:00–06:00）。
+// 一段就是一个对象，要登记多段时用数组；单段写成对象也认，老配置不用改。
 // 判定用本机时钟：单价是给人看的，用户按自己所在时区填时段。
-export function inOffPeak(window, now = Date.now()) {
-  if (!window) return false
-  const start = parseClock(window.from)
-  const end = parseClock(window.to)
-  if (start === null || end === null || start === end) return false
+export function inOffPeak(windows, now = Date.now()) {
+  return Boolean(matchOffPeak(windows, now))
+}
+
+// 多段命中时取登记顺序里的第一段：两段叠在一起时，先写的那条算，结果可预测。
+export function matchOffPeak(windows, now = Date.now()) {
+  const slots = Array.isArray(windows) ? windows : windows ? [windows] : []
   const clock = new Date(now)
   const current = clock.getHours() * 60 + clock.getMinutes()
-  return start < end ? current >= start && current < end : current >= start || current < end
+  for (const window of slots) {
+    if (!window || typeof window !== 'object') continue
+    const start = parseClock(window.from)
+    const end = parseClock(window.to)
+    // start === end 不构成窗口：宁可不用谷时价，也不能整天半价。
+    if (start === null || end === null || start === end) continue
+    const hit = start < end ? current >= start && current < end : current >= start || current < end
+    if (hit) return window
+  }
+  return null
+}
+
+// 一段一张价目：只留有限非负数，坏时段整段丢掉，避免脏配置让费用变成 NaN。
+function offPeakSlots(raw) {
+  if (!raw) return []
+  const slots = []
+  for (const item of Array.isArray(raw) ? raw : [raw]) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const from = String(item.from ?? '').trim()
+    const to = String(item.to ?? '').trim()
+    if (parseClock(from) === null || parseClock(to) === null) continue
+    const slot = { from, to }
+    for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {
+      const value = price(item[key])
+      if (value !== null) slot[key] = value
+    }
+    slots.push(slot)
+  }
+  return slots
 }
 
 // 一条单价记录：数字字段只留有限非负数，段外字段一律丢掉，避免脏配置让费用变成 NaN。
@@ -242,29 +273,19 @@ function priceEntry(raw) {
     if (value !== null) entry[key] = value
   }
   if (typeof raw.currency === 'string' && raw.currency.trim()) entry.currency = raw.currency.trim()
-  if (raw.offPeak && typeof raw.offPeak === 'object' && !Array.isArray(raw.offPeak)) {
-    const from = raw.offPeak.from
-    const to = raw.offPeak.to
-    if (parseClock(from) !== null && parseClock(to) !== null) {
-      const slot = { from: String(from).trim(), to: String(to).trim() }
-      for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {
-        const value = price(raw.offPeak[key])
-        if (value !== null) slot[key] = value
-      }
-      entry.offPeak = slot
-    }
-  }
+  const slots = offPeakSlots(raw.offPeak)
+  if (slots.length) entry.offPeak = slots
   return entry
 }
 
 // 单价按「每百万 token」计价；配置优先于环境变量。
 // config.pricing = { "model-id": { input: 2, output: 8, cacheRead: 0.2, cacheWrite: 2.5 }, default: { ... } }
-// 记录里带 offPeak 时，命中时段就用谷时价，缺的档位仍然回落到正常价。
+// 记录里带 offPeak 时，命中的那一段用谷时价，缺的档位仍然回落到正常价。
 // cacheRead / cacheWrite 缺省时按协议默认倍数折算（见 estimateCost）。
 export function resolvePricing(config = {}, model = '', env = {}, now = Date.now()) {
   const table = config?.pricing && typeof config.pricing === 'object' ? config.pricing : {}
   const entry = priceEntry(table[model] ?? table.default ?? {})
-  const offPeak = entry.offPeak && inOffPeak(entry.offPeak, now) ? entry.offPeak : null
+  const offPeak = matchOffPeak(entry.offPeak, now)
   const pick = (key, configKey, envKey) =>
     price(offPeak?.[key]) ?? price(entry[key]) ?? price(config[configKey]) ?? price(env[envKey])
   const input = pick('input', 'priceInputPerMTok', 'GEINI_PRICE_INPUT')

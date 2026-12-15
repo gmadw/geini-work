@@ -1,7 +1,7 @@
 
 // 右栏「定时任务」页：两个创建入口 + 已排期列表（每行可编辑、可删除）。
 import { icon, showToast } from './view.js'
-import { formatSchedule, shortDate, shortNext } from './cron-format.js'
+import { formatSchedule, jobState, shortDate, shortNext } from './cron-format.js'
 
 const $ = selector => document.querySelector(selector)
 // 删除不可撤销：第一次点击只是把手，3 秒内再点一次才真删。
@@ -14,6 +14,7 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     refresh: $('#cron-refresh'),
     manual: $('#cron-manual'),
     assistant: $('#cron-assistant'),
+    note: $('#cron-daemon-note'),
   }
 
   let armed = null
@@ -70,10 +71,38 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     armed = { button, title, timer: setTimeout(disarm, CONFIRM_MS) }
   }
 
+  // 补跑：只补「到点没跑」的那一次，跑完照常重新排期。
+  // 请求会一直等到这一轮跑完：按钮原地转圈就是它唯一的进度提示，跑完再刷新列表。
+  async function runNow(job, button) {
+    if (button.dataset.busy === 'true') return
+    button.dataset.busy = 'true'
+    button.disabled = true
+    button.classList.add('is-busy')
+    try {
+      await api('/api/cron/run', { method: 'POST', body: { id: job.id } })
+      showToast(`已补跑：${labelOf(job)}`)
+    } catch (error) {
+      showToast(`补跑失败：${error.message}`)
+    } finally {
+      button.disabled = false
+      button.classList.remove('is-busy')
+      delete button.dataset.busy
+      await refresh()
+    }
+  }
+
   function row(job) {
     const item = document.createElement('li')
-    item.className = `cron-row ${job.enabled && job.nextRun ? 'is-on' : 'is-off'}`
-    item.title = job.prompt || job.name || ''
+    const failed = Boolean(job.lastRun) && job.lastStatus === 'failed'
+    const state = jobState(job)
+    const late = state.key === 'late'
+    item.className = `cron-row ${job.enabled && job.nextRun ? 'is-on' : 'is-off'}${failed ? ' is-failed' : ''}${late ? ' is-late' : ''}`
+    const title = [job.prompt || job.name || '']
+    if (job.lastRun) {
+      title.push(`上次运行：${shortDate(job.lastRun)} ${failed ? `失败（${job.lastError || '未知错误'}）` : '成功'}`)
+    }
+    if (late) title.push(`已过期：原定 ${shortDate(job.nextRun)} 触发，点补跑立刻跑一次`)
+    item.title = title.join('\n')
 
     const dot = document.createElement('span')
     dot.className = 'cron-dot'
@@ -91,16 +120,39 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     if (job.sessionId) bits.push('续跑会话')
     else bits.push('每次新会话')
     if (job.deadline) bits.push(`截止 ${shortDate(job.deadline)}`)
-    meta.textContent = bits.join(' · ')
+    if (job.lastRun) bits.push(`上次 ${shortDate(job.lastRun)} ${failed ? '失败' : '成功'}`)
+    if (late) {
+      const flag = document.createElement('span')
+      flag.className = 'cron-meta-late'
+      flag.textContent = state.label
+      meta.append(flag, document.createTextNode(` · ${bits.join(' · ')}`))
+    } else {
+      meta.textContent = bits.join(' · ')
+    }
     text.append(name, meta)
 
+    // 状态说的是「这一轮排期跑没跑」：已执行是最近跑过，已过期是到点还没跑。
+    const when = document.createElement('span')
+    when.className = 'cron-when'
+    const stateEl = document.createElement('span')
+    stateEl.className = `cron-state is-${state.key}`
+    stateEl.textContent = state.label
     const next = document.createElement('span')
     next.className = 'cron-next'
-    next.textContent = job.enabled && job.nextRun ? shortNext(job.nextRun) : '已停'
+    if (job.enabled === false) next.textContent = '已停用'
+    else if (job.nextRun) next.textContent = shortNext(job.nextRun)
+    else next.textContent = job.idleMs ? '按空闲' : '—'
+    when.append(stateEl, next)
 
     const tools = document.createElement('span')
     tools.className = 'cron-tools'
     const label = labelOf(job)
+    // 过期未执行的行把「补跑」放在最前：这是这一行唯一的出路，不该排在编辑、删除后面。
+    if (late) {
+      const run = toolButton('restore', `补跑 ${label}`, 'cron-run')
+      run.addEventListener('click', () => runNow(job, run))
+      tools.append(run)
+    }
     // 内置任务（kind）没有 prompt，弹窗那张表单只认 prompt 任务：它只有删除。
     if (!job.kind) {
       const edit = toolButton('edit', `编辑 ${label}`, 'cron-edit')
@@ -111,7 +163,7 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     trash.addEventListener('click', () => askRemove(job, trash))
     tools.append(trash)
 
-    item.append(dot, text, next, tools)
+    item.append(dot, text, when, tools)
     return item
   }
 
@@ -120,7 +172,13 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     els.refresh.classList.add('is-busy')
     els.refresh.disabled = true
     try {
-      const { jobs } = await api('/api/cron')
+      const { jobs, scheduler } = await api('/api/cron')
+      if (els.note) {
+        const seconds = scheduler?.intervalMs ? Math.max(1, Math.round(scheduler.intervalMs / 1000)) : null
+        els.note.textContent = scheduler?.active
+          ? `当前由本机 geini web 内置调度器触发${seconds ? `（每 ${seconds} 秒检查一次）` : ''}；关掉 geini web 后任务不会触发。`
+          : '当前没有调度器在跑：在终端运行 geini cron daemon，或用本机 geini web 打开后才会触发。'
+      }
       const sorted = [...jobs].sort((a, b) => (a.nextRun ?? Infinity) - (b.nextRun ?? Infinity))
       els.count.textContent = String(sorted.length)
       if (!sorted.length) {

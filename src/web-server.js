@@ -65,7 +65,9 @@ import { loadAssistantRegistry } from './assistant-config.js'
 import { resolveAdvisorEntry } from './advisor.js'
 import { advisorIdentity, advisorIdentityMatches } from '../core/advisor.js'
 import { createUsageMeter } from './usage-meter.js'
-import { addJob, computeNextRun, loadCron, normalizeSchedule, removeJob, updateJob } from './cron.js'
+import { addJob, computeNextRun, loadCron, normalizeSchedule, removeJob, runJobById, updateJob } from './cron.js'
+import { createCronRunner } from './cron-runner.js'
+import { startCronScheduler } from './cron-scheduler.js'
 import { MODES, assertModeForHost } from '../core/permissions.js'
 import { argumentChoices, commandList } from '../core/commands.js'
 import { WEB_EVENTS as E, normalizePermissionAnswer, sseFrame } from '../core/protocol.js'
@@ -146,6 +148,10 @@ function publicCronJob(job) {
     createdAt: job.createdAt ?? null,
     nextRun: job.nextRun ?? null,
     lastRun: job.lastRun ?? null,
+    lastStatus: job.lastStatus ?? '',
+    lastResult: job.lastResult ?? '',
+    lastError: job.lastError ?? '',
+    lastDurationMs: job.lastDurationMs ?? null,
     deadline: job.deadline ?? null,
     model: job.model ?? '',
     sessionId: job.sessionId ?? '',
@@ -153,6 +159,7 @@ function publicCronJob(job) {
     permissionMode: job.permissionMode ?? '',
     unattendedApproval: job.unattendedApproval ?? [],
     kind: job.kind ?? null,
+    idleMs: job.idleMs ?? null,
   }
 }
 
@@ -229,16 +236,29 @@ function mergePricing(body, config, model) {
     entry.currency = source.currency.trim().toUpperCase()
   }
   const offPeak = source.offPeak
-  if (offPeak && typeof offPeak === 'object' && !Array.isArray(offPeak)) {
-    const slot = {
-      from: readClock(offPeak.from, '空闲时段开始时间'),
-      to: readClock(offPeak.to, '空闲时段结束时间'),
-    }
-    for (const [key, label] of PRICE_FIELDS) {
-      const value = readPrice(offPeak[key], `空闲时段${label}`)
-      if (value !== undefined) slot[key] = value
-    }
-    entry.offPeak = slot
+  // 面板提交的是一组时段（数组）；老客户端/终端里手写的单段对象也认，落盘统一成数组。
+  if (offPeak !== undefined && offPeak !== null && typeof offPeak !== 'object') {
+    throw new HttpError(400, 'offPeak 必须是对象或数组：{ "from": "00:30", "to": "08:30" }')
+  }
+  const windows = Array.isArray(offPeak) ? offPeak : offPeak ? [offPeak] : []
+  if (windows.length) {
+    entry.offPeak = windows.map((window, index) => {
+      const label = `第 ${index + 1} 段空闲时段`
+      if (!window || typeof window !== 'object' || Array.isArray(window)) {
+        throw new HttpError(400, `${label}必须是对象`)
+      }
+      const slot = {
+        from: readClock(window.from, `${label}开始时间`),
+        to: readClock(window.to, `${label}结束时间`),
+      }
+      // 起止相同不构成窗口，算价时会整段忽略：与其静默丢掉，不如让填写的人当场知道。
+      if (slot.from === slot.to) throw new HttpError(400, `${label}的开始与结束不能相同`)
+      for (const [key, priceLabel] of PRICE_FIELDS) {
+        const value = readPrice(window[key], `${label}${priceLabel}`)
+        if (value !== undefined) slot[key] = value
+      }
+      return slot
+    })
   }
   const priced = PRICE_FIELDS.some(([key]) => entry[key] !== undefined) || Boolean(entry.offPeak)
   if (!priced) delete table[model]
@@ -555,6 +575,9 @@ export async function startWebServer({
   host = '127.0.0.1',
   port = 8787,
   token = null,
+  cronScheduler = true,
+  cronPollMs = undefined,
+  cronInitialDelayMs = undefined,
 }) {
   if (!isLoopbackHost(host) && !String(token ?? '').trim()) {
     throw new HttpError(400, 'listening on a non-loopback host requires --token')
@@ -586,6 +609,10 @@ export async function startWebServer({
   )
 
   const state = createState(cwd, config)
+  // 内置定时调度器在监听成功后启动；先声明，让 /api/cron 能读到当前是否在跑。
+  let scheduler = null
+  // 手动补跑与调度器共用同一个执行器：授权闸门、会话续跑与预算只写一份。
+  let cronRun = null
   state.mode = startupMode
   // 账本要如实记录：远端浏览器驱动时不能记成"有人值守"。
   state.interactiveHost = interactiveHost
@@ -1796,7 +1823,42 @@ export async function startWebServer({
         } catch (error) {
           throw new HttpError(400, error.message)
         }
-        sendJson(res, 200, { ok: true, jobs: jobs.map(publicCronJob) })
+        sendJson(res, 200, {
+          ok: true,
+          jobs: jobs.map(publicCronJob),
+          scheduler: {
+            active: Boolean(scheduler),
+            intervalMs: scheduler?.intervalMs ?? null,
+          },
+        })
+        return
+      }
+      // 手动补跑：把「到点没跑」的那一次立刻补上，跑完照常重新排期。
+      if (pathname === '/api/cron/run' && method === 'POST') {
+        if (!cronRun) throw new HttpError(400, '这个 web 实例没有内置调度器：在终端用 geini cron run <id> 补跑')
+        const body = await readJson(req)
+        const id = String(body.id ?? '').trim()
+        if (!id) throw new HttpError(400, '要补跑哪一条任务？请在 id 里写明')
+        let job
+        try {
+          job = (await loadCron()).jobs.find(item => item.id === id)
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        if (!job) throw new HttpError(404, `找不到定时任务 ${id}`)
+        if (job.kind) throw new HttpError(400, '内置任务不跑模型：只能在终端里用 geini cron run 补跑')
+        let outcome
+        try {
+          outcome = await runJobById({ id, run: cronRun })
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        const updated = (await loadCron()).jobs.find(item => item.id === id)
+        sendJson(res, 200, {
+          ok: true,
+          job: updated ? publicCronJob(updated) : null,
+          result: { started: outcome.started, durationMs: outcome.durationMs },
+        })
         return
       }
       if (pathname === '/api/cron' && method === 'POST') {
@@ -2927,15 +2989,35 @@ export async function startWebServer({
   const address = server.address()
   const actualPort = typeof address === 'object' && address ? address.port : port
 
+  // 本机 web 是长期在线的宿主：内置调度器让到点的定时任务真正执行，不必再另开终端跑 daemon。
+  // 非 loopback 的 web 属于无人值守宿主且不提供授权，不内置调度器，仍由外部 geini cron daemon 触发。
+  cronRun = interactiveHost && cronScheduler
+    ? createCronRunner({
+        cwd,
+        getConfig: () => liveConfig,
+        getRuntime: () => ready,
+      })
+    : null
+  scheduler = cronRun
+    ? startCronScheduler({
+        run: cronRun,
+        cwd,
+        intervalMs: cronPollMs,
+        initialDelayMs: cronInitialDelayMs,
+      })
+    : null
+
   return {
     server,
     host,
     port: actualPort,
     url: `http://${host}:${actualPort}`,
     sessionId: () => state.session.id,
+    cronScheduler: () => Boolean(scheduler),
     close: async () => {
       if (closing) return
       closing = true
+      scheduler?.stop()
       for (const task of state.tasks.values()) {
         task.controller?.abort()
         resolvePending(task, 'n')

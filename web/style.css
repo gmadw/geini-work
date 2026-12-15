@@ -2848,6 +2848,7 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 .cron-row:hover { background: var(--hover); }
 .cron-dot { width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--line-strong); }
 .cron-row.is-on .cron-dot { background: var(--accent); }
+.cron-row.is-failed .cron-dot { background: var(--red); }
 .cron-item-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cron-name {
   font-size: 12.5px;
@@ -2865,8 +2866,18 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* 状态说的是「这一轮排期跑没跑」：已执行是最近跑过，已过期是到点还没跑。 */
+.cron-when { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; }
+.cron-state {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.cron-state.is-done { color: var(--ink-2); }
+.cron-state.is-failed { color: var(--red); }
+.cron-state.is-late { color: var(--amber); font-weight: 600; }
 .cron-next {
-  padding-top: 1px;
   font-family: var(--mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -2875,6 +2886,7 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   white-space: nowrap;
 }
 .cron-row.is-on .cron-next { color: var(--ink-2); }
+.cron-meta-late { color: var(--amber); font-weight: 600; }
 /* 编辑 / 删除平时不占位：悬停或键盘聚焦时整块盖在下一次触发时间上，和会话行同一套浮层。 */
 .cron-tools {
   position: absolute;
@@ -2893,6 +2905,19 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 }
 .cron-row:hover .cron-tools,
 .cron-row:focus-within .cron-tools { opacity: 1; pointer-events: auto; }
+/* 过期未执行：补跑常显，不藏在悬停里。动作盖住右列，正文让出这段宽度。 */
+.cron-run:hover { color: var(--amber); }
+.cron-run.is-busy .ico { animation: spin .9s linear infinite; }
+@media (hover: hover) {
+  .cron-row.is-late .cron-when { display: none; }
+  .cron-row.is-late .cron-item-text { padding-right: 88px; }
+  .cron-row.is-late .cron-tools {
+    padding-left: 8px;
+    background: none;
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
 .cron-del:hover { color: var(--red); }
 .cron-del[data-confirm="true"] {
   color: var(--red);
@@ -3661,10 +3686,13 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
 }
 .cron-input::placeholder { color: var(--ink-3); }
 .cron-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.cron-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.cron-row .provider-select { flex: 1 1 128px; min-width: 0; }
-.cron-row .cron-date { flex: 1 1 148px; width: auto; min-width: 0; }
-.cron-pick select { height: 36px; font-size: 13px; }
+/* 弹窗里一行几颗控件用 flex 排；右栏列表的 .cron-row 是另一套网格，别被这条盖掉。 */
+#cron-form .cron-row { display: flex; flex-wrap: wrap; gap: 8px; }
+#cron-form .cron-row .pick-field { flex: 1 1 128px; min-width: 0; }
+#cron-form .cron-row .time-field { flex: 1 1 128px; min-width: 0; }
+#cron-form .cron-row .cron-date { flex: 1 1 148px; width: auto; min-width: 0; }
+/* 运行时间、截止时间与三颗下拉共用同一颗按钮、同一张卡，只是字大一号。 */
+.cron-pick .time-trigger { height: 36px; font-size: 13px; }
 .cron-hint { margin: 0; font-size: 11.5px; line-height: 1.6; color: var(--ink-3); }
 
 .cron-composer {
@@ -4137,6 +4165,174 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
   flex-direction: column;
   gap: 10px;
 }
+
+/* 空闲时段是一组可增删的段落；只有一段时不摆标题与删除键，和原来的单段表单长得一样。 */
+.offpeak-slots { display: flex; flex-direction: column; gap: 10px; }
+/* 新加的一段要滚进视野：留 12px 余量，别把最后一行价格贴着滚动区底边切掉。 */
+.offpeak-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scroll-margin-block: 12px;
+}
+.offpeak-slot + .offpeak-slot {
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+.offpeak-slot-head { display: flex; align-items: center; gap: 8px; }
+.offpeak-slot-title {
+  flex: 1;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--ink-3);
+}
+.offpeak-slot-del { flex: none; width: 24px; height: 24px; margin-right: -4px; }
+.offpeak-slot-del .ico { width: 14px; height: 14px; }
+.offpeak-slot-del:hover { color: var(--red); }
+.offpeak-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  border: 1px dashed var(--line);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 12px/1 var(--ui);
+  cursor: pointer;
+  transition: border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
+}
+.offpeak-add:hover { border-color: var(--line-strong); background: var(--hover); color: var(--ink); }
+.offpeak-add:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.offpeak-add .ico { width: 13px; height: 13px; color: var(--ink-3); }
+
+/* ——— 时间菜单 ———
+   模型面板的空闲时段与定时任务的运行时间共用这一套：按钮与输入框同高同语言，
+   点开是「时 / 分」两列，表体 fixed 定位，不会被表单自己的滚动裁掉。 */
+.time-field { display: block; min-width: 0; }
+.time-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 12px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+}
+.time-trigger:focus-visible,
+.time-trigger[aria-expanded="true"] {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.time-trigger-caret {
+  width: 12px;
+  height: 12px;
+  transform: rotate(90deg);
+  color: var(--ink-3);
+  transition: transform .16s var(--ease), color .16s var(--ease);
+}
+/* 展开后折角朝上，指向浮层展开的方向。 */
+.time-trigger[aria-expanded="true"] .time-trigger-caret {
+  transform: rotate(-90deg);
+  color: var(--accent);
+}
+.time-menu {
+  position: fixed;
+  z-index: 6;
+  display: grid;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow-lift);
+  animation: fade .14s var(--ease);
+}
+.time-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; min-height: 0; }
+.time-col { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 0; }
+.time-col + .time-col { padding-left: 7px; border-left: 1px solid var(--line); }
+.time-col-head {
+  margin: 0;
+  padding: 2px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .06em;
+  color: var(--ink-3);
+  text-align: center;
+}
+.time-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 202px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.time-cell {
+  flex: none;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 400 12px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background .14s var(--ease), color .14s var(--ease);
+}
+.time-cell:hover { background: var(--hover); color: var(--ink); }
+/* 与输入坞那两张列表同一套键盘焦点语言：底色即焦点，不再叠一圈描边。 */
+.time-cell:focus { outline: none; background: var(--hover); }
+.time-cell.is-selected { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.time-cell.is-selected:hover { background: var(--active); }
+.time-cell.is-selected:focus { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+
+/* —— 下拉菜单 ——
+   触发方式、第几天、截止日期这些下拉沿用时间菜单那颗按钮与那张卡，
+   只是表体换成一行一个选项：同一行里三颗控件看着像一套，而不是两套半。 */
+.pick-field { display: block; min-width: 0; }
+.pick-trigger { font-family: var(--ui); font-size: 13px; }
+.pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 202px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.pick-cell {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 400 12.5px/1 var(--ui);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background .14s var(--ease), color .14s var(--ease);
+}
+.pick-cell:hover { background: var(--hover); color: var(--ink); }
+.pick-cell:focus { outline: none; background: var(--hover); }
+.pick-cell.is-selected { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.pick-cell.is-selected:hover { background: var(--active); }
+.pick-cell.is-selected:focus { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 
 /* ——— ACP 协作：左「现有」右「添加」两页 ——— */
 .acp-tabs,

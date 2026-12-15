@@ -92,6 +92,8 @@ export function createProviderPanel({ api, onChanged }) {
 
   function switchTab(next, { focus = false } = {}) {
     urlMenu.close()
+    // 时间菜单是 fixed 浮层，表单收起来不会跟着消失，切页前先收。
+    tuning.closeMenus()
     tab = next === 'add' ? 'add' : 'list'
     const onList = tab === 'list'
     els.tabList.setAttribute('aria-selected', String(onList))
@@ -167,6 +169,7 @@ export function createProviderPanel({ api, onChanged }) {
 
   function close({ focus = true } = {}) {
     urlMenu.close()
+    tuning.closeMenus()
     els.panel.classList.add('hidden')
     els.model.setAttribute('aria-expanded', 'false')
     if (focus) els.model.focus()

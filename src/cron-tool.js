@@ -68,7 +68,8 @@ export function createCronTool() {
         '无人值守授权：bypassPermissions（只写在这一条任务上；触发时写文件与跑命令不再等人批准）',
         `任务内容：${job.prompt}`,
         '',
-        '现在不会执行任何东西，触发由 geini cron daemon 负责。把任务名、触发时间与下一次触发时间告诉用户即可收尾。',
+        '现在不会执行任何东西，触发由正在运行的 geini（TUI/REPL）、本机 geini web 或 geini cron daemon 负责；',
+        '汇报时提醒用户保持其中之一在运行，否则到点不会触发。把任务名、触发时间与下一次触发时间告诉用户即可收尾。',
       ].join('\n')
     },
   }

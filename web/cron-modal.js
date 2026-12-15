@@ -2,28 +2,20 @@
 // 「定时任务」居中弹窗：表单只负责收集一条任务，新建走 POST /api/cron，编辑走 PATCH。
 import { icon } from './view.js'
 import { INTERVALS, formatSchedule, pad } from './cron-format.js'
+import { createTimeField } from './time-menu.js'
+import { createSelectField } from './select-menu.js'
 
 const $ = selector => document.querySelector(selector)
 
-function timeSlots() {
-  const slots = []
-  for (let minutes = 0; minutes < 24 * 60; minutes += 15) {
-    slots.push(`${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`)
-  }
-  return slots
-}
-
-// 终端里建的任务可以落在表单没有的刻度上（09:07、每 45 分钟）：补一个选项再选中，
-// 否则下拉会静默跳到第一项，保存时把调度改掉。补出来的选项带标记，新建时不带进来。
-function ensureOption(select, value, label = value) {
-  const text = String(value)
-  if (![...select.options].some(option => option.value === text)) {
-    const option = new Option(label, text)
-    option.dataset.extra = 'true'
-    select.append(option)
-  }
-  select.value = text
-}
+const KIND_OPTIONS = [
+  { value: 'monthly', label: '每月第几天' },
+  { value: 'weekly', label: '每周星期几' },
+  { value: 'daily', label: '每天' },
+  { value: 'every', label: '间隔触发' },
+  { value: 'at', label: '不重复' },
+]
+const WEEKDAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const ANCHOR_LABELS = { monthly: '每月第几天', weekly: '每周星期几', every: '触发间隔' }
 
 function localParts(at) {
   const date = new Date(at)
@@ -88,17 +80,14 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
     cancel: $('#cron-cancel'),
     submit: $('#cron-submit'),
     name: $('#cron-name'),
-    kind: $('#cron-kind'),
+    kindField: $('#cron-kind-field'),
     anchorField: $('#cron-anchor-field'),
-    anchor: $('#cron-anchor'),
     date: $('#cron-date'),
     timeField: $('#cron-time-field'),
-    time: $('#cron-time'),
     timing: $('#cron-timing'),
-    deadlineMode: $('#cron-deadline-mode'),
+    deadlineModeField: $('#cron-deadline-mode-field'),
     deadlineDate: $('#cron-deadline-date'),
     deadlineTimeField: $('#cron-deadline-time-field'),
-    deadlineTime: $('#cron-deadline-time'),
     prompt: $('#cron-prompt'),
     model: $('#cron-model'),
     modelLabel: $('#cron-model-label'),
@@ -121,52 +110,88 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
   const permDefault = els.perm.innerHTML
   const noteDefault = els.note.textContent
 
-  for (const field of [els.time, els.deadlineTime]) {
-    field.append(...timeSlots().map(value => new Option(value, value)))
-  }
+  // 运行时间与截止时间用的是模型面板那张时间菜单：一颗按钮显示当前时刻，点开是时分两列。
+  const timePicker = createTimeField({ root: els.timeField, value: nextSlot(), label: '运行时间' })
+  const deadlinePicker = createTimeField({ root: els.deadlineTimeField, value: '18:00', label: '截止时间' })
+  // 触发方式、第几天/星期几/间隔、截止日期这三颗下拉也换成同一颗按钮、同一张卡：
+  // 原生 select 的弹层改不了样式，混在一行里会跟时间按钮明显不是一套。
+  const kindPicker = createSelectField({
+    root: els.kindField,
+    label: '触发方式',
+    value: 'daily',
+    options: KIND_OPTIONS,
+    onChange: () => syncKind(),
+  })
+  const anchorPicker = createSelectField({ root: els.anchorField, label: '每月第几天' })
+  const deadlineModePicker = createSelectField({
+    root: els.deadlineModeField,
+    label: '截止日期',
+    value: 'none',
+    options: [
+      { value: 'none', label: '无截止日期' },
+      { value: 'date', label: '选择日期' },
+    ],
+    onChange: () => syncDeadline(),
+  })
 
   function setStatus(text, { error = false } = {}) {
     els.status.textContent = text
     els.status.classList.toggle('is-error', error)
   }
 
-  function fillAnchor(kind) {
-    const items = []
+  function anchorOptions(kind) {
     if (kind === 'monthly') {
-      for (let day = 1; day <= 31; day += 1) items.push(new Option(`${day} 日`, String(day)))
-    } else if (kind === 'weekly') {
-      const names = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
-      names.forEach((label, index) => items.push(new Option(label, String(index + 1))))
-    } else if (kind === 'every') {
-      INTERVALS.forEach(item => items.push(new Option(item.label, String(item.ms))))
+      return Array.from({ length: 31 }, (_, index) => ({ value: String(index + 1), label: `${index + 1} 日` }))
     }
-    els.anchor.replaceChildren(...items)
-    els.anchorField.classList.toggle('hidden', items.length === 0)
+    if (kind === 'weekly') return WEEKDAYS.map((label, index) => ({ value: String(index + 1), label }))
+    if (kind === 'every') return INTERVALS.map(item => ({ value: String(item.ms), label: item.label }))
+    return []
   }
 
-  function syncKind() {
-    const kind = els.kind.value
-    fillAnchor(kind)
+  // 终端里建的任务可以落在表单没有的刻度上（09:07、每 45 分钟）：补一个选项再选中，
+  // 否则下拉会静默跳到第一项，保存时把调度改掉。补出来的选项只在编辑这一条任务时存在。
+  function fillAnchor(kind, selected = null) {
+    const options = anchorOptions(kind)
+    const text = selected === null || selected === undefined ? '' : String(selected)
+    if (kind === 'every' && text && !options.some(item => item.value === text)) {
+      options.push({ value: text, label: formatSchedule({ type: 'every', ms: Number(text) }) })
+    }
+    anchorPicker.setOptions(options)
+    anchorPicker.setLabel(ANCHOR_LABELS[kind] ?? '触发时间')
+    els.anchorField.classList.toggle('hidden', options.length === 0)
+    if (text && options.some(item => item.value === text)) anchorPicker.value = text
+    return options.length > 0
+  }
+
+  function syncKind({ anchor = null } = {}) {
+    const kind = kindPicker.value
+    const hasAnchor = fillAnchor(kind, anchor)
     els.date.classList.toggle('hidden', kind !== 'at')
     els.timeField.classList.toggle('hidden', kind === 'every')
-    if (kind === 'weekly') els.anchor.value = String(((new Date().getDay() + 6) % 7) + 1)
-    if (kind === 'monthly') els.anchor.value = '1'
-    if (kind === 'every') els.anchor.value = String(3_600_000)
+    // 字段藏起来时浮层不会自己消失：它是 fixed 定位的。
+    if (kind === 'every') timePicker.close()
+    if (hasAnchor && anchor === null) {
+      // 换触发方式时给锚点一个有意义的默认值：今天这个星期几、每月 1 日、每小时。
+      if (kind === 'weekly') anchorPicker.value = String(((new Date().getDay() + 6) % 7) + 1)
+      if (kind === 'monthly') anchorPicker.value = '1'
+      if (kind === 'every') anchorPicker.value = String(3_600_000)
+    }
     if (kind === 'at' && !els.date.value) els.date.value = isoDate(1)
     const hints = {
       daily: '按本机时钟每天触发；下一次落在最近的那个时间点。',
-      weekly: '按本机时钟每周触发一次；时区跟随运行 daemon 的机器。',
+      weekly: '按本机时钟每周触发一次；时区跟随运行调度的机器。',
       monthly: '每月 31 日在没有 31 日的月份按当月最后一天跑。',
-      every: '从上一次触发起算；daemon 停止期间不会补跑。',
+      every: '从上一次触发起算；调度器停止期间不会补跑。',
       at: '只触发一次，跑完任务自动停用。',
     }
     els.timing.textContent = hints[kind]
   }
 
   function syncDeadline() {
-    const picked = els.deadlineMode.value === 'date'
+    const picked = deadlineModePicker.value === 'date'
     els.deadlineDate.classList.toggle('hidden', !picked)
     els.deadlineTimeField.classList.toggle('hidden', !picked)
+    if (!picked) deadlinePicker.close()
     if (picked && !els.deadlineDate.value) els.deadlineDate.value = isoDate(30)
   }
 
@@ -210,14 +235,13 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
 
   function resetForm() {
     els.form.reset()
-    for (const option of els.form.querySelectorAll('option[data-extra]')) option.remove()
     els.name.value = ''
-    els.kind.value = 'daily'
+    kindPicker.value = 'daily'
     els.date.value = isoDate(1)
-    els.time.value = nextSlot()
-    els.deadlineMode.value = 'none'
+    timePicker.value = nextSlot()
+    deadlineModePicker.value = 'none'
     els.deadlineDate.value = isoDate(30)
-    els.deadlineTime.value = '18:00'
+    deadlinePicker.value = '18:00'
     els.prompt.value = ''
     modelValue = ''
     const bindable = canBindSession?.() !== false
@@ -247,7 +271,7 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
   function paintMode() {
     els.title.textContent = editing ? '编辑定时任务' : '新建定时任务'
     els.submit.textContent = editing ? '保存修改' : '创建任务'
-    els.note.textContent = editing ? '修改后写入 cron.json，由 geini cron daemon 触发。' : noteDefault
+    els.note.textContent = editing ? '修改后写入 cron.json，由本机 geini web、geini TUI/REPL 或 geini cron daemon 触发。' : noteDefault
     if (!editing) {
       els.perm.innerHTML = permDefault
       return
@@ -262,24 +286,25 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
     els.prompt.value = job.prompt ?? ''
     const schedule = job.schedule ?? {}
     const kind = ['daily', 'weekly', 'monthly', 'every', 'at'].includes(schedule.type) ? schedule.type : 'daily'
-    els.kind.value = kind
-    syncKind()
-    if (kind === 'weekly') els.anchor.value = String(schedule.weekday)
-    if (kind === 'monthly') els.anchor.value = String(schedule.day)
-    if (kind === 'every') ensureOption(els.anchor, schedule.ms, formatSchedule(schedule))
+    kindPicker.value = kind
+    let anchor = null
+    if (kind === 'weekly') anchor = String(schedule.weekday)
+    if (kind === 'monthly') anchor = String(schedule.day)
+    if (kind === 'every') anchor = String(schedule.ms)
+    syncKind({ anchor })
     if (kind === 'at') {
-      const { date, time } = localParts(schedule.at)
-      els.date.value = date
-      ensureOption(els.time, time)
+      const parts = localParts(schedule.at)
+      els.date.value = parts.date
+      timePicker.value = parts.time
     } else if (kind !== 'every') {
-      ensureOption(els.time, schedule.time)
+      timePicker.value = schedule.time
     }
     if (job.deadline) {
-      els.deadlineMode.value = 'date'
+      deadlineModePicker.value = 'date'
       syncDeadline()
-      const { date, time } = localParts(job.deadline)
-      els.deadlineDate.value = date
-      ensureOption(els.deadlineTime, time)
+      const parts = localParts(job.deadline)
+      els.deadlineDate.value = parts.date
+      deadlinePicker.value = parts.time
     }
     modelValue = job.model ?? ''
     newSession = !job.sessionId
@@ -290,6 +315,11 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
   function close() {
     if (!opened) return
     opened = false
+    timePicker.close()
+    deadlinePicker.close()
+    kindPicker.close()
+    anchorPicker.close()
+    deadlineModePicker.close()
     els.root.classList.add('hidden')
     els.modelMenu.classList.add('hidden')
     els.model.setAttribute('aria-expanded', 'false')
@@ -297,12 +327,12 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
   }
 
   function readSchedule() {
-    const kind = els.kind.value
-    if (kind === 'monthly') return { type: 'monthly', day: Number(els.anchor.value), time: els.time.value }
-    if (kind === 'weekly') return { type: 'weekly', weekday: Number(els.anchor.value), time: els.time.value }
-    if (kind === 'every') return { type: 'every', ms: Number(els.anchor.value) }
-    if (kind === 'at') return { type: 'at', at: localIso(els.date.value, els.time.value) }
-    return { type: 'daily', time: els.time.value }
+    const kind = kindPicker.value
+    if (kind === 'monthly') return { type: 'monthly', day: Number(anchorPicker.value), time: timePicker.value }
+    if (kind === 'weekly') return { type: 'weekly', weekday: Number(anchorPicker.value), time: timePicker.value }
+    if (kind === 'every') return { type: 'every', ms: Number(anchorPicker.value) }
+    if (kind === 'at') return { type: 'at', at: localIso(els.date.value, timePicker.value) }
+    return { type: 'daily', time: timePicker.value }
   }
 
   async function submit() {
@@ -324,8 +354,8 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
     try {
       schedule = readSchedule()
       if (schedule.type === 'at' && schedule.at <= Date.now()) throw new Error('不重复的时间已经过去了：换一个未来的日期')
-      if (els.deadlineMode.value === 'date') {
-        deadline = localIso(els.deadlineDate.value, els.deadlineTime.value)
+      if (deadlineModePicker.value === 'date') {
+        deadline = localIso(els.deadlineDate.value, deadlinePicker.value)
         if (deadline <= Date.now()) throw new Error('截止日期已经过去了')
         if (schedule.type === 'at' && deadline <= schedule.at) throw new Error('截止日期要晚于任务触发时间')
       }
@@ -365,8 +395,6 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
     }
   }
 
-  els.kind.addEventListener('change', syncKind)
-  els.deadlineMode.addEventListener('change', syncDeadline)
   els.form.addEventListener('submit', event => {
     event.preventDefault()
     submit()

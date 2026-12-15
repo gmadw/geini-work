@@ -47,3 +47,25 @@ export function shortNext(at) {
   if (date.toDateString() === tomorrow.toDateString()) return `明天 ${pad(date.getHours())}:${pad(date.getMinutes())}`
   return `${date.getMonth() + 1}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
+
+// 调度器每 30 秒扫一次，到点后可能还要排一会儿队（前一条任务没跑完）。
+// 留两分钟宽限，免得刚到期、还没轮到的任务就被标成「已过期」并亮出补跑按钮。
+export const LATE_GRACE_MS = 2 * 60_000
+
+// 列表上的状态：跑过（已执行）、还没跑（未执行）、到点没跑（已过期）。
+// 「已过期」看的是下一次触发时间——调度器不在跑（web 关了、daemon 没开）时它才会停在过去。
+export function jobState(job, now = Date.now()) {
+  const nextRun = job.nextRun === null || job.nextRun === undefined ? null : Number(job.nextRun)
+  const lastRun = Number(job.lastRun) || 0
+  if (
+    job.enabled !== false &&
+    nextRun !== null &&
+    Number.isFinite(nextRun) &&
+    nextRun <= now - LATE_GRACE_MS
+  ) {
+    return { key: 'late', label: '已过期' }
+  }
+  if (lastRun && job.lastStatus === 'failed') return { key: 'failed', label: '执行失败' }
+  if (lastRun) return { key: 'done', label: '已执行' }
+  return { key: 'waiting', label: '未执行' }
+}

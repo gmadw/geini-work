@@ -68,6 +68,30 @@ function readPrice(raw, label) {
   return value
 }
 
+// 空闲时段可以登记多段：写数组即可，老的单段对象也认，读出来一律是数组。
+// 同一段里价目留空 = 该档回落正常价。
+function normalizeOffPeak(raw, where) {
+  if (raw === undefined || raw === null) return null
+  const list = Array.isArray(raw) ? raw : [raw]
+  const slots = []
+  for (const [index, item] of list.entries()) {
+    const label = `${where}的 offPeak[${index}]`
+    if (!isPlainObject(item)) throw new Error(`${label} 必须是对象`)
+    const slot = {}
+    for (const field of ['from', 'to']) {
+      const text = String(item[field] ?? '').trim()
+      if (!CLOCK.test(text)) throw new Error(`${label}.${field} 必须是 HH:MM`)
+      slot[field] = text
+    }
+    for (const field of PRICE_FIELDS) {
+      const value = readPrice(item[field], `${where}的谷时 ${field} `)
+      if (value !== undefined) slot[field] = value
+    }
+    slots.push(slot)
+  }
+  return slots.length ? slots : null
+}
+
 // 单价跟着模型走：三个价都空且没有谷时价时整条留空，激活时会把配置里那条删掉。
 function normalizePricing(raw, where) {
   if (raw === undefined || raw === null) return null
@@ -80,21 +104,8 @@ function normalizePricing(raw, where) {
   if (raw.currency !== undefined && raw.currency !== null && String(raw.currency).trim()) {
     entry.currency = String(raw.currency).trim().toUpperCase()
   }
-  const offPeak = raw.offPeak
-  if (offPeak !== undefined && offPeak !== null) {
-    if (!isPlainObject(offPeak)) throw new Error(`${where}的 offPeak 必须是对象`)
-    const slot = {}
-    for (const field of ['from', 'to']) {
-      const text = String(offPeak[field] ?? '').trim()
-      if (!CLOCK.test(text)) throw new Error(`${where}的 offPeak.${field} 必须是 HH:MM`)
-      slot[field] = text
-    }
-    for (const field of PRICE_FIELDS) {
-      const value = readPrice(offPeak[field], `${where}的谷时 ${field} `)
-      if (value !== undefined) slot[field] = value
-    }
-    entry.offPeak = slot
-  }
+  const offPeak = normalizeOffPeak(raw.offPeak, where)
+  if (offPeak) entry.offPeak = offPeak
   const priced = PRICE_FIELDS.some(field => entry[field] !== undefined) || Boolean(entry.offPeak)
   return priced ? entry : null
 }

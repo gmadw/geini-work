@@ -20,6 +20,7 @@ import { createSkillTool } from './skills.js'
 import { checkDirectory, resolveDirectory } from './workdir.js'
 import { conversationText, lastAssistantText, transcriptText } from './transcript.js'
 import { buildReport } from './ledger.js'
+import { startInteractiveCron } from './cron-host.js'
 import { goalSummary } from '../core/goal.js'
 
 const PROMPT = '\n\x1b[1m>\x1b[0m '
@@ -154,6 +155,21 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
     if (!closed && interactive) rl.prompt()
   }
 
+  // 交互式 REPL 开着时也充当定时任务宿主：到点的任务在后台用独立 Agent 执行，摘要打到终端。
+  // 非交互（管道 / CI）不启动调度，避免无人看着的进程替用户跑任务。
+  const cron = interactive
+    ? startInteractiveCron({
+        cwd,
+        getConfig: () => config,
+        getRuntime: () => runtime,
+        notify: text => {
+          if (closed) return
+          output(`\n${text}`)
+          rl.prompt(true)
+        },
+      })
+    : null
+
   const choose = async (title, items, current) => {
     const list = items ?? []
     if (!interactive || list.length === 0) {
@@ -224,6 +240,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
 
   rl.on('close', () => {
     closed = true
+    cron?.stop()
     chain.then(() => resolveDone(0))
   })
 

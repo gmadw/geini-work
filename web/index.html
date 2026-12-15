@@ -492,7 +492,7 @@
           </button>
         </div>
         <ul id="cron-list" class="cron-list" aria-label="已有的定时任务" aria-live="polite"></ul>
-        <p class="cron-daemon">任务写在 cron.json；触发由 <code>geini cron daemon</code> 负责。</p>
+        <p id="cron-daemon-note" class="cron-daemon">任务写在 cron.json；由当前 geini web 或 <code>geini cron daemon</code> 触发。</p>
       </section>
     </aside>
   </div>
@@ -771,34 +771,11 @@
                     aria-checked="false" aria-label="开启空闲时段价"></button>
           </div>
           <div id="provider-offpeak-body" class="provider-offpeak hidden">
-            <div class="provider-row">
-              <label class="provider-field">
-                <span class="provider-label">开始</span>
-                <input id="provider-offpeak-from" class="provider-input mono" type="time" value="00:30">
-              </label>
-              <label class="provider-field">
-                <span class="provider-label">结束</span>
-                <input id="provider-offpeak-to" class="provider-input mono" type="time" value="08:30">
-              </label>
-            </div>
-            <div class="provider-row three">
-              <label class="provider-field">
-                <span class="provider-label">输入价</span>
-                <input id="provider-offpeak-input" class="provider-input mono" type="number" min="0" step="any"
-                       inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="同正常价">
-              </label>
-              <label class="provider-field">
-                <span class="provider-label">输出价</span>
-                <input id="provider-offpeak-output" class="provider-input mono" type="number" min="0" step="any"
-                       inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="同正常价">
-              </label>
-              <label class="provider-field">
-                <span class="provider-label">缓存价</span>
-                <input id="provider-offpeak-cache" class="provider-input mono" type="number" min="0" step="any"
-                       inputmode="decimal" spellcheck="false" autocomplete="off" placeholder="同正常价">
-              </label>
-            </div>
-            <p class="provider-tip">按本机时钟判断；留空的档位回落正常价，跨零点写 22:00–06:00。</p>
+            <div id="provider-offpeak-slots" class="offpeak-slots"></div>
+            <button id="provider-offpeak-add" class="offpeak-add" type="button">
+              <svg class="ico" aria-hidden="true"><use href="#i-plus"/></svg>添加时段
+            </button>
+            <p class="provider-tip">按本机时钟判断；每段各自计价，时段重叠时按先列出的那一段算，留空的档位回落正常价。跨零点写 22:00–06:00。</p>
           </div>
         </section>
       </form>
@@ -836,25 +813,10 @@
         <div class="cron-field">
           <span class="cron-label">触发时间</span>
           <div class="cron-row">
-            <span class="provider-select cron-pick">
-              <select id="cron-kind" class="provider-input" aria-label="触发方式">
-                <option value="monthly">每月第几天</option>
-                <option value="weekly">每周星期几</option>
-                <option value="daily">每天</option>
-                <option value="every">间隔触发</option>
-                <option value="at">不重复</option>
-              </select>
-              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
-            </span>
-            <span id="cron-anchor-field" class="provider-select cron-pick">
-              <select id="cron-anchor" class="provider-input" aria-label="每月第几天"></select>
-              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
-            </span>
+            <span id="cron-kind-field" class="cron-pick pick-field"></span>
+            <span id="cron-anchor-field" class="cron-pick pick-field hidden"></span>
             <input id="cron-date" class="cron-input cron-date hidden" type="date" aria-label="运行日期">
-            <span id="cron-time-field" class="provider-select cron-pick">
-              <select id="cron-time" class="provider-input" aria-label="运行时间"></select>
-              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
-            </span>
+            <span id="cron-time-field" class="cron-pick time-field"></span>
           </div>
           <p id="cron-timing" class="cron-hint">按本机时钟计算；每月 31 日在没有 31 日的月份按当月最后一天跑。</p>
         </div>
@@ -862,18 +824,9 @@
         <div class="cron-field">
           <span class="cron-label">截止日期 <span class="cron-opt">可选</span></span>
           <div class="cron-row">
-            <span class="provider-select cron-pick">
-              <select id="cron-deadline-mode" class="provider-input" aria-label="截止日期">
-                <option value="none">无截止日期</option>
-                <option value="date">选择日期</option>
-              </select>
-              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
-            </span>
+            <span id="cron-deadline-mode-field" class="cron-pick pick-field"></span>
             <input id="cron-deadline-date" class="cron-input cron-date hidden" type="date" aria-label="截止日期">
-            <span id="cron-deadline-time-field" class="provider-select cron-pick hidden">
-              <select id="cron-deadline-time" class="provider-input" aria-label="截止时间"></select>
-              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
-            </span>
+            <span id="cron-deadline-time-field" class="cron-pick time-field hidden"></span>
           </div>
         </div>
 
@@ -916,7 +869,7 @@
       </div>
 
       <div class="cron-modal-foot">
-        <p id="cron-note" class="cron-note">创建后写入 cron.json，由 geini cron daemon 触发。</p>
+        <p id="cron-note" class="cron-note">创建后写入 cron.json，由本机 geini web、geini TUI/REPL 或 geini cron daemon 触发。</p>
         <span class="workspace-actions">
           <button id="cron-cancel" class="btn quiet" type="button">取消</button>
           <button id="cron-submit" class="btn solid" type="submit">创建任务</button>

@@ -71,7 +71,7 @@ Route 的 tasks 就是派给执行 Agent 的任务详单。执行 Agent 没有�
 - 不要用 Route 把任务内容派发给执行 Agent：执行 Agent 拿不到 CronCreate，只会把这件事现在做掉。
 - prompt 写给未来的执行者看：它没有本次对话的记忆，要写清做什么、在哪做、做到什么程度。
 - 时间或内容没说清就用 AskUserQuestion 问一次，不要自己猜一个时间。
-- 登记本身不会执行任何东西，触发由 geini cron daemon 负责；汇报时把任务名、触发时间与下一次触发时间说清楚。
+- 登记本身不会执行任何东西，触发由正在运行的 geini（TUI/REPL）、本机 geini web 或 geini cron daemon 负责；汇报时把任务名、触发时间、下一次触发时间以及"保持 geini（TUI/REPL）、geini web 或 cron daemon 在运行"说清楚。
 
 ## 需求不明确时
 

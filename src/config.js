@@ -188,22 +188,31 @@ function validatePricing(pricing) {
     }
     const offPeak = entry.offPeak
     if (offPeak === undefined || offPeak === null) continue
-    if (typeof offPeak !== 'object' || Array.isArray(offPeak)) {
-      throw new Error(`${where}.offPeak 必须是对象：{ "from": "00:30", "to": "08:30" }`)
+    if (typeof offPeak !== 'object') {
+      throw new Error(`${where}.offPeak 必须是对象或数组：{ "from": "00:30", "to": "08:30" }`)
     }
-    for (const field of PRICE_FIELDS) {
-      if (offPeak[field] === undefined || offPeak[field] === null || offPeak[field] === '') continue
-      const value = Number(offPeak[field])
-      if (!Number.isFinite(value) || value < 0) {
-        throw new Error(`${where}.offPeak.${field} 必须是非负数（每百万 token 单价）`)
+    // 一段就是一个对象；多段用数组。单段的老写法与数组在这里同等对待，只校验不改形。
+    const slots = Array.isArray(offPeak) ? offPeak : [offPeak]
+    for (const [index, slot] of slots.entries()) {
+      if (!slot || typeof slot !== 'object' || Array.isArray(slot)) {
+        throw new Error(`${where}.offPeak[${index}] 必须是对象`)
       }
-      offPeak[field] = value
-    }
-    for (const field of ['from', 'to']) {
-      if (offPeak[field] === undefined) continue
-      const text = String(offPeak[field]).trim()
-      if (!CLOCK.test(text)) throw new Error(`${where}.offPeak.${field} 必须是 HH:MM`)
-      offPeak[field] = text
+      for (const field of PRICE_FIELDS) {
+        if (slot[field] === undefined || slot[field] === null || slot[field] === '') continue
+        const value = Number(slot[field])
+        if (!Number.isFinite(value) || value < 0) {
+          throw new Error(`${where}.offPeak[${index}].${field} 必须是非负数（每百万 token 单价）`)
+        }
+        slot[field] = value
+      }
+      // 两段时间要么都写、要么都不写：只写一半的窗口不会生效，宁可当场报出来。
+      if (slot.from !== undefined || slot.to !== undefined) {
+        for (const field of ['from', 'to']) {
+          const text = String(slot[field] ?? '').trim()
+          if (!CLOCK.test(text)) throw new Error(`${where}.offPeak[${index}].${field} 必须是 HH:MM`)
+          slot[field] = text
+        }
+      }
     }
   }
 }

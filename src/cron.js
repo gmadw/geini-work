@@ -202,10 +202,25 @@ export async function loadCron() {
 
 export async function saveCron(data) {
   const file = cronFile()
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+  // 并发保存（网页请求 + 内置调度器）可能落在同一毫秒：临时名带随机后缀，避免互相覆盖。
+  const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
   await mkdir(CONFIG_DIR, { recursive: true })
   await writeFile(temp, JSON.stringify(data, null, 2), 'utf8')
-  await rename(temp, file)
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(temp, file)
+      return
+    } catch (error) {
+      // Windows 上杀软或并发读可能短暂锁住目标文件：稍等重试，别把一次保存失败报给用户。
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 4) {
+        await rm(temp, { force: true }).catch(() => {
+          // 清理临时文件失败不能盖掉原始错误。
+        })
+        throw error
+      }
+      await new Promise(resolve => setTimeout(resolve, 20 * (attempt + 1)))
+    }
+  }
 }
 
 export function isDue(job, now = Date.now()) {
@@ -338,6 +353,9 @@ export async function updateJob(id, patch) {
     enabled: patch.enabled ?? true,
   })
   if (current.lastRun !== undefined) job.lastRun = current.lastRun
+  for (const key of ['lastStatus', 'lastResult', 'lastError', 'lastDurationMs']) {
+    if (current[key] !== undefined) job[key] = current[key]
+  }
   data.jobs = data.jobs.map(item => (item.id === id ? job : item))
   await saveCron(data)
   return job
@@ -422,12 +440,34 @@ async function saveCronChanges(data, pendingWrites) {
   await saveCron({ ...fresh, jobs })
 }
 
-export async function runDueJobs({ run, now = Date.now(), persist = true, lastActivityAt = 0 }) {
+const LAST_TEXT_MAX = 500
+function clip(text) {
+  const value = String(text ?? '')
+  return value.length > LAST_TEXT_MAX ? `${value.slice(0, LAST_TEXT_MAX - 1)}…` : value
+}
+
+// 最近一次结果写回任务本身：网页与 `cron list` 不必翻会话文件就能看出上次跑没跑成。
+function recordOutcome(job, { ok, output, error, durationMs }) {
+  job.lastStatus = ok ? 'ok' : 'failed'
+  job.lastDurationMs = Math.max(0, Math.round(Number(durationMs) || 0))
+  if (ok) {
+    delete job.lastError
+    if (output === undefined || output === null) delete job.lastResult
+    else job.lastResult = clip(output)
+  } else {
+    delete job.lastResult
+    job.lastError = clip(error ?? 'failed')
+  }
+}
+
+export async function runDueJobs({ run, now = Date.now(), persist = true, lastActivityAt = 0, signal = null }) {
   const data = await loadCron()
   const results = []
   const pendingWrites = new Map()
+  const aborted = () => Boolean(signal?.aborted)
 
   for (const job of data.jobs) {
+    if (aborted()) break
     // 固定时刻与空闲触发是两条独立入口：前者看 nextRun，后者看"用户安静了多久 + 今天跑过没有"。
     const idle = idleDue(job, { now, lastActivityAt })
     const due = isDue(job, now) || idle.due
@@ -454,8 +494,18 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
         const queuedStarted = Date.now()
         try {
           const output = await run(job.prompt, { job })
-          results.push({ id: job.id, ok: true, queued: true, started: queuedStarted, durationMs: Date.now() - queuedStarted, output })
+          const durationMs = Date.now() - queuedStarted
+          recordOutcome(job, { ok: true, output, durationMs })
+          results.push({ id: job.id, ok: true, queued: true, started: queuedStarted, durationMs, output })
         } catch (error) {
+          if (aborted()) {
+            // 宿主关闭打断了这次补跑：还原排队请求，任务保持到期，下次宿主起来再补。
+            job.pendingRun = { requestedAt: pending.requestedAt, expiresAt: pending.expiresAt }
+            pendingWrites.delete(job.id)
+            results.push({ id: job.id, ok: false, aborted: true })
+            continue
+          }
+          recordOutcome(job, { ok: false, error: error.message, durationMs: Date.now() - queuedStarted })
           results.push({ id: job.id, ok: false, queued: true, error: error.message })
         }
         job.lastRun = queuedStarted
@@ -463,13 +513,17 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
         continue
       }
       const started = Date.now()
+      let completed = false
       try {
         const output = await run(job.prompt, { job })
+        const durationMs = Date.now() - started
+        recordOutcome(job, { ok: true, output, durationMs })
+        completed = true
         results.push({
           id: job.id,
           ok: true,
           started,
-          durationMs: Date.now() - started,
+          durationMs,
           output,
           trigger: idle.due ? 'idle' : 'schedule',
         })
@@ -479,22 +533,44 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
         if (pending?.expired) {
           results.push({ id: job.id, ok: false, skipped: 'queue_expired', queuedAt: pending.requestedAt })
         } else if (pending) {
-          const queuedStarted = Date.now()
-          try {
-            const queuedOutput = await run(job.prompt, { job })
-            results.push({ id: job.id, ok: true, queued: true, started: queuedStarted, durationMs: Date.now() - queuedStarted, output: queuedOutput })
-          } catch (error) {
-            results.push({ id: job.id, ok: false, queued: true, error: error.message })
+          if (aborted()) {
+            job.pendingRun = { requestedAt: pending.requestedAt, expiresAt: pending.expiresAt }
+            pendingWrites.delete(job.id)
+          } else {
+            const queuedStarted = Date.now()
+            try {
+              const queuedOutput = await run(job.prompt, { job })
+              const queuedDurationMs = Date.now() - queuedStarted
+              recordOutcome(job, { ok: true, output: queuedOutput, durationMs: queuedDurationMs })
+              results.push({ id: job.id, ok: true, queued: true, started: queuedStarted, durationMs: queuedDurationMs, output: queuedOutput })
+            } catch (error) {
+              if (aborted()) {
+                job.pendingRun = { requestedAt: pending.requestedAt, expiresAt: pending.expiresAt }
+                pendingWrites.delete(job.id)
+                results.push({ id: job.id, ok: false, aborted: true })
+              } else {
+                recordOutcome(job, { ok: false, error: error.message, durationMs: Date.now() - queuedStarted })
+                results.push({ id: job.id, ok: false, queued: true, error: error.message })
+              }
+            }
           }
         }
       } catch (error) {
+        if (aborted()) {
+          // 宿主关闭打断了这次执行：不写 lastRun/结果，也不重排，任务保持到期交给下个宿主。
+          results.push({ id: job.id, ok: false, aborted: true })
+          continue
+        }
+        recordOutcome(job, { ok: false, error: error.message, durationMs: Date.now() - started })
         results.push({ id: job.id, ok: false, started, durationMs: Date.now() - started, error: error.message })
         // 失败也要清掉队列：否则一次坏任务会让"待补跑"永远挂着。
         job.pendingRun = undefined
         pendingWrites.set(job.id, null)
       } finally {
-        job.lastRun = started
-        reschedule(job, Math.max(now, Date.now()))
+        if (completed || !aborted()) {
+          job.lastRun = started
+          reschedule(job, Math.max(now, Date.now()))
+        }
       }
     } finally {
       await release()
@@ -505,18 +581,31 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
   return results
 }
 
-export async function runJobById({ id, run }) {  const data = await loadCron()
+export async function runJobById({ id, run }) {
+  const data = await loadCron()
   const job = data.jobs.find(item => item.id === id)
   if (!job) throw new Error(`no cron job "${id}"`)
   const release = await acquireJobLock(job)
   if (!release) throw new Error(`cron 任务 "${id}" 正在运行，不能重入`)
   const started = Date.now()
   try {
-    const output = await run(job.prompt, { job })
-    job.lastRun = started
-    reschedule(job, Date.now())
-    await saveCron(data)
-    return { id: job.id, started, durationMs: Date.now() - started, output }
+    try {
+      const output = await run(job.prompt, { job })
+      const durationMs = Date.now() - started
+      job.lastRun = started
+      recordOutcome(job, { ok: true, output, durationMs })
+      reschedule(job, Date.now())
+      await saveCron(data)
+      return { id: job.id, started, durationMs, output }
+    } catch (error) {
+      job.lastRun = started
+      recordOutcome(job, { ok: false, error: error.message, durationMs: Date.now() - started })
+      // 失败也要留痕：手动触发失败时任务仍保持到期，下一次轮询会再试。
+      await saveCron(data).catch(() => {
+        // 保存失败不能盖掉真正的执行错误。
+      })
+      throw error
+    }
   } finally {
     await release()
   }

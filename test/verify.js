@@ -131,6 +131,7 @@ import {
 } from '../src/usage-recovery.js'
 import { createWorktree, removeWorktree, isGitRepo, worktreeTarget } from '../src/worktree.js'
 import { normalizeSchedule, computeNextRun, addJob, runDueJobs, loadCron, saveCron, updateJob, removeJob, enqueuePendingRun, takePendingRun, BUSY_QUEUE_TTL_MS } from '../src/cron.js'
+import { startInteractiveCron } from '../src/cron-host.js'
 import { toChatMessages, fromChatResponse, callChatCompletions, callChatCompletionsStream } from '../src/openai.js'
 import { startOpenAiServer } from './fixtures/openai-server.mjs'
 import { startStrictOpenAiServer } from './fixtures/openai-strict-server.mjs'
@@ -5424,6 +5425,66 @@ await check('cron: due job runs once and reschedules', async () => {
 
   const again = await runDueJobs({ run: async () => 'x', now: future + 1000 })
   assert.equal(again.length, 0, 'nextRun should have moved forward')
+})
+
+await check('cron: 运行结果写回任务，编辑时保留', async () => {
+  await saveCron({ jobs: [] })
+  await addJob({ id: 'record-ok', schedule: 'every 1h', prompt: 'x' })
+  await runDueJobs({ run: async () => 'ok', now: Date.now() + 2 * 3_600_000 })
+  const okJob = (await loadCron()).jobs.find(job => job.id === 'record-ok')
+  assert.equal(okJob.lastStatus, 'ok')
+  assert.equal(okJob.lastResult, 'ok')
+  assert.equal(typeof okJob.lastDurationMs, 'number')
+  assert.equal(okJob.lastError, undefined)
+
+  await saveCron({ jobs: [] })
+  await addJob({ id: 'record-fail', schedule: 'every 1h', prompt: 'y' })
+  await runDueJobs({
+    run: async () => {
+      throw new Error('boom')
+    },
+    now: Date.now() + 2 * 3_600_000,
+  })
+  const failed = (await loadCron()).jobs.find(job => job.id === 'record-fail')
+  assert.equal(failed.lastStatus, 'failed')
+  assert.equal(failed.lastError, 'boom')
+  assert.equal(failed.lastResult, undefined)
+
+  const edited = await updateJob('record-fail', { name: '改名', schedule: 'every 2h', prompt: 'y' })
+  assert.equal(edited.lastStatus, 'failed', '编辑保留上次结果')
+  assert.equal(edited.lastError, 'boom')
+  await saveCron({ jobs: [] })
+})
+
+await check('cron: cli add 把 --mode 写进任务，授权才会生效', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-mode-'))
+  const home = path.join(base, 'home')
+  const configFile = path.join(home, 'config.json')
+  await mkdir(home, { recursive: true })
+  await writeFile(
+    configFile,
+    JSON.stringify({ permissionMode: 'default', mock: true, model: 'mock', provider: 'openai' }),
+    'utf8',
+  )
+  const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: configFile }
+  try {
+    const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+    const added = spawnSync(
+      process.execPath,
+      [
+        bin, 'cron', 'add', '--id', 'moded', '--schedule', 'every 1h', '--prompt', 'x',
+        '--mode', 'bypassPermissions', '--allow-unattended', 'bypassPermissions',
+      ],
+      { env, cwd: base, encoding: 'utf8', timeout: 60_000 },
+    )
+    assert.equal(added.status, 0, `${added.stdout ?? ''}${added.stderr ?? ''}`)
+    const saved = JSON.parse(await readFile(path.join(home, 'cron.json'), 'utf8'))
+    const job = saved.jobs.find(item => item.id === 'moded')
+    assert.equal(job.permissionMode, 'bypassPermissions', '任务级档位要跟着任务落盘')
+    assert.deepEqual(job.unattendedApproval, ['bypassPermissions'])
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })
 
 await check('openai: converts messages and tool calls', () => {
@@ -11211,7 +11272,11 @@ await check('web ui: provider settings read, save and probe models', async () =>
           output: 2.4,
           cacheRead: 0.06,
           currency: 'cny',
-          offPeak: { from: '00:30', to: '08:30', input: 0.3 },
+          // 面板可以登记多段谷时；服务端原样落成数组。
+          offPeak: [
+            { from: '00:30', to: '08:30', input: 0.3 },
+            { from: '12:00', to: '14:00', input: 0.45, output: 1.2 },
+          ],
         },
       }),
     })).json()
@@ -11222,14 +11287,25 @@ await check('web ui: provider settings read, save and probe models', async () =>
     assert.equal(tuned.reasoningEffort, 'high')
     assert.equal(tuned.thinkingBudgetTokens, 32768)
     assert.equal(tuned.pricing.currency, 'CNY', 'currency is normalized to upper case')
-    assert.equal(tuned.pricing.offPeak.from, '00:30')
-    assert.equal(tuned.pricing.offPeak.input, 0.3)
-    assert.equal(tuned.pricing.offPeak.output, undefined, 'unfilled off-peak prices stay out of the file')
+    assert.equal(tuned.pricing.offPeak.length, 2, '多段空闲时段都保留')
+    assert.equal(tuned.pricing.offPeak[0].from, '00:30')
+    assert.equal(tuned.pricing.offPeak[0].input, 0.3)
+    assert.equal(tuned.pricing.offPeak[0].output, undefined, 'unfilled off-peak prices stay out of the file')
+    assert.equal(tuned.pricing.offPeak[1].to, '14:00')
+    assert.equal(tuned.pricing.offPeak[1].output, 1.2, '每段各自计价')
 
     const reread = await (await fetch(`${server.url}/api/config`)).json()
     assert.deepEqual(reread.pricing, tuned.pricing, 'a reload shows the same entry')
     assert.equal(reread.defaults.maxTokens > 0, true, 'the panel needs the fallback numbers for its placeholders')
     assert.equal(reread.defaults.currency, 'CNY', '单价默认按人民币填')
+
+    // 终端里手写的单段对象仍然认，落盘统一成一段的数组。
+    const legacy = await (await fetch(`${server.url}/api/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ pricing: { input: 0.6, output: 2.4, offPeak: { from: '22:00', to: '06:00', input: 0.2 } } }),
+    })).json()
+    assert.deepEqual(legacy.pricing.offPeak, [{ from: '22:00', to: '06:00', input: 0.2 }], '单段对象落成一段数组')
 
     // 长度清空 = 回到默认值，而不是保持旧值；关闭思考只写模式。
     const cleared = await (await fetch(`${server.url}/api/config`, {
@@ -11260,6 +11336,9 @@ await check('web ui: provider settings read, save and probe models', async () =>
       { thinkingBudgetTokens: 0 },
       { pricing: { input: -1 } },
       { pricing: { offPeak: { from: '24:00', to: '08:00' } } },
+      { pricing: { offPeak: [{ from: '00:30', to: '08:30' }, { from: '24:00', to: '08:00' }] } },
+      { pricing: { offPeak: [{ from: '09:00', to: '09:00' }] } },
+      { pricing: { offPeak: '00:30-08:30' } },
     ]
     for (const payload of rejected) {
       const response = await fetch(`${server.url}/api/config`, {
@@ -11327,7 +11406,23 @@ await check('core: model registry normalizes entries, maps thinking levels and f
   assert.equal(entry.maxContextTokens, null, '留空 = 用默认值')
   assert.equal(entry.maxTokens, 16000)
   assert.equal(entry.pricing.currency, 'CNY')
-  assert.deepEqual(entry.pricing.offPeak, { from: '00:30', to: '08:30', input: 0.3 })
+  assert.deepEqual(entry.pricing.offPeak, [{ from: '00:30', to: '08:30', input: 0.3 }], '单段也读成一段的数组')
+
+  // 多段谷时：每段带着自己的价，顺序就是面板里的顺序。
+  const multi = normalizeModelEntry('Multi', {
+    provider: 'openai',
+    baseUrl: 'https://x',
+    model: 'm',
+    pricing: {
+      offPeak: [
+        { from: '00:30', to: '08:30', input: 0.3 },
+        { from: '12:00', to: '14:00', output: 1.2 },
+      ],
+    },
+  })
+  assert.deepEqual(multi.pricing.offPeak.map(slot => slot.from), ['00:30', '12:00'])
+  assert.equal(multi.pricing.offPeak[1].output, 1.2, '第二段自己的价要留住')
+  assert.equal(multi.pricing.offPeak[1].input, undefined, '第二段没填的档位不编数')
 
   const redacted = redactEntry(entry)
   assert.ok(!('apiKey' in redacted), '浏览器永远拿不到密钥原文')
@@ -11343,6 +11438,8 @@ await check('core: model registry normalizes entries, maps thinking levels and f
     ['n', { provider: 'openai', baseUrl: 'u', model: 'm', maxTokens: 0 }],
     ['n', { provider: 'openai', baseUrl: 'u', model: 'm', pricing: { input: -1 } }],
     ['n', { provider: 'openai', baseUrl: 'u', model: 'm', pricing: { offPeak: { from: '24:00', to: '08:00' } } }],
+    ['n', { provider: 'openai', baseUrl: 'u', model: 'm', pricing: { offPeak: [{ from: '00:30', to: '08:30' }, { from: '09:00' }] } }],
+    ['n', { provider: 'openai', baseUrl: 'u', model: 'm', pricing: { offPeak: ['00:30-08:30'] } }],
   ]
   for (const [name, raw] of rejected) {
     assert.throws(() => normalizeModelEntry(name, raw), `rejects ${name} / ${JSON.stringify(raw)}`)
@@ -12034,6 +12131,347 @@ await check('web ui: /api/cron 编辑与删除任务，列表行带编辑与删�
     await server.close()
     await saveCron({ jobs: [] })
   }
+})
+
+await check('web ui: 本机 web 内置调度器执行到点的定时任务并记录结果', async () => {
+  await saveCron({ jobs: [] })
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: 'sk-original',
+    mock: true,
+    permissionMode: 'default',
+  }
+  const due = Date.now() - 1000
+  await saveCron({
+    jobs: [{
+      id: 'web-due',
+      name: '到期任务',
+      schedule: { type: 'at', at: new Date(due).toISOString() },
+      prompt: '跑一下',
+      enabled: true,
+      nextRun: due,
+      permissionMode: 'bypassPermissions',
+      unattendedApproval: ['bypassPermissions'],
+    }],
+  })
+  const server = await startGeiniWebServer({
+    cwd: root,
+    config,
+    runtime,
+    port: 0,
+    cronPollMs: 20,
+    cronInitialDelayMs: 0,
+  })
+  try {
+    let payload = null
+    for (let i = 0; i < 300; i += 1) {
+      payload = await (await fetch(`${server.url}/api/cron`)).json()
+      if (payload.jobs.find(job => job.id === 'web-due')?.lastRun) break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.equal(payload.scheduler.active, true, '本机 web 要报告内置调度器在跑')
+    assert.equal(payload.scheduler.intervalMs, 20)
+    const job = payload.jobs.find(item => item.id === 'web-due')
+    assert.ok(job.lastRun, '到点的任务应当被 web 内置调度器执行')
+    assert.equal(job.lastStatus, 'ok', `执行结果应写回任务：${job.lastError}`)
+    assert.equal(job.enabled, false, '一次性任务跑完自动停用')
+    assert.ok(job.lastResult, '要留下结果摘要')
+  } finally {
+    await server.close()
+    await saveCron({ jobs: [] })
+  }
+})
+
+await check('web ui: 非 loopback web 不内置调度器，避免 token 持有者借定时任务执行命令', async () => {
+  await saveCron({ jobs: [] })
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: 'sk-original',
+    mock: true,
+    permissionMode: 'default',
+  }
+  const due = Date.now() - 1000
+  await saveCron({
+    jobs: [{
+      id: 'remote-due',
+      schedule: { type: 'at', at: new Date(due).toISOString() },
+      prompt: 'x',
+      enabled: true,
+      nextRun: due,
+      permissionMode: 'bypassPermissions',
+      unattendedApproval: ['bypassPermissions'],
+    }],
+  })
+  const server = await startGeiniWebServer({
+    cwd: root,
+    config,
+    runtime,
+    host: '0.0.0.0',
+    token: 's3cret',
+    port: 0,
+    cronPollMs: 20,
+    cronInitialDelayMs: 0,
+  })
+  try {
+    const listed = await (await fetch(`${server.url}/api/cron?token=s3cret`)).json()
+    assert.equal(listed.scheduler.active, false, '远端 web 不内置调度器')
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const still = (await loadCron()).jobs.find(job => job.id === 'remote-due')
+    assert.equal(still.lastRun, undefined, '远端 web 不能触发定时任务')
+  } finally {
+    await server.close()
+    await saveCron({ jobs: [] })
+  }
+})
+
+await check('web: 定时任务的状态判定（已执行 / 未执行 / 已过期）', async () => {
+  const { jobState, LATE_GRACE_MS } = await import('../web/cron-format.js')
+  const now = Date.now()
+  const base = { enabled: true, nextRun: now + 3_600_000, lastRun: null, lastStatus: '' }
+
+  assert.deepEqual(jobState(base, now), { key: 'waiting', label: '未执行' }, '排上了但还没跑')
+  assert.deepEqual(
+    jobState({ ...base, lastRun: now - 600_000, lastStatus: 'ok' }, now),
+    { key: 'done', label: '已执行' },
+    '跑过的任务标已执行',
+  )
+  assert.equal(
+    jobState({ ...base, nextRun: now - LATE_GRACE_MS - 60_000 }, now).key,
+    'late',
+    '到点没跑就是已过期',
+  )
+  assert.equal(
+    jobState({ ...base, nextRun: now - 30_000 }, now).key,
+    'waiting',
+    '刚到期的那半分钟留给调度器，别急着标过期',
+  )
+  assert.deepEqual(
+    jobState({ ...base, lastRun: now - 600_000, lastStatus: 'failed' }, now),
+    { key: 'failed', label: '执行失败' },
+    '上次失败要单独标出来',
+  )
+  assert.equal(
+    jobState({ ...base, enabled: false, nextRun: null, lastRun: now - 600_000 }, now).key,
+    'done',
+    '停用的任务不再判过期',
+  )
+})
+
+await check('web ui: 定时任务的三颗下拉与两处时间用同一套菜单，过期行能补跑', async () => {
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  const modal = await readFile(new URL('../web/cron-modal.js', import.meta.url), 'utf8')
+  const pane = await readFile(new URL('../web/cron-pane.js', import.meta.url), 'utf8')
+  const selectMenu = await readFile(new URL('../web/select-menu.js', import.meta.url), 'utf8')
+  const timeMenu = await readFile(new URL('../web/time-menu.js', import.meta.url), 'utf8')
+
+  assert.match(html, /id="cron-kind-field"[^>]*class="[^"]*pick-field/, '触发方式是自绘下拉')
+  assert.match(html, /id="cron-anchor-field"[^>]*class="[^"]*pick-field/, '第几天 / 星期几也是')
+  assert.match(html, /id="cron-deadline-mode-field"[^>]*class="[^"]*pick-field/, '截止日期的下拉同样')
+  assert.doesNotMatch(html, /<select id="cron-/, '弹窗里不再有原生下拉')
+
+  assert.match(modal, /from '\.\/select-menu\.js'/, '三颗下拉用同一个组件')
+  assert.match(modal, /createSelectField\(\{\s*root: els\.kindField/, '触发方式接的是它')
+  assert.match(modal, /createSelectField\(\{ root: els\.anchorField/, '第几天接的是它')
+  assert.match(modal, /root: els\.deadlineModeField/, '截止日期接的是它')
+  assert.match(modal, /kindPicker\.value = kind[\s\S]{0,300}?syncKind\(\{ anchor \}\)/, '编辑时把任务里的排期原样填回')
+
+  // 两种菜单共用一颗按钮、一张卡与同一套定位：风格不是抄出来的，是同一份实现。
+  assert.match(selectMenu, /from '\.\/menu-place\.js'/, '下拉沿用时间菜单的定位')
+  assert.match(timeMenu, /from '\.\/menu-place\.js'/, '时间菜单自己也不再各写一份')
+  assert.match(selectMenu, /'time-trigger pick-trigger'/, '下拉的按钮就是时间按钮')
+  assert.match(selectMenu, /'time-menu pick-menu hidden'/, '表体就是时间菜单那张卡')
+  assert.match(css, /\.pick-cell \{/, '选项有自己的一行行样式')
+  assert.match(css, /\.pick-cell\.is-selected/, '选中项和时分菜单同一套高亮')
+
+  assert.match(pane, /jobState/, '列表按状态显示已执行 / 未执行')
+  assert.match(css, /\.cron-state\.is-late/, '过期的状态用琥珀色标出来')
+  assert.match(pane, /'\/api\/cron\/run'/, '补跑走 /api/cron/run')
+  assert.match(css, /\.cron-row\.is-late \.cron-tools[\s\S]{0,200}?opacity: 1/, '过期行的补跑不藏在悬停里')
+})
+
+await check('web ui: 补跑到点没跑的定时任务', async () => {
+  await saveCron({ jobs: [] })
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: 'sk-original',
+    mock: true,
+    permissionMode: 'default',
+  }
+  // 三小时前就该跑的一次（web 当时没开）：列表里它是「已过期」，补跑要能立刻补上。
+  const due = Date.now() - 3 * 3_600_000
+  await saveCron({
+    jobs: [{
+      id: 'late-job',
+      name: '过期任务',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: '补跑一次',
+      enabled: true,
+      nextRun: due,
+      permissionMode: 'bypassPermissions',
+      unattendedApproval: ['bypassPermissions'],
+    }],
+  })
+  // 调度器睡一小时：这一轮只验证手动补跑，不让内置轮询顺手把它跑掉。
+  const server = await startGeiniWebServer({
+    cwd: root,
+    config,
+    runtime,
+    port: 0,
+    cronPollMs: 3_600_000,
+    cronInitialDelayMs: 3_600_000,
+  })
+  const send = (path, body) =>
+    fetch(`${server.url}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  try {
+    const listed = await (await fetch(`${server.url}/api/cron`)).json()
+    const before = listed.jobs.find(job => job.id === 'late-job')
+    assert.equal(before.lastRun, null, '还没跑过')
+    assert.ok(before.nextRun < Date.now(), '下一次触发已经过期')
+
+    assert.equal((await send('/api/cron/run', {})).status, 400, '补跑必须点名 id')
+    assert.equal((await send('/api/cron/run', { id: 'nope' })).status, 404, '不存在的任务不能补跑')
+
+    const startedAt = Date.now()
+    const response = await send('/api/cron/run', { id: 'late-job' })
+    const payload = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(payload))
+    assert.equal(payload.job.lastStatus, 'ok', payload.job.lastError)
+    assert.ok(payload.job.lastRun >= startedAt, '补跑要留下这次的运行时间')
+    assert.ok(payload.job.nextRun > Date.now(), '补跑后按新的起点重新排期')
+
+    await addJob({ id: 'builtin-run', schedule: 'daily 03:00', kind: 'memory-consolidate' })
+    assert.equal((await send('/api/cron/run', { id: 'builtin-run' })).status, 400, '内置任务只能在终端补跑')
+  } finally {
+    await server.close()
+    await saveCron({ jobs: [] })
+  }
+})
+
+await check('cron: TUI/REPL 内置调度器执行到点任务并通知摘要，关闭时中止不记失败', async () => {
+  await saveCron({ jobs: [] })
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: 'sk-original',
+    mock: true,
+    permissionMode: 'default',
+  }
+  const due = Date.now() - 1000
+  await saveCron({
+    jobs: [{
+      id: 'tui-due',
+      name: 'TUI 到期任务',
+      schedule: { type: 'at', at: new Date(due).toISOString() },
+      prompt: '跑一下',
+      enabled: true,
+      nextRun: due,
+      permissionMode: 'bypassPermissions',
+      unattendedApproval: ['bypassPermissions'],
+    }],
+  })
+  const notices = []
+  const cron = startInteractiveCron({
+    cwd: root,
+    getConfig: () => config,
+    getRuntime: () => runtime,
+    notify: text => notices.push(text),
+    intervalMs: 20,
+    initialDelayMs: 0,
+  })
+  try {
+    for (let i = 0; i < 300; i += 1) {
+      if ((await loadCron()).jobs.find(job => job.id === 'tui-due')?.lastRun) break
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    const job = (await loadCron()).jobs.find(item => item.id === 'tui-due')
+    assert.equal(job.lastStatus, 'ok', `TUI 内置调度器应当执行任务：${job.lastError}`)
+    assert.ok(notices.some(text => /TUI 到期任务.*开始执行/.test(text)), '要通知任务开始')
+    assert.ok(notices.some(text => /TUI 到期任务.*完成/.test(text)), '要通知任务结束')
+  } finally {
+    cron.stop()
+    await saveCron({ jobs: [] })
+  }
+
+  // 宿主关闭打断执行：任务保持到期，不记成失败，下次宿主起来还会跑。
+  const now = Date.now()
+  await addJob({ id: 'abort-me', schedule: 'every 1h', prompt: 'x' })
+  const controller = new AbortController()
+  const results = await runDueJobs({
+    signal: controller.signal,
+    now: now + 2 * 3_600_000,
+    run: async () => {
+      controller.abort()
+      const error = new Error('Operation aborted')
+      error.name = 'AbortError'
+      throw error
+    },
+  })
+  assert.ok(results.some(result => result.aborted === true), '中止要有独立结果标记')
+  const aborted = (await loadCron()).jobs.find(job => job.id === 'abort-me')
+  assert.equal(aborted.lastStatus, undefined, '中止不算任务失败')
+  assert.equal(aborted.lastRun, undefined)
+  assert.ok(aborted.nextRun <= now + 2 * 3_600_000, '任务保持到期，留给下个宿主')
+
+  const replSource = await readFile(new URL('../src/repl.js', import.meta.url), 'utf8')
+  const tuiSource = await readFile(new URL('../src/tui.js', import.meta.url), 'utf8')
+  assert.match(replSource, /interactive[\s\S]{0,120}startInteractiveCron/, '交互式 REPL 要启动内置调度器')
+  assert.match(tuiSource, /interactive[\s\S]{0,120}startInteractiveCron/, 'TUI 要启动内置调度器')
+  assert.match(replSource, /cron\?\.stop\(\)/, 'REPL 关闭时要停掉调度器')
+  assert.match(tuiSource, /cron\?\.stop\(\)/, 'TUI 退出时要停掉调度器')
+  await saveCron({ jobs: [] })
+})
+
+await check('web: 时间菜单的时分换算', async () => {
+  const { normalizeClock, shiftClock } = await import('../web/time-menu.js')
+  assert.equal(normalizeClock('09:07'), '09:07', '终端里建的任意分钟原样保留')
+  assert.equal(normalizeClock('9:07', '00:00'), '00:00', '不合法的写法回落到兜底值')
+  assert.equal(normalizeClock(undefined, '18:00'), '18:00')
+  assert.equal(shiftClock('08:30', 60), '09:30', '再加一段从上一段结束之后一小时起')
+  assert.equal(shiftClock('23:30', 60), '00:30', '跨零点接着绕回去')
+  assert.equal(shiftClock('00:15', -30), '23:45', '往前退也绕得回来')
+})
+
+await check('web ui: 空闲时段可以加多段，两处时间用同一张时分菜单', async () => {
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  const tuning = await readFile(new URL('../web/provider-tuning.js', import.meta.url), 'utf8')
+  const cron = await readFile(new URL('../web/cron-modal.js', import.meta.url), 'utf8')
+  const menu = await readFile(new URL('../web/time-menu.js', import.meta.url), 'utf8')
+
+  assert.match(html, /id="provider-offpeak-slots"/, '空闲时段是一组可以增删的段落')
+  assert.match(html, /id="provider-offpeak-add"[^>]*>[\s\S]{0,120}?添加时段/, '面板上有「添加时段」')
+  assert.doesNotMatch(html, /type="time"/, '时段不再用浏览器原生的时间框')
+
+  assert.match(html, /id="cron-time-field"[^>]*class="[^"]*time-field/, '定时任务的运行时间挂的是同一张时间菜单')
+  assert.match(html, /id="cron-deadline-time-field"[^>]*class="[^"]*time-field/, '截止时间也是')
+  assert.doesNotMatch(html, /id="cron-time"/, '运行时间不再是下拉框')
+
+  assert.match(tuning, /from '\.\/time-menu\.js'/, '空闲时段用公共时间菜单')
+  assert.match(cron, /from '\.\/time-menu\.js'/, '定时任务用同一份实现，不是各画一张')
+  assert.match(cron, /createTimeField\(\{ root: els\.timeField/, '新建与编辑共用这颗按钮')
+  assert.match(tuning, /createTimeField\(\{/, '每段起止各是一颗时间按钮')
+  assert.match(menu, /const HOURS = Array\.from\(\{ length: 24 \}/, '菜单是时分两列')
+  assert.match(menu, /const MINUTES = Array\.from\(\{ length: 60 \}/, '分钟能选到任意一分')
+
+  assert.match(css, /\.time-trigger\[aria-expanded="true"\]/, '两处按钮共用一套展开态')
+  assert.match(css, /\.cron-pick \.time-trigger/, '定时任务里的按钮只是把字放大一号')
+  assert.match(css, /\.offpeak-slot \+ \.offpeak-slot/, '多段之间有一条分隔线')
 })
 
 await check('web ui: 顶栏是带齿轮的「模型设置」入口，输入坞在发送按钮左边有模型与思考强度两颗切换', async () => {
@@ -15157,6 +15595,43 @@ await check('ledger: off-peak window overrides price only inside the clock windo
   assert.equal(resolvePricing(cross, 'm-1', {}, at(23, 0)).input, 2)
   assert.equal(resolvePricing(cross, 'm-1', {}, at(5, 59)).input, 2)
   assert.equal(resolvePricing(cross, 'm-1', {}, at(6, 0)).input, 9)
+
+  // 多段：命中哪一段就用哪一段的价，段外照常全价。
+  const multi = {
+    pricing: {
+      'm-1': {
+        input: 10,
+        output: 40,
+        offPeak: [
+          { from: '00:30', to: '08:30', input: 3 },
+          { from: '12:00', to: '14:00', input: 5, output: 20 },
+        ],
+      },
+    },
+  }
+  assert.equal(resolvePricing(multi, 'm-1', {}, at(3, 0)).input, 3)
+  assert.equal(resolvePricing(multi, 'm-1', {}, at(12, 30)).input, 5)
+  assert.equal(resolvePricing(multi, 'm-1', {}, at(12, 30)).output, 20)
+  assert.equal(resolvePricing(multi, 'm-1', {}, at(12, 30)).offPeak, true)
+  assert.equal(resolvePricing(multi, 'm-1', {}, at(9, 0)).input, 10)
+  assert.equal(resolvePricing(multi, 'm-1', {}, at(9, 0)).offPeak, false)
+  // 第二段没配的档位回落到正常价，而不是跟着第一段算。
+  assert.equal(resolvePricing(multi, 'm-1', {}, at(12, 30)).cacheRead, null)
+
+  // 两段重叠：先列出的那段算，先写后写决定结果，不随实现细节漂移。
+  const overlap = {
+    pricing: {
+      'm-1': {
+        input: 10,
+        offPeak: [
+          { from: '00:00', to: '12:00', input: 2 },
+          { from: '08:00', to: '18:00', input: 6 },
+        ],
+      },
+    },
+  }
+  assert.equal(resolvePricing(overlap, 'm-1', {}, at(9, 0)).input, 2)
+  assert.equal(inOffPeak([{ from: '08:00', to: '18:00' }], at(9, 0)), true, '数组与单段一样能问')
 
   // start === end 不构成窗口：宁可不用谷时价，也不能整天半价。
   const degenerate = { pricing: { 'm-1': { input: 9, offPeak: { from: '00:00', to: '00:00', input: 2 } } } }

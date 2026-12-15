@@ -577,7 +577,7 @@ geini cron daemon --interval 60
 
 Web 的右侧检视栏有「定时任务」页：手动创建走一张表单（名称、触发时间、可选截止日期、任务内容、每次新会话开关），助理创建把三段骨架预填进输入坞并打开助理模式。表单里可以给任务钉一条登记表里的模型；不钉则运行时跟随当前 `config.json`。
 
-网页创建的任务写进同一份 `cron.json`，但**不会自己触发**：仍要在终端跑 `geini cron daemon`。
+网页创建的任务写进同一份 `cron.json`。只要开着本机 `geini web`（监听 loopback）、`geini` TUI/交互式 REPL 或 `geini cron daemon` 其中之一，就会每 30 秒检查并执行到点的任务；网页定时任务页会显示调度器状态和每条任务的上次运行结果，TUI/REPL 只收开始/结束摘要，完整记录在任务自己的会话文件里。非 loopback 的 `geini web`、管道/CI 的非交互 REPL 不内置调度器，仍要在终端跑 `geini cron daemon`。各宿主共用同一把任务锁，不会把同一条任务同时跑两遍。
 
 无人值守授权跟着任务走：网页创建的任务写入 `permissionMode: "bypassPermissions"` 与 `unattendedApproval: ["bypassPermissions"]`（界面写作 always allow）。它只对这一条任务生效，不改全局配置，也不代表「全部允许」——任务能用到哪些工具，仍取决于你启用了哪些技能与 MCP。反过来说，`acceptEdits` 只放行写文件，`Bash` 等工具在无人值守下仍会被拒绝；需要命令执行时只能用这档 always allow。
 

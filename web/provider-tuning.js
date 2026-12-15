@@ -2,29 +2,37 @@
 // 和「连哪个端点」那几个字段分开一个模块，provider.js 只负责编排。
 // 思考强度是五档（默认 / 关闭 / 中 / 高 / 最高），与输入坞那颗按钮读的是同一份档位。
 import { THINKING_HINTS, THINKING_LABELS, thinkingLevel } from '/core/model-registry.js'
+import { icon } from './view.js'
+import { createTimeField, shiftClock } from './time-menu.js'
+
+const $ = selector => document.querySelector(selector)
+
+// 空表单只有一段时的默认值，沿用原来的谷时窗口。
+const FIRST_SLOT = { from: '00:30', to: '08:30' }
+// 新加的一段接在上一段结束之后一小时：相邻、不重叠，改起来只需挪一个时间。
+const SLOT_SPAN = 60
 
 export function createTuning() {
   const els = {
-    context: document.querySelector('#provider-context'),
-    output: document.querySelector('#provider-output'),
-    imagesToggle: document.querySelector('#provider-images-toggle'),
-    body: document.querySelector('#provider-thinking-body'),
-    note: document.querySelector('#provider-thinking-note'),
-    currency: document.querySelector('#provider-currency'),
-    priceInput: document.querySelector('#provider-price-input'),
-    priceOutput: document.querySelector('#provider-price-output'),
-    priceCache: document.querySelector('#provider-price-cache'),
-    offPeakToggle: document.querySelector('#provider-offpeak-toggle'),
-    offPeakBody: document.querySelector('#provider-offpeak-body'),
-    offPeakFrom: document.querySelector('#provider-offpeak-from'),
-    offPeakTo: document.querySelector('#provider-offpeak-to'),
-    offPeakInput: document.querySelector('#provider-offpeak-input'),
-    offPeakOutput: document.querySelector('#provider-offpeak-output'),
-    offPeakCache: document.querySelector('#provider-offpeak-cache'),
+    context: $('#provider-context'),
+    output: $('#provider-output'),
+    imagesToggle: $('#provider-images-toggle'),
+    body: $('#provider-thinking-body'),
+    note: $('#provider-thinking-note'),
+    currency: $('#provider-currency'),
+    priceInput: $('#provider-price-input'),
+    priceOutput: $('#provider-price-output'),
+    priceCache: $('#provider-price-cache'),
+    offPeakToggle: $('#provider-offpeak-toggle'),
+    offPeakBody: $('#provider-offpeak-body'),
+    offPeakSlots: $('#provider-offpeak-slots'),
+    offPeakAdd: $('#provider-offpeak-add'),
   }
 
   const radios = () => [...els.body.querySelectorAll('input[type="radio"]')]
   let relayout = () => {}
+  // 一段空闲时段 = 一句 DOM + 两个时间菜单 + 三个价目输入；删除时整段拆走。
+  let slots = []
 
   function setThinking(level) {
     for (const radio of radios()) radio.checked = radio.value === level
@@ -33,9 +41,20 @@ export function createTuning() {
 
   const selectedLevel = () => radios().find(radio => radio.checked)?.value ?? 'auto'
 
+  function closeMenus() {
+    for (const slot of slots) {
+      slot.from.close()
+      slot.to.close()
+    }
+  }
+
   function setOffPeak(on) {
     els.offPeakToggle.setAttribute('aria-checked', String(on))
     els.offPeakBody.classList.toggle('hidden', !on)
+    // 直接从「添加模型」页签进来时表单可能还没填过：打开就至少给一段，别让人对着空组发呆。
+    if (on && !slots.length) addSlot()
+    // 收起整段时，展开着的表体会留在原地：它是 fixed 定位的，不会跟着父节点隐藏。
+    if (!on) closeMenus()
     requestAnimationFrame(relayout)
   }
 
@@ -73,6 +92,160 @@ export function createTuning() {
     return value
   }
 
+  function priceField(label, placeholder) {
+    const field = document.createElement('div')
+    field.className = 'provider-field'
+    const title = document.createElement('span')
+    title.className = 'provider-label'
+    title.textContent = label
+    const input = document.createElement('input')
+    input.className = 'provider-input mono'
+    input.type = 'number'
+    input.min = '0'
+    input.step = 'any'
+    input.inputMode = 'decimal'
+    input.spellcheck = false
+    input.autocomplete = 'off'
+    input.placeholder = placeholder
+    input.setAttribute('aria-label', `空闲时段${label}`)
+    field.append(title, input)
+    return { field, input }
+  }
+
+  function timeField(text) {
+    const field = document.createElement('div')
+    field.className = 'provider-field'
+    const title = document.createElement('span')
+    title.className = 'provider-label'
+    title.textContent = text
+    const root = document.createElement('span')
+    root.className = 'time-field'
+    field.append(title, root)
+    return { field, root }
+  }
+
+  function renumber() {
+    // 只有一段时不摆「时段 1」和删除键：单段就是最常见的情形，不必为此多两行 chrome。
+    const solo = slots.length < 2
+    slots.forEach((slot, index) => {
+      slot.head.classList.toggle('hidden', solo)
+      slot.title.textContent = `时段 ${index + 1}`
+      slot.remove.setAttribute('aria-label', `删除时段 ${index + 1}`)
+      slot.from.setLabel(`时段 ${index + 1} 开始时间`)
+      slot.to.setLabel(`时段 ${index + 1} 结束时间`)
+      slot.priceInput.setAttribute('aria-label', `时段 ${index + 1} 输入价`)
+      slot.priceOutput.setAttribute('aria-label', `时段 ${index + 1} 输出价`)
+      slot.priceCache.setAttribute('aria-label', `时段 ${index + 1} 缓存价`)
+    })
+  }
+
+  function dropSlot(slot) {
+    slot.from.destroy()
+    slot.to.destroy()
+    slot.node.remove()
+    slots = slots.filter(item => item !== slot)
+  }
+
+  function addSlot(seed = null) {
+    const previous = slots[slots.length - 1]
+    const source = seed ?? {
+      from: previous ? previous.to.value : FIRST_SLOT.from,
+      to: previous ? shiftClock(previous.to.value, SLOT_SPAN) : FIRST_SLOT.to,
+      // 新一段默认沿用上一段的价格：多数人只是想多划一段时间，不想把三个价再抄一遍。
+      input: previous?.priceInput.value ?? '',
+      output: previous?.priceOutput.value ?? '',
+      cacheRead: previous?.priceCache.value ?? '',
+    }
+
+    const node = document.createElement('div')
+    node.className = 'offpeak-slot'
+
+    const head = document.createElement('div')
+    head.className = 'offpeak-slot-head'
+    const title = document.createElement('span')
+    title.className = 'offpeak-slot-title'
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'icon-btn offpeak-slot-del'
+    remove.title = '删除这一段'
+    remove.append(icon('trash'))
+    head.append(title, remove)
+
+    const timeRow = document.createElement('div')
+    timeRow.className = 'provider-row'
+    const from = timeField('开始')
+    const to = timeField('结束')
+    timeRow.append(from.field, to.field)
+
+    const priceRow = document.createElement('div')
+    priceRow.className = 'provider-row three'
+    const inputPrice = priceField('输入价', '同正常价')
+    const outputPrice = priceField('输出价', '同正常价')
+    const cachePrice = priceField('缓存价', '同正常价')
+    priceRow.append(inputPrice.field, outputPrice.field, cachePrice.field)
+
+    node.append(head, timeRow, priceRow)
+    els.offPeakSlots.append(node)
+
+    const slot = {
+      node,
+      head,
+      title,
+      remove,
+      from: createTimeField({
+        root: from.root,
+        value: source.from ?? FIRST_SLOT.from,
+        label: '空闲时段开始时间',
+        onChange: () => requestAnimationFrame(relayout),
+      }),
+      to: createTimeField({
+        root: to.root,
+        value: source.to ?? FIRST_SLOT.to,
+        label: '空闲时段结束时间',
+        onChange: () => requestAnimationFrame(relayout),
+      }),
+      priceInput: inputPrice.input,
+      priceOutput: outputPrice.input,
+      priceCache: cachePrice.input,
+    }
+    slot.priceInput.value = source.input ?? ''
+    slot.priceOutput.value = source.output ?? ''
+    slot.priceCache.value = source.cacheRead ?? ''
+    remove.addEventListener('click', () => {
+      // 只有一段时不留空：删掉最后一段等于把这一组关掉，不该从删除键里发生。
+      if (slots.length < 2) return
+      dropSlot(slot)
+      renumber()
+      requestAnimationFrame(relayout)
+    })
+
+    slots.push(slot)
+    renumber()
+    return slot
+  }
+
+  // 旧数据里 offPeak 是单个对象，新数据是数组；两种都读成数组。
+  function readOffPeak(raw) {
+    if (!raw) return null
+    const list = Array.isArray(raw) ? raw : [raw]
+    const parsed = list
+      .filter(item => item && typeof item === 'object')
+      .map(item => ({
+        from: item.from,
+        to: item.to,
+        input: item.input ?? '',
+        output: item.output ?? '',
+        cacheRead: item.cacheRead ?? '',
+      }))
+    return parsed.length ? parsed : null
+  }
+
+  function rebuildSlots(list) {
+    closeMenus()
+    for (const slot of [...slots]) dropSlot(slot)
+    for (const seed of list ?? [FIRST_SLOT]) addSlot(seed)
+  }
+
   function collectPricing() {
     const pricing = {
       input: readPrice(els.priceInput, '输入价'),
@@ -81,19 +254,24 @@ export function createTuning() {
       currency: els.currency.value,
     }
     if (!offPeakOn()) return { ...pricing, offPeak: null }
-    const from = els.offPeakFrom.value.trim()
-    const to = els.offPeakTo.value.trim()
-    if (!from || !to) throw new Error('空闲时段要填开始与结束时间。')
-    return {
-      ...pricing,
-      offPeak: {
+    if (!slots.length) throw new Error('空闲时段至少要留一段。')
+    const windows = slots.map((slot, index) => {
+      const from = slot.from.value
+      const to = slot.to.value
+      if (from === to) throw new Error(`时段 ${index + 1} 的开始与结束不能相同。`)
+      const duplicate = slots.findIndex(item => item.from.value === from && item.to.value === to)
+      if (duplicate < index) {
+        throw new Error(`时段 ${index + 1} 与时段 ${duplicate + 1} 的时间相同：重叠时只有先列出的那段生效，改一下时间或合并这两段。`)
+      }
+      return {
         from,
         to,
-        input: readPrice(els.offPeakInput, '空闲时段输入价'),
-        output: readPrice(els.offPeakOutput, '空闲时段输出价'),
-        cacheRead: readPrice(els.offPeakCache, '空闲时段缓存价'),
-      },
-    }
+        input: readPrice(slot.priceInput, `时段 ${index + 1} 输入价`),
+        output: readPrice(slot.priceOutput, `时段 ${index + 1} 输出价`),
+        cacheRead: readPrice(slot.priceCache, `时段 ${index + 1} 缓存价`),
+      }
+    })
+    return { ...pricing, offPeak: windows }
   }
 
   function fill(info = {}) {
@@ -116,13 +294,9 @@ export function createTuning() {
     ensureOption(currency)
     els.currency.value = currency
 
-    const offPeak = entry.offPeak && typeof entry.offPeak === 'object' ? entry.offPeak : null
-    setOffPeak(Boolean(offPeak))
-    els.offPeakFrom.value = offPeak?.from ?? '00:30'
-    els.offPeakTo.value = offPeak?.to ?? '08:30'
-    els.offPeakInput.value = offPeak?.input ?? ''
-    els.offPeakOutput.value = offPeak?.output ?? ''
-    els.offPeakCache.value = offPeak?.cacheRead ?? ''
+    const windows = readOffPeak(entry.offPeak)
+    setOffPeak(Boolean(windows))
+    rebuildSlots(windows)
   }
 
   function reset() {
@@ -151,7 +325,21 @@ export function createTuning() {
     }
     els.imagesToggle.addEventListener('click', () => setImages(!imagesOn()))
     els.offPeakToggle.addEventListener('click', () => setOffPeak(!offPeakOn()))
+    els.offPeakAdd.addEventListener('click', () => {
+      const added = addSlot()
+      // 新的一段多半落在可视区外：滚出来并把光标放到「开始」上，直接敲 Enter 就能挑时间。
+      added.node.scrollIntoView({ block: 'nearest' })
+      added.from.focus({ preventScroll: true })
+      requestAnimationFrame(relayout)
+    })
   }
 
-  return { fill, reset, collect, bind, relayout: () => requestAnimationFrame(relayout) }
+  return {
+    fill,
+    reset,
+    collect,
+    bind,
+    closeMenus,
+    relayout: () => requestAnimationFrame(relayout),
+  }
 }

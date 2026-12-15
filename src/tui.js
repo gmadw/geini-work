@@ -5,6 +5,7 @@ import { applyAdvisorOption } from './advisor.js'
 import { Session } from './session.js'
 import { assertModeForHost } from './permissions.js'
 import { isInteractiveHost } from './host-tty.js'
+import { startInteractiveCron } from './cron-host.js'
 import { saveConfig } from './config.js'
 import * as repl from './repl.js'
 import { enterAssistant, sendTurn } from './assistant.js'
@@ -1039,6 +1040,21 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
   first.capture(first.agent)
   if (first.agent.messages.length > 0) first.append(`\n${transcriptText(first.agent.messages)}\n`)
 
+  // TUI 开着时也充当定时任务宿主：到点的任务在后台用独立 Agent 执行，
+  // 正文落在它自己的会话文件里，当前标签只收开始/结束摘要（不抢终端主屏）。
+  const cron = interactive
+    ? startInteractiveCron({
+        cwd: startCwd,
+        getConfig: () => activeLane()?.config ?? config,
+        getRuntime: () => runtime,
+        notify: text => {
+          if (closed) return
+          const lane = activeLane()
+          if (lane) lane.append(`\n${text}\n`)
+        },
+      })
+    : null
+
   const decoder = new StringDecoder('utf8')
   let pendingKeys = ''
   const onData = data => {
@@ -1120,6 +1136,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     }, 120)
     return await done
   } finally {
+    cron?.stop()
     if (spinnerTimer) clearInterval(spinnerTimer)
     if (escTimer) clearTimeout(escTimer)
     if (resizeTimer) clearTimeout(resizeTimer)

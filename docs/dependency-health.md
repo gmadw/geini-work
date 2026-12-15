@@ -1,7 +1,7 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-15T09:30:21.934Z
-扫描范围：270 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
+生成时间：2026-12-15T14:17:23.044Z
+扫描范围：276 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
 
 ## 结论
 
@@ -10,7 +10,7 @@
 - devDependencies：0
 - Node 内置模块：17 个，共 237 处 import
 - core/ 文件：111 个，其中直接依赖 node: 的 0 个
-- 无直接 node: 导入的文件：181 个；Node 耦合文件：89 个
+- 无直接 node: 导入的文件：187 个；Node 耦合文件：89 个
 
 > 零依赖策略不变：加速用的 Rust/napi 产物属于可选构建物，不写进 `dependencies`；
 > 缺失时 CLI / Web 自动回退到纯 JS 实现。
@@ -77,7 +77,7 @@
 - `src/assistant-cli.js` — node:readline:4
 - `src/assistant-config.js` — node:path:5, node:fs/promises:4
 - `src/browser.js` — node:path:1, node:child_process:2
-- `src/cli.js` — node:path:48, node:fs/promises:49, node:url:47
+- `src/cli.js` — node:path:47, node:fs/promises:48, node:url:46
 - `src/clipboard.js` — node:path:4, node:fs/promises:2, node:child_process:1, node:os:3
 - `src/config-command.js` — node:readline:2, node:readline/promises:1
 - `src/config.js` — node:path:5, node:fs/promises:2, node:crypto:3, node:os:4
@@ -111,7 +111,7 @@
 - `src/produced-files.js` — node:path:2, node:fs/promises:1
 - `src/project-profile.js` — node:path:5, node:fs/promises:4
 - `src/recall-source.js` — node:path:7, node:fs/promises:6, node:fs:5
-- `src/repl.js` — node:fs/promises:1037, node:readline:2
+- `src/repl.js` — node:fs/promises:1054, node:readline:2
 - `src/ripgrep.js` — node:path:3, node:fs/promises:2, node:child_process:1, node:url:4
 - `src/sandbox.js` — node:child_process:3, node:os:4
 - `src/session-recall.js` — node:path:7, node:fs/promises:6
@@ -147,7 +147,7 @@
 
 | 全局 | 出现次数 | 说明 | 文件 |
 | --- | ---: | --- | --- |
-| `process` | 506 | process env/argv/stdout — replace with injected host object | `bin/geini.js`, `mcp/_lib/server.mjs`, `mcp/_lib/sessions.mjs`, `mcp/fs-map.mjs`, `mcp/git.mjs`, `mcp/index.mjs`, `mcp/sysinfo.mjs`, `mcp/text.mjs`, `scripts/build-cli.mjs`, `scripts/dep-health.mjs`, `scripts/insights-report.mjs`, `scripts/long-task-quality.mjs`, `scripts/prompt-shadow.mjs`, `src/acp-runners.js`, `src/acp-stdio-client.js`, `src/acp-stdio.js`, `src/advisor.js`, `src/agent.js`, `src/assistant-cli.js`, `src/browser.js`, `src/cli.js`, `src/clipboard.js`, `src/config-command.js`, `src/config.js`, `src/cron.js`, `src/db-tools.js`, `src/digest.js`, `src/extension-add.js`, `src/forgotten.js`, `src/history.js`, `src/hooks.js`, `src/host-tty.js`, `src/insights.js`, `src/install.js`, `src/ledger.js`, `src/llm.js`, `src/mcp.js`, `src/media.js`, `src/memory-candidates.js`, `src/memory-evidence.js`, `src/memory.js`, `src/model-registry.js`, `src/path-guard.js`, `src/plugin-command.js`, `src/plugin-manager.js`, `src/plugin-source.js`, `src/ports.js`, `src/process-utils.js`, `src/produced-files.js`, `src/recall-source.js`, `src/repl.js`, `src/ripgrep.js`, `src/runtime.js`, `src/sandbox.js`, `src/shared-agents.js`, `src/shell-command.js`, `src/shell-runtime.js`, `src/spaces.js`, `src/system-prompt.js`, `src/tail-stdin.js`, `src/task-record.js`, `src/tools.js`, `src/tui.js`, `src/user-profile-facts.js`, `src/user-profile.js`, `src/versions.js`, `src/web-server.js`, `src/workspace-state.js`, `src/worktree.js`, `start.js` |
+| `process` | 506 | process env/argv/stdout — replace with injected host object | `bin/geini.js`, `mcp/_lib/server.mjs`, `mcp/_lib/sessions.mjs`, `mcp/fs-map.mjs`, `mcp/git.mjs`, `mcp/index.mjs`, `mcp/sysinfo.mjs`, `mcp/text.mjs`, `scripts/build-cli.mjs`, `scripts/dep-health.mjs`, `scripts/insights-report.mjs`, `scripts/long-task-quality.mjs`, `scripts/prompt-shadow.mjs`, `src/acp-runners.js`, `src/acp-stdio-client.js`, `src/acp-stdio.js`, `src/advisor.js`, `src/agent.js`, `src/assistant-cli.js`, `src/browser.js`, `src/cli.js`, `src/clipboard.js`, `src/config-command.js`, `src/config.js`, `src/cron-runner.js`, `src/cron-scheduler.js`, `src/cron.js`, `src/db-tools.js`, `src/digest.js`, `src/extension-add.js`, `src/forgotten.js`, `src/history.js`, `src/hooks.js`, `src/host-tty.js`, `src/insights.js`, `src/install.js`, `src/ledger.js`, `src/llm.js`, `src/mcp.js`, `src/media.js`, `src/memory-candidates.js`, `src/memory-evidence.js`, `src/memory.js`, `src/model-registry.js`, `src/path-guard.js`, `src/plugin-command.js`, `src/plugin-manager.js`, `src/plugin-source.js`, `src/ports.js`, `src/process-utils.js`, `src/produced-files.js`, `src/recall-source.js`, `src/repl.js`, `src/ripgrep.js`, `src/runtime.js`, `src/sandbox.js`, `src/shared-agents.js`, `src/shell-command.js`, `src/shell-runtime.js`, `src/spaces.js`, `src/system-prompt.js`, `src/tail-stdin.js`, `src/task-record.js`, `src/tools.js`, `src/tui.js`, `src/user-profile-facts.js`, `src/user-profile.js`, `src/versions.js`, `src/web-server.js`, `src/workspace-state.js`, `src/worktree.js`, `start.js` |
 | `Buffer` | 31 | Uint8Array / TextEncoder | `mcp/_lib/sessions.mjs`, `mcp/text.mjs`, `scripts/dep-health.mjs`, `src/acp.js`, `src/agent.js`, `src/http-utils.js`, `src/mcp.js`, `src/media.js`, `src/plugin-source.js`, `src/plugin-zip.js`, `src/process-utils.js`, `src/skill-stage.js`, `src/skills.js`, `src/web-server.js`, `src/web.js`, `start.js` |
 | `__dirname` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.mjs` |
 | `__filename` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.mjs` |
@@ -281,6 +281,9 @@
 - `src/builtin-hooks.js`
 - `src/commands.js`
 - `src/compact.js`
+- `src/cron-host.js`
+- `src/cron-runner.js`
+- `src/cron-scheduler.js`
 - `src/cron-tool.js`
 - `src/dashscope.js`
 - `src/extension-mentions.js`
@@ -327,6 +330,7 @@
 - `web/dock-switch.js`
 - `web/format.js`
 - `web/highlight.js`
+- `web/menu-place.js`
 - `web/mermaid.js`
 - `web/model-name.js`
 - `web/model-registry.js`
@@ -336,7 +340,9 @@
 - `web/provider.js`
 - `web/question.js`
 - `web/raster.js`
+- `web/select-menu.js`
 - `web/status-bar.js`
+- `web/time-menu.js`
 - `web/timeline-view.js`
 - `web/timeline.js`
 - `web/view.js`
