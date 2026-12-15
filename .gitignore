@@ -30,7 +30,7 @@ memory/
 messages/
 todo/
 .screenshots/
-
+.agent_history/
 
 # --- 构建 / 依赖 / 打包产物 ---
 node_modules/
