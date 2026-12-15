@@ -11,6 +11,7 @@ export const WEB_SERVER_COMMANDS = new Set([
   'plugins',
   'mcp',
   'advisor',
+  'goal',
 ])
 
 export function isWebServerCommand(name) {
@@ -32,6 +33,8 @@ export async function runWebCommand({ name, arg = '', config, runtime, state }) 
   })
   agent.messages = state.messages
   await agent.init()
+  // 跨轮命令（/goal resume|clear）要看见会话文件里的持久目标；新会话没有消息时跳过，避免无意义的恢复降级账本。
+  if ((state.messages?.length ?? 0) > 0) await agent.restoreExecutionTraces()
 
   const lines = []
   const command = `/${name}${String(arg ?? '').trim() ? ` ${String(arg).trim()}` : ''}`

@@ -75,10 +75,18 @@ function isSummaryMessage(message) {
   )
 }
 
-// 真正的“用户原话”：排除工具结果与旧摘要。压缩时这些消息要按预算保留原文，
+// 宿主/协议注入的上下文（续跑指令、状态块、后台回注、会话档案等）不是用户原话：
+// 有的带 meta.kind，有的历史消息只有 [harness] 前缀；两者都不能占用户原话保留预算。
+function isInjectedUserMessage(message) {
+  if (message?.role !== 'user') return false
+  if (typeof message?.meta?.kind === 'string' && message.meta.kind.trim()) return true
+  return typeof message.content === 'string' && message.content.startsWith('[harness]')
+}
+
+// 真正的“用户原话”：排除工具结果、旧摘要与宿主注入消息。压缩时这些消息要按预算保留原文，
 // 不能被模型摘要吞掉——中途补充的约束、纠正和验收标准往往只在其中一条里。
 export function isUserIntentMessage(message) {
-  return message?.role === 'user' && !isToolResultMessage(message) && !isSummaryMessage(message)
+  return message?.role === 'user' && !isToolResultMessage(message) && !isSummaryMessage(message) && !isInjectedUserMessage(message)
 }
 
 const USER_MESSAGE_TRUNCATED = '\n[... 用户原话超出保留预算，已截断 ...]'

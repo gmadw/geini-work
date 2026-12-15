@@ -111,7 +111,7 @@ export class GoalRunner {
         index: used,
         max: this.maxContinues,
         goal: agent.goalObject,
-      }))
+      }), { origin: 'goal_continuation' })
       if (outcome?.blocked) {
         return this.#stop(agent, outcome, used, 'blocked')
       }

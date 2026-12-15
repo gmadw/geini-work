@@ -7,7 +7,7 @@ import { createClient, isContextOverflowError } from './llm.js'
 import { runHooks, loadHooks, mergeHooks } from './hooks.js'
 import { skillsIndex, loadSkills, createSkillTool } from './skills.js'
 import { loadPlugins } from './plugins.js'
-import { compactMessages, degradeSummary, localSummary, messagesTokens, planCompaction, SUMMARY_PREFIX, SUMMARY_STAGES, toolResultTokens, estimateTokens } from './compact.js'
+import { compactMessages, degradeSummary, localSummary, messagesTokens, planCompaction, SUMMARY_PREFIX, SUMMARY_STAGES, toolResultTokens, estimateTokens, isUserIntentMessage } from './compact.js'
 import {
   BREAKER_PAUSE_AT,
   BREAKER_REMIND_AT,
@@ -39,7 +39,7 @@ import {
   goalSummary,
   markGoalUsageLimited,
   proposeGoal,
-  resumeGoal,
+  resumeGoal as resumeGoalState,
   settleGoal,
 } from '../core/goal.js'
 import { clearUsageLimit, quotaRecoveryAt, readUsageLimit, recordUsageLimit } from './usage-recovery.js'
@@ -232,7 +232,7 @@ async function createBoundedStream(client, request, parentSignal, timeoutMs, tim
 
 function firstUserText(messages) {
   for (const message of messages ?? []) {
-    if (message?.role !== 'user') continue
+    if (!isUserIntentMessage(message)) continue
     const text = typeof message.content === 'string'
       ? message.content
       : (message.content ?? [])
@@ -714,6 +714,29 @@ export class Agent {
     return outcome
   }
 
+
+  // 宿主通道：把 paused / blocked / 配额或预算受限的目标交还给 active。
+  // 状态迁移只能由宿主做，模型通过 Goal 工具再怎么提议也改不回来。
+  async resumeGoal({ reason = 'host' } = {}) {
+    if (!this.goalObject) return { goal: null, changed: false, reason: 'missing' }
+    const resumed = resumeGoalState(this.goalObject)
+    if (!resumed.changed) return { goal: resumed.goal, changed: false, reason: `goal_${this.goalObject.status}` }
+    this.goalObject = resumed.goal
+    this.goalBudgetNotified = false
+    await this.persistGoal('goal_resume', { reason })
+    return { goal: this.goalObject, changed: true, reason: 'ok' }
+  }
+
+  // 清理目标才会释放“一个会话只能有一个目标”的约束；历史保留在会话账本里可追溯。
+  async clearGoal({ source = 'host' } = {}) {
+    if (!this.goalObject) return { cleared: false, reason: 'missing', previous: null }
+    const previous = this.goalObject
+    this.goalObject = null
+    this.goalBudgetNotified = false
+    await this.persistGoal('goal_clear', { source, previous: previous.status })
+    return { cleared: true, reason: 'ok', previous }
+  }
+
   async persistGoal(event, extra = {}) {
     try {
       await this.session?.append({ type: 'goal', goal: this.goalObject })
@@ -731,12 +754,20 @@ export class Agent {
   // empty / failed 是宿主观察到的轮次事实，不是模型自述；waiting 由 endReason 单列。
   async settleGoalTurn({ endReason, gate = null, empty = false, failed = false }) {
     if (!this.goalObject) return
-    const charged = chargeGoalTurn(this.goalObject, { tokens: this.turnUsage?.total ?? 0 })
+    const charged = chargeGoalTurn(this.goalObject, { tokens: this.turnUsage?.total ?? 0, deferLimit: true })
+    // 非正常收尾（预算收尾、停滞、待办未清、异常等）缺省不能当作已验证完成：
+    // 只有正常 completed/waiting 且闸门没有反对时，verified 才是 null（无写操作放行）。
+    const verified = gate === 'verified'
+      ? true
+      : gate === 'unverified'
+        ? false
+        : (endReason === 'completed' || endReason === 'waiting' ? null : false)
     const settled = settleGoal(charged.goal, {
-      verified: gate === 'verified' ? true : gate === 'unverified' ? false : null,
+      verified,
       endReason,
       empty: empty === true,
       failed: failed === true,
+      budgetExceeded: charged.over === true,
     })
     this.goalObject = settled.goal
     if (!charged.changed && !settled.changed) return
@@ -744,7 +775,7 @@ export class Agent {
     if (settled.reason === 'complete') {
       this.print(`\n\x1b[32m[goal complete] ${this.goalObject.objective.slice(0, 120)}\x1b[0m`)
     } else if (settled.reason === 'unverified') {
-      this.print('\n\x1b[33m[goal] 完成声明没过完成闸门，目标仍是 active：先跑验证再重新提议\x1b[0m')
+      this.print(`\n\x1b[33m[goal] 完成声明没过完成闸门，目标状态为 ${this.goalObject.status}：先跑验证再重新提议\x1b[0m`)
     } else if (settled.reason === 'blocked_audit') {
       this.print(`\n\x1b[33m[goal] 阻塞提议未通过审计（${this.goalObject.blockedStreak}/3）：${this.goalObject.note}\x1b[0m`)
     } else if (settled.reason === 'empty_blocked' || settled.reason === 'failed_blocked') {
@@ -822,8 +853,9 @@ export class Agent {
     // 离线期间已经过了恢复时间：清掉记录立刻续跑，不再等一个已经过去的时刻。
     await clearUsageLimit(this.cwd).catch(() => {})
     await this.logLedger('usage_limit_recovered', { recoverAt: limit.recoverAt })
-    if (this.goalObject) {
-      const resumed = resumeGoal(this.goalObject)
+    // 只恢复被配额打停的目标；paused/blocked/budget_limited 是别的状态，不能被配额恢复顺手改回 active。
+    if (this.goalObject?.status === 'usage_limited') {
+      const resumed = resumeGoalState(this.goalObject)
       if (resumed.changed) {
         this.goalObject = resumed.goal
         this.goalBudgetNotified = false
@@ -840,6 +872,7 @@ export class Agent {
     this.artifactTrace.clear()
     this.failureTrace.clear()
     this.evictedMessages = []
+    this.goalObject = null
     if (!this.session?.cwd || !this.session?.id) return
     try {
       const { events } = await Session.load(this.session.cwd, this.session.id)
@@ -857,8 +890,9 @@ export class Agent {
           continue
         }
         // 目标对象同样是持久真相：重启后目标、预算计数与决策 epoch 都还在。
-        if (event.type === 'goal' && event.goal) {
-          goal = event.goal
+        // goal: null 是宿主的清理事件，必须覆盖之前的目标，不能当成空事件跳过。
+        if (event.type === 'goal') {
+          goal = event.goal ?? null
           continue
         }
         if (event.type !== 'ledger') continue
@@ -1526,13 +1560,20 @@ export class Agent {
       turnTokenBudget: tree.budget,
       ...(this.ctx.deadline ? { turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) } : {}),
     }
+    // 每次 append 都要换一份新轨迹：沿用上一轮的 sink 会把两段续跑的调用混在一起，
+    // 也会漏掉本轮的工具证据。恢复出来的子代理原本也没有 sink。
+    const { trace, sink: traceSink } = createSubagentTrace(summarizeInput)
+    child.ledgerSink = traceSink
+    const roleName = SUBAGENT_ROLES.has(child.subagentMeta?.role) ? child.subagentMeta.role : 'worker'
     await this.logLedger('subagent_append', {
       kind: 'task',
       id: description,
+      role: roleName,
       budget: { limit: tree.budget, rootRemaining: tree.remaining },
     })
     const before = child.messages.length
     const startedAt = Date.now()
+    let ok = true
     try {
       await child.send(prompt)
       this.throwIfAborted()
@@ -1548,19 +1589,32 @@ export class Agent {
       const endReason = child.lastTurn?.endReason ?? 'unknown'
       const label = `[sub-agent "${description}" 续跑${endReason === 'completed' ? '' : `，未完成: ${endReason}`}]`
       return text ? `${label}\n${text}` : `${label}\n(no text output)`
+    } catch (error) {
+      ok = false
+      throw error
     } finally {
       this.rememberSubAgent(description, child)
-      await this.logLedger('subagent_end', {
+      const result = {
         kind: 'task',
         id: description,
         append: true,
-        ok: true,
+        role: roleName,
+        ok,
         endReason: child.lastTurn?.endReason ?? null,
         rounds: child.lastTurn?.rounds ?? null,
         usage: child.turnUsage,
         cost: child.turnCost,
         durationMs: Date.now() - startedAt,
-      })
+        budget: {
+          limit: child.config?.turnTokenBudget ?? 0,
+          used: child.turnUsage?.total ?? 0,
+          rootUsed: this.budgetLedger?.used ?? null,
+          rootLimit: this.budgetLedger?.limit ?? null,
+        },
+        trace,
+      }
+      this.subagentResults.set(description, result)
+      await this.logLedger('subagent_end', result)
     }
     })
   }
@@ -2649,17 +2703,33 @@ export class Agent {
         })
         this.print(`\n\x1b[2m[background ${id} finished: exit ${outcome?.code ?? '?'}]\x1b[0m`)
         this.events?.onBackgroundDone?.({ id, code: outcome?.code ?? null, file })
-      })
-      .catch(async error => {
+      },
+      async error => {
         this.backgroundJobs.delete(id)
+        const message = String(error?.message ?? error ?? '未知错误')
         this.rememberBackgroundResult(id, {
           code: null,
           durationMs: null,
           output: '',
-          error: error?.message ?? String(error),
+          error: message,
           at: Date.now(),
         })
-        await this.logLedger('background_done', { id, error: preview(error?.message ?? String(error), 300) })
+        // 失败也必须回注：模型等的是“它结束了”的宿主通知，不只是成功结果。
+        const lines = [
+          `[background ${id}] 后台命令失败：${preview(message, 300)}`,
+          `命令：${preview(command, 200)}`,
+          '不要轮询：这条消息是宿主在它失败时自动注入的；先检查命令或环境，再决定是否重试。',
+        ]
+        await this.injectBackgroundNote({ role: 'user', content: lines.join('\n'), meta: { kind: 'background', id } })
+        await this.logLedger('background_done', { id, error: preview(message, 300) })
+        this.print(`\n\x1b[31m[background ${id} failed: ${preview(message, 120)}]\x1b[0m`)
+        this.events?.onBackgroundDone?.({ id, code: null, error: message, file: null })
+      })
+      .catch(error => {
+        // 成功/失败两条路径自己出错时不能再制造未捕获拒绝，只把原因记进账本。
+        return this.logLedger('background_handler_error', { id, error: preview(error?.message ?? String(error), 300) }).catch(() => {
+          // 账本本身不可用时没有别的恢复通道了。
+        })
       })
     return { id, command, startedAt }
   }
@@ -2823,7 +2893,7 @@ export class Agent {
     return toolUses.map(use => byId.get(use.id))
   }
 
-  async send(userText, { media = [], contextBlock = '' } = {}) {
+  async send(userText, { media = [], contextBlock = '', origin = null } = {}) {
     const prompt = String(userText ?? '').trim()
     if (!Array.isArray(media)) throw new Error('多媒体附件列表格式无效')
     if (!prompt && media.length === 0) throw new Error('消息内容不能为空')
@@ -2963,7 +3033,7 @@ export class Agent {
     // 必须落会话与账本——"进入模型请求的内容都要能溯源"，而且不能改写用户原话。
     const stateBlock = String(contextBlock ?? '').trim()
     if (stateBlock) {
-      const injected = { role: 'user', content: stateBlock }
+      const injected = { role: 'user', content: stateBlock, meta: { kind: 'harness', origin: 'state_block' } }
       this.messages.push(injected)
       await this.session?.appendMessage(injected)
       await this.logLedger('injection', { reason: 'state_block', chars: stateBlock.length })
@@ -2980,7 +3050,10 @@ export class Agent {
         })),
       ]
       : content
-    const userMessage = { role: 'user', content: messageContent }
+    // GoalRunner 的续跑提示不是用户原话：打上来源标记，压缩时不会挤占用户原话保留预算。
+    const userMessage = origin
+      ? { role: 'user', content: messageContent, meta: { kind: 'harness', origin: String(origin) } }
+      : { role: 'user', content: messageContent }
     this.messages.push(userMessage)
     await this.session?.appendMessage(userMessage)
 

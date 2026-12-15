@@ -1309,6 +1309,9 @@ export async function startWebServer({
       // Agent 就绪后才能接受插队；之前的输入会先排队。
       task.agent = agent
       await agent.init()
+      // Web 每轮换新 Agent：目标、熔断与执行轨迹都落在会话文件里，必须按任务历史恢复；
+      // 新会话还没有任何历史时跳过，避免首次读不到文件就记一条恢复降级账本。
+      if (task.messages.length > 0) agent.traceRestore = agent.restoreExecutionTraces()
       agent.applyCheckpoint(task.checkpoint ?? task.messages?.checkpoint)
       // 每次发消息都是一个新的 task、空 progress，而 Agent 会从 <session>.todos.json 恢复清单：
       // 不在这里对齐，界面上就会出现「还剩 3 项待办」却 0/0 的错位，模型这一轮不动清单时也会一直是空的。

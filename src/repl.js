@@ -20,6 +20,7 @@ import { createSkillTool } from './skills.js'
 import { checkDirectory, resolveDirectory } from './workdir.js'
 import { conversationText, lastAssistantText, transcriptText } from './transcript.js'
 import { buildReport } from './ledger.js'
+import { goalSummary } from '../core/goal.js'
 
 const PROMPT = '\n\x1b[1m>\x1b[0m '
 
@@ -314,6 +315,43 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       }
       const result = await copyToClipboard(text)
       output(result.ok ? `copied ${text.length} chars to the clipboard (${result.command})` : `copy failed: ${result.reason}`)
+      return false
+    }
+
+    case 'goal': {
+      const action = String(arg ?? '').trim().toLowerCase()
+      if (!action) {
+        output(agent.goalObject ? goalSummary(agent.goalObject) : '(no goal)')
+        return false
+      }
+      if (action === 'resume') {
+        if (typeof agent.resumeGoal !== 'function') {
+          output('当前会话不支持目标恢复')
+          return false
+        }
+        const result = await agent.resumeGoal({ reason: 'host_command' })
+        if (result.changed) {
+          const hint = result.goal?.status === 'active' && result.goal?.maxTurns > 0 && result.goal.turns >= result.goal.maxTurns
+            ? '（预算计数保留；如果仍受限，用 /goal clear 后重建目标）'
+            : ''
+          output(`已恢复目标：${goalSummary(result.goal)}${hint}`)
+        } else if (result.reason === 'missing') {
+          output('(no goal)')
+        } else {
+          output(`未恢复目标（当前状态 ${result.reason}）`)
+        }
+        return false
+      }
+      if (action === 'clear') {
+        if (typeof agent.clearGoal !== 'function') {
+          output('当前会话不支持目标清理')
+          return false
+        }
+        const result = await agent.clearGoal({ source: 'host_command' })
+        output(result.cleared ? `已清理目标（原状态 ${result.previous?.status ?? 'unknown'}），可以重新创建` : '(no goal)')
+        return false
+      }
+      output('用法：/goal [resume|clear]')
       return false
     }
 

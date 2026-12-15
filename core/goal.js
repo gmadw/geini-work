@@ -48,6 +48,8 @@ export function createGoalState({ objective, maxTurns = 0, maxTokens = 0, now = 
 export function proposeGoal(goal, { status, note, revision = null, now = Date.now() } = {}) {
   if (!goal) return { applied: false, reason: 'missing', goal }
   if (goal.status === 'complete') return { applied: false, reason: 'terminal', goal }
+  // 非 active 目标上的提议永远不会被 settleGoal 结算：先让宿主恢复或清理，别制造孤立 proposal。
+  if (goal.status !== 'active') return { applied: false, reason: `goal_${goal.status}`, goal }
   if (revision !== null && revision !== undefined && Number(revision) !== goal.revision) {
     return { applied: false, reason: 'stale', goal }
   }
@@ -71,16 +73,20 @@ export function proposeGoal(goal, { status, note, revision = null, now = Date.no
 
 // 宿主结算：只有这里能把 status 迁移到终态。verified === false 表示完成声明没过完成闸门。
 // empty / failed 由宿主按轮次事实传入；waiting 是"在等一个真实 handle"，不计入空转与失败。
+// budgetExceeded 由宿主用同一轮 chargeGoalTurn 的结果传入：先结算模型提议，再按撞墙兜底，
+// 否则"最后一轮恰好完成并验证"的提议会被 budget_limited 直接吞掉。
 export function settleGoal(goal, {
   verified = null,
   endReason = 'completed',
   empty = false,
   failed = false,
+  budgetExceeded = false,
   now = Date.now(),
 } = {}) {
   if (!goal) return { goal, changed: false, reason: 'missing' }
   if (goal.status !== 'active') return { goal, changed: false, reason: `goal_${goal.status}` }
 
+  const limitNow = budgetExceeded === true || endReason === 'budget'
   const proposal = goal.proposal ?? null
   const waiting = endReason === 'waiting'
   let emptyTurns = goal.emptyTurns ?? 0
@@ -155,7 +161,7 @@ export function settleGoal(goal, {
   }
 
   if (!proposal) {
-    if (endReason === 'budget') {
+    if (limitNow) {
       return {
         goal: { ...goal, ...health, status: 'budget_limited', revision: goal.revision + 1, updatedAt: now },
         changed: true,
@@ -172,12 +178,15 @@ export function settleGoal(goal, {
         goal: {
           ...goal,
           ...health,
+          status: limitNow ? 'budget_limited' : goal.status,
           emptyTurns: 0,
           failedTurns: 0,
           blockedStreak: 0,
           lastBlocker: '',
           proposal: null,
-          note: '完成声明没有通过完成闸门：先跑验证，再重新提议。',
+          note: limitNow
+            ? '完成声明没有通过完成闸门，且目标预算已用尽：先跑验证，再重新提议。'
+            : '完成声明没有通过完成闸门：先跑验证，再重新提议。',
           revision: goal.revision + 1,
           updatedAt: now,
         },
@@ -204,10 +213,12 @@ export function settleGoal(goal, {
         goal: {
           ...goal,
           ...health,
+          status: limitNow ? 'budget_limited' : goal.status,
           proposal: null,
           note:
             `阻塞提议未通过审计（${blockedStreak}/${GOAL_BLOCKED_AUDIT_AT}）：同一个 blocker 需要连续 ${GOAL_BLOCKED_AUDIT_AT} 轮。` +
-            '还缺什么证据？是否在等某个 handle？如果确实在等，明确说明等待对象；宿主会把这一轮记为 waiting，而不是空转。',
+            '还缺什么证据？是否在等某个 handle？如果确实在等，明确说明等待对象；宿主会把这一轮记为 waiting，而不是空转。' +
+            (limitNow ? '目标预算已用尽。' : ''),
           revision: goal.revision + 1,
           updatedAt: now,
         },
@@ -258,15 +269,17 @@ function healthChanged(goal, health) {
   )
 }
 
-// 每轮记账：轮数与 token 都算预算，任一撞墙就转 budget_limited。
+// 每轮记账：轮数与 token 都算预算。
 // 记账不推进 revision：它是宿主流水，不是"决策"，推进了会让模型每轮都拿到过期 epoch。
-export function chargeGoalTurn(goal, { tokens = 0 } = {}) {
-  if (!goal) return { goal, changed: false, reason: 'missing' }
-  if (goal.status === 'complete') return { goal, changed: false, reason: 'terminal' }
+// deferLimit 让调用方先拿到 over 事实去结算模型提议，再由 settleGoal 决定是否转 budget_limited；
+// 非 active 的状态也不会被记账顺手覆盖（paused/blocked/usage_limited 是明确状态）。
+export function chargeGoalTurn(goal, { tokens = 0, deferLimit = false } = {}) {
+  if (!goal) return { goal, changed: false, reason: 'missing', over: false }
+  if (goal.status === 'complete') return { goal, changed: false, reason: 'terminal', over: false }
   const turns = goal.turns + 1
   const used = goal.tokens + Math.max(0, Number(tokens) || 0)
   const over = (goal.maxTurns > 0 && turns >= goal.maxTurns) || (goal.maxTokens > 0 && used >= goal.maxTokens)
-  const status = over ? 'budget_limited' : goal.status
+  const status = over && !deferLimit && goal.status === 'active' ? 'budget_limited' : goal.status
   return {
     goal: {
       ...goal,
@@ -276,6 +289,7 @@ export function chargeGoalTurn(goal, { tokens = 0 } = {}) {
     },
     changed: true,
     reason: over ? 'budget' : 'charge',
+    over,
   }
 }
 

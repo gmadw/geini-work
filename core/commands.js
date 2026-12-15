@@ -8,6 +8,7 @@ export const BUILTIN_COMMANDS = [
   { name: 'models', args: '', description: 'pick a registered model and switch the runtime config to it' },
   { name: 'copy', args: '[last]', description: 'copy the conversation to the clipboard' },
   { name: 'todos', args: '', description: 'show the task list' },
+  { name: 'goal', args: '[resume|clear]', description: 'show the persistent goal; resume or clear it' },
   { name: 'compact', args: '', description: 'compact context now' },
   { name: 'review', args: '[--staged|路径]', description: 'review current changes without modifying files' },
   { name: 'commit', args: '[说明]', description: 'stage related changes and create a git commit (no push)' },
@@ -96,6 +97,12 @@ export function commandPrompt(name, arg = '') {
 export function argumentChoices(name, runtime) {
   if (name === 'mode') {
     return MODES.map(mode => ({ value: mode, label: mode, description: MODE_HELP[mode] ?? '' }))
+  }
+  if (name === 'goal') {
+    return [
+      { value: 'resume', label: 'resume', description: 'return a paused, blocked or limited goal to active' },
+      { value: 'clear', label: 'clear', description: 'remove the goal so a new one can be created' },
+    ]
   }
   if (name === 'worktree') {
     return [{ value: 'exit', label: 'exit', description: 'leave the current worktree' }]

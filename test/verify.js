@@ -3274,6 +3274,30 @@ await check('goal: only the host settles completion, and an unverified claim sta
   assert.equal(settleGoal(accepted.goal, { verified: true }).changed, false, '终局不再迁移')
   assert.equal(chargeGoalTurn(accepted.goal).changed, false)
   assert.equal(resumeGoal(accepted.goal).changed, false, 'complete 不可恢复')
+  const charged = chargeGoalTurn(createGoalState({ objective: '最后一轮完成', maxTurns: 1 }), { deferLimit: true })
+  assert.equal(charged.over, true)
+  assert.equal(charged.goal.status, 'active', 'deferLimit 把撞墙判定留给结算，不能先吞掉提议')
+  const finalProposal = proposeGoal(charged.goal, { status: 'complete', revision: charged.goal.revision })
+  assert.equal(
+    settleGoal(finalProposal.goal, { verified: true, budgetExceeded: true }).goal.status,
+    'complete',
+    '最后一轮通过验证的完成提议优先于预算限制',
+  )
+  const rejectedLimited = settleGoal(finalProposal.goal, { verified: false, budgetExceeded: true })
+  assert.equal(rejectedLimited.reason, 'unverified')
+  assert.equal(rejectedLimited.goal.status, 'budget_limited', '没通过验证且预算撞墙时仍要限制目标')
+  assert.equal(
+    settleGoal(charged.goal, { verified: null, budgetExceeded: true }).goal.status,
+    'budget_limited',
+    '没有提议的撞墙轮仍转 budget_limited',
+  )
+  const pausedGoal = { ...createGoalState({ objective: '暂停后记账' }), status: 'paused' }
+  assert.equal(chargeGoalTurn(pausedGoal, { tokens: 10 }).goal.status, 'paused', '记账不能覆盖 paused')
+  for (const status of ['paused', 'blocked', 'budget_limited', 'usage_limited']) {
+    const frozen = { ...createGoalState({ objective: `状态 ${status}` }), status }
+    assert.equal(proposeGoal(frozen, { status: 'complete' }).reason, `goal_${status}`, `${status} 目标不能被模型直接写提议`)
+    assert.equal(proposeGoal(frozen, { note: '只写备注' }).reason, `goal_${status}`, `${status} 目标先由宿主恢复或清理`)
+  }
   const limited = markGoalUsageLimited(goal)
   assert.equal(limited.goal.status, 'usage_limited')
   assert.equal(resumeGoal(limited.goal).goal.status, 'active', '配额恢复后交还给宿主继续')
@@ -3345,6 +3369,82 @@ await check('goal: a verified turn lets the host settle a completion proposal fr
   }
 })
 
+await check('goal: a verified completion on the last budgeted turn wins over budget_limited', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-goal-final-turn-'))
+  const events = []
+  try {
+    const target = path.join(dir, 'final.txt')
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+      ledgerSink: (event, data) => events.push({ event, ...data }),
+    })
+    await agent.init()
+    await agent.setGoal({ objective: '最后一轮内写完并验证', maxTurns: 1 })
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'final-write', name: 'Write', input: { file_path: target, content: 'ok' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'final-test', name: 'Bash', input: { command: 'echo test' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'final-goal', name: 'Goal', input: { action: 'update', status: 'complete', revision: 1 } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '已在最后一轮完成并验证' }] },
+    ])
+    await agent.send('开始')
+    assert.equal(agent.goalObject.turns, 1)
+    assert.equal(agent.goalObject.status, 'complete', '撞上 maxTurns 的同一轮里已过验证的完成提议不能被吞掉')
+    assert.ok(events.some(event => event.event === 'goal_settle' && event.reason === 'complete'))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('goal: an abnormal turn end rejects a completion proposal as unverified', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-goal-abnormal-'))
+  const events = []
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+      ledgerSink: (event, data) => events.push({ event, ...data }),
+    })
+    await agent.init()
+    await agent.setGoal({ objective: '待办没清完就不能算完成', maxTurns: 8 })
+    agent.client.setScenario([
+      {
+        role: 'assistant',
+        content: [{
+          type: 'tool_use',
+          id: 'abnormal-todo',
+          name: 'TodoWrite',
+          input: { todos: [{ content: '还没做完的事', status: 'in_progress' }] },
+        }],
+      },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'abnormal-goal', name: 'Goal', input: { action: 'update', status: 'complete', revision: 1 } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '进展汇报 1' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '进展汇报 2' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '进展汇报 3' }] },
+    ])
+    await agent.send('完成并清掉待办')
+    assert.equal(agent.lastTurn.endReason, 'unfinished_todos')
+    assert.equal(agent.goalObject.status, 'active', '非正常收尾不能把完成提议结算成 complete')
+    assert.equal(agent.goalObject.proposal, null)
+    assert.match(agent.goalObject.note, /完成闸门/)
+    assert.ok(events.some(event => event.event === 'goal_settle' && event.reason === 'unverified'))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
 await check('goal: resume restores the objective and the turn counter from the session', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-goal-resume-'))
   try {
@@ -3376,6 +3476,100 @@ await check('goal: resume restores the objective and the turn counter from the s
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 20 })
   }
+})
+
+await check('goal: /goal shows, resumes and clears the persistent goal across resume', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-goal-command-'))
+  try {
+    const session = new Session(dir, { id: 'goal-host-command' })
+    await session.ready
+    const build = () => new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    const run = async (agent, command) => {
+      const lines = []
+      await handleReplCommand(command, {
+        agent,
+        session,
+        config: { model: 'mock', mock: true },
+        rl: { close: () => {} },
+        output: text => lines.push(String(text)),
+        runtime: { hooks: {}, skills: new Map() },
+        choose: null,
+      })
+      return lines.join('\n')
+    }
+    const first = build()
+    await first.init()
+    assert.equal(await run(first, '/goal'), '(no goal)')
+    await first.setGoal({ objective: '需要人工恢复的目标', maxTurns: 5 })
+    first.proposeGoalPatch({ status: 'paused', revision: first.goalObject.revision })
+    await first.settleGoalTurn({ endReason: 'completed' })
+    assert.equal(first.goalObject.status, 'paused')
+    const shown = await run(first, '/goal')
+    assert.match(shown, /paused/)
+    assert.match(shown, /需要人工恢复的目标/)
+
+    const second = build()
+    await second.init()
+    second.restoreMessages(await Session.resumeMessages(dir, 'goal-host-command'))
+    await second.traceRestore
+    assert.equal(second.goalObject?.status, 'paused', '新 Agent 恢复后目标状态还在')
+    const resumed = await run(second, '/goal resume')
+    assert.match(resumed, /已恢复目标/)
+    assert.equal(second.goalObject.status, 'active')
+    const ledger = (await Session.load(dir, 'goal-host-command')).events
+    assert.ok(ledger.some(event => event.type === 'ledger' && event.event === 'goal_resume' && event.reason === 'host_command'))
+    const activeAgain = await run(second, '/goal resume')
+    assert.match(activeAgain, /未恢复目标/)
+    const invalid = await run(second, '/goal bogus')
+    assert.match(invalid, /用法/)
+
+    const cleared = await run(second, '/goal clear')
+    assert.match(cleared, /已清理目标/)
+    assert.equal(second.goalObject, null)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const third = build()
+    await third.init()
+    third.restoreMessages(await Session.resumeMessages(dir, 'goal-host-command'))
+    await third.traceRestore
+    assert.equal(third.goalObject, null, 'goal: null 清理事件必须覆盖之前恢复的目标')
+    const created = third.createGoal({ objective: '清理后的新目标' })
+    assert.equal(created.created, true, '清理后可以创建新目标')
+    const fresh = await run(third, '/goal')
+    assert.match(fresh, /清理后的新目标/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('goal: resumed compacted sessions do not mistake injected summaries for the first user message', async () => {
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+  })
+  await agent.init()
+  agent.restoreMessages([
+    { role: 'user', content: '[Earlier conversation summary]\n## 目标\n被压缩的历史' },
+    { role: 'user', content: '[harness] 上下文刚被压缩，这是宿主重建包。' },
+    { role: 'assistant', content: [{ type: 'text', text: '继续' }] },
+    { role: 'user', content: '真正的首条用户目标' },
+    { role: 'assistant', content: [{ type: 'text', text: '好的' }] },
+  ])
+  await agent.traceRestore
+  assert.equal(agent.goal, '真正的首条用户目标', '摘要与 [harness] 注入不能冒充首条用户消息')
 })
 
 await check('background: a timed-out Bash moves to the background and the host injects the result', async () => {
@@ -3542,6 +3736,55 @@ await check('wait: repeated waits are verified progress, not a stalled tool loop
 })
 
 
+await check('background: a rejected background task injects a failure note and stays waitable', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-background-fail-'))
+  const events = []
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      artifactsDir: path.join(dir, 'artifacts'),
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+      ledgerSink: (event, data) => events.push({ event, ...data }),
+    })
+    await agent.init()
+    const finished = []
+    agent.events = { onBackgroundDone: payload => finished.push(payload) }
+    let reject
+    const completion = new Promise((_, rejectFn) => { reject = rejectFn })
+    const handle = agent.startBackgroundJob({ command: 'node crash.js', completion })
+    assert.ok(handle?.id)
+    reject(new Error('spawn failed'))
+    const deadline = Date.now() + 3_000
+    let note = null
+    while (!note && Date.now() < deadline) {
+      note = agent.messages.find(message => message.meta?.kind === 'background')
+      if (!note) await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    assert.ok(note, '后台任务失败也必须回注隐藏消息')
+    assert.equal(note.meta.id, handle.id)
+    assert.match(note.content, /后台命令失败/)
+    assert.match(note.content, /spawn failed/)
+    assert.match(note.content, /node crash\.js/)
+    assert.match(note.content, /不要轮询/)
+    assert.ok(events.some(event => event.event === 'background_done' && /spawn failed/.test(String(event.error))))
+    assert.equal(finished.length, 1, '失败也要通知宿主的 onBackgroundDone')
+    assert.equal(finished[0].id, handle.id)
+    assert.equal(finished[0].code, null)
+    assert.match(String(finished[0].error), /spawn failed/)
+    const waited = await agent.ctx.waitForBackground({ handle: handle.id, timeout: 10 })
+    assert.match(waited, /后台任务失败/)
+    assert.match(waited, /spawn failed/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
 await check('subagent: explore and verifier roles drop write tools and force plan mode', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-subagent-role-'))
   try {
@@ -3597,6 +3840,24 @@ await check('subagent: append continues the same child and records it in the led
     assert.ok(child.messages.length > before, 'append 必须复用同一个子会话，而不是新建一个')
     assert.match(second, /续跑/)
     assert.ok(events.some(event => event.event === 'subagent_append'))
+    const appended = events.filter(event => event.event === 'subagent_end' && event.append === true).at(-1)
+    assert.equal(appended.ok, true)
+    assert.equal(appended.role, 'worker')
+    assert.ok(Array.isArray(appended.trace), '续跑也要留下本轮工具轨迹')
+    assert.equal(agent.subagentResults.get('kid')?.append, true)
+
+    child.client.createMessageStream = async () => {
+      throw new Error('provider down')
+    }
+    await assert.rejects(
+      () => agent.spawnSubAgent({ description: 'kid', prompt: 'look a third time', append: true }),
+      /provider down/,
+    )
+    const failed = events.filter(event => event.event === 'subagent_end' && event.append === true).at(-1)
+    assert.equal(failed.ok, false, '续跑失败不能被记成 ok:true')
+    assert.equal(failed.role, 'worker')
+    assert.equal(failed.endReason, 'error')
+    assert.ok(Array.isArray(failed.trace))
     await assert.rejects(
       () => agent.spawnSubAgent({ description: 'nobody', prompt: 'x', append: true }),
       /没有名为/,
@@ -3658,6 +3919,58 @@ await check('usage recovery: unattended turns wait for the recorded time and res
     assert.equal(agent.goalObject.status, 'active', '配额恢复后目标回到 active')
     assert.ok(events.some(event => event.event === 'usage_limit_recovered'))
     assert.ok(events.some(event => event.event === 'goal_resume'))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('usage recovery: an expired quota record only resumes usage_limited goals', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-usage-scope-'))
+  const events = []
+  const expire = async () => {
+    await mkdir(projectStateDir(dir), { recursive: true })
+    await writeFile(
+      path.join(projectStateDir(dir), 'usage-limit.json'),
+      `${JSON.stringify({ recoverAt: Date.now() - 1_000, reason: 'expired' })}\n`,
+      'utf8',
+    )
+  }
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      unattended: true,
+      unattendedGrant: ['bypassPermissions'],
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+      ledgerSink: (event, data) => events.push({ event, ...data }),
+    })
+    await agent.init()
+    await agent.setGoal({ objective: '先暂停的目标', maxTurns: 5 })
+    agent.proposeGoalPatch({ status: 'paused', revision: agent.goalObject.revision })
+    await agent.settleGoalTurn({ endReason: 'completed' })
+    assert.equal(agent.goalObject.status, 'paused')
+    await expire()
+    agent.client.setScenario([{ role: 'assistant', content: [{ type: 'text', text: '普通回复' }] }])
+    await agent.send('继续')
+    assert.equal(await readUsageLimit(dir), null)
+    assert.equal(agent.goalObject.status, 'paused', '配额恢复不能把 paused 目标改回 active')
+    assert.equal(events.some(event => event.event === 'goal_resume'), false)
+
+    await agent.setGoal({ objective: '预算已用尽的目标', maxTurns: 1 })
+    agent.client.setScenario([{ role: 'assistant', content: [{ type: 'text', text: '花光预算' }] }])
+    await agent.send('开始')
+    assert.equal(agent.goalObject.status, 'budget_limited')
+    await expire()
+    const blocked = await agent.send('继续')
+    assert.equal(blocked?.blocked, true)
+    assert.equal(await readUsageLimit(dir), null)
+    assert.equal(agent.goalObject.status, 'budget_limited', '配额恢复不能解除预算限制')
+    assert.equal(events.filter(event => event.event === 'goal_resume').length, 0)
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 20 })
   }
@@ -4007,12 +4320,20 @@ await check('compact: user messages are kept verbatim while the summary covers t
   }
   assert.equal(isUserIntentMessage(original), true)
   assert.equal(isUserIntentMessage(toolResult), false, '工具结果不是用户原话')
+  const continuation = { role: 'user', content: '[harness] 自动续跑第 1/2 轮：继续推进目标' }
+  const stateBlock = { role: 'user', content: '<router-state>...</router-state>', meta: { kind: 'harness', origin: 'state_block' } }
+  const background = { role: 'user', content: '[background bg-1] 后台任务完成', meta: { kind: 'background', id: 'bg-1' } }
+  assert.equal(isUserIntentMessage(continuation), false, '[harness] 续跑提示不是用户原话')
+  assert.equal(isUserIntentMessage(stateBlock), false, '宿主状态块不是用户原话')
+  assert.equal(isUserIntentMessage(background), false, '后台回注不是用户原话')
 
-  const messages = [original]
+  const messages = [original, continuation]
   for (let index = 0; index < 24; index += 1) {
     messages.push({ role: 'assistant', content: [{ type: 'text', text: `a${index} ${'y'.repeat(400)}` }] })
     if (index === 2) messages.push(constraint)
     if (index === 3) messages.push(toolResult)
+    if (index === 4) messages.push(stateBlock)
+    if (index === 5) messages.push(background)
     messages.push({ role: 'user', content: `u${index} ${'x'.repeat(400)}` })
   }
   let seen = null
@@ -4030,7 +4351,12 @@ await check('compact: user messages are kept verbatim while the summary covers t
   const retainedText = (result.retainedUserMessages ?? []).map(message => String(message.content)).join('\n')
   assert.match(retainedText, /别动 B/, '原始目标要保留原文')
   assert.match(retainedText, /验收必须跑 npm test/, '中途补充的约束不能被摘要吞掉')
+  assert.doesNotMatch(retainedText, /自动续跑|router-state|后台任务完成/, '宿主注入不能占用户原话保留预算')
   assert.equal(seen.options.retainedUserMessages.length, result.retainedUserMessages.length)
+  assert.ok(
+    seen.options.summarizable.some(message => message.content === continuation.content),
+    '被排除的续跑提示要交回摘要器',
+  )
   assert.ok(
     seen.options.summarizable.every(message => isUserIntentMessage(message) === false),
     '被保留的用户原话不再交给摘要器',
@@ -4045,6 +4371,7 @@ await check('GoalRunner: host-agnostic send / getAgent / canContinue share the c
   const goal = createGoalState({ objective: '宿主无关续跑' })
   let currentGoal = goal
   const prompts = []
+  const seenOptions = []
   const fakeAgent = {
     goalObject: currentGoal,
     lastTurn: { endReason: 'completed' },
@@ -4055,8 +4382,9 @@ await check('GoalRunner: host-agnostic send / getAgent / canContinue share the c
   }
   const host = {
     name: 'test-host',
-    async send(prompt) {
+    async send(prompt, options) {
       prompts.push(prompt)
+      seenOptions.push(options)
       return { ok: true }
     },
     getAgent: () => fakeAgent,
@@ -4065,6 +4393,7 @@ await check('GoalRunner: host-agnostic send / getAgent / canContinue share the c
   const result = await new GoalRunner(host, { maxContinues: 2 }).run('开始')
   assert.equal(prompts.length, 3, '首轮 + 两次续跑')
   assert.match(prompts[1], /自动续跑第 1\/2 轮/)
+  assert.equal(seenOptions[1]?.origin, 'goal_continuation', '续跑提示必须带上来源标记')
   assert.equal(result.used, 2)
   assert.equal(result.reason, 'continuation_cap')
 
@@ -4095,6 +4424,35 @@ await check('GoalRunner: host-agnostic send / getAgent / canContinue share the c
   }, { maxContinues: 5 }).run('开始')
   assert.equal(created, 1, 'createAgent 工厂只调用一次')
   assert.equal(factoryResult.reason, 'host_stopped')
+})
+
+await check('goal: GoalRunner continuation prompts are tagged as harness, not user intent', async () => {
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+  })
+  await agent.init()
+  await agent.setGoal({ objective: '把续跑提示与用户原话分开', maxTurns: 10 })
+  agent.client.setScenario([
+    { role: 'assistant', content: [{ type: 'text', text: '第 1 轮进展说明' }] },
+    { role: 'assistant', content: [{ type: 'text', text: '第 2 轮进展说明' }] },
+  ])
+  const result = await runGoalLoop(agent, '原始用户目标', { maxContinues: 1 })
+  assert.equal(result.used, 1)
+  const userMessages = agent.messages.filter(message => message.role === 'user' && typeof message.content === 'string')
+  const original = userMessages.find(message => message.content === '原始用户目标')
+  assert.ok(original)
+  assert.equal(original.meta, undefined)
+  const continuation = userMessages.find(message => message.content.includes('自动续跑第 1/1 轮'))
+  assert.ok(continuation)
+  assert.equal(continuation.meta?.kind, 'harness')
+  assert.equal(continuation.meta?.origin, 'goal_continuation')
+  assert.equal(isUserIntentMessage(continuation), false)
 })
 
 await check('assistant: a non-router turn shares the GoalRunner continuation policy', async () => {
@@ -13919,6 +14277,90 @@ await check('web ui: 待办跨轮可见——新一轮开局就带上一轮的�
     assert.match(panel, /setPlan = todos => progressView\.setPlan\(todos\)/, '面板暴露 setPlan 给 app 接线')
     assert.match(view, /function setPlan\(todos\)/, '只带清单的快照单独走一条路')
     assert.match(view, /if \(!snapshot\.live && !snapshot\.startedAt\) return '空闲'/, '只有清单时不报「已结束」')
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await server.close()
+    await rm(webRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('web ui: a later turn restores the persistent goal from the session', async () => {
+  const webRoot = await mkdtemp(path.join(tmpdir(), 'geini-web-goal-'))
+  const scenarioFile = path.join(webRoot, 'scenario.json')
+  await writeFile(
+    scenarioFile,
+    JSON.stringify([
+      {
+        role: 'assistant',
+        content: [{
+          type: 'tool_use',
+          id: 'web-goal-create',
+          name: 'Goal',
+          input: { action: 'create', objective: '跨轮 Web 目标', maxTurns: 5 },
+        }],
+      },
+      {
+        role: 'assistant',
+        content: [{
+          type: 'tool_use',
+          id: 'web-goal-pause',
+          name: 'Goal',
+          input: { action: 'update', status: 'paused', revision: 1 },
+        }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '目标已暂停' }] },
+    ]),
+  )
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: '',
+    mock: true,
+    permissionMode: 'bypassPermissions',
+    maxContextTokens: 10_000,
+    maxTokens: 1000,
+    thinkingMode: 'auto',
+    reasoningEffort: 'medium',
+    thinkingBudgetTokens: 100,
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = scenarioFile
+  const server = await startGeiniWebServer({ cwd: webRoot, config, runtime, port: 0 })
+  const runTurn = async message => {
+    const chat = await fetch(`${server.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message }),
+    })
+    const frames = []
+    for await (const chunk of sseMessages(chat.body)) {
+      frames.push({ event: chunk.event, data: JSON.parse(chunk.data) })
+      if (chunk.event === 'done') break
+    }
+    return frames
+  }
+  try {
+    const first = await runTurn('开始一个跨轮目标')
+    assert.ok(first.some(frame => frame.event === 'tool_end' && frame.data.id === 'web-goal-pause' && !frame.data.is_error))
+
+    await writeFile(
+      scenarioFile,
+      JSON.stringify([
+        {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id: 'web-goal-get', name: 'Goal', input: { action: 'get' } }],
+        },
+        { role: 'assistant', content: [{ type: 'text', text: '目标还在' }] },
+      ]),
+    )
+    const frames = await runTurn('继续')
+    const result = frames.find(frame => frame.event === 'tool_end' && frame.data.id === 'web-goal-get')
+    assert.ok(result, '第二轮要执行 Goal get')
+    assert.match(result.data.preview, /跨轮 Web 目标/, 'Web 跨轮必须恢复会话里的目标')
+    assert.match(result.data.preview, /paused/)
   } finally {
     if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
     else process.env.GEINI_MOCK_SCRIPT = previous

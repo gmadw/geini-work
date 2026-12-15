@@ -1,2 +1,1 @@
-# 让 Git 自动处理所有文本文件的换行符
-* text=auto
+* text=auto eol=lf

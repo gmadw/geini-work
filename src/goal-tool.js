@@ -14,6 +14,9 @@ function renderGoal(goal, { applied = false, reason = 'ok', note = '' } = {}) {
   else if (reason === 'stale') lines.push('写入未生效：revision 已过期，先 get 再改。')
   else if (reason === 'host_only') lines.push('写入未生效：active / budget_limited / usage_limited 只能由宿主迁移。')
   else if (reason === 'terminal') lines.push('写入未生效：目标已经 complete，终局不可恢复。')
+  else if (String(reason).startsWith('goal_')) {
+    lines.push(`写入未生效：目标当前是 ${String(reason).slice(5)}，需要宿主恢复（/goal resume）或清理（/goal clear）后再改。`)
+  }
   if (note) lines.push(note)
   return lines.join('\n')
 }
