@@ -1,3 +1,25 @@
+const CLIENT_SESSION_ID =
+  globalThis.crypto?.randomUUID?.() ?? `geini-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+
+// 厂商额外请求头：OpenCode 的推理网关要求编码客户端携带稳定的会话 ID 才会路由；
+// Anthropic 协议在 OpenCode 上还接受 Bearer 鉴权，补上可直接复用这套端点。
+export function providerHeaders(config = {}) {
+  const baseUrl = typeof config === 'string' ? config : config?.baseUrl
+  const apiKey = typeof config === 'object' && config ? String(config.apiKey ?? '') : ''
+  try {
+    const url = new URL(String(baseUrl ?? '').trim())
+    if (/(^|\.)opencode\.ai$/i.test(url.hostname) && /\/inference(?:\/|$)/i.test(url.pathname)) {
+      return {
+        'x-opencode-session': CLIENT_SESSION_ID,
+        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+      }
+    }
+  } catch {
+    // baseUrl 不合法时交给 apiUrl 报错；额外头只对识别出的厂商生效。
+  }
+  return {}
+}
+
 export function apiUrl(baseUrl, endpoint) {
   const base = String(baseUrl ?? '').trim()
   const suffix = String(endpoint ?? '').trim().replace(/^\/+/, '')

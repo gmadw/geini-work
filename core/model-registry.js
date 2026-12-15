@@ -146,8 +146,16 @@ export function entryMatches(entry, config = {}) {
   )
 }
 
-export function findActiveEntry(entries, config) {
-  return (entries ?? []).find(entry => entryMatches(entry, config)) ?? null
+export function findActiveEntry(entries, config, { name = '' } = {}) {
+  const list = entries ?? []
+  const wanted = String(name ?? '').trim()
+  // 同一个 provider/端点/模型 ID 可能被登记成多条（不同显示名或密钥）：
+  // 已知当前登记名时优先按名字消歧，否则按三件套取第一条。
+  if (wanted) {
+    const named = list.find(entry => entry.name === wanted && entryMatches(entry, config))
+    if (named) return named
+  }
+  return list.find(entry => entryMatches(entry, config)) ?? null
 }
 
 // 顶栏与输入坞显示的名字：登记过就用名称，没登记就退到模型 ID 的末段，

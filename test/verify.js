@@ -12161,6 +12161,34 @@ await check('web ui: 厂商预设按 API 类型一一对应，地址落在各自
     const missing = localThree.filter(name => !names(protocol).includes(name))
     assert.deepEqual(missing, [], `${protocol} 要收齐本机能跑三种协议的部署`)
   }
+
+  // 海外云四家：OpenRouter 与 Together 的三种协议共用同一基础路径；
+  // OpenCode Zen/Go 的新 Console 网关按协议拆成 /openai/v1 与 /anthropic/v1。
+  const overseas = ['OpenRouter', 'OpenCode Go', 'OpenCode Zen', 'Together AI']
+  for (const protocol of ['openai', 'responses', 'anthropic']) {
+    const missing = overseas.filter(name => !names(protocol).includes(name))
+    assert.deepEqual(missing, [], `${protocol} 要包含海外云四家`)
+  }
+  const presetUrl = (protocol, name) =>
+    presetsFor(protocol).flatMap(group => group.items).find(item => item.name === name)?.url
+  for (const protocol of ['openai', 'responses', 'anthropic']) {
+    assert.equal(presetUrl(protocol, 'OpenRouter'), 'https://openrouter.ai/api/v1')
+    assert.equal(presetUrl(protocol, 'Together AI'), 'https://api.together.xyz/v1')
+  }
+  assert.equal(presetUrl('openai', 'OpenCode Go'), 'https://opencode.ai/inference/go/openai/v1')
+  assert.equal(presetUrl('responses', 'OpenCode Go'), 'https://opencode.ai/inference/go/openai/v1')
+  assert.equal(presetUrl('anthropic', 'OpenCode Go'), 'https://opencode.ai/inference/go/anthropic/v1')
+  assert.equal(presetUrl('openai', 'OpenCode Zen'), 'https://opencode.ai/inference/openai/v1')
+  assert.equal(presetUrl('responses', 'OpenCode Zen'), 'https://opencode.ai/inference/openai/v1')
+  assert.equal(presetUrl('anthropic', 'OpenCode Zen'), 'https://opencode.ai/inference/anthropic/v1')
+  assert.equal(
+    rewireUrl('https://opencode.ai/inference/openai/v1', 'anthropic'),
+    'https://opencode.ai/inference/anthropic/v1',
+  )
+  assert.equal(
+    rewireUrl('https://opencode.ai/inference/go/anthropic/v1', 'openai'),
+    'https://opencode.ai/inference/go/openai/v1',
+  )
   assert.ok(!names('responses').includes('One API'), 'One API 没有 responses 端点')
   assert.ok(!names('anthropic').includes('One API'), 'One API 没有 messages 端点')
   // 只转 Chat Completions 的网关：只在 openai 清单里，别跑到另外两种协议下。
@@ -23735,6 +23763,244 @@ await check('prompt: 最终答复要求 Markdown 排版清晰简洁', async () =
   assert.match(basePromptFor('router'), /用 Markdown 排版/)
   assert.match(basePromptFor('subagent'), /用 Markdown 排版/)
   assert.match(basePromptFor('worker'), /Markdown 表格/)
+})
+
+await check('model probe: Anthropic 地址自动尝试根路径与 Bearer 鉴权，DeepSeek 预设指向 /anthropic', async () => {
+  const { listModels } = await import('../core/model-probe.js')
+  const makeResponse = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+  })
+
+  const deepseekCalls = []
+  const deepseek = await listModels(
+    { provider: 'anthropic', baseUrl: 'https://api.deepseek.com/anthropic', apiKey: 'sk-test' },
+    {
+      fetchImpl: async (url, options) => {
+        deepseekCalls.push({ url, headers: options.headers })
+        if (url === 'https://api.deepseek.com/anthropic/v1/models') return makeResponse(404, '{"error":{"message":"Not Found"}}')
+        if (url === 'https://api.deepseek.com/v1/models' && options.headers['x-api-key'] === 'sk-test') {
+          return makeResponse(200, { data: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] })
+        }
+        return makeResponse(401, '{"error":"unauthorized"}')
+      },
+    },
+  )
+  assert.deepEqual(deepseek, ['deepseek-chat', 'deepseek-reasoner'])
+  assert.match(deepseekCalls[0].url, /api\.deepseek\.com\/anthropic\/v1\/models$/, '先按填写的地址探测')
+  assert.ok(
+    deepseekCalls.some(call => call.url === 'https://api.deepseek.com/v1/models' && call.headers['x-api-key'] === 'sk-test'),
+    '404 后回退到去掉 /anthropic 的根地址并保留 Anthropic 鉴权头',
+  )
+
+  const minimaxCalls = []
+  const minimax = await listModels(
+    { provider: 'anthropic', baseUrl: 'https://api.minimax.cn/anthropic', apiKey: 'sk-mm' },
+    {
+      fetchImpl: async (url, options) => {
+        minimaxCalls.push(url)
+        assert.equal(options.headers['x-api-key'], 'sk-mm')
+        return makeResponse(200, { data: [{ id: 'MiniMax-M2' }] })
+      },
+    },
+  )
+  assert.deepEqual(minimax, ['MiniMax-M2'])
+  assert.equal(minimaxCalls.length, 1, '/anthropic 本身能列出模型时不需要额外请求')
+
+  const rootCalls = []
+  const minimaxRoot = await listModels(
+    { provider: 'anthropic', baseUrl: 'https://api.minimax.cn', apiKey: 'sk-mm' },
+    {
+      fetchImpl: async (url, options) => {
+        rootCalls.push({ url, authorization: options.headers.authorization ?? '' })
+        if (options.headers.authorization === 'Bearer sk-mm') return makeResponse(200, { data: [{ id: 'MiniMax-M2' }] })
+        return makeResponse(401, '{"type":"error","error":{"type":"authorized_error","message":"Please carry the API secret key in the Authorization field"}}')
+      },
+    },
+  )
+  assert.deepEqual(minimaxRoot, ['MiniMax-M2'])
+  assert.equal(rootCalls.length, 2, 'x-api-key 401 后改用 Authorization: Bearer 重试')
+  assert.equal(rootCalls[0].url, 'https://api.minimax.cn/v1/models')
+  assert.equal(rootCalls[1].authorization, 'Bearer sk-mm')
+
+  const qianfanCalls = []
+  const qianfan = await listModels(
+    { provider: 'openai', baseUrl: 'https://qianfan.baidubce.com/v2', apiKey: 'sk-qf' },
+    {
+      fetchImpl: async (url, options) => {
+        qianfanCalls.push({ url, authorization: options.headers.authorization ?? '' })
+        if (url === 'https://qianfan.baidubce.com/v2/models') return makeResponse(404, 'not found')
+        if (url === 'https://qianfan.baidubce.com/v1/models' && options.headers.authorization === 'Bearer sk-qf') {
+          return makeResponse(200, { data: [{ id: 'ernie-5.0' }] })
+        }
+        return makeResponse(401, 'unauthorized')
+      },
+    },
+  )
+  assert.deepEqual(qianfan, ['ernie-5.0'])
+  assert.equal(qianfanCalls[0].url, 'https://qianfan.baidubce.com/v2/models', '先按 /v2 探测')
+  assert.ok(
+    qianfanCalls.some(call => call.url === 'https://qianfan.baidubce.com/v1/models'),
+    '版本化 base 的 /v2/models 失败后回退到根 /v1/models（千帆模型列表在根 /v1 下）',
+  )
+
+  const qianfanAnthropicCalls = []
+  const qianfanAnthropic = await listModels(
+    { provider: 'anthropic', baseUrl: 'https://qianfan.baidubce.com/anthropic', apiKey: 'sk-qf' },
+    {
+      fetchImpl: async (url, options) => {
+        qianfanAnthropicCalls.push({ url, authorization: options.headers.authorization ?? '' })
+        if (url === 'https://qianfan.baidubce.com/v2/models' && options.headers.authorization === 'Bearer sk-qf') {
+          return makeResponse(200, { data: [{ id: 'deepseek-v3.2' }] })
+        }
+        return makeResponse(404, 'not found')
+      },
+    },
+  )
+  assert.deepEqual(qianfanAnthropic, ['deepseek-v3.2'])
+  assert.equal(qianfanAnthropicCalls[0].url, 'https://qianfan.baidubce.com/anthropic/v1/models')
+  assert.ok(
+    qianfanAnthropicCalls.some(call => call.url === 'https://qianfan.baidubce.com/v2/models' && call.authorization === 'Bearer sk-qf'),
+    '/anthropic 前缀下的模型列表回退到官方 /v2/models，并使用 Bearer 鉴权',
+  )
+
+  await assert.rejects(
+    () => listModels(
+      { provider: 'anthropic', baseUrl: 'https://api.bad.example/anthropic', apiKey: 'sk-bad' },
+      { fetchImpl: async () => makeResponse(404, 'not found') },
+    ),
+    /模型列表请求失败：HTTP 404/,
+  )
+
+  const { presetsFor, rewireUrl } = await import('../web/base-url-menu.js')
+  const deepseekPreset = presetsFor('anthropic')
+    .flatMap(group => group.items)
+    .find(item => item.name === 'DeepSeek')
+  assert.equal(deepseekPreset.url, 'https://api.deepseek.com/anthropic')
+  assert.equal(rewireUrl('https://api.deepseek.com', 'anthropic'), 'https://api.deepseek.com/anthropic')
+  assert.equal(rewireUrl('https://api.deepseek.com/anthropic', 'openai'), 'https://api.deepseek.com')
+  const qianfanOpenAi = presetsFor('openai').flatMap(group => group.items).find(item => item.name === '百度千帆')
+  assert.equal(qianfanOpenAi.url, 'https://qianfan.baidubce.com/v2')
+  assert.equal(presetsFor('responses').flatMap(group => group.items).find(item => item.name === '百度千帆').url, 'https://qianfan.baidubce.com/v2')
+  assert.equal(presetsFor('anthropic').flatMap(group => group.items).find(item => item.name === '百度千帆').url, 'https://qianfan.baidubce.com/anthropic')
+})
+
+await check('providers: OpenCode 网关自动携带 x-opencode-session 与会话头，海外预设地址正确', async () => {
+  const { providerHeaders } = await import('../core/api-url.js')
+  assert.deepEqual(providerHeaders('https://api.deepseek.com/anthropic'), {})
+  const headers = providerHeaders({ baseUrl: 'https://opencode.ai/inference/go/openai/v1', apiKey: 'sk-op' })
+  assert.match(headers['x-opencode-session'], /\S+/)
+  assert.equal(headers.authorization, 'Bearer sk-op')
+
+  const { callChatCompletions } = await import('../core/providers/openai.js')
+  const { callAnthropic } = await import('../core/providers/anthropic.js')
+  const seen = []
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async (url, options) => {
+    seen.push({ url, headers: options.headers })
+    if (String(url).includes('/messages')) {
+      return new Response(JSON.stringify({
+        id: 'm1', type: 'message', role: 'assistant', model: 'm',
+        content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    return new Response(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  try {
+    await callChatCompletions(
+      { provider: 'openai', apiKey: 'sk-op', baseUrl: 'https://opencode.ai/inference/go/openai/v1', model: 'm', maxTokens: 16 },
+      { system: '', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+    )
+    await callAnthropic(
+      { provider: 'anthropic', apiKey: 'sk-op', baseUrl: 'https://opencode.ai/inference/go/anthropic/v1', model: 'm', maxTokens: 16 },
+      { system: '', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+    )
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+  assert.equal(seen[0].url, 'https://opencode.ai/inference/go/openai/v1/chat/completions')
+  assert.ok(seen[0].headers['x-opencode-session'])
+  assert.equal(seen[0].headers.authorization, 'Bearer sk-op')
+  assert.equal(seen[1].url, 'https://opencode.ai/inference/go/anthropic/v1/messages')
+  assert.ok(seen[1].headers['x-opencode-session'])
+  assert.equal(seen[1].headers.authorization, 'Bearer sk-op')
+  assert.equal(seen[1].headers['x-api-key'], 'sk-op')
+})
+
+await check('web ui: 切换思考档位不会把同名同模型的当前登记模型换掉', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-web-thinking-active-'))
+  const registryFile = path.join(dir, 'models.json')
+  const configFile = path.join(TEST_HOME, 'config.json')
+  const previousRegistry = process.env.GEINI_MODEL_REGISTRY
+  process.env.GEINI_MODEL_REGISTRY = registryFile
+  let before = null
+  try {
+    before = await readFile(configFile, 'utf8')
+  } catch {
+    // 还没写过配置文件：测试结束时删掉自己创建的那一份。
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const config = {
+    provider: 'openai',
+    baseUrl: 'http://127.0.0.1:9/v1',
+    model: 'mock-model',
+    apiKey: 'sk-old',
+    mock: true,
+    permissionMode: 'default',
+  }
+  const server = await startGeiniWebServer({ cwd: dir, config, runtime, port: 0 })
+  const call = (url, body, method = 'POST') =>
+    fetch(`${server.url}${url}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  try {
+    await call('/api/model-registry', {
+      name: 'deepseek-flash',
+      provider: 'openai',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      model: 'deepseek-flash',
+      apiKey: 'sk-flash',
+      thinking: 'auto',
+      activate: false,
+    })
+    await call('/api/model-registry', {
+      name: 'deepseek-flash-hr',
+      provider: 'openai',
+      baseUrl: 'http://127.0.0.1:9/v1',
+      model: 'deepseek-flash',
+      apiKey: 'sk-hr',
+      thinking: 'high',
+      activate: false,
+    })
+    const activated = await (await call('/api/model-registry/activate', { name: 'deepseek-flash-hr' })).json()
+    assert.equal(activated.modelName, 'deepseek-flash-hr')
+    const switched = await (await call('/api/thinking', { level: 'off' })).json()
+    assert.equal(switched.thinking, 'off')
+    assert.equal(switched.modelName, 'deepseek-flash-hr', '同端点同模型 ID 的另一条不能被误认成当前模型')
+    assert.equal(switched.model, 'deepseek-flash')
+    const registry = await (await fetch(`${server.url}/api/model-registry`)).json()
+    assert.equal(registry.active, 'deepseek-flash-hr')
+    assert.equal(registry.modelName, 'deepseek-flash-hr')
+    assert.equal(registry.models.find(entry => entry.name === 'deepseek-flash-hr').thinking, 'off')
+    assert.equal(registry.models.find(entry => entry.name === 'deepseek-flash').thinking, 'auto', '另一条模型的档位不能被一起改掉')
+    const state = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(state.modelName, 'deepseek-flash-hr')
+  } finally {
+    await server.close()
+    if (previousRegistry === undefined) delete process.env.GEINI_MODEL_REGISTRY
+    else process.env.GEINI_MODEL_REGISTRY = previousRegistry
+    if (before === null) await rm(configFile, { force: true })
+    else await writeFile(configFile, before)
+    await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
 })
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

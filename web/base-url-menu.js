@@ -15,7 +15,8 @@ export const BASE_URL_GROUPS = [
         endpoints: {
           openai: 'https://api.deepseek.com',
           responses: 'https://api.deepseek.com',
-          anthropic: 'https://api.deepseek.com',
+          // DeepSeek 官方 Anthropic 兼容端点在 /anthropic 下；根地址是 OpenAI 风格端点。
+          anthropic: 'https://api.deepseek.com/anthropic',
         },
       },
       {
@@ -82,9 +83,10 @@ export const BASE_URL_GROUPS = [
       {
         name: '百度千帆',
         endpoints: {
-          openai: 'https://qianfan.baidubce.com',
-          responses: 'https://qianfan.baidubce.com',
-          anthropic: 'https://qianfan.baidubce.com',
+          // 千帆 OpenAI 兼容接口在 /v2 下，Anthropic 兼容接口在 /anthropic 下。
+          openai: 'https://qianfan.baidubce.com/v2',
+          responses: 'https://qianfan.baidubce.com/v2',
+          anthropic: 'https://qianfan.baidubce.com/anthropic',
         },
       },
       {
@@ -107,6 +109,43 @@ export const BASE_URL_GROUPS = [
         endpoints: {
           openai: 'https://open.bigmodel.cn/api/paas/v4',
           responses: 'https://open.bigmodel.cn/api/v1',
+        },
+      },
+    ],
+  },
+  {
+    label: '海外云',
+    vendors: [
+      {
+        name: 'OpenRouter',
+        endpoints: {
+          openai: 'https://openrouter.ai/api/v1',
+          responses: 'https://openrouter.ai/api/v1',
+          anthropic: 'https://openrouter.ai/api/v1',
+        },
+      },
+      {
+        name: 'OpenCode Go',
+        endpoints: {
+          openai: 'https://opencode.ai/inference/go/openai/v1',
+          responses: 'https://opencode.ai/inference/go/openai/v1',
+          anthropic: 'https://opencode.ai/inference/go/anthropic/v1',
+        },
+      },
+      {
+        name: 'OpenCode Zen',
+        endpoints: {
+          openai: 'https://opencode.ai/inference/openai/v1',
+          responses: 'https://opencode.ai/inference/openai/v1',
+          anthropic: 'https://opencode.ai/inference/anthropic/v1',
+        },
+      },
+      {
+        name: 'Together AI',
+        endpoints: {
+          openai: 'https://api.together.xyz/v1',
+          responses: 'https://api.together.xyz/v1',
+          anthropic: 'https://api.together.xyz/v1',
         },
       },
     ],

@@ -1,5 +1,5 @@
 
-import { apiUrl } from '../api-url.js'
+import { apiUrl, providerHeaders } from '../api-url.js'
 import { sseMessages } from '../sse.js'
 
 const DEFAULT_MAX_TOKENS = 8192
@@ -145,6 +145,7 @@ function requestHeaders(config) {
     'content-type': 'application/json',
     'x-api-key': config.apiKey,
     'anthropic-version': '2023-06-01',
+    ...providerHeaders(config),
   }
 }
 

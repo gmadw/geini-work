@@ -1,5 +1,5 @@
 
-import { apiUrl } from '../api-url.js'
+import { apiUrl, providerHeaders } from '../api-url.js'
 import { sseMessages } from '../sse.js'
 
 function parseToolArguments(text) {
@@ -143,6 +143,7 @@ function headers(config) {
   return {
     'content-type': 'application/json',
     authorization: `Bearer ${config.apiKey}`,
+    ...providerHeaders(config),
   }
 }
 

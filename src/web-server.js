@@ -44,6 +44,7 @@ import {
 import {
   THINKING_LEVELS,
   entryConfigPatch,
+  entryMatches,
   findActiveEntry,
   modelLabel,
   modelLabelFor,
@@ -52,6 +53,7 @@ import {
   thinkingLevel,
   thinkingPatch,
 } from '../core/model-registry.js'
+import { readWorkspaceModel, setWorkspaceModel } from './workspace-model.js'
 import {
   enterAssistant,
   installAssistantTools,
@@ -589,6 +591,17 @@ export async function startWebServer({
   state.interactiveHost = interactiveHost
   // 浏览器能在运行中改提供商与模型：写回配置文件后替换这个对象，已经在跑的任务仍持有旧配置。
   let liveConfig = { ...config }
+  // 当前激活的登记名：同一个 provider/端点/模型 ID 可能有多个名字（如 flash 与 flash-hr），
+  // 只按配置三件套查会拿到登记表里排在前面的那条，改思考档位就会误改另一条、顶栏名字也跟着跳。
+  let activeModelName = null
+  try {
+    activeModelName = await readWorkspaceModel(cwd)
+  } catch {
+    // 工作区模型记忆只是消歧提示，读不到就退回按配置匹配。
+  }
+  function activeEntryFrom(models) {
+    return findActiveEntry(models, liveConfig, { name: activeModelName })
+  }
 
   // 状态栏的词元与命中率：账本是唯一事实来源，这里只负责把当前会话的合计缓存下来。
   const usageMeter = createUsageMeter()
@@ -605,7 +618,12 @@ export async function startWebServer({
     } catch {
       // 登记表读不出来：下面一律退到模型 ID 末段，这一轮照常收尾。
     }
-    for (const id of wanted) names.set(id, modelLabelFor(models, config, id))
+    for (const id of wanted) {
+      const named = activeModelName && String(config.model ?? '').trim() === id
+        ? models.find(entry => entry.name === activeModelName && entryMatches(entry, config))
+        : null
+      names.set(id, named ? modelLabel(named, id) : modelLabelFor(models, config, id))
+    }
     return names
   }
 
@@ -681,7 +699,7 @@ export async function startWebServer({
   // 登记表快照：左页列表、输入坞切换与顶栏名字都读它。每次现读，终端里手改 models.json 也能立刻看到。
   async function registrySnapshot() {
     const loaded = await loadModelRegistry()
-    const active = findActiveEntry(loaded.models, liveConfig)
+    const active = activeEntryFrom(loaded.models)
     return {
       file: loaded.file,
       exists: loaded.exists,
@@ -710,6 +728,12 @@ export async function startWebServer({
     const next = { ...liveConfig }
     for (const key of Object.keys(patch)) next[key] = saved[key]
     liveConfig = next
+    activeModelName = entry.name
+    try {
+      await setWorkspaceModel(state.cwd, entry.name)
+    } catch {
+      // 工作区记忆是旁路：写不进去只影响重启后的名字消歧，不影响本次切换。
+    }
     return { applied: anyRunning() ? 'next-turn' : 'now' }
   }
 
@@ -727,9 +751,12 @@ export async function startWebServer({
     for (const key of Object.keys(patch)) next[key] = saved[key]
     liveConfig = next
     const loaded = await loadModelRegistry()
-    const active = findActiveEntry(loaded.models, liveConfig)
-    if (active && active.thinking !== level) {
-      await upsertModelEntry({ ...active, thinking: level })
+    const active = activeEntryFrom(loaded.models)
+    if (active) {
+      activeModelName = active.name
+      if (active.thinking !== level) {
+        await upsertModelEntry({ ...active, thinking: level })
+      }
     }
     return { active, applied: anyRunning() ? 'next-turn' : 'now' }
   }
@@ -1675,8 +1702,8 @@ export async function startWebServer({
           ok: true,
           file: saved.file,
           models: saved.models.map(redactEntry),
-          active: applied ? entry.name : (findActiveEntry(saved.models, liveConfig)?.name ?? null),
-          modelName: applied ? entry.name : modelLabel(findActiveEntry(saved.models, liveConfig), liveConfig.model),
+          active: applied ? entry.name : (activeEntryFrom(saved.models)?.name ?? null),
+          modelName: applied ? entry.name : modelLabel(activeEntryFrom(saved.models), liveConfig.model),
           thinking: thinkingLevel(liveConfig),
           // 换模型可能连上下文长度一起换：状态栏的占比要跟着新上限重算。
           maxContextTokens: liveConfig.maxContextTokens,
@@ -1716,7 +1743,15 @@ export async function startWebServer({
           throw new HttpError(400, error.message)
         }
         // 删掉正在用的那条不会改当前配置：模型照旧可用，只是回到「未登记」状态。
-        const active = findActiveEntry(removed.models, liveConfig)
+        if (removed.removed === activeModelName) {
+          activeModelName = null
+          try {
+            await setWorkspaceModel(state.cwd, '')
+          } catch {
+            // 工作区记忆清理失败不影响删除结果。
+          }
+        }
+        const active = activeEntryFrom(removed.models)
         sendJson(res, 200, {
           ok: true,
           file: removed.file,
@@ -1744,6 +1779,7 @@ export async function startWebServer({
         sendJson(res, 200, {
           ok: true,
           thinking: level,
+          model: liveConfig.model,
           modelName: modelLabel(result.active, liveConfig.model),
           applied: result.applied,
         })

@@ -29,6 +29,54 @@ function headersFor(config) {
   return { authorization: `Bearer ${config.apiKey ?? ''}` }
 }
 
+// 模型列表接口各家的鉴权并不统一：Anthropic 协议习惯 x-api-key，OpenAI 兼容端点要 Bearer。
+// 例如 MiniMax 根地址只认 Authorization，而 /anthropic 下可能认 x-api-key；探测时两种都试。
+function headerVariants(config) {
+  const key = String(config.apiKey ?? '').trim()
+  const base = { accept: 'application/json' }
+  const anthropic = { ...base, 'x-api-key': key, 'anthropic-version': '2023-06-01' }
+  const bearer = { ...base, authorization: `Bearer ${key}` }
+  if (config.provider === 'anthropic') {
+    return key ? [anthropic, bearer] : [anthropic]
+  }
+  return key ? [bearer, anthropic] : [bearer]
+}
+
+// 模型列表通常挂在 OpenAI 兼容的 /v1/models 上，不总是跟着聊天 base 的路径走：
+// 1) Anthropic 地址带 /anthropic、/apps/anthropic 后缀时，回退到去掉后缀的根地址（如 DeepSeek）；
+// 2) 聊天 base 带版本段（/v2、/v1、/api/paas/v4 等）时，模型列表可能仍留在旧版本/根 /v1/models
+//    （如百度千帆 base 是 /v2，但模型列表只在根 /v1/models 上）。
+function modelListUrls(baseUrl) {
+  const urls = []
+  const push = url => {
+    if (url && !urls.includes(url)) urls.push(url)
+  }
+  const base = String(baseUrl ?? '').trim()
+  push(apiUrl(base, '/v1/models'))
+  try {
+    const parsed = new URL(base)
+    const basePath = parsed.pathname.replace(/\/+$/, '')
+    const candidates = new Set()
+    const stripped = basePath.replace(/\/(?:apps\/)?anthropic$/i, '')
+    if (stripped !== basePath) candidates.add(stripped)
+    const versioned = basePath.match(/^(.*?)\/(?:v\d+[a-z]*)(?:\/.*)?$/i)
+    if (versioned) candidates.add(versioned[1])
+    for (const candidate of candidates) {
+      const prefix = candidate.replace(/\/+$/, '')
+      push(apiUrl(`${parsed.origin}${prefix}`, '/v1/models'))
+      if (!prefix) {
+        // 千帆这类 OpenAI 兼容接口升到 /v2 后，Anthropic 前缀背后通常没有列表接口：
+        // 先试公开/旧版 /v1/models，再试需要 Bearer 的官方 /v2/models，最后兜底 /models。
+        push(`${parsed.origin}/v2/models`)
+        push(`${parsed.origin}/models`)
+      }
+    }
+  } catch {
+    // apiUrl 已经验证过 baseUrl；这里解析失败只说明没有可回退的路径。
+  }
+  return urls
+}
+
 function positiveNumber(value) {
   const number = Number(value)
   return Number.isFinite(number) && number > 0 ? Math.floor(number) : null
@@ -108,41 +156,62 @@ export async function listModels(config, { fetchImpl = fetch, timeoutMs = 8000 }
   if (config.provider === 'dashscope') {
     throw new Error('DashScope 原生协议没有模型列表接口；请手动填写模型 ID')
   }
-  const url = apiUrl(config.baseUrl, '/v1/models')
-  let response
-  try {
-    response = await fetchImpl(url, {
-      method: 'GET',
-      headers: { accept: 'application/json', ...headersFor(config) },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-  } catch (error) {
-    if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
-      throw new Error(`探测超时（${Math.round(timeoutMs / 1000)} 秒）：${url}`)
-    }
-    throw new Error(`无法连接 ${url}：${error.message}`)
+  const requests = []
+  for (const url of modelListUrls(config.baseUrl)) {
+    for (const headers of headerVariants(config)) requests.push({ url, headers })
   }
-  if (!response.ok) {
-    // 带上游返回的一小段正文：401 与 404 的提示不同，用户才知道该改密钥还是改地址。
-    let detail = ''
+  const deadline = Date.now() + timeoutMs
+  const failures = []
+  let sawEmpty = false
+  for (const { url, headers } of requests) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      failures.push(new Error(`探测超时（${Math.round(timeoutMs / 1000)} 秒）：${url}`))
+      break
+    }
+    let response
     try {
-      detail = (await response.text()).trim().slice(0, 200)
-    } catch {
-      // 读不到正文时只报状态码，用户仍能据此判断。
+      response = await fetchImpl(url, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(Math.max(1, Math.ceil(remaining))),
+      })
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
+        throw new Error(`探测超时（${Math.round(timeoutMs / 1000)} 秒）：${url}`)
+      }
+      failures.push(new Error(`无法连接 ${url}：${error.message}`))
+      continue
     }
-    throw new Error(`模型列表请求失败：HTTP ${response.status}${detail ? ` — ${detail}` : ''}`)
+    if (!response.ok) {
+      // 带上游返回的一小段正文：401 与 404 的提示不同，用户才知道该改密钥还是改地址。
+      let detail = ''
+      try {
+        detail = (await response.text()).trim().slice(0, 200)
+      } catch {
+        // 读不到正文时只报状态码，用户仍能据此判断。
+      }
+      failures.push(new Error(`模型列表请求失败：HTTP ${response.status}${detail ? ` — ${detail}` : ''}`))
+      continue
+    }
+    let json
+    try {
+      json = await response.json()
+    } catch {
+      failures.push(new Error('模型列表不是合法 JSON：确认接口地址指向 OpenAI 兼容的 /v1 端点'))
+      continue
+    }
+    const models = modelEntries(json)
+      .map(entry => String(entry?.id ?? entry?.name ?? entry?.model ?? '').trim())
+      .filter(Boolean)
+    if (!models.length) {
+      sawEmpty = true
+      continue
+    }
+    return [...new Set(models)]
   }
-  let json
-  try {
-    json = await response.json()
-  } catch {
-    throw new Error('模型列表不是合法 JSON：确认接口地址指向 OpenAI 兼容的 /v1 端点')
-  }
-  const models = modelEntries(json)
-    .map(entry => String(entry?.id ?? entry?.name ?? entry?.model ?? '').trim())
-    .filter(Boolean)
-  if (!models.length) throw new Error('接口没有返回任何模型；可以手动填写模型 ID')
-  return [...new Set(models)]
+  if (sawEmpty) throw new Error('接口没有返回任何模型；可以手动填写模型 ID')
+  throw failures.at(-1) ?? new Error('模型列表请求失败：接口没有返回模型')
 }
 
 export async function probeModel(config, { fetchImpl = fetch } = {}) {
