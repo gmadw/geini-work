@@ -31,6 +31,10 @@ export function findGitBash({ env = process.env, exists = existsSync, locate = w
       pushUnique(candidates, path.join(env[key], ...suffix))
     }
   }
+  // 标准安装路径已经命中时不必再 spawn where.exe 查 PATH（Windows 上一次约 150ms 同步阻塞）；
+  // locate 的结果本来就排在环境变量候选之后，提前返回不改变优先级。
+  const known = candidates.find(file => exists(file))
+  if (known) return known
   for (const git of locate('git')) {
     const dir = path.dirname(git)
     pushUnique(candidates, path.join(dir, 'bash.exe'))

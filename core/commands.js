@@ -7,6 +7,8 @@ export const BUILTIN_COMMANDS = [
   { name: 'model', args: '', description: 'register a model step by step: protocol, base URL, API key, model ID, display name' },
   { name: 'models', args: '', description: 'pick a registered model and switch the runtime config to it' },
   { name: 'copy', args: '[last]', description: 'copy the conversation to the clipboard' },
+  { name: 'mic', args: '[秒数]', description: 'record from the microphone and transcribe it into the input (ASR)' },
+  { name: 'read', args: '[on|off]', description: 'toggle reading assistant replies aloud (TTS)' },
   { name: 'todos', args: '', description: 'show the task list' },
   { name: 'goal', args: '[resume|clear]', description: 'show the persistent goal; resume or clear it' },
   { name: 'compact', args: '', description: 'compact context now' },
@@ -106,6 +108,12 @@ export function argumentChoices(name, runtime) {
   }
   if (name === 'worktree') {
     return [{ value: 'exit', label: 'exit', description: 'leave the current worktree' }]
+  }
+  if (name === 'read') {
+    return [
+      { value: 'on', label: 'on', description: 'read new assistant replies aloud' },
+      { value: 'off', label: 'off', description: 'stop reading replies aloud' },
+    ]
   }
   if (name === 'skills') {
     const registry = runtime?.extensions

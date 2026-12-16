@@ -14,8 +14,10 @@ import {
   icon,
   renderPalette,
   renderSessions,
+  setSpeakButton,
   showToast,
 } from './view.js'
+import { MicRecorder } from './voice.js'
 import { createSidePanel } from './panel.js'
 import { createQuestionCard } from './question.js'
 import { createProviderPanel } from './provider.js'
@@ -36,6 +38,8 @@ const els = {
   introCwd: $('#intro-cwd'),
   input: $('#input'),
   send: $('#send'),
+  mic: $('#dock-mic'),
+  micLabel: $('#dock-mic-label'),
   stop: $('#stop'),
   interject: $('#interject'),
   runToggle: $('#dock-run-toggle'),
@@ -82,6 +86,7 @@ const els = {
   attachFile: $('#attach-file'),
   attachments: $('#attachments'),
   workspace: $('#workspace'),
+  workspaceTitle: $('#workspace-title'),
   workspaceForm: $('#workspace-form'),
   workspaceInput: $('#workspace-input'),
   workspaceList: $('#workspace-list'),
@@ -126,6 +131,14 @@ const state = {
   searchCollapsed: new Set(),
   showArchived: false,
   readOnly: false,
+  // 语音：/api/state 与 /api/voice 下发的状态；播放器全局只保留一个，同一时间只播放一段。
+  voice: null,
+  transcribing: false,
+  player: null,
+  speakingButton: null,
+  speakPending: null,
+  speakUrl: '',
+  speakToken: 0,
   modes: [],
   commands: [],
   commandsError: '',
@@ -176,6 +189,8 @@ const state = {
   dirTimer: 0,
   workspaceDir: '',
   workspaceParent: '',
+  // 从定时任务弹窗打开目录选择器时，存入等待结果的 resolve；null 表示普通新建工作区。
+  workspacePicker: null,
   permissionId: null,
   toolNodes: new Map(),
   turn: null,
@@ -208,6 +223,11 @@ const sidePanel = createSidePanel({
   onManualCron: () => openCronModal(),
   onAssistantCron: () => startAssistantCron(),
   onEditCron: job => openCronModal(job),
+  // 点定时任务列表的一行 = 点会话列表里的那条会话：直接切到它最近一次运行的记录页面。
+  onOpenCronSession: async id => {
+    await resume(id)
+    sidePanel.refreshCron()
+  },
   onExtensionsChanged: (type, name, enabled) => {
     state.attachData = null
     // 面板里关掉已经附到消息上的技能/MCP，chip 也要一起撤掉，避免消息还要求加载它。
@@ -227,6 +247,8 @@ const cronModal = createCronModal({
   buildPrompt: text => outgoingMessage(text, state.cronAttachments),
   canBindSession: () => !state.readOnlyRecord,
   getCurrentModel: () => state.modelName || state.model || '',
+  getCurrentWorkspace: () => state.cwd,
+  pickWorkspace: initial => openWorkspacePicker(initial),
   onOpen: () => {
     state.cronAttachments = []
     renderCronAttachments()
@@ -274,7 +296,249 @@ function paintAdvisor(info = {}) {
   dockSwitch.setAdvisor(info)
 }
 
-const providerPanel = createProviderPanel({ api, onChanged: paintModel })
+const VOICE_MISSING_LABELS = {
+  baseUrl: '接口地址',
+  apiKey: 'API Key',
+  asrModel: 'ASR 模型',
+  ttsModel: 'TTS 模型',
+  ttsVoice: 'TTS 音色',
+}
+
+function voiceGaps(info, keys) {
+  const missing = new Set(info?.missing ?? [])
+  return keys.filter(key => missing.has(key)).map(key => VOICE_MISSING_LABELS[key] ?? key)
+}
+
+// 输入坞左下角的录音按钮：idle（录音）/ recording（停止 0:12）/ transcribing（识别中）。
+function setMicUi(mode = 'idle', label = '') {
+  if (!els.mic) return
+  const recording = mode === 'recording'
+  const transcribing = mode === 'transcribing'
+  els.mic.classList.toggle('is-recording', recording)
+  els.mic.classList.toggle('is-loading', transcribing)
+  els.mic.setAttribute('aria-pressed', String(recording))
+  els.mic.disabled = state.readOnly || transcribing
+  const text = label || (recording ? '停止 0:00' : transcribing ? '识别中' : '录音')
+  if (els.micLabel) els.micLabel.textContent = text
+  const use = els.mic.querySelector('use')
+  if (use) use.setAttribute('href', recording ? '#i-stop' : '#i-mic')
+  if (!recording && !transcribing) {
+    const info = state.voice ?? {}
+    els.mic.title = info.asrReady
+      ? `语音输入：点击开始录音，再点一次结束并识别（/mic · ${info.recordSeconds ?? 10} 秒上限）`
+      : `语音输入未就绪：缺少 ${voiceGaps(info, ['baseUrl', 'apiKey', 'asrModel']).join('、') || '语音配置'} · 点击打开语音设置`
+  } else if (recording) {
+    els.mic.title = '点击结束录音并识别；再点一次会立即上传转写'
+  } else {
+    els.mic.title = '正在识别录音…'
+  }
+}
+
+function paintVoice(info = {}) {
+  if (!info || typeof info !== 'object') return
+  state.voice = info
+  if (els.mic && !mic.recorder && !state.transcribing) setMicUi('idle')
+}
+
+// 浏览器端录音会话；recorder 非空即正在录，上限秒数来自配置（1–60）。
+const mic = { recorder: null, since: 0, timer: 0, limit: 10000 }
+
+function stopMicClock() {
+  if (mic.timer) clearInterval(mic.timer)
+  mic.timer = 0
+}
+
+function tickMic() {
+  if (!mic.recorder) return
+  const elapsed = Date.now() - mic.since
+  const total = Math.floor(elapsed / 1000)
+  const clock = `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+  if (els.micLabel) els.micLabel.textContent = `停止 ${clock}`
+  if (elapsed >= mic.limit) stopMicAndTranscribe()
+}
+
+async function toggleMic() {
+  if (state.readOnly) {
+    showToast('归档记录为只读，请先恢复或新建任务')
+    return
+  }
+  if (mic.recorder) {
+    await stopMicAndTranscribe()
+    return
+  }
+  if (state.transcribing) return
+  const info = state.voice ?? {}
+  if (!info.asrReady) {
+    showToast(`语音识别未就绪：缺少 ${voiceGaps(info, ['baseUrl', 'apiKey', 'asrModel']).join('、') || '语音配置'}，已打开语音设置`)
+    providerPanel.openVoice?.()
+    return
+  }
+  const recorder = new MicRecorder()
+  try {
+    await recorder.start()
+  } catch (error) {
+    showToast(`无法开始录音：${error.message}`)
+    return
+  }
+  mic.recorder = recorder
+  mic.since = Date.now()
+  mic.limit = Math.max(1, Math.min(60, Number(info.recordSeconds) || 10)) * 1000
+  setMicUi('recording', '停止 0:00')
+  stopMicClock()
+  mic.timer = setInterval(tickMic, 250)
+}
+
+function insertTranscript(text) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim()
+  if (!clean) return
+  const current = els.input.value
+  els.input.value = current && !/\s$/.test(current) ? `${current} ${clean}` : `${current}${clean}`
+  resizeInput()
+  syncPalette()
+  els.input.focus()
+  const end = els.input.value.length
+  els.input.setSelectionRange(end, end)
+}
+
+async function transcribeBlob({ blob, format }) {
+  const response = await fetch(`/api/voice/transcribe?format=${encodeURIComponent(format || 'wav')}`, {
+    method: 'POST',
+    headers: { ...headers(), 'content-type': blob.type || 'audio/wav' },
+    body: blob,
+  })
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+  if (!response.ok) throw new Error(payload?.error ?? `${response.status} ${response.statusText}`)
+  return payload ?? {}
+}
+
+async function stopMicAndTranscribe() {
+  const recorder = mic.recorder
+  if (!recorder) return
+  mic.recorder = null
+  stopMicClock()
+  const elapsed = Date.now() - mic.since
+  state.transcribing = true
+  setMicUi('transcribing')
+  try {
+    let recorded
+    try {
+      recorded = await recorder.stop()
+    } catch (error) {
+      throw new Error(`录音失败：${error.message}`)
+    }
+    if (elapsed < 350) throw new Error('录音太短，请说完再点结束')
+    const payload = await transcribeBlob(recorded)
+    const text = String(payload.text ?? '').trim()
+    if (!text) {
+      showToast('没有识别到语音内容')
+      return
+    }
+    insertTranscript(text)
+    showToast('已识别并填入输入框')
+  } catch (error) {
+    showToast(`语音识别失败：${error.message}`)
+  } finally {
+    state.transcribing = false
+    setMicUi('idle')
+  }
+}
+
+// 朗读：服务端合成音频（已去 Markdown），浏览器用 Audio 播放；同一时间只播放一段。
+function stopSpeaking() {
+  state.speakToken += 1
+  const audio = state.player
+  state.player = null
+  if (audio) {
+    try {
+      audio.pause()
+      audio.removeAttribute('src')
+      audio.load?.()
+    } catch {
+      // 已经停止
+    }
+  }
+  if (state.speakUrl) {
+    URL.revokeObjectURL(state.speakUrl)
+    state.speakUrl = ''
+  }
+  const button = state.speakingButton ?? state.speakPending
+  state.speakingButton = null
+  state.speakPending = null
+  if (button) setSpeakButton(button, 'idle')
+}
+
+async function speakText(text, button = null) {
+  const raw = String(text ?? '').trim()
+  if (!raw) return
+  // 再点同一颗按钮：正在播放或合成中就是「停止」。
+  if (button && (state.speakingButton === button || state.speakPending === button)) {
+    stopSpeaking()
+    return
+  }
+  stopSpeaking()
+  const info = state.voice ?? {}
+  if (!info.ttsReady) {
+    showToast(`语音朗读未就绪：缺少 ${voiceGaps(info, ['baseUrl', 'apiKey', 'ttsModel', 'ttsVoice']).join('、') || '语音配置'}，已打开语音设置`)
+    providerPanel.openVoice?.()
+    return
+  }
+  const token = ++state.speakToken
+  state.speakPending = button
+  if (button) setSpeakButton(button, 'loading')
+  try {
+    const response = await fetch('/api/voice/tts', {
+      method: 'POST',
+      headers: headers(true),
+      body: JSON.stringify({ text: raw.slice(0, 12000) }),
+    })
+    if (!response.ok) {
+      let message = `${response.status} ${response.statusText}`
+      try {
+        message = (await response.json())?.error ?? message
+      } catch {
+        // 非 JSON 错误体：沿用 HTTP 状态文案
+      }
+      throw new Error(message)
+    }
+    const blob = await response.blob()
+    if (token !== state.speakToken) return
+    const url = URL.createObjectURL(blob)
+    const audio = new Audio(url)
+    state.player = audio
+    state.speakUrl = url
+    state.speakingButton = button
+    state.speakPending = null
+    if (button) setSpeakButton(button, 'speaking')
+    const finish = () => {
+      if (token !== state.speakToken) return
+      stopSpeaking()
+    }
+    audio.addEventListener('ended', finish)
+    audio.addEventListener('error', () => {
+      if (token !== state.speakToken) return
+      stopSpeaking()
+      showToast('音频播放失败')
+    })
+    await audio.play()
+  } catch (error) {
+    if (token !== state.speakToken) return
+    stopSpeaking()
+    addError(`朗读失败：${error.message}`)
+  }
+}
+
+const speakAction = (text, button) => speakText(text, button)
+
+const providerPanel = createProviderPanel({
+  api,
+  onChanged: paintModel,
+  onVoiceChanged: paintVoice,
+})
 
 const dockSwitch = createDockSwitch({ api, onChanged: paintModel })
 
@@ -440,6 +704,7 @@ function setBusy(busy) {
   els.send.disabled = state.readOnly
   els.input.disabled = state.readOnly
   els.attachHint.disabled = busy || state.readOnly
+  if (els.mic && !mic.recorder && !state.transcribing) els.mic.disabled = state.readOnly
   els.stop.classList.toggle('hidden', !busy)
   els.interject.classList.toggle('hidden', !busy || state.readOnly)
   // 输入坞窄下来时插队与停止折进一颗按钮：只有运行中才有这颗按钮，收工顺手把卡片收掉。
@@ -846,7 +1111,7 @@ function showIntro() {
 
 function startTurn() {
   if (els.intro.isConnected) els.intro.remove()
-  const turn = createAssistantTurn()
+  const turn = createAssistantTurn({ onSpeak: speakAction })
   els.log.append(turn.node)
   state.turn = turn
   // 新的一段回答从零开始算：上一轮的速率与费用不能挂在它身上。
@@ -904,7 +1169,7 @@ function agentBlock(source) {
   const key = String(source ?? '')
   let block = state.agentBlocks.get(key)
   if (!block) {
-    block = createAgentTurn(key)
+    block = createAgentTurn(key, { onSpeak: speakAction })
     state.agentBlocks.set(key, block)
     els.log.append(block.node)
   }
@@ -1183,11 +1448,18 @@ function finishTaskView(task) {
     block.collapseTools()
   }
   state.lastAnswer = state.turn?.text.trim() || state.lastAnswer
+  const spokenTurn = state.turn
   state.turn = null
   state.openToolHost = null
   if (changed.length) appendFileSummary(changed)
   markTask(task.id, false)
   refreshSessions().catch(() => {})
+  // 自动朗读：只念本轮真正产出的正文；按钮跟着点亮，点一下即可停止。
+  const answer = spokenTurn?.text.trim() ?? ''
+  if (state.voice?.autoRead && answer) {
+    const button = spokenTurn.node.querySelector('.turn-meta-speak, .msg-speak')
+    speakText(answer, button)
+  }
 }
 
 // 任务开始前记一次产出基线；同一条流只记一次。
@@ -1280,6 +1552,8 @@ function failedToolIds(messages) {
 }
 
 function renderMessages(messages, { keepProgress = false, timeline = [], produced = [], turns = [] } = {}) {
+  // 切会话/重建时间线时上一段朗读已经不再对应页面内容，先停掉。
+  stopSpeaking()
   clearLog({ keepProgress })
   const failed = failedToolIds(messages)
   const list = messages ?? []
@@ -1367,6 +1641,10 @@ function renderMessages(messages, { keepProgress = false, timeline = [], produce
 }
 
 async function send() {
+  if (mic.recorder) {
+    await stopMicAndTranscribe()
+    return
+  }
   const text = els.input.value.trim()
   if ((!text && !state.attachments.length) || state.readOnly) {
     if (state.readOnly) showToast('归档记录为只读，请先恢复或新建任务')
@@ -1786,6 +2064,7 @@ async function refreshState() {
     paintAssistant()
     paintModel({ model: info.model, modelName: info.modelName, thinking: info.thinking })
     paintAdvisor(info.advisor)
+    if (info.voice) paintVoice(info.voice)
     statusBar.paint(info.usage)
     setFacts(info)
     sidePanel.mergeFiles(info.files, { full: true })
@@ -1969,6 +2248,8 @@ const COMMAND_LABELS = {
   help: '列出全部命令',
   mode: '查看或切换权限模式',
   copy: '复制最后一条回答',
+  mic: '录音并转写成文字（语音识别）',
+  read: '开关自动朗读（/read on|off）',
   todos: '查看当前任务清单',
   compact: '立刻压缩上下文',
   cd: '切换工作目录',
@@ -2071,11 +2352,11 @@ function syncPalette() {
     return
   }
 
-  const argPart = /^\/(mcp|skills|worktree)\s+(\S*)$/.exec(value)
+  const argPart = /^\/(mcp|skills|worktree|read)\s+(\S*)$/.exec(value)
   if (argPart) {
     const [, name, partial] = argPart
     const choices = state.choices?.[name]
-    els.paletteTitle.textContent = name === 'mcp' ? 'MCP 服务器' : name === 'skills' ? '技能' : 'Worktree'
+    els.paletteTitle.textContent = name === 'mcp' ? 'MCP 服务器' : name === 'skills' ? '技能' : name === 'read' ? '自动朗读' : 'Worktree'
     if (!Array.isArray(choices) || (!choices.length && !state.ready)) {
       els.paletteNote.textContent = '运行时还在加载，就绪后自动刷新'
       showPalette([])
@@ -3520,6 +3801,55 @@ async function runCommand(raw) {
       showToast(ok ? '已复制最后一条回答' : '复制失败，请手动选中')
       return
     }
+    case 'mic':
+      await toggleMic()
+      return
+    case 'read': {
+      const word = String(arg ?? '').trim().toLowerCase()
+      if (!word) {
+        const info = state.voice ?? {}
+        addNote({
+          title: '朗读',
+          lines: [
+            { key: '自动朗读', value: info.autoRead ? '已开启' : '已关闭' },
+            {
+              key: '语音合成',
+              value: info.ttsReady
+                ? `${info.ttsModel || '—'} · ${info.ttsVoice || '—'}`
+                : `未就绪：缺少 ${voiceGaps(info, ['baseUrl', 'apiKey', 'ttsModel', 'ttsVoice']).join('、') || '语音配置'}`,
+            },
+            { key: '/read on|off', value: '开启或关闭每轮回答结束后的自动朗读' },
+          ],
+        })
+        return
+      }
+      if (word !== 'on' && word !== 'off') {
+        addError('用法：/read on|off')
+        return
+      }
+      try {
+        const info = await api('/api/voice/config', { method: 'POST', body: { autoRead: word === 'on' } })
+        paintVoice(info)
+        if (word === 'off') {
+          stopSpeaking()
+          addNote({ title: '朗读', lines: [{ key: '自动朗读已关闭', value: '仍可点回答末尾的「朗读」按钮手动朗读' }] })
+        } else {
+          const gaps = voiceGaps(info, ['baseUrl', 'apiKey', 'ttsModel', 'ttsVoice'])
+          addNote({
+            title: '朗读',
+            lines: [{
+              key: '自动朗读已开启',
+              value: gaps.length
+                ? `还缺少 ${gaps.join('、')}，请到「模型设置 → 语音」补全`
+                : '每轮回答结束后自动朗读；也可点回答末尾的「朗读」按钮随时朗读',
+            }],
+          })
+        }
+      } catch (error) {
+        addError(`切换朗读失败：${error.message}`)
+      }
+      return
+    }
     case 'mcp': {
       const info = await extensions()
       if (!info.ok) {
@@ -3749,7 +4079,15 @@ async function changeDirectory(path, { keep = false } = {}) {
 
 const normPath = value => String(value ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 
+function resetWorkspaceMode() {
+  state.workspacePicker = null
+  els.workspace.classList.remove('is-picker')
+  els.workspaceTitle.textContent = '新建工作区'
+  els.workspaceGo.textContent = '在这里新建会话'
+}
+
 async function openWorkspace() {
+  resetWorkspaceMode()
   els.workspace.classList.remove('hidden')
   syncOverlay()
   await loadWorkspaceDir(state.cwd)
@@ -3757,10 +4095,30 @@ async function openWorkspace() {
   els.workspaceInput.select()
 }
 
-function closeWorkspace() {
+// 定时任务弹窗选工作区目录：复用同一套目录浏览面板，确认后只回传路径，不切换当前会话。
+function openWorkspacePicker(initial) {
+  return new Promise(resolve => {
+    state.workspacePicker = resolve
+    els.workspaceTitle.textContent = '选择工作区目录'
+    els.workspaceGo.textContent = '选择这个目录'
+    els.workspace.classList.add('is-picker')
+    els.workspace.classList.remove('hidden')
+    syncOverlay()
+    loadWorkspaceDir(initial || state.cwd)
+    setTimeout(() => {
+      els.workspaceInput.focus()
+      els.workspaceInput.select()
+    }, 0)
+  })
+}
+
+function closeWorkspace(value = null) {
+  const picker = state.workspacePicker
   els.workspace.classList.add('hidden')
+  resetWorkspaceMode()
   syncOverlay()
-  els.workspaceOpen.focus()
+  if (picker) picker(value)
+  else if (value === null) els.workspaceOpen.focus()
 }
 
 async function loadWorkspaceDir(target) {
@@ -3811,12 +4169,17 @@ function renderWorkspaceList(data) {
 }
 
 async function chooseWorkspace() {
-  const target = state.workspaceDir || els.workspaceInput.value.trim()
+  const target = els.workspaceInput.value.trim() || state.workspaceDir
   if (!target) return
   els.workspaceGo.disabled = true
   try {
+    if (state.workspacePicker) {
+      const data = await api(`/api/fs?path=${encodeURIComponent(target)}`)
+      closeWorkspace(data.path)
+      return
+    }
     await changeDirectory(target, { keep: false })
-    closeWorkspace()
+    closeWorkspace(null)
   } catch (error) {
     els.workspaceNote.textContent = error.message
   } finally {
@@ -3951,6 +4314,7 @@ function resizeInput() {
 
 els.send.addEventListener('click', send)
 els.stop.addEventListener('click', stop)
+els.mic?.addEventListener('click', () => toggleMic())
 els.newChat.addEventListener('click', newChat)
 els.mode.addEventListener('click', () => {
   if (modeMenuOpen()) closeModeMenu({ focus: true })
@@ -4149,11 +4513,11 @@ els.attachPanel.addEventListener('click', event => {
   }
   if (event.target.closest('[data-folder-add]')) addFolder()
 })
-els.workspaceClose.addEventListener('click', closeWorkspace)
-els.workspaceCancel.addEventListener('click', closeWorkspace)
+els.workspaceClose.addEventListener('click', () => closeWorkspace(null))
+els.workspaceCancel.addEventListener('click', () => closeWorkspace(null))
 els.workspaceGo.addEventListener('click', chooseWorkspace)
 els.workspace.addEventListener('click', event => {
-  if (event.target === els.workspace) closeWorkspace()
+  if (event.target === els.workspace) closeWorkspace(null)
 })
 els.workspaceUp.addEventListener('click', () => loadWorkspaceDir(state.workspaceParent || state.cwd))
 els.workspaceHome.addEventListener('click', () => loadWorkspaceDir('~'))
@@ -4289,6 +4653,11 @@ document.addEventListener('keydown', event => {
   }
   if (providerPanel.isOpen()) {
     providerPanel.close()
+    return
+  }
+  // 选择工作区目录的面板浮在定时任务弹窗之上：Esc 先关它，别把底下的任务表单一起关掉。
+  if (state.workspacePicker) {
+    closeWorkspace()
     return
   }
   // 附件面板浮在弹窗之上：先收附件，再收弹窗。

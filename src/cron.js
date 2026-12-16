@@ -1,10 +1,10 @@
 
-import { readFile, readdir, stat, writeFile, mkdir, rename, rm } from 'node:fs/promises'
+import { open, readFile, readdir, stat, writeFile, mkdir, rename, rm } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { CONFIG_DIR, geiniPath, sessionsDir } from './config.js'
 import { MODES, parseUnattendedGrant } from './permissions.js'
-import { assertSessionId } from './session.js'
+import { Session, assertSessionId } from './session.js'
 import { idleDue } from '../core/cron-idle.js'
 
 const CRON_FILE = 'cron.json'
@@ -229,6 +229,86 @@ export function isDue(job, now = Date.now()) {
   return job.nextRun <= now
 }
 
+// 任务的工作区：新任务显式记录；旧任务没记录时，绑定了会话就去会话所属项目找，
+// 找不到才退回宿主当前工作区。这样升级前建好的绑定任务不会因为宿主换目录启动就失败。
+export async function resolveJobCwd(job, { fallbackCwd = process.cwd() } = {}) {
+  const stored = String(job?.cwd ?? '').trim()
+  if (stored) return path.resolve(stored)
+  const sessionId = job?.sessionId ? String(job.sessionId) : ''
+  if (sessionId) {
+    try {
+      const found = await Session.findWorkspace(sessionId, { currentCwd: fallbackCwd })
+      if (found?.workspace) return path.resolve(found.workspace)
+    } catch {
+      // 旧任务没记工作区，会话也查不到归属时退回宿主工作区，由续跑逻辑报出明确错误。
+    }
+  }
+  return path.resolve(fallbackCwd)
+}
+
+// 读会话文件第一行（turn_start 账本事件）就够判断归属，不想把整份几百 KB 的会话读进来。
+async function readFirstLine(file) {
+  const handle = await open(file, 'r')
+  try {
+    const chunks = []
+    let total = 0
+    const buffer = Buffer.alloc(16_384)
+    while (total < 1024 * 1024) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, total)
+      if (bytesRead === 0) break
+      const slice = buffer.subarray(0, bytesRead)
+      const newline = slice.indexOf(0x0a)
+      if (newline !== -1) {
+        chunks.push(Buffer.from(slice.subarray(0, newline)))
+        break
+      }
+      chunks.push(Buffer.from(slice))
+      total += bytesRead
+    }
+    return Buffer.concat(chunks).toString('utf8')
+  } finally {
+    await handle.close()
+  }
+}
+
+// 任务最近一次运行用的会话：新任务由执行器把 session.id 记到 lastSessionId；
+// 升级前的旧任务没有这个字段，就在任务工作区里按「prompt 相同 + 建会话时间贴近 lastRun」反查，
+// 让列表点开旧任务也能定位到它上一次运行的会话记录。
+export async function resolveJobSessionId(job, { fallbackCwd = process.cwd() } = {}) {
+  const stored = String(job?.lastSessionId ?? '').trim()
+  if (stored) return stored
+  const bound = String(job?.sessionId ?? '').trim()
+  if (bound) return bound
+  const lastRun = Number(job?.lastRun)
+  if (!Number.isFinite(lastRun) || lastRun <= 0) return null
+  const dir = sessionsDir(await resolveJobCwd(job, { fallbackCwd }))
+  let names
+  try {
+    names = (await readdir(dir)).filter(name => name.startsWith('cron-') && name.endsWith('.jsonl'))
+  } catch {
+    return null
+  }
+  const prompt = String(job?.prompt ?? '')
+  let best = null
+  for (const name of names) {
+    let event
+    try {
+      event = JSON.parse(await readFirstLine(path.join(dir, name)))
+    } catch {
+      continue
+    }
+    if (event?.type !== 'ledger' || event.event !== 'turn_start') continue
+    if (String(event.prompt ?? '') !== prompt) continue
+    const ts = Date.parse(event.ts)
+    if (!Number.isFinite(ts)) continue
+    // 会话在任务开始之后才创建：早于 lastRun 的匹配不算；隔了半小时以上的多半是另一次运行。
+    const gap = ts - lastRun
+    if (gap < -5_000 || gap > 30 * 60_000) continue
+    if (!best || gap < best.gap) best = { id: name.slice(0, -'.jsonl'.length), gap }
+  }
+  return best?.id ?? null
+}
+
 // 新增与编辑共用同一套校验与形状：编辑只是带着既有 id 走一遍同样的规则再覆盖回去。
 // 两条路径各写一份校验，迟早会在其中一条上漏掉一条规则。
 function buildJob({
@@ -236,6 +316,7 @@ function buildJob({
   name = '',
   schedule,
   prompt,
+  cwd = null,
   enabled = true,
   unattendedApproval = [],
   kind = null,
@@ -298,6 +379,11 @@ function buildJob({
   }
   const modelName = String(model ?? '').trim()
   if (modelName.length > 60) throw new Error('模型名称不要超过 60 个字符')
+  // 工作区决定任务在哪运行：会话文件、读写文件与命令都以它为准。
+  // 不记录的话，宿主换个目录启动就会把绑定会话找错项目（ENOENT）。
+  const cwdText = String(cwd ?? '').trim()
+  if (cwdText.length > 1024) throw new Error('工作区目录不要超过 1024 个字符')
+  const workspace = cwdText ? path.resolve(cwdText) : null
   if (permissionMode !== null && !MODES.includes(permissionMode)) {
     throw new Error(`任务权限模式无效："${permissionMode}"（可用：${MODES.join(', ')}）`)
   }
@@ -315,6 +401,7 @@ function buildJob({
     nextRun,
   }
   if (label) job.name = label
+  if (workspace) job.cwd = workspace
   if (grant.length) job.unattendedApproval = grant
   if (kind) job.kind = kind
   if (idle > 0) job.idleMs = idle
@@ -353,7 +440,7 @@ export async function updateJob(id, patch) {
     enabled: patch.enabled ?? true,
   })
   if (current.lastRun !== undefined) job.lastRun = current.lastRun
-  for (const key of ['lastStatus', 'lastResult', 'lastError', 'lastDurationMs']) {
+  for (const key of ['lastStatus', 'lastResult', 'lastError', 'lastDurationMs', 'lastSessionId']) {
     if (current[key] !== undefined) job[key] = current[key]
   }
   data.jobs = data.jobs.map(item => (item.id === id ? job : item))
@@ -469,7 +556,11 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
   for (const job of data.jobs) {
     if (aborted()) break
     // 固定时刻与空闲触发是两条独立入口：前者看 nextRun，后者看"用户安静了多久 + 今天跑过没有"。
-    const idle = idleDue(job, { now, lastActivityAt })
+    // 每个任务有自己的工作区：空闲时长按任务工作区算；调用方也可以直接传数值。
+    const activityAt = typeof lastActivityAt === 'function'
+      ? (Number(job.idleMs) > 0 ? await lastActivityAt(job) : 0)
+      : lastActivityAt
+    const idle = idleDue(job, { now, lastActivityAt: activityAt })
     const due = isDue(job, now) || idle.due
     const queuedBefore = job.pendingRun ?? null
     if (!due && !queuedBefore) continue

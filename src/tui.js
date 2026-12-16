@@ -9,7 +9,7 @@ import { startInteractiveCron } from './cron-host.js'
 import { saveConfig } from './config.js'
 import * as repl from './repl.js'
 import { enterAssistant, sendTurn } from './assistant.js'
-import { transcriptText } from './transcript.js'
+import { lastAssistantText, transcriptText } from './transcript.js'
 import { commandList } from './commands.js'
 import { closeSuggestions } from './tui-suggest.js'
 import { reduceTuiKey, parseKeys } from './tui-keys.js'
@@ -650,6 +650,17 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
               hostName: 'tui',
               canContinue: () => state.queued.length === 0,
             })
+            // /read on：这一轮收尾后在后台合成并播放最后一段回复，不阻塞输入。
+            if (lane.config.voice?.autoRead && !closed && !lane.closed && !lane.dead) {
+              const spoken = lastAssistantText(agent)
+              if (spoken) {
+                void import('./voice.js')
+                  .then(({ speakTextAloud }) => speakTextAloud(spoken, { config: lane.config }))
+                  .catch(error => {
+                    if (!closed && !lane.closed) lane.output(`朗读失败：${error.message}`)
+                  })
+              }
+            }
           } else {
             if (typeof repl.handleReplCommand !== 'function') {
               throw new Error('src/repl.js 必须导出 handleReplCommand(input, options)。')
@@ -670,6 +681,14 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
                 choose: lane.choose,
                 readText: lane.readText,
                 applyConfig: patch => applyLaneConfigPatch(lane, patch),
+                // /mic 识别出的文字直接落进当前输入框：用户确认或修改后再按 Enter 发送。
+                insertInput: text => {
+                  if (closed || lane.closed) return
+                  state.input = text
+                  state.cursor = Array.from(text).length
+                  closeSuggestions(state)
+                  requestDraw(lane, { force: true })
+                },
                 onWorkspaceSwitch: () => lane.replaceTranscript([]),
                 onResume: (_, messages) => lane.replaceTranscript(messages),
               })

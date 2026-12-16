@@ -93,6 +93,7 @@ export function createSidePanel({
   onManualCron,
   onAssistantCron,
   onEditCron,
+  onOpenCronSession,
 }) {
   const els = {
     body: root.querySelector('#panel-body'),
@@ -173,6 +174,8 @@ export function createSidePanel({
     onManual: () => onManualCron?.(),
     onAssistant: () => onAssistantCron?.(),
     onEdit: job => onEditCron?.(job),
+    onOpenSession: (id, job) => onOpenCronSession?.(id, job),
+    getActiveSessionId: () => getSessionId?.() ?? '',
   })
 
   function setTab(next, { focus = false } = {}) {

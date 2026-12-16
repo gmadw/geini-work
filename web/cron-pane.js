@@ -7,7 +7,7 @@ const $ = selector => document.querySelector(selector)
 // 删除不可撤销：第一次点击只是把手，3 秒内再点一次才真删。
 const CONFIRM_MS = 3000
 
-export function createCronPane({ api, onManual, onAssistant, onEdit }) {
+export function createCronPane({ api, onManual, onAssistant, onEdit, onOpenSession, getActiveSessionId }) {
   const els = {
     count: $('#cron-count'),
     list: $('#cron-list'),
@@ -36,6 +36,11 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
 
   function labelOf(job) {
     return job.name || String(job.prompt || job.kind || '未命名任务').slice(0, 28)
+  }
+
+  // 一次运行对应一条会话记录：绑定的会话就是它本身，每次新会话的任务看 lastSessionId。
+  function recordIdOf(job) {
+    return job.lastSessionId || job.sessionId || ''
   }
 
   function toolButton(name, label, className) {
@@ -91,17 +96,22 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     }
   }
 
-  function row(job) {
+  function row(job, activeSessionId = '') {
     const item = document.createElement('li')
     const failed = Boolean(job.lastRun) && job.lastStatus === 'failed'
     const state = jobState(job)
     const late = state.key === 'late'
-    item.className = `cron-row ${job.enabled && job.nextRun ? 'is-on' : 'is-off'}${failed ? ' is-failed' : ''}${late ? ' is-late' : ''}`
+    const recordId = recordIdOf(job)
+    const active = Boolean(recordId) && recordId === activeSessionId
+    item.className = `cron-row ${job.enabled && job.nextRun ? 'is-on' : 'is-off'}${failed ? ' is-failed' : ''}${late ? ' is-late' : ''}${recordId ? ' is-openable' : ''}${active ? ' is-active' : ''}`
     const title = [job.prompt || job.name || '']
+    if (job.cwd) title.push(`工作区：${job.cwd}`)
     if (job.lastRun) {
       title.push(`上次运行：${shortDate(job.lastRun)} ${failed ? `失败（${job.lastError || '未知错误'}）` : '成功'}`)
     }
     if (late) title.push(`已过期：原定 ${shortDate(job.nextRun)} 触发，点补跑立刻跑一次`)
+    if (failed) title.push('上次执行失败，点补跑立刻再跑一次')
+    title.push(recordId ? '点击查看这次运行的会话记录' : '运行一次后可点开查看会话记录')
     item.title = title.join('\n')
 
     const dot = document.createElement('span')
@@ -116,6 +126,7 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     const meta = document.createElement('span')
     meta.className = 'cron-meta'
     const bits = [formatSchedule(job.schedule)]
+    if (job.cwd) bits.push(`工作区 ${job.cwd}`)
     if (job.model) bits.push(`模型 ${job.model}`)
     if (job.sessionId) bits.push('续跑会话')
     else bits.push('每次新会话')
@@ -144,11 +155,24 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     else next.textContent = job.idleMs ? '按空闲' : '—'
     when.append(stateEl, next)
 
+    const label = labelOf(job)
+    // 整行正文是一颗按钮：点它就像点左侧会话列表，直接打开这条任务最近一次运行的会话记录。
+    const main = document.createElement('button')
+    main.type = 'button'
+    main.className = 'cron-main'
+    main.append(dot, text, when)
+    if (recordId) {
+      main.setAttribute('aria-label', `查看「${label}」的会话记录`)
+      main.addEventListener('click', () => onOpenSession?.(recordId, job))
+    } else {
+      main.setAttribute('aria-label', `${label} 还没有运行记录`)
+      main.addEventListener('click', () => showToast(`「${label}」还没有会话记录，运行一次后再点这里查看`))
+    }
+
     const tools = document.createElement('span')
     tools.className = 'cron-tools'
-    const label = labelOf(job)
-    // 过期未执行的行把「补跑」放在最前：这是这一行唯一的出路，不该排在编辑、删除后面。
-    if (late) {
+    // 过期未执行与执行失败的行把「补跑」放在最前：这是这一行唯一的出路，不该排在编辑、删除后面。
+    if (late || failed) {
       const run = toolButton('restore', `补跑 ${label}`, 'cron-run')
       run.addEventListener('click', () => runNow(job, run))
       tools.append(run)
@@ -163,7 +187,7 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
     trash.addEventListener('click', () => askRemove(job, trash))
     tools.append(trash)
 
-    item.append(dot, text, when, tools)
+    item.append(main, tools)
     return item
   }
 
@@ -180,11 +204,12 @@ export function createCronPane({ api, onManual, onAssistant, onEdit }) {
           : '当前没有调度器在跑：在终端运行 geini cron daemon，或用本机 geini web 打开后才会触发。'
       }
       const sorted = [...jobs].sort((a, b) => (a.nextRun ?? Infinity) - (b.nextRun ?? Infinity))
+      const activeSessionId = getActiveSessionId?.() ?? ''
       els.count.textContent = String(sorted.length)
       if (!sorted.length) {
         els.list.replaceChildren(empty('还没有定时任务。创建后会在这里列出下一次触发时间。'))
       } else {
-        els.list.replaceChildren(...sorted.map(row))
+        els.list.replaceChildren(...sorted.map(job => row(job, activeSessionId)))
       }
     } catch (error) {
       els.list.replaceChildren(empty(`读不到 cron.json：${error.message}`))

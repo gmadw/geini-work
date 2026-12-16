@@ -1,6 +1,7 @@
 
 // 定时任务的执行器：CLI 的 `geini cron daemon / run` 与 `geini web` 内置调度器共用同一套
 // 闸门、授权留痕与会话续跑逻辑，避免两个入口各写一份权限判断。
+import { stat } from 'node:fs/promises'
 import { Agent } from './agent.js'
 import { Session } from './session.js'
 import {
@@ -9,11 +10,87 @@ import {
   parseUnattendedGrant,
   formatUnattendedNotice,
 } from './permissions.js'
-import { CRON_DEFAULT_BUDGETS } from './cron.js'
+import { CRON_DEFAULT_BUDGETS, resolveJobCwd } from './cron.js'
 import { runGoalLoop } from './goal-loop.js'
 import { DEFAULT_GOAL_CONTINUES } from '../core/goal.js'
 import { loadModelRegistry } from './model-registry.js'
 import { entryConfigPatch } from '../core/model-registry.js'
+import {
+  WINDOW_MS,
+  describeProduced,
+  imagesInText,
+  isTemporaryFile,
+  normalizeKey,
+  producedFileExists,
+  recentProducedFiles,
+} from './produced-files.js'
+
+// 定时任务跑完也要把这一轮的交付物记进会话，和 web 普通会话同一套口径：
+// 工具明确写盘的路径 + 工具文本里新出现的图片 + 收尾扫盘兜底，最后落一条 produced 事件。
+function createProducedCollector({ cwd, since }) {
+  const files = new Map()
+  const scans = []
+  const add = (file, tool) => {
+    try {
+      const entry = describeProduced(file, cwd, tool)
+      if (isTemporaryFile(entry.path, { cwd })) return false
+      const key = normalizeKey(entry.path)
+      if (files.has(key)) return false
+      files.set(key, entry)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const noteTool = (call, result) => {
+    if (!call || result?.is_error === true) return
+    if (
+      (call.name === 'Write' || call.name === 'Edit') &&
+      typeof call.input?.file_path === 'string' &&
+      call.input.file_path.trim()
+    ) {
+      add(call.input.file_path.trim(), call.name)
+    }
+    const chunks = []
+    if (call.input) {
+      try {
+        chunks.push(JSON.stringify(call.input))
+      } catch {
+        // 循环引用等异常输入无需扫描
+      }
+    }
+    if (typeof result?.content === 'string') chunks.push(result.content)
+    if (!chunks.length) return
+    scans.push(
+      imagesInText(chunks.join('\n'), { cwd, since })
+        .then(entries => {
+          for (const entry of entries) add(entry.path, '产出')
+        })
+        .catch(() => {}),
+    )
+  }
+  const finalize = async session => {
+    await Promise.all(scans)
+    try {
+      const recent = await recentProducedFiles(cwd, since)
+      for (const file of recent) add(file, '产出')
+    } catch {
+      // 工作区不可读时保留已经收集到的产出
+    }
+    // 写出来又被删掉的文件留在清单里只会骗人：收尾时按盘上现状清一遍。
+    for (const [key, entry] of [...files]) {
+      if (await producedFileExists(entry.path, { cwd })) continue
+      files.delete(key)
+    }
+    if (files.size === 0) return
+    try {
+      await session.append({ type: 'produced', files: [...files.values()] })
+    } catch {
+      // 会话文件写不进去时不影响任务结果
+    }
+  }
+  return { noteTool, finalize }
+}
 
 // 内置任务不建 Agent、不发请求：只做确定性的副作用，所以没有权限闸门也没有授权面。
 export async function runBuiltinJob(job, { cwd, output = text => process.stdout.write(`${text}\n`) }) {
@@ -67,7 +144,18 @@ export function createCronRunner({
     errOutput(`${formatUnattendedNotice({ host, mode, source })}\n`)
   }
   return async (prompt, { job } = {}) => {
-    if (job?.kind) return runBuiltinJob(job, { cwd, output })
+    // 每个任务按自己记录的工作区执行：宿主从哪个目录启动都不影响会话归属与文件读写。
+    const jobCwd = await resolveJobCwd(job, { fallbackCwd: cwd })
+    let info
+    try {
+      info = await stat(jobCwd)
+    } catch {
+      throw new Error(`cron 任务 ${job?.id ?? '未知'} 的工作区目录不存在：${jobCwd}（请在任务设置里重新选择工作区目录）`)
+    }
+    if (!info.isDirectory()) {
+      throw new Error(`cron 任务 ${job?.id ?? '未知'} 的工作区不是目录：${jobCwd}`)
+    }
+    if (job?.kind) return runBuiltinJob(job, { cwd: jobCwd, output })
     const base = typeof getConfig === 'function' ? getConfig() : getConfig
     const allow = parseUnattendedGrant(job?.unattendedApproval ?? [])
     // 浅拷贝一份再叠加任务级预算：web 进程里 liveConfig 还要继续服务浏览器。
@@ -92,11 +180,20 @@ export function createCronRunner({
     const runtime = typeof getRuntime === 'function' ? await getRuntime() : getRuntime
     // 绑定会话的任务才能续跑：历史、待办与 Assistant 的闭环状态都落在会话文件里。
     const sessionId = job?.sessionId ?? null
-    const session = sessionId ? new Session(cwd, { id: sessionId }) : new Session(cwd, { id: `cron-${Date.now().toString(36)}` })
+    const session = sessionId ? new Session(jobCwd, { id: sessionId }) : new Session(jobCwd, { id: `cron-${Date.now().toString(36)}` })
+    if (job && typeof job === 'object') {
+      // 旧任务没记工作区：跑过一次就把实际用的目录固定到任务上，宿主以后从哪启动都不会跑偏。
+      if (!String(job.cwd ?? '').trim()) job.cwd = jobCwd
+      // 列表点一条任务要能打开它最近一次运行的会话记录：会话 id 记在任务上，随 cron.json 一起落盘。
+      job.lastSessionId = session.id
+    }
     if (typeof onSession === 'function') onSession(session)
+    const startedAt = Date.now()
+    const produced = createProducedCollector({ cwd: jobCwd, since: startedAt - WINDOW_MS })
+    const toolCalls = new Map()
     const agent = new Agent({
       config: jobConfig,
-      cwd,
+      cwd: jobCwd,
       session,
       runtime,
       mode,
@@ -109,14 +206,27 @@ export function createCronRunner({
       output,
       rawOutput,
       ask: async () => 'n',
+      events: {
+        onToolStart: (name, input, toolId) => {
+          toolCalls.set(toolId, { name, input })
+        },
+        onToolEnd: (toolId, result) => {
+          const call = toolCalls.get(toolId)
+          toolCalls.delete(toolId)
+          produced.noteTool(call, result)
+        },
+      },
     })
     await agent.init()
     if (sessionId) {
       let messages
       try {
-        messages = await Session.resumeMessages(cwd, sessionId)
+        messages = await Session.resumeMessages(jobCwd, sessionId)
       } catch (error) {
-        throw new Error(`cron 任务 ${job?.id ?? '未知'} 绑定的会话 ${sessionId} 无法续跑：${error.message}`)
+        throw new Error(
+          `cron 任务 ${job?.id ?? '未知'} 绑定的会话 ${sessionId} 无法续跑：${error.message}` +
+          `（当前工作区：${jobCwd}；请改选会话所在工作区，或在任务设置里打开「每次运行时都开启新会话」）`,
+        )
       }
       if (messages.length) agent.restoreMessages(messages)
       // 目标、熔断与工件轨迹都在 resume 的异步恢复里：先等它落地，再判断"会话里有没有目标"。
@@ -136,18 +246,25 @@ export function createCronRunner({
         output(`[goal] continuing ${existing.status} goal from session ${sessionId}`)
       }
     }
-    if (job?.assistant) {
-      const { enterAssistant, runAssistantTurn } = await import('./assistant.js')
-      await enterAssistant(agent)
-      await runAssistantTurn(agent, prompt)
-    } else {
-      const maxContinues = Number(job?.maxContinues) > 0 ? Math.floor(Number(job.maxContinues)) : DEFAULT_GOAL_CONTINUES
-      const outcome = job?.goalContinue
-        ? (await runGoalLoop(agent, prompt, { maxContinues })).outcome
-        : await agent.send(prompt)
-      // 被钩子、跨轮熔断或目标预算挡下的任务不能记成 'ok'：无人值守时这是唯一能看出来的痕迹。
-      if (outcome?.blocked) return `blocked: ${outcome.reason ?? 'blocked'}`
+    let blocked = null
+    try {
+      if (job?.assistant) {
+        const { enterAssistant, runAssistantTurn } = await import('./assistant.js')
+        await enterAssistant(agent)
+        await runAssistantTurn(agent, prompt)
+      } else {
+        const maxContinues = Number(job?.maxContinues) > 0 ? Math.floor(Number(job.maxContinues)) : DEFAULT_GOAL_CONTINUES
+        const outcome = job?.goalContinue
+          ? (await runGoalLoop(agent, prompt, { maxContinues })).outcome
+          : await agent.send(prompt)
+        // 被钩子、跨轮熔断或目标预算挡下的任务不能记成 'ok'：无人值守时这是唯一能看出来的痕迹。
+        if (outcome?.blocked) blocked = `blocked: ${outcome.reason ?? 'blocked'}`
+      }
+    } finally {
+      // 不管这一轮成功、失败还是被挡下，都把已经写盘的交付物记进会话。
+      await produced.finalize(session)
     }
+    if (blocked) return blocked
     // 静默轮要报出来：任务成功但没有需要用户读的内容，与"跑完什么也没干"不是一回事。
     return agent.lastTurn?.silent ? 'ok (silent)' : 'ok'
   }

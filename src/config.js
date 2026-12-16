@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { normalizeAdvisorIdentity } from '../core/advisor.js'
+import { VOICE_DEFAULTS, mergeVoiceConfig } from '../core/voice.js'
 
 const DEFAULT_CONFIG_DIR = path.join(homedir(), '.geini')
 export const CONFIG_DIR = process.env.GEINI_CONFIG_FILE
@@ -133,6 +134,8 @@ export const DEFAULTS = {
   advisorMaxCallsPerTurn: 2,
   advisorEvidenceMaxChars: 30_000,
   advisorTimeoutMs: 120_000,
+  // 语音：ASR（/mic 录音转写）与 TTS（朗读），字段与校验见 core/voice.js。
+  voice: { ...VOICE_DEFAULTS },
 }
 
 function envBool(raw, fallback) {
@@ -326,6 +329,7 @@ function validate(config) {
   if (typeof config.advisorModel !== 'string') throw new Error('advisorModel 必须是模型登记表里的名称')
   config.advisorModel = config.advisorModel.trim()
   config.advisorModelKey = normalizeAdvisorIdentity(config.advisorModelKey)
+  config.voice = mergeVoiceConfig(config.voice)
   validatePricing(config.pricing)
   return config
 }
@@ -427,6 +431,7 @@ export async function loadConfig(overrides = {}) {
     turnTokenBudget: overrides.turnTokenBudget ?? file.turnTokenBudget ?? DEFAULTS.turnTokenBudget,
     turnCostBudget: overrides.turnCostBudget ?? file.turnCostBudget ?? DEFAULTS.turnCostBudget,
     turnTimeBudgetMs: overrides.turnTimeBudgetMs ?? file.turnTimeBudgetMs ?? DEFAULTS.turnTimeBudgetMs,
+    voice: mergeVoiceConfig(file.voice, overrides.voice),
   }
   return validate(merged)
 }
@@ -450,7 +455,10 @@ export async function saveConfig(patch) {
 }
 
 export function redactConfig(config) {
-  return { ...config, apiKey: config.apiKey ? '***' : '' }
+  const voice = config.voice && typeof config.voice === 'object'
+    ? { ...config.voice, apiKey: config.voice.apiKey ? '***' : '' }
+    : config.voice
+  return { ...config, apiKey: config.apiKey ? '***' : '', ...(voice ? { voice } : {}) }
 }
 
 export { DEFAULT_BASE_URLS }

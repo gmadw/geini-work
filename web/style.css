@@ -1251,6 +1251,32 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 .msg-copy .ico { width: 13px; height: 13px; }
 .msg-copy.is-done { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
 .msg.user .msg-copy { right: auto; left: -32px; top: 4px; }
+/* 回答气泡的朗读按钮：贴在复制按钮左侧，空闲时隐身、悬停/播放中显形。 */
+.msg-speak {
+  position: absolute;
+  top: -4px;
+  right: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px; height: 26px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink-3);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .14s var(--ease), color .14s var(--ease), border-color .14s var(--ease);
+}
+.msg:hover .msg-speak, .msg-speak:focus-visible { opacity: 1; pointer-events: auto; }
+.msg-speak:hover { color: var(--ink); border-color: var(--line-strong); }
+.msg-speak .ico { width: 13px; height: 13px; }
+.msg-speak.is-loading { opacity: 1; pointer-events: auto; color: var(--ink-2); cursor: progress; }
+.msg-speak.is-speaking {
+  opacity: 1; pointer-events: auto;
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
 
 /* 问题导航：右侧一列短横杠，悬停展开问题列表 */
 .thread.qnav-room { padding-right: 44px; }
@@ -1524,6 +1550,33 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 .turn-meta-copy .ico { width: 12px; height: 12px; flex: none; }
 .turn-meta-copy:hover { color: var(--ink); border-color: var(--line); background: var(--paper); }
 .turn-meta-copy.is-done { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, var(--line)); }
+/* 回答末尾一行的朗读按钮：和复制按钮同款，图标+文字，紧跟在复制之后。 */
+.turn-meta-speak {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  margin-right: 8px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: none;
+  color: var(--ink-3);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color .14s var(--ease), background .14s var(--ease), border-color .14s var(--ease);
+}
+.turn-meta-speak .ico { width: 12px; height: 12px; flex: none; }
+.turn-meta-speak:hover { color: var(--ink); border-color: var(--line); background: var(--paper); }
+.turn-meta-speak:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.turn-meta-speak.is-loading { color: var(--ink-2); cursor: progress; }
+.turn-meta-speak.is-speaking {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+}
+.turn-meta-speak.is-loading .ico, .turn-meta-speak.is-speaking .ico { animation: voice-pulse 1.1s ease-in-out infinite; }
 .turn-meta-item {
   font-family: var(--mono);
   font-size: 11px;
@@ -2705,6 +2758,39 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   padding: 6px 8px 8px;
 }
 .dock-actions { display: flex; align-items: center; gap: 6px; }
+/* 录音按钮：输入坞左下角，靠 margin-right:auto 独占左侧，右侧动作组保持右对齐。 */
+.dock-mic {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  height: 28px;
+  margin-right: auto;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 12px/1 var(--ui);
+  cursor: pointer;
+  transition: border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
+}
+.dock-mic .ico { width: 14px; height: 14px; flex: none; }
+.dock-mic:hover:not(:disabled) { border-color: var(--line-strong); background: var(--hover); color: var(--ink); }
+.dock-mic:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.dock-mic:disabled { opacity: .45; cursor: default; }
+.dock-mic.is-recording {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 48%, var(--line));
+  background: color-mix(in srgb, var(--red) 8%, var(--paper));
+}
+.dock-mic.is-recording .ico { animation: voice-pulse 1.1s ease-in-out infinite; }
+.dock-mic.is-loading { color: var(--ink-3); cursor: progress; }
+.dock-mic.is-loading .ico { animation: voice-pulse 1.1s ease-in-out infinite; }
+@keyframes voice-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
+@media (prefers-reduced-motion: reduce) {
+  .dock-mic .ico, .turn-meta-speak .ico { animation: none !important; }
+}
 .send .ico { width: 14px; height: 14px; }
 /* 插队只在任务运行中出现：和停止按钮并排，不能和“发送（排队）”混淆。 */
 .interject { color: var(--accent); border-color: var(--line); }
@@ -2838,14 +2924,28 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 }
 .cron-row {
   position: relative;
+  border-radius: 8px;
+}
+.cron-row:hover { background: var(--hover); }
+.cron-row.is-active {
+  background: var(--active);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+/* 正文是一颗铺满整行的按钮：点它就像点左侧会话列表，直接打开这条任务最近一次运行的会话记录。 */
+.cron-main {
   display: grid;
   grid-template-columns: 8px minmax(0, 1fr) auto;
   gap: 9px;
   align-items: start;
+  width: 100%;
   padding: 8px;
+  border: 0;
   border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
 }
-.cron-row:hover { background: var(--hover); }
+.cron-row:not(.is-openable) .cron-main { cursor: default; }
 .cron-dot { width: 7px; height: 7px; margin-top: 5px; border-radius: 50%; background: var(--line-strong); }
 .cron-row.is-on .cron-dot { background: var(--accent); }
 .cron-row.is-failed .cron-dot { background: var(--red); }
@@ -2905,13 +3005,17 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 }
 .cron-row:hover .cron-tools,
 .cron-row:focus-within .cron-tools { opacity: 1; pointer-events: auto; }
-/* 过期未执行：补跑常显，不藏在悬停里。动作盖住右列，正文让出这段宽度。 */
+.cron-row.is-active .cron-tools { background: linear-gradient(to right, transparent, var(--active) 36px); }
+/* 过期未执行与执行失败：补跑常显，不藏在悬停里。动作盖住右列，正文让出这段宽度。 */
 .cron-run:hover { color: var(--amber); }
 .cron-run.is-busy .ico { animation: spin .9s linear infinite; }
 @media (hover: hover) {
-  .cron-row.is-late .cron-when { display: none; }
-  .cron-row.is-late .cron-item-text { padding-right: 88px; }
-  .cron-row.is-late .cron-tools {
+  .cron-row.is-late .cron-when,
+  .cron-row.is-failed .cron-when { display: none; }
+  .cron-row.is-late .cron-item-text,
+  .cron-row.is-failed .cron-item-text { padding-right: 88px; }
+  .cron-row.is-late .cron-tools,
+  .cron-row.is-failed .cron-tools {
     padding-left: 8px;
     background: none;
     opacity: 1;
@@ -2925,10 +3029,11 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 }
 /* 没有悬停就没有浮层：触摸设备把按钮放回行内常显。 */
 @media (hover: none) {
-  .cron-row { grid-template-columns: 8px minmax(0, 1fr) auto auto; }
+  .cron-row { display: flex; align-items: stretch; }
+  .cron-main { flex: 1; min-width: 0; }
   .cron-tools {
     position: static;
-    padding: 0 0 0 2px;
+    padding: 0 4px 0 2px;
     background: none;
     opacity: 1;
     pointer-events: auto;
@@ -3538,6 +3643,8 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
   background: var(--veil);
   animation: fade .16s var(--ease);
 }
+/* 从定时任务弹窗里选工作区目录：盖在弹窗之上，而不是被它盖住。 */
+.workspace.is-picker { z-index: 90; }
 .workspace-box {
   display: flex;
   flex-direction: column;
@@ -3686,6 +3793,11 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
 }
 .cron-input::placeholder { color: var(--ink-3); }
 .cron-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.cron-input:disabled { background: var(--rail); color: var(--ink-3); cursor: not-allowed; }
+.cron-workspace-row { display: flex; align-items: center; gap: 8px; }
+.cron-workspace-row .cron-workspace-input { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; }
+.cron-workspace-row .btn { flex: none; height: 36px; padding: 0 12px; font-size: 12px; }
+.cron-workspace-row .btn:disabled { opacity: .55; cursor: not-allowed; }
 /* 弹窗里一行几颗控件用 flex 排；右栏列表的 .cron-row 是另一套网格，别被这条盖掉。 */
 #cron-form .cron-row { display: flex; flex-wrap: wrap; gap: 8px; }
 #cron-form .cron-row .pick-field { flex: 1 1 128px; min-width: 0; }

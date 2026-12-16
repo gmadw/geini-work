@@ -40,7 +40,7 @@ export function createCronTool() {
       },
       required: ['name', 'schedule', 'prompt'],
     },
-    async run(input) {
+    async run(input, ctx) {
       const name = String(input?.name ?? '').trim()
       if (!name) throw new Error('任务名称不能为空：列表里要靠它认出这条任务')
       const prompt = String(input?.prompt ?? '').trim()
@@ -58,6 +58,8 @@ export function createCronTool() {
         name,
         schedule,
         prompt,
+        // 记下登记时的会话工作区：到点运行时不会因为宿主换了启动目录而跑错地方。
+        cwd: typeof ctx?.cwd === 'string' ? ctx.cwd : null,
         permissionMode: 'bypassPermissions',
         unattendedApproval: ['bypassPermissions'],
       })

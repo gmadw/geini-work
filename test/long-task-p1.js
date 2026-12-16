@@ -249,6 +249,26 @@ await check('wall-clock budget terminates a long Bash tool and wraps up', async 
   }
 })
 
+await check('wall-clock budget kills a Bash command that omitted timeout instead of backgrounding it', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tool-budget-default-'))
+  const events = []
+  try {
+    const agent = await makeAgent(dir, events, '执行长工具', { turnTimeBudgetMs: 50 })
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'long-bash-default', name: 'Bash', input: { command: 'sleep 5' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '工具预算收尾：已保存当前状态，下一步从待办继续' }] },
+    ])
+    const started = Date.now()
+    await agent.send('执行长工具')
+    assert.ok(Date.now() - started < 2000, '没写 timeout 的 5 秒命令不能绕过 50ms 墙钟预算')
+    assert.equal(agent.lastTurn.endReason, 'budget')
+    assert.equal(agent.backgroundJobs.size, 0, '墙钟掐断的命令必须当场结束，不能转后台继续改工作区')
+    assert.equal(events.filter(event => event.event === 'background_start').length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('cron model jobs have finite default token and time budgets with explicit cost overrides', async () => {
   const job = await addJob({ id: 'cron-budget-default', schedule: 'every 1h', prompt: '检查长任务' })
   assert.ok(job.turnTokenBudget > 0)

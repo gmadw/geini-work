@@ -47,6 +47,44 @@ function copyButton(text, label, className = 'msg-copy', caption = '') {
 
 export { copyText }
 
+// 朗读按钮的状态绘制：idle（朗读）→ loading（合成中）→ speaking（停止）。
+// 由 app.js 在播放/停止/失败时调用；按钮本身只管长什么样。
+export function setSpeakButton(button, state = 'idle') {
+  if (!button) return
+  const caption = button.getAttribute?.('data-speak-caption') === '1'
+  const speaking = state === 'speaking'
+  const loading = state === 'loading'
+  button.classList.toggle('is-speaking', speaking)
+  button.classList.toggle('is-loading', loading)
+  button.setAttribute('aria-pressed', String(speaking))
+  button.setAttribute('aria-busy', String(loading))
+  const title = speaking ? '停止朗读' : loading ? '正在合成语音…' : '朗读这条回答'
+  button.title = title
+  button.setAttribute('aria-label', title)
+  const parts = [icon(speaking ? 'stop' : 'speaker')]
+  if (caption) {
+    const span = document.createElement('span')
+    span.textContent = speaking ? '停止' : loading ? '合成中' : '朗读'
+    parts.push(span)
+  }
+  button.replaceChildren(...parts)
+}
+
+// 输出文本末尾的朗读按钮：点击时把当前正文交给宿主注入的 onSpeak(text, button)。
+function speakButton(getText, onSpeak, { className = 'msg-speak', caption = '' } = {}) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = className
+  if (caption) button.setAttribute('data-speak-caption', '1')
+  setSpeakButton(button, 'idle')
+  button.addEventListener('click', () => {
+    const text = getText()
+    if (!text?.trim()) return
+    onSpeak(text, button)
+  })
+  return button
+}
+
 export function createUserMessage(text) {
   const node = document.createElement('div')
   node.className = 'msg user'
@@ -117,12 +155,15 @@ function createToolGroup() {
 
 // 正文与工具按事件顺序落进同一个内容列：文本出现就把前后工具切分到不同的框，
 // 连续的工具（无论名字是否相同）都收进同一个框。
-function turnApi(node, content) {
+function turnApi(node, content, options = {}) {
   let text = ''
   let caret = null
   let metaRow = null
   let tail = null // { kind: 'text', el, value } | { kind: 'tools', host, group }
   const groups = []
+  const speakAction = typeof options?.onSpeak === 'function'
+    ? (className, caption) => speakButton(() => text, options.onSpeak, { className, caption })
+    : null
 
   const placeCaret = () => {
     if (!caret || tail?.kind !== 'text') return
@@ -204,6 +245,7 @@ function turnApi(node, content) {
     attachCopy() {
       // 末尾那一行里已经有复制按钮了，别再在角上挂一个。
       if (node.querySelector('.turn-meta-copy') || node.querySelector('.msg-copy')) return
+      if (speakAction) node.append(speakAction('msg-speak', ''))
       node.append(copyButton(text, '复制这条回答'))
     },
     // 回答末尾那一行：复制、模型、输出速率、费用、完成时间。
@@ -216,6 +258,7 @@ function turnApi(node, content) {
         content.append(metaRow)
       }
       const parts = [copyButton(text, '复制这条回答', 'turn-meta-copy', '复制')]
+      if (speakAction) parts.push(speakAction('turn-meta-speak', '朗读'))
       const cell = (className, value, title) => {
         if (!value) return
         const span = document.createElement('span')
@@ -262,7 +305,7 @@ function turnApi(node, content) {
   }
 }
 
-export function createAssistantTurn() {
+export function createAssistantTurn(options) {
   const node = document.createElement('div')
   node.className = 'msg assistant'
 
@@ -278,11 +321,11 @@ export function createAssistantTurn() {
   body.append(content)
   node.append(avatar, body)
 
-  return turnApi(node, content)
+  return turnApi(node, content, options)
 }
 
 // 执行 Agent 的输出块：与 Router 的回答同一条时间线，但每块都带来源标识。
-export function createAgentTurn(source) {
+export function createAgentTurn(source, options) {
   const node = document.createElement('div')
   node.className = 'msg assistant agent'
 
@@ -309,7 +352,7 @@ export function createAgentTurn(source) {
   body.append(head, content)
   node.append(avatar, body)
 
-  return turnApi(node, content)
+  return turnApi(node, content, options)
 }
 
 export function createToolCard({ name, label, source }) {

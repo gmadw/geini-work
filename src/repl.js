@@ -195,7 +195,22 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
   const runLine = async input => {
     if (input.startsWith('/')) {
       // /cd 与 /resume 会换掉 agent.session；后续 /why、/copy 等命令不能继续读启动时的旧会话。
-      await handleReplCommand(input, { agent, session: agent.session ?? session, config, rl, output, runtime, choose })
+      await handleReplCommand(input, {
+        agent,
+        session: agent.session ?? session,
+        config,
+        rl,
+        output,
+        runtime,
+        choose,
+        insertInput: text => {
+          try {
+            rl?.write?.(text)
+          } catch {
+            output(text)
+          }
+        },
+      })
       return
     }
     try {
@@ -203,6 +218,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
         hostName: 'repl',
         canContinue: () => queuedInputs === 0,
       })
+      if (config.voice?.autoRead) void readAloud(config, lastAssistantText(agent), output)
     } catch (error) {
       output(`\x1b[31merror: ${error.message}\x1b[0m`)
     }
@@ -253,7 +269,20 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
   return done
 }
 
-export async function handleReplCommand(input, { agent, session, config, rl, output, runtime, choose, onResume, onWorkspaceSwitch, readText, applyConfig }) {
+// 自动朗读：把一段回复经 TTS 合成后在后台播放；失败只提示，不影响会话。
+async function readAloud(config, text, output) {
+  const spoken = String(text ?? '').trim()
+  if (!spoken) return
+  try {
+    const { speakTextAloud, speechText } = await import('./voice.js')
+    if (!speechText(spoken)) return
+    await speakTextAloud(spoken, { config })
+  } catch (error) {
+    output?.(`朗读失败：${error.message}`)
+  }
+}
+
+export async function handleReplCommand(input, { agent, session, config, rl, output, runtime, choose, onResume, onWorkspaceSwitch, readText, applyConfig, insertInput }) {
   const { name, arg } = parseCommand(input)
 
   switch (name) {
@@ -332,6 +361,82 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       }
       const result = await copyToClipboard(text)
       output(result.ok ? `copied ${text.length} chars to the clipboard (${result.command})` : `copy failed: ${result.reason}`)
+      return false
+    }
+
+    // /mic [秒数]：录一段麦克风音频交给语音识别，结果填进输入框等用户确认后再发送。
+    case 'mic': {
+      const { recordAndTranscribe, voiceStatus, voiceMissingText } = await import('./voice.js')
+      const status = voiceStatus(config)
+      if (!status.asrReady) {
+        const missing = status.missing.filter(key => key !== 'ttsModel' && key !== 'ttsVoice')
+        output(`语音识别未配置（缺少：${voiceMissingText({ missing })}）。请到「模型设置 → 语音」或 config.json 的 voice 字段补全。`)
+        return false
+      }
+      const asked = Number(String(arg ?? '').trim())
+      const seconds = Number.isFinite(asked) && asked >= 1 ? Math.min(60, Math.round(asked)) : status.recordSeconds
+      output(`● 录音中… ${seconds} 秒后自动结束，请开始说话`)
+      try {
+        const result = await recordAndTranscribe({ config, seconds })
+        const text = String(result?.text ?? '').replace(/\s+/g, ' ').trim()
+        if (!text) {
+          output('没有识别到文字')
+          return false
+        }
+        if (typeof insertInput === 'function') {
+          insertInput(text)
+          output(`✓ 已识别并填入输入框：${text}\n按 Enter 发送，或继续编辑。`)
+        } else {
+          output(`✓ 识别结果：${text}`)
+        }
+      } catch (error) {
+        output(`录音/识别失败：${error.message}`)
+      }
+      return false
+    }
+
+    // /read [on|off]：开关自动朗读（持久化到 voice.autoRead）。
+    case 'read': {
+      const { voiceStatus, voiceMissingText, stopPlayback } = await import('./voice.js')
+      const status = voiceStatus(config)
+      const verb = String(arg ?? '').trim().toLowerCase()
+      const state = () => {
+        const line = status.ttsReady
+          ? `${status.ttsModel}（${status.provider} · ${status.ttsVoice}）`
+          : `未配置（缺少：${voiceMissingText({ missing: status.missing.filter(key => !['asrModel'].includes(key)) })}）`
+        return `自动朗读：${status.autoRead ? '开启' : '关闭'} · 语音合成：${line}`
+      }
+      if (!verb) {
+        output(`${state()}\n用法：/read on|off`)
+        return false
+      }
+      if (!['on', 'off'].includes(verb)) {
+        output('用法：/read on|off')
+        return false
+      }
+      const enabled = verb === 'on'
+      const { mergeVoiceConfig } = await import('../core/voice.js')
+      const next = mergeVoiceConfig(config.voice, { autoRead: enabled })
+      config.voice = next
+      if (agent?.config) agent.config.voice = next
+      try {
+        const { saveConfig } = await import('./config.js')
+        await saveConfig({ voice: next })
+      } catch (error) {
+        output(`自动朗读已${enabled ? '开启' : '关闭'}，但写入配置失败：${error.message}`)
+        return false
+      }
+      if (!enabled) {
+        stopPlayback()
+        output('自动朗读已关闭。')
+        return false
+      }
+      const ttsMissing = status.missing.filter(key => ['baseUrl', 'apiKey', 'ttsModel', 'ttsVoice'].includes(key))
+      if (ttsMissing.length) {
+        output(`自动朗读已开启，但语音合成尚未配置（缺少：${voiceMissingText({ missing: ttsMissing })}）；补全配置后新回复才会出声。`)
+        return false
+      }
+      output('自动朗读已开启：每条新回复结束后会用 TTS 朗读（/read off 关闭）。')
       return false
     }
 

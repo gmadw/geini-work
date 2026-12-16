@@ -188,7 +188,7 @@ async function grepBuiltin(input, ctx) {
     }
     if (mode === 'files_with_matches' && fileCount > 0 && hits.length < headLimit) {
       hits.push(rel)
-    } else if (mode === 'count' && fileCount > 0) {
+    } else if (mode === 'count' && fileCount > 0 && hits.length < headLimit) {
       hits.push(`${rel}:${fileCount}`)
     }
   })
@@ -331,10 +331,12 @@ async function bashTool(input, ctx) {
   const timeout = remaining === null ? input.timeout : Math.max(1, Math.min(input.timeout ?? 120_000, remaining))
   // 只有"工具自己的超时"才转后台：被本轮墙钟预算掐断的命令必须当场结束，
   // 否则预算墙就形同虚设。并发上限由宿主给，超了就当普通超时处理。
+  // 没写 timeout 等于默认 120s；不能拿 0 去比 remaining，否则墙钟 < 120s 时任何命令都会被误判成"用户自己设了更短的超时"。
+  const requestedTimeout = input.timeout ?? 120_000
   const allowBackground =
     typeof ctx?.startBackground === 'function'
     && (typeof ctx?.canBackground !== 'function' || ctx.canBackground())
-    && (remaining === null || (input.timeout ?? 0) < remaining)
+    && (remaining === null || requestedTimeout < remaining)
   const result = await runBash(input.command, {
     cwd: ctx.cwd,
     timeout,

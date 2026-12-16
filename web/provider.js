@@ -10,16 +10,19 @@ import { displayNameFor } from './model-name.js'
 
 const $ = selector => document.querySelector(selector)
 
-export function createProviderPanel({ api, onChanged }) {
+export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
   const els = {
     model: $('#model'),
     panel: $('#provider'),
     form: $('#provider-form'),
     tabList: $('#provider-tab-list'),
     tabAdd: $('#provider-tab-add'),
+    tabVoice: $('#provider-tab-voice'),
     paneList: $('#provider-pane-list'),
+    formVoice: $('#provider-voice-form'),
     footList: $('#provider-foot-list'),
     footAdd: $('#provider-foot-add'),
+    footVoice: $('#provider-foot-voice'),
     name: $('#provider-name'),
     type: $('#provider-type'),
     baseUrl: $('#provider-baseurl'),
@@ -37,6 +40,25 @@ export function createProviderPanel({ api, onChanged }) {
     back: $('#provider-back'),
     save: $('#provider-save'),
   }
+  const voice = {
+    provider: $('#voice-provider'),
+    baseUrl: $('#voice-baseurl'),
+    apiKey: $('#voice-apikey'),
+    asrModel: $('#voice-asr-model'),
+    ttsModel: $('#voice-tts-model'),
+    ttsVoice: $('#voice-tts-voice'),
+    protocol: $('#voice-protocol'),
+    format: $('#voice-format'),
+    recordSeconds: $('#voice-record-seconds'),
+    autoRead: $('#voice-auto-read'),
+    status: $('#voice-status'),
+    save: $('#provider-voice-save'),
+    cancel: $('#provider-voice-cancel'),
+  }
+  const VOICE_MISSING = { baseUrl: '接口地址', apiKey: 'API Key', asrModel: 'ASR 模型', ttsModel: 'TTS 模型', ttsVoice: 'TTS 音色' }
+  let voiceInfo = null
+  let voicePresets = {}
+
   const tuning = createTuning()
   const registry = createModelRegistry({
     api,
@@ -94,18 +116,111 @@ export function createProviderPanel({ api, onChanged }) {
     urlMenu.close()
     // 时间菜单是 fixed 浮层，表单收起来不会跟着消失，切页前先收。
     tuning.closeMenus()
-    tab = next === 'add' ? 'add' : 'list'
+    tab = next === 'add' ? 'add' : next === 'voice' ? 'voice' : 'list'
     const onList = tab === 'list'
+    const onAdd = tab === 'add'
+    const onVoice = tab === 'voice'
     els.tabList.setAttribute('aria-selected', String(onList))
-    els.tabAdd.setAttribute('aria-selected', String(!onList))
+    els.tabAdd.setAttribute('aria-selected', String(onAdd))
+    els.tabVoice.setAttribute('aria-selected', String(onVoice))
     els.tabList.tabIndex = onList ? 0 : -1
-    els.tabAdd.tabIndex = onList ? -1 : 0
+    els.tabAdd.tabIndex = onAdd ? 0 : -1
+    els.tabVoice.tabIndex = onVoice ? 0 : -1
     els.paneList.classList.toggle('hidden', !onList)
-    els.form.classList.toggle('hidden', onList)
+    els.form.classList.toggle('hidden', !onAdd)
+    els.formVoice.classList.toggle('hidden', !onVoice)
     els.footList.classList.toggle('hidden', !onList)
-    els.footAdd.classList.toggle('hidden', onList)
+    els.footAdd.classList.toggle('hidden', !onAdd)
+    els.footVoice.classList.toggle('hidden', !onVoice)
+    if (onVoice) loadVoice().catch(error => setVoiceStatus(`读取语音配置失败：${error.message}`, 'error'))
     requestAnimationFrame(updateMore)
-    if (focus) (onList ? els.tabList : els.tabAdd).focus()
+    if (focus) (onList ? els.tabList : onAdd ? els.tabAdd : els.tabVoice).focus()
+  }
+
+  function setVoiceStatus(text, kind = '') {
+    if (!voice.status) return
+    voice.status.textContent = text
+    voice.status.className = `provider-status${kind ? ` is-${kind}` : ''}`
+  }
+
+  function applyVoicePreset(provider) {
+    const preset = voicePresets[provider] ?? {}
+    voice.baseUrl.placeholder = preset.baseUrl ?? ''
+    voice.asrModel.placeholder = preset.asrModel ?? ''
+    voice.ttsModel.placeholder = preset.ttsModel ?? ''
+    voice.ttsVoice.placeholder = preset.ttsVoice ?? ''
+  }
+
+  function paintVoice(info) {
+    voiceInfo = info ?? {}
+    voicePresets = info?.presets ?? voicePresets
+    const provider = voiceInfo.provider ?? 'siliconflow'
+    voice.provider.value = provider
+    applyVoicePreset(provider)
+    const overrides = voiceInfo.overrides ?? {}
+    voice.baseUrl.value = overrides.baseUrl ?? ''
+    voice.apiKey.value = ''
+    voice.apiKey.placeholder = voiceInfo.apiKeySet
+      ? (voiceInfo.apiKeySource === 'voice'
+        ? '已设置：留空则不修改'
+        : `沿用${voiceInfo.apiKeySource === 'main' ? '同源主模型' : '环境变量'}密钥；留空不修改`)
+      : '粘贴语音 API Key'
+    voice.asrModel.value = overrides.asrModel ?? ''
+    voice.ttsModel.value = overrides.ttsModel ?? ''
+    voice.ttsVoice.value = overrides.ttsVoice ?? ''
+    voice.protocol.value = overrides.protocol ?? 'auto'
+    voice.format.value = voiceInfo.format ?? 'wav'
+    voice.recordSeconds.value = voiceInfo.recordSeconds ?? 10
+    voice.autoRead.setAttribute('aria-checked', String(voiceInfo.autoRead === true))
+    const missing = (voiceInfo.missing ?? []).map(key => VOICE_MISSING[key] ?? key)
+    const summary = `${voiceInfo.label ?? provider} · 识别 ${voiceInfo.asrModel || '—'} · 合成 ${voiceInfo.ttsModel || '—'}${voiceInfo.ttsVoice ? `（${voiceInfo.ttsVoice}）` : ''}`
+    setVoiceStatus(voiceInfo.configured ? `${summary} · 已就绪` : `${summary} · 缺少：${missing.join('、') || '配置'}`, voiceInfo.configured ? 'ok' : 'error')
+    onVoiceChanged?.(voiceInfo)
+  }
+
+  async function loadVoice() {
+    paintVoice(await api('/api/voice'))
+  }
+
+  async function saveVoice() {
+    if (!voice.provider) return
+    const body = {
+      provider: voice.provider.value,
+      baseUrl: voice.baseUrl.value.trim(),
+      asrModel: voice.asrModel.value.trim(),
+      ttsModel: voice.ttsModel.value.trim(),
+      ttsVoice: voice.ttsVoice.value.trim(),
+      protocol: voice.protocol.value,
+      format: voice.format.value,
+      recordSeconds: Number(voice.recordSeconds.value) || 10,
+      autoRead: voice.autoRead.getAttribute('aria-checked') === 'true',
+    }
+    if (voice.apiKey.value.trim()) body.apiKey = voice.apiKey.value.trim()
+    voice.save.disabled = true
+    voice.save.textContent = '保存中…'
+    try {
+      paintVoice(await api('/api/voice/config', { method: 'POST', body }))
+      setVoiceStatus(`已保存 · ${voiceInfo.configured ? '语音服务已就绪' : `仍缺少：${(voiceInfo.missing ?? []).map(key => VOICE_MISSING[key] ?? key).join('、')}`}`, voiceInfo.configured ? 'ok' : '')
+      showToast('语音设置已保存')
+    } catch (error) {
+      setVoiceStatus(`保存失败：${error.message}`, 'error')
+    } finally {
+      voice.save.disabled = false
+      voice.save.textContent = '保存语音设置'
+    }
+  }
+
+  function onVoiceProviderChange() {
+    const provider = voice.provider.value
+    // 换服务商：清掉上一家的端点/模型/音色与密钥输入，让占位符显示新预设。
+    voice.baseUrl.value = ''
+    voice.asrModel.value = ''
+    voice.ttsModel.value = ''
+    voice.ttsVoice.value = ''
+    voice.apiKey.value = ''
+    applyVoicePreset(provider)
+    const preset = voicePresets[provider] ?? {}
+    setVoiceStatus(`已切换为 ${preset.label ?? provider}：端点、模型与音色已清空，留空即使用预设；保存后生效。`)
   }
 
   function fillOptions(providers) {
@@ -126,7 +241,7 @@ export function createProviderPanel({ api, onChanged }) {
 
   // 表单比弹层高时，页脚上方浮一层渐隐，提示下面还有单价之类的设置。
   function updateMore() {
-    const pane = tab === 'list' ? els.paneList : els.form
+    const pane = tab === 'list' ? els.paneList : tab === 'add' ? els.form : els.formVoice
     const more = pane.scrollHeight - pane.scrollTop - pane.clientHeight > 2
     els.panel.classList.toggle('is-more', more)
   }
@@ -147,10 +262,11 @@ export function createProviderPanel({ api, onChanged }) {
     resetDetected()
   }
 
-  async function open() {
+  async function open(options = {}) {
+    const initial = options?.tab === 'voice' ? 'voice' : 'list'
     els.panel.classList.remove('hidden')
     els.model.setAttribute('aria-expanded', 'true')
-    switchTab('list')
+    switchTab(initial)
     setStatus('')
     try {
       configInfo = await api('/api/config')
@@ -162,6 +278,11 @@ export function createProviderPanel({ api, onChanged }) {
       if (!els.type.options.length) fillOptions(Object.keys(PROVIDER_LABELS))
       configInfo = {}
       setStatus(`读取配置失败：${error.message}`, 'error')
+    }
+    if (initial === 'voice') {
+      await loadVoice().catch(error => setVoiceStatus(`读取语音配置失败：${error.message}`, 'error'))
+      els.tabVoice.focus()
+      return
     }
     await registry.load()
     els.tabList.focus()
@@ -352,17 +473,28 @@ export function createProviderPanel({ api, onChanged }) {
   els.type.addEventListener('change', onTypeChange)
   els.tabList.addEventListener('click', () => switchTab('list'))
   els.tabAdd.addEventListener('click', () => switchTab('add'))
-  // 两页之间的箭头切换：tablist 的常规键盘约定。
-  for (const [node, next] of [[els.tabList, 'add'], [els.tabAdd, 'list']]) {
+  els.tabVoice?.addEventListener('click', () => switchTab('voice'))
+  // 三页之间的箭头切换：tablist 的常规键盘约定。
+  const tabNodes = [els.tabList, els.tabAdd, els.tabVoice].filter(Boolean)
+  for (const [index, node] of tabNodes.entries()) {
     node.addEventListener('keydown', event => {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
       event.preventDefault()
-      switchTab(next, { focus: true })
+      const step = event.key === 'ArrowRight' ? 1 : -1
+      const target = tabNodes[(index + step + tabNodes.length) % tabNodes.length]
+      switchTab(target === els.tabList ? 'list' : target === els.tabAdd ? 'add' : 'voice', { focus: true })
     })
   }
-  for (const pane of [els.paneList, els.form]) {
+  for (const pane of [els.paneList, els.form, els.formVoice].filter(Boolean)) {
     pane.addEventListener('scroll', updateMore, { passive: true })
   }
+  voice.provider?.addEventListener('change', onVoiceProviderChange)
+  voice.autoRead?.addEventListener('click', () => {
+    const on = voice.autoRead.getAttribute('aria-checked') !== 'true'
+    voice.autoRead.setAttribute('aria-checked', String(on))
+  })
+  voice.save?.addEventListener('click', saveVoice)
+  voice.cancel?.addEventListener('click', () => close())
   window.addEventListener('resize', () => {
     if (!els.panel.classList.contains('hidden')) updateMore()
   })
@@ -372,6 +504,7 @@ export function createProviderPanel({ api, onChanged }) {
 
   return {
     open,
+    openVoice: () => open({ tab: 'voice' }),
     close,
     isOpen: () => !els.panel.classList.contains('hidden'),
   }

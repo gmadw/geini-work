@@ -176,7 +176,7 @@ export function runRipgrep(input, { cwd, rgPath }) {
             .trim()
             .slice(0, 200)
           hits.push(`${rel}:${lineNumber}:${snippet}`)
-          if (hits.length >= (input.head_limit ?? 1000)) break
+          if (hits.length >= (input.head_limit ?? 100)) break
         }
         resolve(
           hits.length === 0
@@ -191,7 +191,8 @@ export function runRipgrep(input, { cwd, rgPath }) {
         .split('\n')
         .filter(Boolean)
         .map(line => normalizePath(line, mode))
-      const limit = input.head_limit ?? lines.length
+      // 与内置实现保持同一个默认上限：没有 rg 或带 glob 回退时不该因为换实现就多返回 5 倍上下文。
+      const limit = input.head_limit ?? 100
       const kept = lines.slice(0, limit)
       resolve(kept.length === 0 ? `No matches for /${input.pattern}/ under ${searchPath}` : kept.join('\n'))
     })

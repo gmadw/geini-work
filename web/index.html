@@ -48,6 +48,8 @@
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.5 3.5h7l4 4V20a.5.5 0 0 1-.5.5H6.5A.5.5 0 0 1 6 20V4a.5.5 0 0 1 .5-.5Z"/><path d="M13.5 3.5V8h4"/></symbol>
     <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.4V12l3.1 1.9"/></symbol>
     <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M5.8 11.2a6.2 6.2 0 0 0 12.4 0M12 17.4v3.1M8.8 20.5h6.4"/></symbol>
+    <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4.5 9.5h3.2L12 5.6v12.8L7.7 14.5H4.5a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.6a7.6 7.6 0 0 1 0 10.8"/></symbol>
   </svg>
 
   <div class="shell" id="shell">
@@ -268,6 +270,10 @@
             <textarea id="input" rows="1" placeholder="问点什么，或输入 / 查看命令…" autocomplete="off" aria-label="输入消息"></textarea>
           </div>
           <div class="dock-bar">
+            <button id="dock-mic" class="dock-mic" type="button" aria-label="语音输入（/mic）" aria-pressed="false" title="语音输入：点击开始录音，再点一次结束并识别（/mic）">
+              <svg class="ico" aria-hidden="true"><use href="#i-mic"/></svg>
+              <span id="dock-mic-label" class="dock-mic-label">录音</span>
+            </button>
             <span class="dock-actions">
               <!-- 两组可折叠的动作。宽输入坞用 display: contents 原地摊开；
                    窄到放不下时各自收成一颗按钮，点开在输入坞上沿纵向展开（见 style.css 的 @container dock）。 -->
@@ -624,6 +630,8 @@
                 aria-controls="provider-pane-list">现有模型</button>
         <button id="provider-tab-add" class="pane-tab" type="button" role="tab" aria-selected="false"
                 aria-controls="provider-form">添加模型</button>
+        <button id="provider-tab-voice" class="pane-tab" type="button" role="tab" aria-selected="false"
+                aria-controls="provider-voice-form">语音</button>
       </div>
 
       <div id="provider-pane-list" class="pane-body" role="tabpanel" aria-labelledby="provider-tab-list">
@@ -780,6 +788,84 @@
         </section>
       </form>
 
+      <form id="provider-voice-form" class="pane-body hidden" role="tabpanel" aria-labelledby="provider-tab-voice" novalidate>
+        <label class="provider-field">
+          <span class="provider-label">语音服务商</span>
+          <span class="provider-select">
+            <select id="voice-provider" class="provider-input" aria-label="语音服务商">
+              <option value="siliconflow">硅基流动（OpenAI 兼容音频接口）</option>
+              <option value="qwen">千问 / 百炼（qwen-audio 语音模型）</option>
+              <option value="custom">自定义（OpenAI 兼容）</option>
+            </select>
+            <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </span>
+        </label>
+        <label class="provider-field">
+          <span class="provider-label">接口地址 <span class="provider-hint">BASE URL，留空用预设</span></span>
+          <input id="voice-baseurl" class="provider-input mono" type="url" spellcheck="false" autocomplete="off"
+                 placeholder="https://api.siliconflow.cn/v1">
+        </label>
+        <label class="provider-field">
+          <span class="provider-label">API Key <span class="provider-hint">留空则复用同源主模型密钥</span></span>
+          <input id="voice-apikey" class="provider-input mono" type="password" spellcheck="false" autocomplete="off"
+                 placeholder="粘贴语音 API Key">
+        </label>
+        <div class="provider-row">
+          <label class="provider-field">
+            <span class="provider-label">ASR 模型 <span class="provider-hint">语音识别</span></span>
+            <input id="voice-asr-model" class="provider-input mono" type="text" spellcheck="false" autocomplete="off"
+                   placeholder="FunAudioLLM/SenseVoiceSmall">
+          </label>
+          <label class="provider-field">
+            <span class="provider-label">TTS 模型 <span class="provider-hint">语音合成</span></span>
+            <input id="voice-tts-model" class="provider-input mono" type="text" spellcheck="false" autocomplete="off"
+                   placeholder="FunAudioLLM/CosyVoice2-0.5B">
+          </label>
+        </div>
+        <div class="provider-row three">
+          <label class="provider-field">
+            <span class="provider-label">TTS 音色</span>
+            <input id="voice-tts-voice" class="provider-input mono" type="text" spellcheck="false" autocomplete="off"
+                   placeholder="FunAudioLLM/CosyVoice2-0.5B:alex">
+          </label>
+          <label class="provider-field">
+            <span class="provider-label">协议</span>
+            <span class="provider-select">
+              <select id="voice-protocol" class="provider-input" aria-label="语音接口协议">
+                <option value="auto">自动（按服务商）</option>
+                <option value="openai">OpenAI 兼容</option>
+                <option value="dashscope">DashScope 原生</option>
+              </select>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </span>
+          </label>
+          <label class="provider-field">
+            <span class="provider-label">格式</span>
+            <span class="provider-select">
+              <select id="voice-format" class="provider-input" aria-label="音频格式">
+                <option value="wav">WAV</option>
+                <option value="mp3">MP3</option>
+              </select>
+              <svg class="ico chip-caret" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </span>
+          </label>
+        </div>
+        <div class="provider-row">
+          <label class="provider-field">
+            <span class="provider-label">录音时长 <span class="provider-hint">秒（/mic 默认）</span></span>
+            <input id="voice-record-seconds" class="provider-input mono" type="number" min="1" max="60" step="1"
+                   inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="10">
+          </label>
+          <div class="provider-field">
+            <span class="provider-label">自动朗读 <span class="provider-hint">/read on</span></span>
+            <button id="voice-auto-read" class="ext-switch" type="button" role="switch" aria-checked="false"
+                    aria-label="自动朗读新回复"></button>
+          </div>
+        </div>
+        <p id="voice-status" class="provider-status" role="status" aria-live="polite"></p>
+        <p class="provider-tip">硅基流动：SenseVoiceSmall + CosyVoice2-0.5B（/audio/transcriptions 与 /audio/speech）；千问 / 百炼：qwen-audio-3.1-asr-flash + qwen-audio-3.1-tts-plus（自动换算成 /api/v1 原生语音接口）。密钥只写入本机配置文件，不会回传浏览器。</p>
+      </form>
+
       <div class="provider-foot">
         <p id="provider-note" class="provider-note">密钥只写入本机配置文件，不会回传到浏览器。</p>
         <span id="provider-foot-list" class="workspace-actions">
@@ -789,6 +875,10 @@
         <span id="provider-foot-add" class="workspace-actions hidden">
           <button id="provider-back" class="btn quiet" type="button">返回列表</button>
           <button id="provider-save" class="btn solid" type="submit" form="provider-form">保存并应用</button>
+        </span>
+        <span id="provider-foot-voice" class="workspace-actions hidden">
+          <button id="provider-voice-cancel" class="btn quiet" type="button">关闭</button>
+          <button id="provider-voice-save" class="btn solid" type="button">保存语音设置</button>
         </span>
       </div>
     </div>
@@ -809,6 +899,16 @@
           <input id="cron-name" class="cron-input" type="text" maxlength="80" spellcheck="false" autocomplete="off"
                  placeholder="例如：每天早上整理下载目录">
         </label>
+
+        <div class="cron-field">
+          <label class="cron-label" for="cron-workspace">工作区目录</label>
+          <div class="cron-workspace-row">
+            <input id="cron-workspace" class="cron-input cron-workspace-input" type="text" spellcheck="false" autocomplete="off"
+                   placeholder="任务运行的工作区目录" aria-label="工作区目录">
+            <button id="cron-workspace-browse" class="btn quiet" type="button">选择目录</button>
+          </div>
+          <p id="cron-workspace-hint" class="cron-hint">到点后在这个目录里运行：读写文件、执行命令与新建会话都以它作为工作区；任务内容里写死的绝对路径不受它约束，想让产出落在工作区，请只写相对文件名。</p>
+        </div>
 
         <div class="cron-field">
           <span class="cron-label">触发时间</span>

@@ -227,8 +227,11 @@ export async function imagesFromTranscript(messages, { cwd, since = 0 } = {}) {
 }
 
 export async function producedFromEvents(events, { cwd } = {}) {
+  const base = cwd || process.cwd()
   const out = new Map()
   const messages = []
+  const calls = new Map()
+  const written = []
   let earliest = 0
   for (const event of events ?? []) {
     if (event?.ts) {
@@ -243,15 +246,33 @@ export async function producedFromEvents(events, { cwd } = {}) {
         if (!file?.path) continue
         out.set(normalizeKey(file.path), { ...file })
       }
+    } else if (event?.type === 'ledger') {
+      // 旧会话（升级前跑的定时任务、终端会话）没有 produced 事件：从账本里补出
+      // 工具明确写盘的路径，等对应的 tool_result 成功后才算数。
+      if (event.event === 'tool_call' && (event.name === 'Write' || event.name === 'Edit')) {
+        const file = typeof event.input?.file_path === 'string' ? event.input.file_path.trim() : ''
+        if (file) calls.set(event.id, { file, name: event.name })
+      } else if (event.event === 'tool_result' && event.ok === true) {
+        const call = calls.get(event.id)
+        if (call) {
+          calls.delete(event.id)
+          written.push(call)
+        }
+      }
     }
   }
+  for (const call of written) {
+    const entry = describeProduced(call.file, base, call.name)
+    const key = normalizeKey(entry.path)
+    if (!out.has(key)) out.set(key, entry)
+  }
   const since = earliest ? earliest - 5_000 : 0
-  for (const entry of await imagesFromTranscript(messages, { cwd, since })) {
+  for (const entry of await imagesFromTranscript(messages, { cwd: base, since })) {
     const key = normalizeKey(entry.path)
     if (!out.has(key)) out.set(key, entry)
   }
   // 会话里记下的产出可能早已被删掉，或者本来就是临时文件：交出去的清单要先清一遍。
-  return pruneProducedFiles([...out.values()], { cwd })
+  return pruneProducedFiles([...out.values()], { cwd: base })
 }
 
 export { WINDOW_MS }

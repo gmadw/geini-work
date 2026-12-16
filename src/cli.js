@@ -1,51 +1,16 @@
 
 import { loadConfig, PROVIDERS } from './config.js'
-import { validateMemoryText } from '../core/insights/guards.js'
-import { runConfigCommand } from './config-command.js'
-import { runRepl } from './repl.js'
-import { runTui } from './tui.js'
-import { Agent } from './agent.js'
-import { Session } from './session.js'
 import {
   MODES,
   UNATTENDED_UNSAFE_MODES,
   assertModeForHost,
   parseUnattendedGrant,
   formatUnattendedNotice,
-} from './permissions.js'
-import { createRuntime, shutdownRuntime } from './runtime.js'
-import { addJob, loadCron, runDueJobs, runJobById, latestActivityAt, parseDuration } from './cron.js'
-import { createCronRunner } from './cron-runner.js'
-import { runGoalLoop } from './goal-loop.js'
-import { DEFAULT_GOAL_CONTINUES } from '../core/goal.js'
-import { applyAdvisorOption } from './advisor.js'
-import { createAcpServer, AcpClient } from './acp.js'
-import { createStdioAcpAgent } from './acp-stdio.js'
-import {
-  acpRunnersFile,
-  defaultOctopRunnersFile,
-  findRunner,
-  importAcpRunners,
-  loadAcpRunners,
-  removeAcpRunner,
-} from './acp-runners.js'
-import { runAcpRunner } from './acp-stdio-client.js'
-import {
-  addMemory,
-  compactMemory,
-  loadGlobalMemory,
-  loadProjectMemory,
-  removeMemory,
-  searchMemory,
-} from './memory.js'
-import { startWebServer } from './web-server.js'
-import { hyperlink, openBrowser } from './browser.js'
+} from '../core/permissions.js'
 import { isInteractiveHost } from './host-tty.js'
-import { COLORS } from './tui-render.js'
-import { mediaReferencesFromPaths } from './media.js'
+import { COLORS } from '../core/tui/palette.js'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { writeFile } from 'node:fs/promises'
 
 const HELP = `geini work — a minimal CLI coding agent
 
@@ -310,9 +275,13 @@ function printAsk(question) {
 // 权限仍由入口闸门把关（-p 是无人值守宿主，高权限模式必须显式 --allow-unattended），
 // 这里不会新增授权面，loop 里每一次续跑都会写 goal_continue 账本事件。
 async function runWithGoal(agent, opts, prompt, { media = [] } = {}) {
+  if (!opts.goalContinue) return agent.send(prompt, { media })
+  const [{ runGoalLoop }, { DEFAULT_GOAL_CONTINUES }] = await Promise.all([
+    import('./goal-loop.js'),
+    import('../core/goal.js'),
+  ])
   const parsed = Number(opts.maxContinues)
   const maxContinues = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_GOAL_CONTINUES
-  if (!opts.goalContinue) return agent.send(prompt, { media })
   if (!agent.goalObject) {
     throw new Error('--goal-continue 需要目标：加 --goal "<objective>"，或续跑一个有目标的会话')
   }
@@ -385,7 +354,8 @@ function buildConfigFrom(opts) {
 }
 
 async function runCronCommand(opts) {
-  const cwd = opts.cwd ? opts.cwd : process.cwd()
+  const { addJob, loadCron, runDueJobs, runJobById, latestActivityAt, resolveJobCwd, parseDuration } = await import('./cron.js')
+  const cwd = opts.cwd ? path.resolve(opts.cwd) : process.cwd()
   const action = opts._[1] ?? 'list'
 
   if (action === 'list') {
@@ -413,8 +383,9 @@ async function runCronCommand(opts) {
       const model = job.model ? `\n  model: ${job.model}` : ''
       const permission = job.permissionMode ? `\n  permissionMode: ${job.permissionMode}` : ''
       const schedule = job.schedule ? JSON.stringify(job.schedule) : '(空闲触发)'
+      const workspace = job.cwd ? `\n  cwd: ${job.cwd}` : ''
       process.stdout.write(
-        `${job.id}${job.name ? `  ${job.name}` : ''}  enabled=${job.enabled !== false}  next=${next}\n  schedule: ${schedule}${idle}\n  prompt: ${job.prompt ?? '(内置任务，无 prompt)'}${kind}${bound}${goal}${goalLoop}${pending}${deadline}${model}${permission}${grant}\n`,
+        `${job.id}${job.name ? `  ${job.name}` : ''}  enabled=${job.enabled !== false}  next=${next}\n  schedule: ${schedule}${idle}${workspace}\n  prompt: ${job.prompt ?? '(内置任务，无 prompt)'}${kind}${bound}${goal}${goalLoop}${pending}${deadline}${model}${permission}${grant}\n`,
       )
     }
     return 0
@@ -432,6 +403,8 @@ async function runCronCommand(opts) {
       schedule: opts.schedule,
       idleMs,
       prompt: opts.prompt,
+      // 记住登记时所在的工作区；之后从别的目录运行 daemon 也能找到绑定会话与文件。
+      cwd,
       kind: opts.kind ?? null,
       sessionId: opts.session ?? null,
       goal: opts.goal ?? null,
@@ -467,6 +440,10 @@ async function runCronCommand(opts) {
     throw new Error(`unknown cron action "${action}"`)
   }
 
+  const [{ createCronRunner }, { createRuntime, shutdownRuntime }] = await Promise.all([
+    import('./cron-runner.js'),
+    import('./runtime.js'),
+  ])
   const config = await buildConfigFrom(opts)
   const runtime = await createRuntime({ cwd, enableMcp: !opts.noMcp, enablePlugins: !opts.noPlugins })
   const run = createCronRunner({ getConfig: () => config, getRuntime: () => runtime, cwd })
@@ -481,7 +458,10 @@ async function runCronCommand(opts) {
     }
 
     if (action === 'run-due') {
-      const results = await runDueJobs({ run, lastActivityAt: await latestActivityAt(cwd) })
+      const results = await runDueJobs({
+        run,
+        lastActivityAt: async job => latestActivityAt(await resolveJobCwd(job, { fallbackCwd: cwd })),
+      })
       if (results.length === 0) process.stdout.write('(nothing due)\n')
       else process.stdout.write(results.map(r => `[cron ${r.id}] ${r.ok ? (r.output ?? 'ok') : 'failed'}`).join('\n') + '\n')
       return 0
@@ -490,7 +470,10 @@ async function runCronCommand(opts) {
     const interval = Math.max(5, opts.interval ?? 60) * 1000
     process.stdout.write(`cron daemon polling every ${interval}ms (Ctrl+C to stop)\n`)
     for (;;) {
-      const results = await runDueJobs({ run, lastActivityAt: await latestActivityAt(cwd) })
+      const results = await runDueJobs({
+        run,
+        lastActivityAt: async job => latestActivityAt(await resolveJobCwd(job, { fallbackCwd: cwd })),
+      })
       for (const result of results) {
         process.stdout.write(`[cron ${result.id}] ${result.ok ? (result.output ?? 'ok') : 'failed'}\n`)
       }
@@ -541,6 +524,7 @@ async function runDigestCommand(opts) {
     const outcome = await runDigest({ ...options, manifestOnly: true })
     const text = `${JSON.stringify(outcome.manifest, null, 2)}\n`
     if (opts.out) {
+      const { writeFile } = await import('node:fs/promises')
       const outFile = path.resolve(cwd, opts.out)
       await writeFile(outFile, text, 'utf8')
       process.stdout.write(`分块清单已写入 ${outFile}（${outcome.manifest.chunks.length} 块）\n`)
@@ -550,6 +534,11 @@ async function runDigestCommand(opts) {
     return 0
   }
 
+  const [{ Agent }, { Session }, { createRuntime, shutdownRuntime }] = await Promise.all([
+    import('./agent.js'),
+    import('./session.js'),
+    import('./runtime.js'),
+  ])
   const config = await buildConfigFrom(opts)
   const runtime = await createRuntime({ cwd, enableMcp: !opts.noMcp, enablePlugins: !opts.noPlugins })
   const allow = grantFromOpts(opts)
@@ -592,6 +581,7 @@ async function runDigestCommand(opts) {
 }
 
 async function runAcpCommand(opts) {
+  const { acpRunnersFile, defaultOctopRunnersFile, findRunner, importAcpRunners, loadAcpRunners, removeAcpRunner } = await import('./acp-runners.js')
   const cwd = opts.cwd ? opts.cwd : process.cwd()
   const action = opts._[1]
   const acpToken = opts.acpToken ?? process.env.GEINI_ACP_TOKEN ?? null
@@ -601,6 +591,7 @@ async function runAcpCommand(opts) {
     const prompt = opts._[3] ?? opts.prompt
     if (!url || !prompt) throw new Error('acp call needs <url> "<prompt>"')
 
+    const { AcpClient } = await import('./acp.js')
     const client = new AcpClient({ url, token: acpToken })
     let streamed = false
     const result = await client.run(prompt, {
@@ -660,6 +651,7 @@ async function runAcpCommand(opts) {
     if (!name || !prompt) throw new Error('acp run needs <name> "<prompt>"')
     const loaded = await loadAcpRunners()
     const runner = findRunner(loaded.runners, name)
+    const { runAcpRunner } = await import('./acp-stdio-client.js')
     let streamed = false
     const result = await runAcpRunner(runner, prompt, {
       cwd: opts.cwd,
@@ -697,6 +689,10 @@ async function runAcpCommand(opts) {
           '授权它等于把任意命令执行交给 token 持有者。需要无人值守自动批准请用 cron 任务或 -p。',
       )
     }
+    const [{ createAcpServer }, { createRuntime, shutdownRuntime }] = await Promise.all([
+      import('./acp.js'),
+      import('./runtime.js'),
+    ])
     const config = await buildConfigFrom(opts)
     const runtime = await createRuntime({
       cwd,
@@ -736,6 +732,10 @@ async function runAcpCommand(opts) {
   }
 
   if (action === 'stdio') {
+    const [{ createStdioAcpAgent }, { createRuntime, shutdownRuntime }] = await Promise.all([
+      import('./acp-stdio.js'),
+      import('./runtime.js'),
+    ])
     const config = await buildConfigFrom(opts)
     const runtime = await createRuntime({
       cwd,
@@ -780,6 +780,7 @@ function compactMemoryLine(result) {
 }
 
 export async function runMemoryCommand(opts, write = chunk => process.stdout.write(chunk)) {
+  const { addMemory, compactMemory, loadGlobalMemory, loadProjectMemory, removeMemory, searchMemory } = await import('./memory.js')
   const cwd = opts.cwd ? opts.cwd : process.cwd()
   const action = opts._[1] ?? 'list'
   const globalOnly = opts.global === true
@@ -804,6 +805,7 @@ export async function runMemoryCommand(opts, write = chunk => process.stdout.wri
   if (action === 'add') {
     const text = opts._.slice(2).join(' ') || opts.prompt
     if (!text) throw new Error('memory add needs text')
+    const { validateMemoryText } = await import('../core/insights/guards.js')
     const check = validateMemoryText(text)
     if (!check.ok) throw new Error(`记忆写入被拒绝（${check.reason}）：${check.hint}`)
     const scope = globalOnly ? 'global' : 'project'
@@ -903,6 +905,11 @@ function waitForServerStop(server) {
 }
 
 async function runWebCommand(opts) {
+  const [{ startWebServer }, { createRuntime, shutdownRuntime }, { hyperlink, openBrowser }] = await Promise.all([
+    import('./web-server.js'),
+    import('./runtime.js'),
+    import('./browser.js'),
+  ])
   const cwd = opts.cwd ? opts.cwd : process.cwd()
   const config = await buildConfigFrom(opts)
   const token = opts.token ?? process.env.GEINI_WEB_TOKEN ?? null
@@ -999,10 +1006,12 @@ export async function main(argv) {
   }
 
   if (sub === 'config') {
+    const { runConfigCommand } = await import('./config-command.js')
     return runConfigCommand(opts)
   }
 
   if (sub === 'sessions') {
+    const { Session } = await import('./session.js')
     const cwd = opts.cwd ? opts.cwd : process.cwd()
     const list = await Session.list(cwd)
     process.stdout.write(list.length ? list.join('\n') + '\n' : '(no sessions)\n')
@@ -1013,6 +1022,7 @@ export async function main(argv) {
   if (sub === 'fork') {
     const source = opts._[1]
     if (!source) throw new Error('geini fork needs a session id (geini sessions to list them)')
+    const { Session } = await import('./session.js')
     const cwd = opts.cwd ? opts.cwd : process.cwd()
     const forked = await Session.fork(cwd, source, { turn: opts.turn ?? null })
     const cut = forked.turn === null ? '完整历史' : `停在第 ${forked.turn} 轮结束处`
@@ -1028,6 +1038,7 @@ export async function main(argv) {
     if (opts.turn === undefined || opts.turn === null) {
       throw new Error('geini rewind needs --turn <n>：保留前 n 轮，其余截断')
     }
+    const { Session } = await import('./session.js')
     const cwd = opts.cwd ? opts.cwd : process.cwd()
     const found = await Session.findWorkspace(id, { currentCwd: cwd })
     if (!found) throw new Error(`找不到会话 ${id}`)
@@ -1082,6 +1093,11 @@ export async function main(argv) {
   const config = await buildConfigFrom(opts)
   const cwd = opts.cwd ? opts.cwd : process.cwd()
 
+  const [{ Agent }, { Session }, { createRuntime, shutdownRuntime }] = await Promise.all([
+    import('./agent.js'),
+    import('./session.js'),
+    import('./runtime.js'),
+  ])
   const runtime = await createRuntime({
     cwd,
     enableMcp: !opts.noMcp,
@@ -1102,10 +1118,10 @@ export async function main(argv) {
       }
     }
 
-    const runInteractive = () =>
+    const runInteractive = async () =>
       config.tui && isInteractiveHost()
-        ? runTui({ config, cwd, runtime, resumeSessionId: opts.resume, fullscreen: opts.fullscreen === true, advisor: opts.advisor })
-        : runRepl({ config, cwd, runtime, resumeSessionId: opts.resume, advisor: opts.advisor })
+        ? (await import('./tui.js')).runTui({ config, cwd, runtime, resumeSessionId: opts.resume, fullscreen: opts.fullscreen === true, advisor: opts.advisor })
+        : (await import('./repl.js')).runRepl({ config, cwd, runtime, resumeSessionId: opts.resume, advisor: opts.advisor })
 
     if (opts.resume) {
       const messages = await Session.resumeMessages(cwd, opts.resume)
@@ -1125,13 +1141,14 @@ export async function main(argv) {
         ask: printAsk,
       })
       await agent.init()
+      const { applyAdvisorOption } = await import('./advisor.js')
       await applyAdvisorOption(agent, opts.advisor)
       agent.restoreMessages(messages)
       await applyGoalFromOpts(agent, opts)
       process.stdout.write(`Resumed session ${opts.resume} (${messages.length} messages)\n`)
       if (opts.print) {
         const media = opts.attachments?.length
-          ? await mediaReferencesFromPaths(opts.attachments, cwd)
+          ? await (await import('./media.js')).mediaReferencesFromPaths(opts.attachments, cwd)
           : []
         await runWithGoal(agent, opts, opts.print, { media })
         return 0
@@ -1155,10 +1172,11 @@ export async function main(argv) {
         ask: printAsk,
       })
       await agent.init()
+      const { applyAdvisorOption } = await import('./advisor.js')
       await applyAdvisorOption(agent, opts.advisor)
       await applyGoalFromOpts(agent, opts)
       const media = opts.attachments?.length
-        ? await mediaReferencesFromPaths(opts.attachments, cwd)
+        ? await (await import('./media.js')).mediaReferencesFromPaths(opts.attachments, cwd)
         : []
       await runWithGoal(agent, opts, opts.print, { media })
       return 0

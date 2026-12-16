@@ -45,7 +45,7 @@ import {
 } from '../src/web.js'
 import { startWebServer } from './fixtures/web-server.mjs'
 import { splitRow, parseTable, fenceTokens, renderProse, formatCost, formatRate, stampTime } from '../web/format.js'
-import { createAssistantTurn } from '../web/view.js'
+import { createAssistantTurn, setSpeakButton } from '../web/view.js'
 import { isMindmapSource, layoutMindmap, mindmapFileName, mindmapSvg, parseMindmap } from '../core/mermaid/mindmap.js'
 import { MERMAID_TYPES, mermaidAscii, mermaidSvg, parseMermaid } from '../core/mermaid/index.js'
 import { installDom } from './fixtures/dom-stub.mjs'
@@ -130,7 +130,7 @@ import {
   recordUsageLimit,
 } from '../src/usage-recovery.js'
 import { createWorktree, removeWorktree, isGitRepo, worktreeTarget } from '../src/worktree.js'
-import { normalizeSchedule, computeNextRun, addJob, runDueJobs, loadCron, saveCron, updateJob, removeJob, enqueuePendingRun, takePendingRun, BUSY_QUEUE_TTL_MS } from '../src/cron.js'
+import { normalizeSchedule, computeNextRun, addJob, runDueJobs, loadCron, saveCron, updateJob, removeJob, resolveJobCwd, enqueuePendingRun, takePendingRun, BUSY_QUEUE_TTL_MS } from '../src/cron.js'
 import { startInteractiveCron } from '../src/cron-host.js'
 import { toChatMessages, fromChatResponse, callChatCompletions, callChatCompletionsStream } from '../src/openai.js'
 import { startOpenAiServer } from './fixtures/openai-server.mjs'
@@ -2821,6 +2821,21 @@ await check('grep: no match reports cleanly', async () => {
   assert.match(out, /No matches/)
 })
 
+await check('grep: default head_limit is the same with or without ripgrep', async () => {
+  const lines = Array.from({ length: 130 }, (_, i) => `limit-probe line ${i}`).join('\n')
+  await writeFile(path.join(root, 'limit-probe.txt'), lines)
+  try {
+    const viaRg = await executeTool('Grep', { pattern: 'limit-probe', path: 'limit-probe.txt' }, ctx)
+    const viaBuiltin = await executeTool('Grep', { pattern: 'limit-probe', path: '.', glob: 'limit-probe.txt' }, ctx)
+    assert.equal(viaRg.split('\n').length, 100, 'rg 路径默认 100 条')
+    assert.equal(viaBuiltin.split('\n').length, 100, '内置回退路径默认 100 条')
+    const capped = await executeTool('Grep', { pattern: 'limit-probe', path: 'limit-probe.txt', head_limit: 5 }, ctx)
+    assert.equal(capped.split('\n').length, 5)
+  } finally {
+    await rm(path.join(root, 'limit-probe.txt'), { force: true })
+  }
+})
+
 await check('stream: SSE text and tool_use deltas assembled', async () => {
   const server = await startSseServer()
   try {
@@ -5453,6 +5468,38 @@ await check('cron: 运行结果写回任务，编辑时保留', async () => {
   const edited = await updateJob('record-fail', { name: '改名', schedule: 'every 2h', prompt: 'y' })
   assert.equal(edited.lastStatus, 'failed', '编辑保留上次结果')
   assert.equal(edited.lastError, 'boom')
+  await saveCron({ jobs: [] })
+})
+
+await check('cron: 任务记住工作区，旧任务按绑定会话所属工作区解析', async () => {
+  await saveCron({ jobs: [] })
+  const first = path.join(root, 'cron-workspace-a')
+  const second = path.join(root, 'cron-workspace-b')
+  const legacy = path.join(root, 'cron-legacy-workspace')
+  await Promise.all([first, second, legacy].map(dir => mkdir(dir, { recursive: true })))
+
+  const job = await addJob({ id: 'cwd-job', schedule: 'daily 09:00', prompt: 'x', cwd: first })
+  assert.equal(job.cwd, path.resolve(first), '新建任务要记录工作区')
+
+  const kept = await updateJob('cwd-job', { name: '改名', schedule: 'daily 10:00', prompt: 'x' })
+  assert.equal(kept.cwd, path.resolve(first), '编辑没改工作区时原样保留')
+
+  const moved = await updateJob('cwd-job', { name: '改名', schedule: 'daily 10:00', prompt: 'x', cwd: second })
+  assert.equal(moved.cwd, path.resolve(second), '编辑可以改选工作区')
+
+  // 旧任务没有 cwd：只要绑定的会话还在某个工作区里，就按会话所属工作区运行。
+  const session = new Session(legacy, { id: 'legacy-cron-session' })
+  await session.appendMessage({ role: 'user', content: 'hi' })
+  const resolved = await resolveJobCwd(
+    { id: 'legacy', sessionId: 'legacy-cron-session' },
+    { fallbackCwd: root },
+  )
+  assert.equal(resolved, path.resolve(legacy), '旧任务按绑定会话所属工作区分辨')
+  assert.equal(
+    await resolveJobCwd({ id: 'plain' }, { fallbackCwd: second }),
+    path.resolve(second),
+    '既没工作区也没绑定会话时回退到宿主工作区',
+  )
   await saveCron({ jobs: [] })
 })
 
@@ -12270,6 +12317,8 @@ await check('web ui: 定时任务的三颗下拉与两处时间用同一套菜�
   const pane = await readFile(new URL('../web/cron-pane.js', import.meta.url), 'utf8')
   const selectMenu = await readFile(new URL('../web/select-menu.js', import.meta.url), 'utf8')
   const timeMenu = await readFile(new URL('../web/time-menu.js', import.meta.url), 'utf8')
+  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
+  const panel = await readFile(new URL('../web/panel.js', import.meta.url), 'utf8')
 
   assert.match(html, /id="cron-kind-field"[^>]*class="[^"]*pick-field/, '触发方式是自绘下拉')
   assert.match(html, /id="cron-anchor-field"[^>]*class="[^"]*pick-field/, '第几天 / 星期几也是')
@@ -12294,6 +12343,167 @@ await check('web ui: 定时任务的三颗下拉与两处时间用同一套菜�
   assert.match(css, /\.cron-state\.is-late/, '过期的状态用琥珀色标出来')
   assert.match(pane, /'\/api\/cron\/run'/, '补跑走 /api/cron/run')
   assert.match(css, /\.cron-row\.is-late \.cron-tools[\s\S]{0,200}?opacity: 1/, '过期行的补跑不藏在悬停里')
+
+  assert.match(html, /id="cron-workspace"/, '定时任务表单要能填写/展示工作区目录')
+  assert.match(html, /id="cron-workspace-browse"/, '工作区目录有选择目录按钮')
+  assert.match(modal, /getCurrentWorkspace/, '新建任务默认带上当前工作区')
+  assert.match(modal, /pickWorkspace/, '工作区目录走目录选择面板')
+  assert.match(modal, /syncWorkspaceLock/, '绑定会话时工作区跟随会话，不允许另选')
+  assert.match(app, /function openWorkspacePicker/, '目录选择复用工作区浏览面板')
+  assert.match(app, /pickWorkspace: initial => openWorkspacePicker\(initial\)/, '定时任务弹窗接上了目录选择')
+  assert.match(modal, /写死的绝对路径不受它约束/, '工作区提示说明任务内容里写死的绝对路径不受工作区约束')
+  assert.match(pane, /if \(late \|\| failed\)/, '执行失败的行同样显示补跑按钮')
+  assert.match(css, /\.cron-row\.is-failed \.cron-tools[\s\S]{0,200}?opacity: 1/, '失败行的补跑不藏在悬停里')
+
+  // 点定时任务行 = 点会话列表里的那条会话：定位到它最近一次运行的会话记录。
+  assert.match(pane, /lastSessionId/, '行按最近一次运行的会话定位')
+  assert.match(pane, /onOpenSession\?\.\(recordId, job\)/, '点行正文打开那条会话记录')
+  assert.match(pane, /class="cron-main"|className = 'cron-main'/, '行正文是一颗整行按钮')
+  assert.match(app, /onOpenCronSession: async id => \{/, '定时任务行点击接到会话恢复')
+  assert.match(panel, /onOpenSession: \(id, job\) => onOpenCronSession\?\.\(id, job\)/, '右栏把行点击转给会话恢复')
+  assert.match(css, /\.cron-main \{[\s\S]{0,400}?cursor: pointer/, '可点的行正文显示手型光标')
+  assert.match(css, /\.cron-row\.is-active \{/, '当前打开的会话对应的任务行高亮')
+})
+
+await check('web ui: 定时任务设置选择工作区目录，后端校验目录与会话绑定', async () => {
+  await saveCron({ jobs: [] })
+  const workspaceA = path.join(root, 'cron-web-workspace-a')
+  const workspaceB = path.join(root, 'cron-web-workspace-b')
+  await Promise.all([workspaceA, workspaceB].map(dir => mkdir(dir, { recursive: true })))
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: 'sk-original',
+    mock: true,
+    permissionMode: 'default',
+  }
+  const server = await startGeiniWebServer({ cwd: root, config, runtime, port: 0, cronScheduler: false })
+  const send = (method, body) =>
+    fetch(`${server.url}/api/cron`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  try {
+    const created = await send('POST', {
+      name: '指定工作区',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: '整理下载目录',
+      cwd: workspaceA,
+      newSession: true,
+    })
+    const payload = await created.json()
+    assert.equal(created.status, 200, JSON.stringify(payload))
+    assert.equal(payload.job.cwd, path.resolve(workspaceA), '创建任务按选择的工作区保存')
+
+    const fallback = await (await send('POST', {
+      name: '默认当前工作区',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: 'x',
+      newSession: true,
+    })).json()
+    assert.equal(fallback.job.cwd, path.resolve(root), '没传工作区时记录当前工作区')
+
+    const missing = await send('POST', {
+      name: '坏目录',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: 'x',
+      cwd: path.join(root, 'cron-workspace-missing'),
+      newSession: true,
+    })
+    assert.equal(missing.status, 400, '不存在的工作区目录要当场拒绝')
+
+    const bound = await (await send('POST', {
+      name: '绑定当前会话',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: 'x',
+      cwd: workspaceB,
+      newSession: false,
+    })).json()
+    assert.equal(bound.job.cwd, path.resolve(root), '绑定当前会话时工作区跟随当前会话')
+    assert.ok(bound.job.sessionId)
+
+    const rejected = await send('PATCH', {
+      id: bound.job.id,
+      name: '绑定当前会话',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: 'x',
+      cwd: workspaceA,
+    })
+    assert.equal(rejected.status, 400, '绑着会话时不能悄悄换到会话不存在的工作区')
+    assert.match((await rejected.json()).error, /绑定的会话/)
+
+    const unbound = await send('PATCH', {
+      id: bound.job.id,
+      name: '绑定当前会话',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: 'x',
+      cwd: workspaceA,
+      newSession: true,
+    })
+    const moved = await unbound.json()
+    assert.equal(unbound.status, 200, JSON.stringify(moved))
+    assert.equal(moved.job.sessionId, '', '开启每次新会话后解除旧会话绑定')
+    assert.equal(moved.job.cwd, path.resolve(workspaceA))
+
+    // 旧任务没有 cwd 但绑定了会话：列表返回它实际会用到的工作区。
+    const legacySession = new Session(workspaceB, { id: 'legacy-web-session' })
+    await legacySession.appendMessage({ role: 'user', content: 'hi' })
+    const cron = await loadCron()
+    cron.jobs.push({
+      id: 'legacy-web',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: '旧任务',
+      enabled: true,
+      nextRun: Date.now() + 3_600_000,
+      sessionId: 'legacy-web-session',
+    })
+    await saveCron(cron)
+    const listed = await (await fetch(`${server.url}/api/cron`)).json()
+    assert.equal(
+      listed.jobs.find(job => job.id === 'legacy-web')?.cwd,
+      path.resolve(workspaceB),
+      '旧任务在列表与编辑里展示会话所属工作区',
+    )
+
+    // 旧任务既没 cwd 也没绑定会话：展示与实际执行一样回退到宿主启动目录，不跟浏览器当前工作区变。
+    const oldSession = new Session(root, { id: 'cron-legacy-lookup' })
+    await oldSession.append({ type: 'ledger', v: 1, event: 'turn_start', turn: 1, prompt: '旧任务没有目录' })
+    const cron2 = await loadCron()
+    cron2.jobs.push({
+      id: 'legacy-no-cwd',
+      name: '没记目录的旧任务',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: '旧任务没有目录',
+      enabled: true,
+      nextRun: Date.now() + 3_600_000,
+      lastRun: Date.now() - 1000,
+    })
+    await saveCron(cron2)
+    const switchWorkspace = await fetch(`${server.url}/api/cwd`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: workspaceA }),
+    })
+    assert.equal(switchWorkspace.status, 200)
+    const afterSwitch = await (await fetch(`${server.url}/api/cron`)).json()
+    const legacyNoCwd = afterSwitch.jobs.find(job => job.id === 'legacy-no-cwd')
+    assert.equal(
+      legacyNoCwd?.cwd,
+      path.resolve(root),
+      '旧任务展示实际执行会回退到的宿主目录，不跟浏览器当前工作区变',
+    )
+    assert.equal(
+      legacyNoCwd?.lastSessionId,
+      'cron-legacy-lookup',
+      '升级前跑过的旧任务按 prompt + 开始时间反查到最近一次运行的会话',
+    )
+  } finally {
+    await server.close()
+    await saveCron({ jobs: [] })
+  }
 })
 
 await check('web ui: 补跑到点没跑的定时任务', async () => {
@@ -12352,12 +12562,112 @@ await check('web ui: 补跑到点没跑的定时任务', async () => {
     assert.equal(payload.job.lastStatus, 'ok', payload.job.lastError)
     assert.ok(payload.job.lastRun >= startedAt, '补跑要留下这次的运行时间')
     assert.ok(payload.job.nextRun > Date.now(), '补跑后按新的起点重新排期')
+    assert.match(payload.job.lastSessionId, /^cron-/, '补跑后记下这次运行的会话，列表行能点开')
+    const pinned = (await loadCron()).jobs.find(job => job.id === 'late-job')
+    assert.equal(pinned?.lastSessionId, payload.job.lastSessionId, 'lastSessionId 随 cron.json 落盘')
+    assert.equal(pinned?.cwd, path.resolve(root), '第一次运行后把没记的工作区固定到任务上')
+    const afterRun = await (await fetch(`${server.url}/api/cron`)).json()
+    assert.equal(
+      afterRun.jobs.find(job => job.id === 'late-job')?.lastSessionId,
+      payload.job.lastSessionId,
+      '列表返回最近一次运行的会话 id',
+    )
+    const resumed = await send('/api/resume', { id: payload.job.lastSessionId })
+    const resumedBody = await resumed.json()
+    assert.equal(resumed.status, 200, JSON.stringify(resumedBody))
+    assert.equal(resumedBody.sessionId, payload.job.lastSessionId, '点任务列表能定位到这条会话记录')
 
     await addJob({ id: 'builtin-run', schedule: 'daily 03:00', kind: 'memory-consolidate' })
     assert.equal((await send('/api/cron/run', { id: 'builtin-run' })).status, 400, '内置任务只能在终端补跑')
   } finally {
     await server.close()
     await saveCron({ jobs: [] })
+  }
+})
+
+await check('web ui: 定时任务运行的产出文件记进会话，会话末尾与产出栏都能看到', async () => {
+  await saveCron({ jobs: [] })
+  const cronRoot = await mkdtemp(path.join(tmpdir(), 'geini-cron-produced-'))
+  const scenarioFile = path.join(cronRoot, 'scenario.json')
+  await writeFile(
+    scenarioFile,
+    JSON.stringify([
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'tu_cron_w1', name: 'Write', input: { file_path: 'out/bio.md', content: '# 传记\n' } }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '写完了。' }] },
+    ]),
+  )
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: 'sk-original',
+    mock: true,
+    permissionMode: 'default',
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = scenarioFile
+  await saveCron({
+    jobs: [{
+      id: 'write-job',
+      name: '写传记',
+      schedule: { type: 'daily', time: '09:00' },
+      prompt: '写一篇传记',
+      enabled: true,
+      cwd: cronRoot,
+      nextRun: Date.now() - 1000,
+      permissionMode: 'bypassPermissions',
+      unattendedApproval: ['bypassPermissions'],
+    }],
+  })
+  const server = await startGeiniWebServer({
+    cwd: cronRoot,
+    config,
+    runtime,
+    port: 0,
+    cronPollMs: 3_600_000,
+    cronInitialDelayMs: 3_600_000,
+  })
+  const send = (path, body) =>
+    fetch(`${server.url}${path}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  try {
+    const response = await send('/api/cron/run', { id: 'write-job' })
+    const payload = await response.json()
+    assert.equal(response.status, 200, JSON.stringify(payload))
+    assert.equal(payload.job.lastStatus, 'ok', payload.job.lastError)
+    const sessionId = payload.job.lastSessionId
+    assert.match(sessionId, /^cron-/)
+
+    const stored = await Session.producedFiles(cronRoot, sessionId)
+    assert.ok(
+      stored.some(file => /bio\.md$/.test(file.path)),
+      '定时任务运行写出的文件要落进会话的 produced 事件',
+    )
+
+    const resumed = await send('/api/resume', { id: sessionId })
+    const resumedBody = await resumed.json()
+    assert.equal(resumed.status, 200, JSON.stringify(resumedBody))
+    assert.ok(
+      (resumedBody.files ?? []).some(file => /bio\.md$/.test(file.path)),
+      '产出栏要显示定时任务这一轮的产出文件',
+    )
+    const block = (resumedBody.produced ?? []).find(turn =>
+      (turn.files ?? []).some(file => /bio\.md$/.test(file.path)),
+    )
+    assert.ok(block, '会话记录末尾要带这一轮的产出文件汇总')
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await server.close()
+    await saveCron({ jobs: [] })
+    await rm(cronRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
@@ -14874,6 +15184,28 @@ await check('session: 每轮产出跟着历史一起恢复，切回会话时改�
   assert.deepEqual(view.produced.map(turn => [turn.after, turn.files[0].path]), [[1, 'a.js'], [3, 'b.js']])
   // 旧接口只取消息，不能因为新接口而变
   assert.deepEqual(await Session.resumeMessages(root, session.id), view.messages)
+
+  // 旧会话（升级前的定时任务、终端会话）没有 produced 事件：从账本里成功的 Write/Edit 补出产出。
+  await writeFile(path.join(root, 'legacy.md'), '# 旧产出\n')
+  const legacy = new Session(root, { id: 'produced-legacy' })
+  await legacy.append({ type: 'ledger', v: 1, event: 'tool_call', id: 'call_w1', name: 'Write', input: { file_path: 'legacy.md' } })
+  await legacy.append({ type: 'ledger', v: 1, event: 'tool_result', id: 'call_w1', name: 'Write', ok: true })
+  await legacy.append({ type: 'ledger', v: 1, event: 'tool_call', id: 'call_w2', name: 'Write', input: { file_path: 'failed.md' } })
+  await legacy.append({ type: 'ledger', v: 1, event: 'tool_result', id: 'call_w2', name: 'Write', ok: false })
+  await legacy.appendMessage({ role: 'user', content: '写' })
+  await legacy.appendMessage({ role: 'assistant', content: [{ type: 'text', text: '好了' }] })
+  const legacyView = await Session.resumeWithProduced(root, legacy.id)
+  assert.deepEqual(
+    legacyView.produced.map(turn => [turn.after, turn.files[0].name]),
+    [[1, 'legacy.md']],
+    '旧会话从账本补出的产出锚在最后一条消息后面，失败的写入不算',
+  )
+  const legacyFiles = await Session.producedFiles(root, legacy.id)
+  assert.deepEqual(
+    legacyFiles.map(file => file.path),
+    [path.join(root, 'legacy.md')],
+    '旧会话的产出清单也从账本补齐',
+  )
 })
 
 await check('ledger: 回答末尾那一行的速率只按模型生成时间算', async () => {
@@ -23252,6 +23584,74 @@ await check('cron: 绑定会话的任务续跑历史，助理模式接上未完�
   }
 })
 
+await check('cron: 任务按自己记录的工作区执行，宿主换目录也不漂移', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-cwd-'))
+  const home = path.join(base, 'home')
+  const workspace = path.join(base, 'workspace')
+  const other = path.join(base, 'other')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const configFile = path.join(home, 'config.json')
+  await Promise.all([home, workspace, other].map(dir => mkdir(dir, { recursive: true })))
+  await writeFile(
+    configFile,
+    JSON.stringify({ permissionMode: 'default', mock: true, model: 'mock', provider: 'openai' }),
+    'utf8',
+  )
+  const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: configFile }
+  const run = (cwd, ...args) => {
+    const result = spawnSync(process.execPath, [bin, ...args], { env, cwd, encoding: 'utf8', timeout: 60_000 })
+    return { status: result.status, out: `${result.stdout ?? ''}${result.stderr ?? ''}` }
+  }
+  try {
+    assert.equal(run(workspace, '-p', '第一轮').status, 0)
+    const projects = path.join(home, 'projects')
+    const [projectDir] = await readdir(projects)
+    const [name] = (await readdir(path.join(projects, projectDir, 'sessions'))).filter(item => item.endsWith('.jsonl'))
+    const id = name.slice(0, -'.jsonl'.length)
+    const sessionFile = path.join(projects, projectDir, 'sessions', name)
+
+    const added = run(workspace, 'cron', 'add', '--id', 'moved-host', '--schedule', 'every 1h', '--prompt', '第二轮', '--session', id)
+    assert.equal(added.status, 0, added.out)
+    const saved = JSON.parse(await readFile(path.join(home, 'cron.json'), 'utf8'))
+    assert.equal(saved.jobs[0].cwd, path.resolve(workspace), 'cron add 要记住登记时的工作区')
+
+    const rerun = run(other, 'cron', 'run', 'moved-host')
+    assert.equal(rerun.status, 0, `从别的目录运行也要回到任务工作区：${rerun.out}`)
+    let events = await readSessionFile(sessionFile)
+    assert.equal(
+      events.filter(event => event.event === 'turn_start').length,
+      2,
+      '换了宿主工作目录后仍续跑原工作区的绑定会话',
+    )
+
+    // 升级前的旧任务没有 cwd 字段：按绑定会话所属工作区恢复，而不是在宿主目录报 ENOENT。
+    await writeFile(
+      path.join(home, 'cron.json'),
+      JSON.stringify({
+        jobs: [{
+          id: 'legacy-job',
+          schedule: { type: 'every', ms: 3_600_000 },
+          prompt: '第三轮',
+          enabled: true,
+          nextRun: Date.now() - 1000,
+          sessionId: id,
+        }],
+      }),
+      'utf8',
+    )
+    const legacy = run(other, 'cron', 'run', 'legacy-job')
+    assert.equal(legacy.status, 0, `旧任务应自动回到会话所属工作区：${legacy.out}`)
+    events = await readSessionFile(sessionFile)
+    assert.equal(
+      events.filter(event => event.event === 'turn_start').length,
+      3,
+      '旧任务的第三轮写回同一个会话文件',
+    )
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 200 })
+  }
+})
+
 await check('digest: 分块按预算切，不重叠，超长行单独成块', async () => {
   const { planChunks } = await import('../core/chunks.js')
   const lines = Array.from({ length: 10 }, (_, index) => `line-${index + 1} ${'x'.repeat(40)}`)
@@ -24475,6 +24875,526 @@ await check('web ui: 切换思考档位不会把同名同模型的当前登记�
     if (before === null) await rm(configFile, { force: true })
     else await writeFile(configFile, before)
     await rm(dir, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('voice: 配置预设、协议换算、密钥同源复用与状态', async () => {
+  const voice = await import('../core/voice.js')
+  assert.deepEqual(voice.VOICE_PROVIDERS, ['siliconflow', 'qwen', 'custom'])
+  assert.equal(voice.VOICE_DEFAULTS.recordSeconds, 10)
+  assert.equal(voice.VOICE_PRESETS.siliconflow.protocol, 'openai')
+  assert.equal(voice.VOICE_PRESETS.qwen.protocol, 'dashscope')
+  assert.equal(voice.dashScopeApiRoot('https://dashscope.aliyuncs.com/compatible-mode/v1'), 'https://dashscope.aliyuncs.com/api/v1')
+  assert.equal(voice.dashScopeApiRoot('https://dashscope.aliyuncs.com/api/v1/'), 'https://dashscope.aliyuncs.com/api/v1')
+  assert.equal(voice.dashScopeApiRoot('https://maas.qianwenaiapi.com/compatible-mode/v1'), 'https://maas.qianwenaiapi.com/api/v1')
+  assert.throws(() => voice.normalizeVoiceConfig({ provider: 'nope' }), /voice\.provider/)
+  assert.throws(() => voice.normalizeVoiceConfig({ format: 'ogg' }), /voice\.format/)
+  assert.throws(() => voice.normalizeVoiceConfig({ recordSeconds: 0 }), /1–60/)
+  assert.throws(() => voice.normalizeVoiceConfig({ recordSeconds: 61 }), /1–60/)
+  assert.throws(() => voice.normalizeVoiceConfig({ recordSeconds: 1.5 }), /1–60/)
+  assert.throws(() => voice.normalizeVoiceConfig({ baseUrl: 'ftp://x' }), /voice\.baseUrl/)
+  assert.throws(() => voice.normalizeVoiceConfig({ protocol: 'grpc' }), /voice\.protocol/)
+  assert.throws(() => voice.normalizeVoiceConfig({ autoRead: 'yes' }), /voice\.autoRead/)
+  assert.deepEqual(voice.normalizeVoiceConfig({}), voice.VOICE_DEFAULTS)
+  assert.equal(voice.normalizeVoiceConfig({ recordSeconds: '15' }).recordSeconds, 15)
+
+  const silicon = voice.resolveVoice({ voice: { provider: 'siliconflow', apiKey: 'sk-q' } })
+  assert.equal(silicon.baseUrl, 'https://api.siliconflow.cn/v1')
+  assert.equal(silicon.asr.model, 'FunAudioLLM/SenseVoiceSmall')
+  assert.equal(silicon.tts.model, 'FunAudioLLM/CosyVoice2-0.5B')
+  assert.equal(silicon.tts.voice, 'FunAudioLLM/CosyVoice2-0.5B:alex')
+  assert.equal(silicon.protocol, 'openai')
+  assert.equal(silicon.apiKeySource, 'voice')
+
+  const qwen = voice.resolveVoice({ voice: { provider: 'qwen', apiKey: 'sk-q' } })
+  assert.equal(qwen.baseUrl, 'https://maas.qianwenaiapi.com/compatible-mode/v1')
+  assert.equal(qwen.asr.model, 'qwen-audio-3.1-asr-flash')
+  assert.equal(qwen.tts.model, 'qwen-audio-3.1-tts-plus')
+  assert.equal(qwen.tts.voice, 'longanhuan_v3.1')
+  assert.equal(qwen.protocol, 'dashscope')
+
+  // 同主机才复用主模型密钥；跨主机不复用，避免把一家 key 发给另一家。
+  const same = voice.resolveVoice({
+    provider: 'openai',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    apiKey: 'sk-main',
+    voice: { provider: 'siliconflow', baseUrl: 'https://api.siliconflow.cn/v1' },
+  })
+  assert.equal(same.apiKey, 'sk-main')
+  assert.equal(same.apiKeySource, 'main')
+  const cross = voice.resolveVoice({
+    provider: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    apiKey: 'sk-main',
+    voice: { provider: 'qwen', baseUrl: 'https://maas.qianwenaiapi.com/compatible-mode/v1' },
+  })
+  assert.equal(cross.apiKey, '')
+  assert.equal(cross.apiKeySource, '')
+
+  const partial = voice.voiceStatus({ voice: { provider: 'qwen' } })
+  assert.equal(partial.configured, false)
+  assert.deepEqual(partial.missing, ['apiKey'])
+  assert.equal(partial.asrReady, false)
+  assert.equal(partial.protocol, 'dashscope')
+  const ready = voice.voiceStatus({ voice: { provider: 'qwen', apiKey: 'k' } })
+  assert.equal(ready.configured, true)
+  assert.equal(ready.asrReady, true)
+  assert.equal(ready.ttsReady, true)
+  assert.deepEqual(ready.overrides, { provider: 'qwen', baseUrl: '', asrModel: '', ttsModel: '', ttsVoice: '', protocol: 'auto' })
+  const custom = voice.voiceStatus({ voice: { provider: 'custom' } })
+  assert.deepEqual(custom.missing, ['baseUrl', 'apiKey', 'asrModel', 'ttsModel', 'ttsVoice'])
+
+  const merged = voice.mergeVoiceConfig({ provider: 'qwen', apiKey: 'k', autoRead: true }, { autoRead: false })
+  assert.equal(merged.provider, 'qwen')
+  assert.equal(merged.apiKey, 'k')
+  assert.equal(merged.autoRead, false)
+  assert.equal(merged.recordSeconds, 10)
+  assert.equal(voice.voiceMissingText({ missing: ['apiKey', 'asrModel'] }), 'API Key、语音识别模型')
+
+  const beforeEnv = process.env.GEINI_VOICE_API_KEY
+  process.env.GEINI_VOICE_API_KEY = 'sk-env'
+  try {
+    const fromEnv = voice.resolveVoice({ voice: { provider: 'siliconflow' } })
+    assert.equal(fromEnv.apiKey, 'sk-env')
+    assert.equal(fromEnv.apiKeySource, 'env')
+  } finally {
+    if (beforeEnv === undefined) delete process.env.GEINI_VOICE_API_KEY
+    else process.env.GEINI_VOICE_API_KEY = beforeEnv
+  }
+})
+
+await check('voice: speechText 去掉 Markdown、代码块与链接目标并截断', async () => {
+  const { speechText } = await import('../core/voice.js')
+  const cleaned = speechText([
+    '# 标题',
+    '',
+    '这是 **加粗** 和 [链接](https://example.com) 与 `code`。',
+    '',
+    '```js',
+    "const x = 1",
+    '```',
+    '- 第一项',
+    '- 第二项',
+    '',
+    '| 列一 | 列二 |',
+    '| --- | --- |',
+    '| A | B |',
+  ].join('\n'))
+  assert.match(cleaned, /^标题/)
+  assert.match(cleaned, /这是 加粗 和 链接 与 code/)
+  assert.doesNotMatch(cleaned, /\*\*|`|https:\/\/example\.com|```|const x|列一 \|/)
+  assert.match(cleaned, /第一项 第二项/)
+  assert.match(cleaned, /列一，列二/)
+  assert.match(cleaned, /A，B/)
+  assert.equal(speechText('   '), '')
+  assert.match(speechText('好'.repeat(50), { maxChars: 20 }), /^好{20}… 后续内容已省略。$/)
+})
+
+await check('voice: 浏览器端 WAV 编码与降采样', async () => {
+  const { TARGET_RATE, downsample, encodeWav, mergeChunks } = await import('../web/voice.js')
+  assert.equal(TARGET_RATE, 16000)
+  const samples = new Float32Array([0, 1, -1, 0.5])
+  const buffer = encodeWav(samples, 16000)
+  assert.equal(buffer.byteLength, 44 + samples.length * 2)
+  const view = new DataView(buffer)
+  const tag = (offset, length) => String.fromCharCode(...new Uint8Array(buffer, offset, length))
+  assert.equal(tag(0, 4), 'RIFF')
+  assert.equal(tag(8, 4), 'WAVE')
+  assert.equal(tag(12, 4), 'fmt ')
+  assert.equal(tag(36, 4), 'data')
+  assert.equal(view.getUint16(20, true), 1, 'PCM')
+  assert.equal(view.getUint16(22, true), 1, '单声道')
+  assert.equal(view.getUint32(24, true), 16000)
+  assert.equal(view.getUint16(34, true), 16)
+  assert.equal(view.getUint32(40, true), samples.length * 2)
+  assert.equal(view.getInt16(44, true), 0)
+  assert.equal(view.getInt16(46, true), 32767)
+  assert.equal(view.getInt16(48, true), -32768)
+  const source = Float32Array.from({ length: 48000 }, (_, index) => index / 48000)
+  const down = downsample(source, 48000, 16000)
+  assert.equal(down.length, 16000)
+  assert.equal(downsample(samples, 16000).length, samples.length)
+  assert.deepEqual([...mergeChunks([new Float32Array([1, 2]), new Float32Array([3])])], [1, 2, 3])
+})
+
+await check('web: 回答末尾的朗读按钮跟在复制之后、时间戳仍排在最后', async () => {
+  const dom = installDom()
+  try {
+    const clicks = []
+    const turn = createAssistantTurn({ onSpeak: (text, button) => clicks.push({ text, button }) })
+    turn.appendText('第一段**正文**。')
+    turn.attachMeta({ model: 'mock-model', output: 100, ms: 2000, rate: 50, cost: null, at: Date.now() })
+    turn.attachCopy()
+    const row = turn.node.querySelector('.turn-meta')
+    const copy = row.querySelector('.turn-meta-copy')
+    const speak = row.querySelector('.turn-meta-speak')
+    assert.ok(speak, '传入 onSpeak 时末尾一行带朗读按钮')
+    assert.equal(row.children[row.children.indexOf(copy) + 1], speak, '朗读紧跟在复制之后')
+    assert.ok(row.children.at(-1).classList.contains('turn-meta-time'), '时间戳仍是最后一格')
+    assert.match(speak.textContent, /朗读/)
+    speak.click()
+    assert.equal(clicks.length, 1)
+    assert.equal(clicks[0].text, '第一段**正文**。')
+    assert.equal(clicks[0].button, speak)
+    setSpeakButton(speak, 'speaking')
+    assert.equal(speak.classList.contains('is-speaking'), true)
+    assert.equal(speak.getAttribute('aria-pressed'), 'true')
+    assert.match(speak.textContent, /停止/)
+    setSpeakButton(speak, 'loading')
+    assert.equal(speak.classList.contains('is-loading'), true)
+    assert.match(speak.textContent, /合成中/)
+    setSpeakButton(speak, 'idle')
+    assert.equal(speak.getAttribute('aria-pressed'), 'false')
+
+    // 没有用量行时，朗读以角标按钮挂在消息末尾；未传 onSpeak 时两者都不出现。
+    const bare = createAssistantTurn({ onSpeak: () => {} })
+    bare.appendText('没有用量行。')
+    bare.attachCopy()
+    assert.ok(bare.node.querySelector('.msg-speak'), '没有 turn-meta 时挂 .msg-speak')
+    assert.ok(bare.node.querySelector('.msg-copy'), '复制按钮仍保留')
+    const plain = createAssistantTurn()
+    plain.appendText('普通回答')
+    plain.attachMeta({ model: 'm', output: 1, ms: 1, rate: null, cost: null, at: Date.now() })
+    assert.equal(plain.node.querySelector('.turn-meta-speak'), null)
+  } finally {
+    dom.restore()
+  }
+})
+
+await check('web: 语音界面、录音按钮与 /mic、/read 命令已接线', async () => {
+  const [html, app, provider, css, repl] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/provider.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../src/repl.js', import.meta.url), 'utf8'),
+  ])
+  assert.match(html, /id="dock-mic"/)
+  assert.match(html, /id="i-mic"/)
+  assert.match(html, /id="i-speaker"/)
+  assert.match(html, /id="provider-tab-voice"/)
+  assert.match(html, /id="provider-voice-form"/)
+  assert.match(html, /id="voice-provider"[\s\S]*?<option value="siliconflow"[\s\S]*?<option value="qwen"[\s\S]*?<option value="custom"/)
+  assert.match(css, /\.dock-mic\s*\{/)
+  assert.match(css, /\.dock-mic\.is-recording/)
+  assert.match(css, /\.turn-meta-speak\s*\{/)
+  assert.match(css, /\.msg-speak\s*\{/)
+  assert.match(app, /from '\.\/voice\.js'/)
+  assert.match(app, /\/api\/voice\/transcribe/)
+  assert.match(app, /\/api\/voice\/tts/)
+  assert.match(app, /createAssistantTurn\(\{ onSpeak: speakAction \}\)/)
+  assert.match(app, /createAgentTurn\(key, \{ onSpeak: speakAction \}\)/)
+  assert.match(app, /case 'mic':/)
+  assert.match(app, /case 'read':/)
+  assert.match(provider, /\/api\/voice\/config/)
+  assert.match(provider, /openVoice/)
+  assert.match(repl, /case 'mic':/)
+  assert.match(repl, /case 'read':/)
+  const names = commandList({}).map(command => command.name)
+  assert.ok(names.includes('mic') && names.includes('read'), '/mic 与 /read 进入内置命令')
+  assert.deepEqual(argumentChoices('read').map(choice => choice.value), ['on', 'off'])
+})
+
+await check('voice: TUI/REPL 的 /mic 与 /read 命令行为', async () => {
+  const { CONFIG_FILE: configFile } = await import('../src/config.js')
+  const before = await readFile(configFile, 'utf8').catch(() => null)
+  const output = []
+  const base = {
+    agent: { session: { id: 's-voice' }, mode: 'default', config: {}, cwd: process.cwd() },
+    session: { id: 's-voice' },
+    config: { voice: { provider: 'siliconflow' } },
+    rl: { close() {}, write() {} },
+    output: line => output.push(String(line)),
+    runtime: {},
+  }
+  try {
+    await handleReplCommand('/mic', base)
+    assert.match(output.join('\n'), /语音识别未配置/)
+    output.length = 0
+    await handleReplCommand('/read', base)
+    assert.match(output.join('\n'), /自动朗读：关闭/)
+    assert.match(output.join('\n'), /用法：\/read on\|off/)
+    output.length = 0
+    await handleReplCommand('/read maybe', base)
+    assert.match(output.join('\n'), /用法：\/read on\|off/)
+    output.length = 0
+    await handleReplCommand('/read on', base)
+    assert.match(output.join('\n'), /自动朗读已开启/)
+    assert.match(output.join('\n'), /语音合成尚未配置/)
+    assert.equal(base.config.voice.autoRead, true)
+    assert.equal(base.agent.config.voice.autoRead, true, 'agent 持有的 config 同步更新')
+    output.length = 0
+    await handleReplCommand('/read off', base)
+    assert.match(output.join('\n'), /自动朗读已关闭/)
+    assert.equal(base.config.voice.autoRead, false)
+  } finally {
+    if (before === null) await rm(configFile, { force: true })
+    else await writeFile(configFile, before, 'utf8')
+  }
+})
+
+await check('voice: TTS 流式 WAV 的哨兵长度字段会被修正为实际字节数', async () => {
+  const { repairWavHeader } = await import('../src/voice.js')
+  const build = ({ riff, data } = {}) => {
+    const pcm = Buffer.alloc(320, 3)
+    const wav = Buffer.alloc(44 + pcm.length)
+    wav.write('RIFF', 0, 'ascii')
+    wav.writeUInt32LE(riff ?? 36 + pcm.length, 4)
+    wav.write('WAVE', 8, 'ascii')
+    wav.write('fmt ', 12, 'ascii')
+    wav.writeUInt32LE(16, 16)
+    wav.writeUInt16LE(1, 20)
+    wav.writeUInt16LE(1, 22)
+    wav.writeUInt32LE(16000, 24)
+    wav.writeUInt32LE(32000, 28)
+    wav.writeUInt16LE(2, 32)
+    wav.writeUInt16LE(16, 34)
+    wav.write('data', 36, 'ascii')
+    wav.writeUInt32LE(data ?? pcm.length, 40)
+    pcm.copy(wav, 44)
+    return wav
+  }
+  const valid = build()
+  assert.deepEqual(repairWavHeader(valid), valid, '合法 WAV 原样返回')
+  // 硅基流动 CosyVoice2 流式输出的实测形态：RIFF=0xFFFFFFA6，data=0xFFFFFF00。
+  const broken = build({ riff: 0xffffffa6, data: 0xffffff00 })
+  const fixed = repairWavHeader(broken)
+  assert.equal(fixed.readUInt32LE(4), fixed.length - 8, 'RIFF 长度改为实际大小')
+  assert.equal(fixed.readUInt32LE(40), 320, 'data 长度改为实际 PCM 字节数')
+  assert.equal(fixed.readUInt32LE(4), 356)
+  assert.equal(broken.readUInt32LE(4), 0xffffffa6, '不修改输入缓冲区')
+  const mp3 = Buffer.from([0x49, 0x44, 0x33, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  assert.deepEqual(repairWavHeader(mp3), mp3, '非 RIFF 数据原样返回')
+})
+
+await check('voice: Web 语音端点保存配置，并走 OpenAI 与百炼两套协议', async () => {
+  const pcm = Buffer.alloc(320, 5)
+  const wavBytes = Buffer.alloc(44 + pcm.length)
+  wavBytes.write('RIFF', 0, 'ascii')
+  wavBytes.writeUInt32LE(36 + pcm.length, 4)
+  wavBytes.write('WAVE', 8, 'ascii')
+  wavBytes.write('fmt ', 12, 'ascii')
+  wavBytes.writeUInt32LE(16, 16)
+  wavBytes.writeUInt16LE(1, 20)
+  wavBytes.writeUInt16LE(1, 22)
+  wavBytes.writeUInt32LE(16000, 24)
+  wavBytes.writeUInt32LE(32000, 28)
+  wavBytes.writeUInt16LE(2, 32)
+  wavBytes.writeUInt16LE(16, 34)
+  wavBytes.write('data', 36, 'ascii')
+  wavBytes.writeUInt32LE(pcm.length, 40)
+  pcm.copy(wavBytes, 44)
+  const seen = []
+  const upstream = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks)
+      seen.push({ url: req.url, headers: req.headers, raw })
+      if (req.url === '/v1/audio/transcriptions') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ text: '你好世界' }))
+        return
+      }
+      if (req.url === '/v1/audio/speech') {
+        res.writeHead(200, { 'content-type': 'audio/wav' })
+        res.end(wavBytes)
+        return
+      }
+      if (req.url === '/api/v1/services/aigc/multimodal-generation/generation') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ output: { text: '千问识别' } }))
+        return
+      }
+      if (req.url === '/api/v1/services/audio/tts/SpeechSynthesizer') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ output: { audio: { data: wavBytes.toString('base64') } } }))
+        return
+      }
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'not found' } }))
+    })
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  const upUrl = `http://127.0.0.1:${upstream.address().port}`
+  const webRoot = await mkdtemp(path.join(tmpdir(), 'geini-voice-web-'))
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: 'sk-main',
+    mock: true,
+    permissionMode: 'default',
+    voice: {
+      provider: 'siliconflow',
+      baseUrl: `${upUrl}/v1`,
+      apiKey: 'sk-voice',
+      asrModel: 'asr-x',
+      ttsModel: 'tts-x',
+      ttsVoice: 'voice-x',
+    },
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const { CONFIG_FILE: configFile } = await import('../src/config.js')
+  const before = await readFile(configFile, 'utf8').catch(() => null)
+  const server = await startGeiniWebServer({ cwd: webRoot, config, runtime, port: 0 })
+  try {
+    const index = await fetch(`${server.url}/`)
+    assert.match(index.headers.get('content-security-policy') ?? '', /media-src 'self' blob: data:/, '朗读播放允许 blob 音频')
+    const info = await (await fetch(`${server.url}/api/voice`)).json()
+    assert.equal(info.provider, 'siliconflow')
+    assert.equal(info.protocol, 'openai')
+    assert.equal(info.apiKeySet, true)
+    assert.equal(info.apiKeySource, 'voice')
+    assert.equal(info.asrReady, true)
+    assert.equal(info.ttsReady, true)
+    assert.ok(info.presets?.qwen?.baseUrl, '/api/voice 带服务商预设')
+    assert.equal(info.overrides.baseUrl, `${upUrl}/v1`)
+
+    const commands = await (await fetch(`${server.url}/api/commands`)).json()
+    const micCommand = commands.commands.find(command => command.name === 'mic')
+    const readCommand = commands.commands.find(command => command.name === 'read')
+    assert.equal(micCommand?.web, true, 'Web 端 /mic 可用')
+    assert.equal(readCommand?.web, true, 'Web 端 /read 可用')
+
+    // OpenAI 兼容协议：multipart 转写 + JSON 合成。
+    const transcribed = await fetch(`${server.url}/api/voice/transcribe?format=wav`, {
+      method: 'POST',
+      headers: { 'content-type': 'audio/wav' },
+      body: wavBytes,
+    })
+    assert.equal(transcribed.status, 200)
+    const transJson = await transcribed.json()
+    assert.equal(transJson.ok, true)
+    assert.equal(transJson.text, '你好世界')
+    assert.equal(transJson.model, 'asr-x')
+    const asrCall = seen.at(-1)
+    assert.equal(asrCall.url, '/v1/audio/transcriptions')
+    assert.equal(asrCall.headers.authorization, 'Bearer sk-voice')
+    assert.match(String(asrCall.headers['content-type']), /multipart\/form-data/)
+    const formText = asrCall.raw.toString('latin1')
+    assert.match(formText, /name="file"/)
+    assert.match(formText, /name="model"/)
+    assert.match(formText, /asr-x/)
+
+    const spoken = await fetch(`${server.url}/api/voice/tts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '**加粗** 与 `code`' }),
+    })
+    assert.equal(spoken.status, 200)
+    assert.match(spoken.headers.get('content-type') ?? '', /audio\/wav/)
+    assert.equal(spoken.headers.get('x-voice-model'), encodeURIComponent('tts-x'))
+    assert.deepEqual(Buffer.from(await spoken.arrayBuffer()), wavBytes)
+    const ttsCall = seen.at(-1)
+    assert.equal(ttsCall.url, '/v1/audio/speech')
+    assert.equal(ttsCall.headers.authorization, 'Bearer sk-voice')
+    const ttsBody = JSON.parse(ttsCall.raw.toString('utf8'))
+    assert.equal(ttsBody.model, 'tts-x')
+    assert.equal(ttsBody.voice, 'voice-x')
+    assert.equal(ttsBody.response_format, 'wav')
+    assert.equal(ttsBody.input, '加粗 与 code', '朗读前去掉 Markdown 标记')
+
+    // 切到千问 / 百炼：自动走 dashscope 原生协议。
+    const switched = await fetch(`${server.url}/api/voice/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        provider: 'qwen',
+        baseUrl: `${upUrl}/compatible-mode/v1`,
+        apiKey: 'sk-qwen',
+        asrModel: '',
+        ttsModel: '',
+        ttsVoice: '',
+        protocol: 'auto',
+        autoRead: true,
+        recordSeconds: 15,
+      }),
+    })
+    assert.equal(switched.status, 200)
+    const qwenInfo = await switched.json()
+    assert.equal(qwenInfo.provider, 'qwen')
+    assert.equal(qwenInfo.protocol, 'dashscope')
+    assert.equal(qwenInfo.asrModel, 'qwen-audio-3.1-asr-flash')
+    assert.equal(qwenInfo.ttsModel, 'qwen-audio-3.1-tts-plus')
+    assert.equal(qwenInfo.ttsVoice, 'longanhuan_v3.1')
+    assert.equal(qwenInfo.autoRead, true)
+    assert.equal(qwenInfo.recordSeconds, 15)
+    assert.equal(qwenInfo.configured, true)
+
+    const qwenTrans = await fetch(`${server.url}/api/voice/transcribe?format=wav`, {
+      method: 'POST',
+      headers: { 'content-type': 'audio/wav' },
+      body: wavBytes,
+    })
+    assert.equal(qwenTrans.status, 200)
+    assert.equal((await qwenTrans.json()).text, '千问识别')
+    const qwenAsrCall = seen.at(-1)
+    assert.equal(qwenAsrCall.url, '/api/v1/services/aigc/multimodal-generation/generation')
+    assert.equal(qwenAsrCall.headers.authorization, 'Bearer sk-qwen')
+    assert.equal(qwenAsrCall.headers['x-dashscope-sse'], 'disable')
+    const qwenAsrBody = JSON.parse(qwenAsrCall.raw.toString('utf8'))
+    assert.equal(qwenAsrBody.model, 'qwen-audio-3.1-asr-flash')
+    const audioPart = qwenAsrBody.input.messages[0].content[0]
+    assert.equal(audioPart.type, 'input_audio')
+    assert.match(audioPart.input_audio.data, /^data:audio\/wav;base64,/)
+    assert.equal(qwenAsrBody.parameters.format, 'wav')
+    assert.equal(qwenAsrBody.parameters.sample_rate, '16000')
+
+    const qwenTts = await fetch(`${server.url}/api/voice/tts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '千问朗读' }),
+    })
+    assert.equal(qwenTts.status, 200)
+    assert.equal(qwenTts.headers.get('x-voice-model'), encodeURIComponent('qwen-audio-3.1-tts-plus'))
+    assert.deepEqual(Buffer.from(await qwenTts.arrayBuffer()), wavBytes)
+    const qwenTtsCall = seen.at(-1)
+    assert.equal(qwenTtsCall.url, '/api/v1/services/audio/tts/SpeechSynthesizer')
+    const qwenTtsBody = JSON.parse(qwenTtsCall.raw.toString('utf8'))
+    assert.equal(qwenTtsBody.model, 'qwen-audio-3.1-tts-plus')
+    assert.equal(qwenTtsBody.input.text, '千问朗读')
+    assert.equal(qwenTtsBody.input.voice, 'longanhuan_v3.1')
+    assert.equal(qwenTtsBody.input.format, 'wav')
+
+    // 换服务商且没给新密钥：旧密钥必须清掉，不能把百炼 key 发给硅基流动。
+    const reset = await (await fetch(`${server.url}/api/voice/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'siliconflow' }),
+    })).json()
+    assert.equal(reset.provider, 'siliconflow')
+    assert.equal(reset.apiKeySet, false, '切换服务商时清空上一家的密钥')
+    assert.ok(reset.missing.includes('apiKey'))
+
+    const noAsr = await fetch(`${server.url}/api/voice/transcribe?format=wav`, {
+      method: 'POST',
+      headers: { 'content-type': 'audio/wav' },
+      body: wavBytes,
+    })
+    assert.equal(noAsr.status, 400, '未配置密钥时转写返回 400 而不是打上游')
+    const noTts = await fetch(`${server.url}/api/voice/tts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '你好' }),
+    })
+    assert.equal(noTts.status, 400)
+    const emptyTts = await fetch(`${server.url}/api/voice/tts`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: '   ' }),
+    })
+    assert.equal(emptyTts.status, 400)
+
+    const state = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(state.voice?.provider, 'siliconflow')
+    assert.equal(state.voice?.autoRead, true, '/api/state 带语音状态')
+  } finally {
+    await server.close()
+    await new Promise(resolve => upstream.close(resolve))
+    if (before === null) await rm(configFile, { force: true })
+    else await writeFile(configFile, before, 'utf8')
+    await rm(webRoot, { recursive: true, force: true, maxRetries: 50 })
   }
 })
 

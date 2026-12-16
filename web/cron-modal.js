@@ -71,7 +71,17 @@ function buildSwitchOption({ value, name, hint, selected }) {
   return option
 }
 
-export function createCronModal({ api, buildPrompt, canBindSession, getCurrentModel, onOpen, onClose, onSaved }) {
+export function createCronModal({
+  api,
+  buildPrompt,
+  canBindSession,
+  getCurrentModel,
+  getCurrentWorkspace,
+  pickWorkspace,
+  onOpen,
+  onClose,
+  onSaved,
+}) {
   const els = {
     root: $('#cron-modal'),
     form: $('#cron-form'),
@@ -80,6 +90,9 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
     cancel: $('#cron-cancel'),
     submit: $('#cron-submit'),
     name: $('#cron-name'),
+    workspace: $('#cron-workspace'),
+    workspaceBrowse: $('#cron-workspace-browse'),
+    workspaceHint: $('#cron-workspace-hint'),
     kindField: $('#cron-kind-field'),
     anchorField: $('#cron-anchor-field'),
     date: $('#cron-date'),
@@ -137,6 +150,24 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
   function setStatus(text, { error = false } = {}) {
     els.status.textContent = text
     els.status.classList.toggle('is-error', error)
+  }
+
+  const currentWorkspace = () => String(getCurrentWorkspace?.() ?? '').trim()
+
+  // 绑定当前会话时工作区由会话决定，不能另选；要换工作区就先开启「每次运行新会话」。
+  function syncWorkspaceLock() {
+    const bound = !newSession
+    const fixed = bound
+      ? (editing?.sessionId && editing.cwd ? editing.cwd : currentWorkspace())
+      : ''
+    if (bound) els.workspace.value = fixed
+    els.workspace.disabled = bound
+    els.workspaceBrowse.disabled = bound
+    els.workspaceHint.textContent = bound
+      ? (editing?.sessionId
+        ? '已绑定会话：任务跟随该会话所在工作区运行；要改选工作区，请开启「每次运行时都开启新会话」。'
+        : '绑定当前会话：任务在当前会话所在工作区运行；要改选工作区，请开启「每次运行时都开启新会话」。')
+      : '到点后在这个目录里运行：读写文件、执行命令与新建会话都以它作为工作区；任务内容里写死的绝对路径不受它约束，想让产出落在工作区，请只写相对文件名。'
   }
 
   function anchorOptions(kind) {
@@ -248,6 +279,8 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
     newSession = bindable
     els.newSession.disabled = !bindable
     els.newSession.setAttribute('aria-checked', String(newSession))
+    els.workspace.value = currentWorkspace()
+    syncWorkspaceLock()
     setStatus('')
     syncKind()
     syncDeadline()
@@ -310,6 +343,8 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
     newSession = !job.sessionId
     els.newSession.disabled = canBindSession?.() === false
     els.newSession.setAttribute('aria-checked', String(newSession))
+    if (job.cwd) els.workspace.value = job.cwd
+    syncWorkspaceLock()
   }
 
   function close() {
@@ -349,6 +384,12 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
       els.prompt.focus()
       return
     }
+    const workspace = els.workspace.value.trim()
+    if (newSession && !workspace) {
+      setStatus('先选择任务运行的工作区目录。', { error: true })
+      els.workspace.focus()
+      return
+    }
     let schedule
     let deadline = null
     try {
@@ -375,6 +416,7 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
         prompt: buildPrompt(text),
         deadline: deadline === null ? null : new Date(deadline).toISOString(),
         model: modelValue,
+        cwd: workspace,
       }
       // 编辑时只有开关与原来不一样才动会话绑定：绑在旧会话上的任务不该悄悄改绑到当前会话。
       const bound = !newSession
@@ -405,6 +447,15 @@ export function createCronModal({ api, buildPrompt, canBindSession, getCurrentMo
     if (els.newSession.disabled) return
     newSession = !newSession
     els.newSession.setAttribute('aria-checked', String(newSession))
+    if (!newSession) els.workspace.value = currentWorkspace()
+    syncWorkspaceLock()
+  })
+  els.workspaceBrowse.addEventListener('click', async () => {
+    if (els.workspaceBrowse.disabled) return
+    const picked = await pickWorkspace?.(els.workspace.value.trim() || currentWorkspace())
+    if (!opened) return
+    if (picked) els.workspace.value = picked
+    els.workspaceBrowse.focus()
   })
   els.model.addEventListener('click', event => {
     event.stopPropagation()

@@ -65,7 +65,7 @@ import { loadAssistantRegistry } from './assistant-config.js'
 import { resolveAdvisorEntry } from './advisor.js'
 import { advisorIdentity, advisorIdentityMatches } from '../core/advisor.js'
 import { createUsageMeter } from './usage-meter.js'
-import { addJob, computeNextRun, loadCron, normalizeSchedule, removeJob, runJobById, updateJob } from './cron.js'
+import { addJob, computeNextRun, loadCron, normalizeSchedule, removeJob, resolveJobCwd, resolveJobSessionId, runJobById, updateJob } from './cron.js'
 import { createCronRunner } from './cron-runner.js'
 import { startCronScheduler } from './cron-scheduler.js'
 import { MODES, assertModeForHost } from '../core/permissions.js'
@@ -89,11 +89,20 @@ import {
   recentRecall,
   removeRecallRoot,
 } from './recall-source.js'
+import {
+  synthesizeSpeech,
+  transcribeAudio,
+  voiceStatus,
+  VOICE_PRESETS,
+  VOICE_PROVIDERS,
+} from './voice.js'
+import { mergeVoiceConfig } from '../core/voice.js'
 
 const WEB_ROOT = fileURLToPath(new URL('../web/', import.meta.url))
 const CORE_ROOT = fileURLToPath(new URL('../core/', import.meta.url))
 const MAX_MESSAGE_CHARS = 200_000
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+const MAX_VOICE_BYTES = 25 * 1024 * 1024
 const MAX_PREVIEW_BYTES = 512 * 1024
 const IMAGE_TYPES = {
   '.png': 'image/png',
@@ -154,7 +163,9 @@ function publicCronJob(job) {
     lastDurationMs: job.lastDurationMs ?? null,
     deadline: job.deadline ?? null,
     model: job.model ?? '',
+    cwd: job.cwd ?? '',
     sessionId: job.sessionId ?? '',
+    lastSessionId: job.lastSessionId ?? '',
     assistant: job.assistant === true,
     permissionMode: job.permissionMode ?? '',
     unattendedApproval: job.unattendedApproval ?? [],
@@ -163,9 +174,19 @@ function publicCronJob(job) {
   }
 }
 
+// 旧任务可能没记工作区 / 最近会话：列表与编辑弹窗要展示它实际会用的目录和能点开的会话，
+// 而不是空白，也不能跟着浏览器当前所在工作区变。
+async function publicCronJobView(job, fallbackCwd) {
+  return {
+    ...publicCronJob(job),
+    cwd: await resolveJobCwd(job, { fallbackCwd }),
+    lastSessionId: (await resolveJobSessionId(job, { fallbackCwd })) ?? '',
+  }
+}
+
 // 新建与编辑共用同一套校验：名称、内容、调度、截止时间与模型都在这里拦一遍，
 // 浏览器表单是最容易被绕过的一层。
-function readCronInput(body) {
+function readCronInput(body, baseCwd = process.cwd()) {
   const name = String(body.name ?? '').trim()
   if (!name) throw new HttpError(400, '任务名称不能为空')
   if (name.length > 80) throw new HttpError(400, '任务名称不要超过 80 个字符')
@@ -195,7 +216,13 @@ function readCronInput(body) {
   }
   const model = String(body.model ?? '').trim()
   if (model.length > 60) throw new HttpError(400, '模型名称不要超过 60 个字符')
-  return { name, prompt, schedule, deadline, model }
+  const input = { name, prompt, schedule, deadline, model }
+  const rawCwd = String(body.cwd ?? '').trim()
+  if (rawCwd) {
+    if (rawCwd.length > 1024) throw new HttpError(400, '工作区目录不要超过 1024 个字符')
+    input.cwd = resolveUserPath(baseCwd, rawCwd)
+  }
+  return input
 }
 
 function readTokenCount(raw, label) {
@@ -266,7 +293,7 @@ function mergePricing(body, config, model) {
   return table
 }
 
-const WEB_COMMANDS = new Set(['help', 'cd', 'mode', 'clear', 'sessions', 'session', 'resume', 'copy', 'mcp', 'skills', 'plugins', 'assistant', 'advisor', 'review', 'commit'])
+const WEB_COMMANDS = new Set(['help', 'cd', 'mode', 'clear', 'sessions', 'session', 'resume', 'copy', 'mic', 'read', 'mcp', 'skills', 'plugins', 'assistant', 'advisor', 'review', 'commit'])
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -287,7 +314,7 @@ function securityHeaders(file) {
   }
   if (file.endsWith('.html')) {
     headers['content-security-policy'] =
-      "default-src 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'"
+      "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'"
   }
   return headers
 }
@@ -503,6 +530,16 @@ async function assertDirectory(dir) {
     throw new HttpError(404, `目录不存在：${dir}`)
   }
   if (!info.isDirectory()) throw new HttpError(400, `不是目录：${dir}`)
+}
+
+// 定时任务填错工作区是表单输入问题：统一按 400 回报给浏览器。
+async function assertCronWorkspace(dir) {
+  try {
+    await assertDirectory(dir)
+  } catch (error) {
+    if (error instanceof HttpError) throw new HttpError(400, error.message)
+    throw error
+  }
 }
 
 async function driveRoots() {
@@ -1533,6 +1570,7 @@ export async function startWebServer({
           usage: { ...usage, maxContextTokens: contextLimit() },
           files: [...state.files.values()],
           modes: MODES,
+          voice: voiceStatus(liveConfig),
           tools: toolDefinitions().filter(tool => tool.name !== 'Advisor' || (state.advisor === true && state.assistant !== true)).map(tool => ({
             name: tool.name,
             description: tool.description,
@@ -1659,6 +1697,102 @@ export async function startWebServer({
           pricing: modelPricing(liveConfig),
           applied: anyRunning() ? 'next-turn' : 'now',
         })
+        return
+      }
+
+      // ——— 语音：/api/voice 读状态与预设，/api/voice/config 改配置，/api/voice/transcribe 与 /api/voice/tts 走模型 ———
+      const voicePayload = () => ({
+        ...voiceStatus(liveConfig),
+        presets: VOICE_PRESETS,
+        providers: VOICE_PROVIDERS,
+      })
+
+      if (pathname === '/api/voice' && method === 'GET') {
+        sendJson(res, 200, voicePayload())
+        return
+      }
+
+      if (pathname === '/api/voice/config' && method === 'POST') {
+        const body = await readJson(req)
+        const patch = {}
+        const currentVoice = mergeVoiceConfig(liveConfig.voice)
+        if (body.provider !== undefined) patch.provider = String(body.provider ?? '').trim()
+        if (body.baseUrl !== undefined) patch.baseUrl = String(body.baseUrl ?? '').trim()
+        // 密钥与服务端配置同一套约定：留空表示不改；换服务商又没给新密钥就清空，避免串用旧凭据。
+        if (typeof body.apiKey === 'string' && body.apiKey.trim() !== '') patch.apiKey = body.apiKey.trim()
+        else if (body.clearApiKey === true) patch.apiKey = ''
+        else if (patch.provider && patch.provider !== currentVoice.provider) patch.apiKey = ''
+        if (body.asrModel !== undefined) patch.asrModel = String(body.asrModel ?? '').trim()
+        if (body.ttsModel !== undefined) patch.ttsModel = String(body.ttsModel ?? '').trim()
+        if (body.ttsVoice !== undefined) patch.ttsVoice = String(body.ttsVoice ?? '').trim()
+        if (body.format !== undefined) patch.format = String(body.format ?? '').trim()
+        if (body.protocol !== undefined) patch.protocol = String(body.protocol ?? '').trim()
+        if (body.autoRead !== undefined) {
+          if (typeof body.autoRead !== 'boolean') throw new HttpError(400, 'autoRead 必须是布尔值')
+          patch.autoRead = body.autoRead
+        }
+        if (body.recordSeconds !== undefined) patch.recordSeconds = body.recordSeconds
+        let next
+        try {
+          next = mergeVoiceConfig(liveConfig.voice, patch)
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        let saved
+        try {
+          saved = await saveConfig({ voice: next })
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        liveConfig = { ...liveConfig, voice: saved.voice }
+        sendJson(res, 200, voicePayload())
+        return
+      }
+
+      if (pathname === '/api/voice/transcribe' && method === 'POST') {
+        const audio = await readBytes(req, MAX_VOICE_BYTES)
+        if (!audio.length) throw new HttpError(400, '录音内容为空')
+        const wanted = String(url.searchParams.get('format') ?? '').trim()
+        const type = String(req.headers['content-type'] ?? '').toLowerCase()
+        const format = wanted || (type.includes('mpeg') || type.includes('mp3')
+          ? 'mp3'
+          : type.includes('webm')
+            ? 'webm'
+            : type.includes('ogg')
+              ? 'ogg'
+              : type.includes('mp4') || type.includes('m4a')
+                ? 'm4a'
+                : 'wav')
+        let result
+        try {
+          result = await transcribeAudio(audio, { config: liveConfig, format })
+        } catch (error) {
+          throw new HttpError(/未配置/.test(error.message) ? 400 : 502, error.message)
+        }
+        sendJson(res, 200, { ok: true, ...result })
+        return
+      }
+
+      if (pathname === '/api/voice/tts' && method === 'POST') {
+        const body = await readJson(req)
+        const text = String(body.text ?? '').trim()
+        if (!text) throw new HttpError(400, '缺少要朗读的文本')
+        let result
+        try {
+          result = await synthesizeSpeech(text, {
+            config: liveConfig,
+            ...(typeof body.format === 'string' && body.format.trim() ? { format: body.format.trim() } : {}),
+          })
+        } catch (error) {
+          throw new HttpError(/未配置/.test(error.message) ? 400 : 502, error.message)
+        }
+        res.writeHead(200, {
+          'content-type': result.mime,
+          'content-length': result.audio.length,
+          'cache-control': 'no-store',
+          'x-voice-model': encodeURIComponent(result.model),
+        })
+        res.end(result.audio)
         return
       }
 
@@ -1825,7 +1959,7 @@ export async function startWebServer({
         }
         sendJson(res, 200, {
           ok: true,
-          jobs: jobs.map(publicCronJob),
+          jobs: await Promise.all(jobs.map(job => publicCronJobView(job, cwd))),
           scheduler: {
             active: Boolean(scheduler),
             intervalMs: scheduler?.intervalMs ?? null,
@@ -1856,20 +1990,23 @@ export async function startWebServer({
         const updated = (await loadCron()).jobs.find(item => item.id === id)
         sendJson(res, 200, {
           ok: true,
-          job: updated ? publicCronJob(updated) : null,
+          job: updated ? await publicCronJobView(updated, cwd) : null,
           result: { started: outcome.started, durationMs: outcome.durationMs },
         })
         return
       }
       if (pathname === '/api/cron' && method === 'POST') {
         const body = await readJson(req)
-        const input = readCronInput(body)
-        // 关闭「每次新会话」= 绑定当前会话续跑；会话 id 由服务端取，浏览器不能指定任意会话。
+        const input = readCronInput(body, state.cwd)
+        // 关闭「每次新会话」= 绑定当前会话续跑；会话 id 与工作区都由服务端取，浏览器不能指定任意会话。
         const sessionId = body.newSession === false ? state.session.id : null
+        const cwd = sessionId ? state.session.cwd : (input.cwd ?? state.cwd)
+        await assertCronWorkspace(cwd)
         let job
         try {
           job = await addJob({
             ...input,
+            cwd,
             sessionId,
             permissionMode: 'bypassPermissions',
             unattendedApproval: ['bypassPermissions'],
@@ -1877,7 +2014,7 @@ export async function startWebServer({
         } catch (error) {
           throw new HttpError(400, error.message)
         }
-        sendJson(res, 200, { ok: true, job: publicCronJob(job) })
+        sendJson(res, 200, { ok: true, job: await publicCronJobView(job, cwd) })
         return
       }
       if (pathname === '/api/cron' && method === 'PATCH') {
@@ -1892,18 +2029,41 @@ export async function startWebServer({
         }
         if (!existing) throw new HttpError(404, `找不到定时任务 ${id}`)
         if (existing.kind) throw new HttpError(400, '内置任务不跑模型：只能在终端里用 geini cron 修改')
-        const patch = readCronInput(body)
+        const patch = readCronInput(body, state.cwd)
         // 没写 newSession 就保留原来的会话绑定：编辑一条绑在旧会话上的任务，
         // 不该因为表单没动过就悄悄改绑到当前会话。
         if (body.newSession === true) patch.sessionId = null
-        else if (body.newSession === false) patch.sessionId = state.session.id
+        else if (body.newSession === false) {
+          patch.sessionId = state.session.id
+          patch.cwd = state.session.cwd
+        }
+        if (Object.hasOwn(patch, 'cwd')) await assertCronWorkspace(patch.cwd)
+        // 任务绑着会话时不能悄悄换工作区：会话文件不在新工作区里，下次触发仍会 ENOENT。
+        const nextSessionId = Object.hasOwn(patch, 'sessionId') ? patch.sessionId : (existing.sessionId ?? null)
+        if (nextSessionId && body.newSession !== false && Object.hasOwn(patch, 'cwd') && patch.cwd) {
+          const oldCwd = existing.cwd || await resolveJobCwd(existing, { fallbackCwd: cwd })
+          if (!samePath(oldCwd, patch.cwd)) {
+            let found = false
+            try {
+              found = Boolean(await stat(path.join(sessionsDir(patch.cwd), `${nextSessionId}.jsonl`)))
+            } catch {
+              found = false
+            }
+            if (!found) {
+              throw new HttpError(
+                400,
+                `绑定的会话 ${nextSessionId} 不在所选工作区里：请改回原工作区，或打开「每次运行时都开启新会话」后再保存`,
+              )
+            }
+          }
+        }
         let job
         try {
           job = await updateJob(id, patch)
         } catch (error) {
           throw new HttpError(400, error.message)
         }
-        sendJson(res, 200, { ok: true, job: publicCronJob(job) })
+        sendJson(res, 200, { ok: true, job: await publicCronJobView(job, cwd) })
         return
       }
       if (pathname === '/api/cron' && method === 'DELETE') {
@@ -1916,7 +2076,7 @@ export async function startWebServer({
         } catch (error) {
           throw new HttpError(400, error.message)
         }
-        sendJson(res, 200, { ok: true, removed: publicCronJob(removed) })
+        sendJson(res, 200, { ok: true, removed: await publicCronJobView(removed, cwd) })
         return
       }
 
@@ -2174,6 +2334,7 @@ export async function startWebServer({
           worktree: argumentChoices('worktree', activeRuntime),
           skills: argumentChoices('skills', activeRuntime),
           mcp: activeRuntime ? argumentChoices('mcp', activeRuntime) ?? [] : null,
+          read: argumentChoices('read'),
         }
         sendJson(res, 200, {
           ok: true,

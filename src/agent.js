@@ -7,7 +7,7 @@ import { createClient, isContextOverflowError } from './llm.js'
 import { runHooks, loadHooks, mergeHooks } from './hooks.js'
 import { skillsIndex, loadSkills, createSkillTool } from './skills.js'
 import { loadPlugins } from './plugins.js'
-import { compactMessages, degradeSummary, localSummary, messagesTokens, planCompaction, SUMMARY_PREFIX, SUMMARY_STAGES, toolResultTokens, estimateTokens, isUserIntentMessage } from './compact.js'
+import { compactMessages, degradeSummary, localSummary, messageTokens, messagesTokens, planCompaction, SUMMARY_PREFIX, SUMMARY_STAGES, toolResultTokens, estimateTokens, isUserIntentMessage } from './compact.js'
 import {
   BREAKER_PAUSE_AT,
   BREAKER_REMIND_AT,
@@ -4002,6 +4002,8 @@ export class Agent {
         let streamed = false
         const requestStarted = Date.now()
         // 这一请求真正发出去的消息估算：响应里的 usage 回来时，用它标记“真实 input 对应的消息基线”。
+        // 三项都在这里量一次：下面 attempt 循环只在压缩改写 messages 后才需要重算。
+        const contextMessageTokens = this.contextMessage ? messageTokens(this.contextMessage) : 0
         let requestMessageTokens = messagesTokens(this.requestMessages())
         // 本次请求里工具结果占多少 token：状态栏悬停拆分要用，先量一次再发请求。
         let requestToolTokens = toolResultTokens(this.messages)
@@ -4012,7 +4014,7 @@ export class Agent {
           model: this.config.model,
           provider: this.config.provider ?? null,
           messages: this.messages.length,
-          messageTokens: messagesTokens(this.messages),
+          messageTokens: Math.max(0, requestMessageTokens - contextMessageTokens),
           toolResultTokens: requestToolTokens,
           systemTokens: estimateTokens(this.system),
           contextTokens: this.contextMessage ? estimateTokens(this.contextMessage.content) : 0,
@@ -4026,9 +4028,6 @@ export class Agent {
           ? usableBudget(Number(this.config.turnTimeBudgetMs), this.config?.wrapUpReserve)
           : 0
         for (let attempt = 0; ; attempt += 1) {
-          // 上下文溢出后 maybeCompact 会改写 messages，重试前必须重算基线，否则真实 usage 会对到旧数组。
-          requestMessageTokens = messagesTokens(this.requestMessages())
-          requestToolTokens = toolResultTokens(this.messages)
           try {
             response = await createBoundedStream(this.client, {
               system: this.system,
@@ -4067,6 +4066,9 @@ export class Agent {
             if (!compacted.compacted) {
               throw new Error('Model context is full and no older messages can be compacted', { cause: error })
             }
+            // 上下文溢出后 maybeCompact 改写了 messages：重试前必须重算基线，否则真实 usage 会对到旧数组。
+            requestMessageTokens = messagesTokens(this.requestMessages())
+            requestToolTokens = toolResultTokens(this.messages)
             this.print('\n\x1b[33m[model context full: older messages compacted; retrying]\x1b[0m')
             attempt = -1
             continue

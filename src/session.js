@@ -244,6 +244,7 @@ export class Session {
     let advisorCost = null
     let advisorMs = 0
     let advisorModel = ''
+    let hasProducedEvent = false
     for (const event of events) {
       if (event.type === 'ledger') {
         if (event.event === 'turn_start') {
@@ -312,10 +313,17 @@ export class Session {
         }
         raw.splice(0, raw.length, ...event.messages)
       } else if (event.type === 'produced' && Array.isArray(event.files)) {
+        hasProducedEvent = true
         // 历史清单同样要过一遍：临时文件本来就不该出现，删掉的文件也不能凭空复活。
         const files = await pruneProducedFiles(event.files.filter(file => file?.path), { cwd })
         if (files.length) turns.push({ at: raw.length, files })
       }
+    }
+    if (!hasProducedEvent) {
+      // 旧会话（升级前跑的定时任务、终端会话）没有 produced 事件：从账本里的 Write/Edit
+      // 补救一份交付清单，锚在最后一条消息后面，和普通会话末尾的「产出文件」放同一处。
+      const files = await producedFromEvents(events, { cwd })
+      if (files.length) turns.push({ at: raw.length, files })
     }
     const messages = repairInterruptedToolUses(raw)
     // 不改变数组的 JSON 形状：把 checkpoint 作为不可枚举属性挂在消息数组上，
