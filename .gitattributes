@@ -1,1 +1,22 @@
 * text=auto eol=lf
+
+# Windows 脚本保持 CRLF（cmd.exe 对 LF 批处理存在边角兼容问题）
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# 显式声明二进制，避免 text=auto 误判
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.webp binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.pdf binary
+*.zip binary
+*.wav binary
+*.mp3 binary
+*.mp4 binary
