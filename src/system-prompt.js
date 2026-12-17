@@ -3,13 +3,16 @@ import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { geiniPath } from './config.js'
 import { shellEnvironmentDescription } from './shell-runtime.js'
+import { localDateContext } from './web-dates.js'
 
 const PROJECT_FILES = ['AGENTS.md', 'GEINI.md']
 // 用户档案跨工作区共享，跟着人走：~/.geini/USER.md
 const USER_FILE = 'USER.md'
 
 function environmentContent(cwd) {
-  return `# Environment\n- Working directory: ${cwd}\n- Platform: ${process.platform}\n- Shell: ${shellEnvironmentDescription()}\n- Date: ${new Date().toISOString().slice(0, 10)}`
+  const date = localDateContext(new Date())
+  const zone = date.timeZone ? `${date.timeZone}, ${date.offset}` : date.offset
+  return `# Environment\n- Working directory: ${cwd}\n- Platform: ${process.platform}\n- Shell: ${shellEnvironmentDescription()}\n- Date: ${date.date} (${date.weekday}, ${zone})`
 }
 
 const BASE_PROMPT = `
@@ -94,6 +97,13 @@ const BASE_PROMPT = `
 - 写 shell 转义要当心："cmd" 参数里的反引号与 "$()" 仍会执行。不要在工具输出里意外泄露敏感数据；展示前脱敏。
 - 密钥、口令、令牌不写进源码、配置或日志，也不打印到输出里。
 - mcp__<server>__<tool> 这类名字长的工具与普通工具同等对待，不因为名字绕开它，也不假装它不存在。
+
+## 搜索与时效
+
+- Environment 的 Date 是本地日期（带星期与时区）。用户说“今天 / 昨天 / 本周 / 上个月”时，先按它换算成具体日期，再搜索或作答。
+- 查新闻、最新动态、政策、价格、版本等时效敏感信息时，WebSearch 必须带 time_range（day / week / month / year）或 after / before；新闻类查询再加 news: true（360 资讯、SearXNG 新闻频道）。
+- 结果前的 [YYYY-MM-DD] 是工具从发布时间、URL 或摘要解析出的日期；[日期未知] 不能当成已确认的近期信息。
+- 若工具提示结果都早于时间窗或被过滤掉，换 provider、放宽时间窗后重搜，并在答复中写明信息的时间范围。
 
 ## 解决问题
 

@@ -2,6 +2,13 @@ import { lookup } from 'node:dns/promises'
 import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { SEARCH_PROVIDERS } from './config.js'
+import {
+  SORT_MODES,
+  resolveResultDate,
+  resolveTimeWindow,
+  windowEpochSeconds,
+  withinWindow,
+} from './web-dates.js'
 
 export const DEFAULT_TIMEOUT_MS = 15_000
 export const DEFAULT_MAX_BYTES = 2_000_000
@@ -365,11 +372,53 @@ export function parseJsonResults(payload) {
   const list = payload?.web?.results ?? payload?.results ?? []
   return list
     .filter(item => item && typeof item.url === 'string')
-    .map(item => ({
-      title: decodeEntities(stripTags(item.title)).replace(/\s+/g, ' ').trim(),
-      url: item.url,
-      snippet: decodeEntities(stripTags(item.description ?? item.content ?? '')).replace(/\s+/g, ' ').trim(),
-    }))
+    .map(item => {
+      const result = {
+        title: decodeEntities(stripTags(item.title)).replace(/\s+/g, ' ').trim(),
+        url: item.url,
+        snippet: decodeEntities(stripTags(item.description ?? item.content ?? '')).replace(/\s+/g, ' ').trim(),
+      }
+      const published = [item.publishedDate, item.pubdate, item.published_at, item.date].find(value => typeof value === 'string' && value.trim())
+      if (published) result.publishedAt = published.trim()
+      return result
+    })
+}
+
+// 360 资讯（news.so.com/ns）：每条是 li.res-list，data-url 是真实地址，
+// 发布时刻在 .time 里（“41分钟前” / “2026-12-17”），视频卡片（data-from="video"）不算新闻。
+export function parseSoNewsResults(html) {
+  const source = String(html)
+  const out = []
+  const seen = new Set()
+  const openers = [...source.matchAll(/<li\b[^>]*class="[^"]*\bres-list\b[^"]*"[^>]*>/gi)]
+  for (let index = 0; index < openers.length; index += 1) {
+    const opener = openers[index][0]
+    const block = source.slice(openers[index].index, openers[index + 1]?.index ?? source.length)
+    const from = opener.match(/\bdata-from="([^"]*)"/i)?.[1]
+    if (from && from !== 'news') continue
+    const anchor = block.match(/<a\b[^>]*>([\s\S]*?)<\/a>/i)
+    if (!anchor) continue
+    const pickedTitle = anchor[0].match(/\btitle="([^"]*)"/i)?.[1]
+      ?? block.match(/<div\b[^>]*class="[^"]*\bg-txt-inner\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1]
+      ?? anchor[1]
+    const title = squash(pickedTitle)
+    if (!title) continue
+    const rawUrl = opener.match(/\bdata-url="([^"]*)"/i)?.[1] ?? anchor[0].match(/\bhref\s*=\s*["']([^"']+)["']/i)?.[1] ?? ''
+    const url = decodeEntities(rawUrl)
+    if (!/^https?:\/\//i.test(url) || seen.has(url)) continue
+    seen.add(url)
+    const snippet = block.match(/<p\b[^>]*class="[^"]*\bsummary\b[^"]*"[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? ''
+    const dateText = block.match(/<span\b[^>]*class="[^"]*\btime\b[^"]*"[^>]*>([\s\S]*?)<\/span>/i)?.[1] ?? ''
+    const sourceName = block.match(/<cite\b[^>]*class="[^"]*\bsitename\b[^"]*"[^>]*>([\s\S]*?)<\/cite>/i)?.[1] ?? ''
+    out.push({
+      title,
+      url,
+      snippet: squash(snippet),
+      dateText: squash(dateText),
+      source: squash(sourceName),
+    })
+  }
+  return out
 }
 
 const SEARCH_ENDPOINTS = {
@@ -392,15 +441,100 @@ function endpointFor(provider, baseUrl) {
   return SEARCH_ENDPOINTS[provider] ?? SEARCH_ENDPOINTS.bing
 }
 
-function formatResults(query, provider, results) {
-  const head = `Search: ${query} (${provider})`
-  if (!results.length) return `${head}\n\nNo results found.`
-  const blocks = results.map((item, index) => {
-    const lines = [`${index + 1}. ${item.title || '(untitled)'}`, `   ${item.url}`]
+// 只有 360 与 SearXNG 有可用的新闻频道；自定义 searchBaseUrl 时 360 新闻走 <baseUrl>/news。
+const NEWS_ENDPOINTS = { so360: 'https://news.so.com/ns' }
+
+function newsEndpointFor(provider, baseUrl) {
+  if (provider === 'searxng') return endpointFor(provider, baseUrl)
+  if (provider === 'so360') {
+    if (!baseUrl) return NEWS_ENDPOINTS.so360
+    return `${baseUrl.replace(/\/+$/, '')}/news`
+  }
+  return endpointFor(provider, baseUrl)
+}
+
+// 必应中文搜索的时间筛选菜单值（24 小时内 / 一周内 / 一个月内）；服务端不一定真的过滤，本地日期过滤仍是兜底。
+const BING_TIME_FILTERS = { day: 'ez1', week: 'ez2', month: 'ez3' }
+const SEARXNG_TIME_RANGES = new Set(['day', 'month', 'year'])
+
+function dateTag(item, window) {
+  if (!item.dateInfo) return window ? '[日期未知] ' : ''
+  const shown = item.dateInfo.precision === 'month' ? item.dateInfo.date.slice(0, 7) : item.dateInfo.date
+  return `[${shown}] `
+}
+
+function sortByDateDesc(items) {
+  return [...items].sort((left, right) => {
+    const a = left.dateInfo?.date ?? ''
+    const b = right.dateInfo?.date ?? ''
+    if (a === b) return 0
+    if (!a) return 1
+    if (!b) return -1
+    return a < b ? 1 : -1
+  })
+}
+
+function prepareResults(results, { window, sort, now, limit }) {
+  const annotated = results.map(item => ({ ...item, dateInfo: resolveResultDate(item, now) }))
+  if (!window) {
+    const ordered = sort === 'date' ? sortByDateDesc(annotated) : annotated
+    return { items: ordered.slice(0, limit), stale: [] }
+  }
+  const stale = []
+  const dated = []
+  const unknown = []
+  for (const item of annotated) {
+    const state = withinWindow(item.dateInfo, window)
+    if (state === false) stale.push(item)
+    else if (state === true) dated.push(item)
+    else unknown.push(item)
+  }
+  // 窗口内且日期可确认的排前面，日期未知的排后面并打标签：别让无法验证日期的旧闻混在已验证的近期结果里。
+  const ordered = sort === 'date' ? [...sortByDateDesc(dated), ...unknown] : [...dated, ...unknown]
+  return { items: ordered.slice(0, limit), stale }
+}
+
+function formatResults(query, provider, prepared, { window = null, news = false, newsFallback = false } = {}) {
+  const tags = []
+  if (news) tags.push('news')
+  if (window) tags.push(window.tag)
+  const head = `Search: ${query} (${provider}${tags.length ? `, ${tags.join(', ')}` : ''})`
+  const notes = []
+  if (newsFallback) notes.push(`[news vertical unavailable for ${provider}; used web search]`)
+  const items = prepared?.items ?? []
+  const stale = prepared?.stale ?? []
+  if (!items.length) {
+    if (window && stale.length) {
+      const newest = sortByDateDesc(stale).find(item => item.dateInfo?.date)
+      notes.push(
+        `No results within ${window.tag}; ${stale.length} older result(s) were filtered out` +
+          (newest ? ` (newest: ${newest.dateInfo.date} ${newest.title || '(untitled)'})` : '') +
+          '. Try a wider time_range, another provider, or news: true.',
+      )
+      return `${head}\n\n${notes.join('\n')}`
+    }
+    const prefix = notes.length ? `${notes.join('\n')}\n\n` : ''
+    return `${head}\n\n${prefix}No results found.`
+  }
+  const blocks = items.map((item, index) => {
+    const lines = [
+      `${index + 1}. ${dateTag(item, window)}${item.title || '(untitled)'}${item.source ? ` (${item.source})` : ''}`,
+      `   ${item.url}`,
+    ]
     if (item.snippet) lines.push(`   ${item.snippet}`)
     return lines.join('\n')
   })
-  return `${head}\n\n${blocks.join('\n\n')}`
+  if (window) {
+    const unknown = items.filter(item => withinWindow(item.dateInfo, window) === null).length
+    if (unknown) {
+      notes.push(`[${unknown} result(s) have no parseable date and are listed after dated results; they may be older than the window]`)
+    }
+    if (stale.length) {
+      const samples = stale.slice(0, 3).map(item => `${item.title || '(untitled)'}${item.dateInfo?.date ? ` (${item.dateInfo.date})` : ''}`)
+      notes.push(`[filtered ${stale.length} result(s) older than ${window.tag}: ${samples.join('; ')}${stale.length > 3 ? '; …' : ''}]`)
+    }
+  }
+  return [head, blocks.join('\n\n'), notes.join('\n')].filter(Boolean).join('\n\n')
 }
 
 const SEARCH_PARSERS = {
@@ -416,6 +550,12 @@ export async function searchWeb({
   provider = 'bing',
   baseUrl,
   limit = 5,
+  timeRange = 'any',
+  after,
+  before,
+  news = false,
+  sort = 'relevance',
+  now = new Date(),
   allowPrivate = false,
   timeout = DEFAULT_TIMEOUT_MS,
   maxBytes = DEFAULT_MAX_BYTES,
@@ -425,7 +565,13 @@ export async function searchWeb({
   if (!SEARCH_PROVIDERS.includes(provider)) {
     throw new Error(`searchProvider 必须是以下值之一：${SEARCH_PROVIDERS.join(', ')}`)
   }
-  const url = new URL(endpointFor(provider, baseUrl))
+  if (!SORT_MODES.includes(sort)) {
+    throw new Error(`sort 必须是以下值之一：${SORT_MODES.join(', ')}`)
+  }
+  const window = resolveTimeWindow({ timeRange, after, before, now })
+  const newsVertical = news === true && (provider === 'so360' || provider === 'searxng')
+
+  const url = new URL(newsVertical ? newsEndpointFor(provider, baseUrl) : endpointFor(provider, baseUrl))
   const headers = {}
   if (provider !== 'searxng') {
     headers['user-agent'] = BROWSER_UA
@@ -435,12 +581,21 @@ export async function searchWeb({
   url.searchParams.set(SEARCH_QUERY_PARAM[provider] ?? 'q', q)
   if (provider === 'searxng') {
     url.searchParams.set('format', 'json')
+    if (newsVertical) url.searchParams.set('categories', 'news')
+    // SearXNG 官方 time_range 只认 day / month / year；week 不发服务端参数，交给本地日期过滤。
+    if (window && SEARXNG_TIME_RANGES.has(window.range)) url.searchParams.set('time_range', window.range)
   } else if (provider === 'bing') {
     url.searchParams.set('count', String(Math.max(1, Math.floor(limit))))
+    const bingCode = window && BING_TIME_FILTERS[window.range]
+    if (bingCode) url.searchParams.set('filters', `ex1:"${bingCode}"`)
   } else if (provider === 'baidu') {
     url.searchParams.set('ie', 'utf-8')
     // 百度对没有 BAIDUID 的裸请求回一个 JS 跳转页；随机值只用来过反爬，不携带任何用户身份。
     headers.cookie = `BAIDUID=${randomBytes(16).toString('hex').toUpperCase()}:FG=1`
+    if (window) {
+      const span = windowEpochSeconds(window)
+      url.searchParams.set('gpc', `stf=${span.from},${span.to}|stftype=1`)
+    }
   }
 
   const response = await fetchText(url, { timeout, maxBytes, headers }, allowPrivate)
@@ -451,6 +606,8 @@ export async function searchWeb({
     } catch {
       throw new Error('搜索响应不是合法 JSON；该 SearXNG 实例可能未开启 format=json')
     }
+  } else if (newsVertical && provider === 'so360') {
+    results = parseSoNewsResults(response.text)
   } else {
     results = (SEARCH_PARSERS[provider] ?? parseBingResults)(response.text)
   }
@@ -459,7 +616,12 @@ export async function searchWeb({
       `${provider} 返回的是验证码/跳转页（触发反爬），拿不到结果。换一个 provider（bing / so360 / shenma 通常可用），或稍后再试。`,
     )
   }
-  return formatResults(q, provider, results.slice(0, Math.max(1, Math.floor(limit))))
+  const prepared = prepareResults(results, { window, sort, now, limit: Math.max(1, Math.floor(limit)) })
+  return formatResults(q, provider, prepared, {
+    window,
+    news: newsVertical,
+    newsFallback: news === true && !newsVertical,
+  })
 }
 
 export async function fetchWeb({

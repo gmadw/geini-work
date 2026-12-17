@@ -317,7 +317,7 @@ Router 使用 `Route` 下发任务详单：
 | `Task` | 创建子代理 |
 | `Skill` | 按需加载技能正文 |
 | `Memory` / `Recall` | 维护长期记忆、回取历史内容 |
-| `WebSearch` / `WebFetch` | 搜索和读取网页，默认限制内网访问；搜索后端可选 bing / so360 / sogou / baidu / shenma / searxng |
+| `WebSearch` / `WebFetch` | 搜索和读取网页，默认限制内网访问；搜索后端可选 bing / so360 / sogou / baidu / shenma / searxng。`WebSearch` 支持 `time_range`（day/week/month/year）、`after` / `before`、`news`（360 资讯 / SearXNG 新闻频道）与 `sort: "date"`；结果按 `[YYYY-MM-DD]` 标注解析出的发布日期，超出时间窗的旧结果会被过滤并在末尾汇总，日期未知的标 `[日期未知]` |
 | `DbQuery` / `DbSchema` / `DbFind` | 只读查看 SQLite：查数据、看表结构、找库文件 |
 | `DbExecute` | 写入 SQLite（INSERT/UPDATE/DDL），会触发权限确认 |
 | `EnterWorktree` / `ExitWorktree` | 创建或退出工作树 |

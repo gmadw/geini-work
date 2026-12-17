@@ -39,10 +39,20 @@ import {
   htmlToText,
   parseBingResults,
   parseSoResults,
+  parseSoNewsResults,
   parseBaiduResults,
   parseShenmaResults,
   parseSogouResults,
 } from '../src/web.js'
+import {
+  extractDateFromUrl,
+  localDateContext,
+  localDateString,
+  parseDateText,
+  parseTimestamp,
+  resolveTimeWindow,
+  withinWindow,
+} from '../src/web-dates.js'
 import { startWebServer } from './fixtures/web-server.mjs'
 import { splitRow, parseTable, fenceTokens, renderProse, formatCost, formatRate, stampTime } from '../web/format.js'
 import { createAssistantTurn, setSpeakButton } from '../web/view.js'
@@ -10790,6 +10800,159 @@ await check('web: URL guard rejects non-http and private targets', async () => {
       /验证码\/跳转页/,
       '反爬页面要报出可操作的原因，而不是回一句 No results found',
     )
+  })
+
+  await check('web: date parsing, time windows and URL dates are deterministic', () => {
+    const now = new Date(2026, 11, 17, 10, 0, 0)
+    assert.deepEqual(parseDateText('2026年12月15日 新闻', now), { date: '2026-12-15', precision: 'day' })
+    assert.deepEqual(parseDateText('发布于 2026-12-16', now), { date: '2026-12-16', precision: 'day' })
+    assert.deepEqual(parseDateText('2026/12/17 12:00', now), { date: '2026-12-17', precision: 'day' })
+    assert.deepEqual(parseDateText('12月16日消息', now), { date: '2026-12-16', precision: 'day' })
+    assert.deepEqual(parseDateText('12月20日预告', now), { date: '2025-12-20', precision: 'day' }, '没写年份且落在未来时退一年')
+    assert.deepEqual(parseDateText('3小时前', now), { date: '2026-12-17', precision: 'day' })
+    assert.deepEqual(parseDateText('2天前', now), { date: '2026-12-15', precision: 'day' })
+    assert.deepEqual(parseDateText('2 天之前 · 新闻', now), { date: '2026-12-15', precision: 'day' }, '必应摘要用“N 天之前”')
+    assert.deepEqual(parseDateText('昨天', now), { date: '2026-12-16', precision: 'day' })
+    assert.deepEqual(parseDateText('Dec 16, 2026', now), { date: '2026-12-16', precision: 'day' })
+    assert.deepEqual(parseDateText('3 hours ago', now), { date: '2026-12-17', precision: 'day' })
+    assert.deepEqual(parseDateText('2026年12月', now), { date: '2026-12-01', precision: 'month' })
+    assert.equal(parseDateText('没有任何日期', now), null)
+    assert.deepEqual(
+      parseTimestamp('2026-12-15T12:00:00Z', now),
+      { date: localDateString(new Date('2026-12-15T12:00:00Z')), precision: 'day' },
+    )
+    assert.deepEqual(parseTimestamp('12:19', now), { date: '2026-12-17', precision: 'day' })
+    assert.deepEqual(
+      extractDateFromUrl('https://www.chinanews.com/cj/2026/12-17/10750709.shtml'),
+      { date: '2026-12-17', precision: 'day' },
+    )
+    assert.deepEqual(extractDateFromUrl('https://example.com/20261215/news.html'), { date: '2026-12-15', precision: 'day' })
+    assert.equal(extractDateFromUrl('https://example.com/news/read'), null)
+
+    const week = resolveTimeWindow({ timeRange: 'week', now })
+    assert.deepEqual([week.fromDate, week.toDate], ['2026-12-10', '2026-12-17'])
+    assert.equal(week.tag, 'past week 2026-12-10..2026-12-17')
+    const custom = resolveTimeWindow({ after: '2026-12-01', before: '2026-12-10', now })
+    assert.deepEqual([custom.fromDate, custom.toDate], ['2026-12-01', '2026-12-10'])
+    assert.equal(resolveTimeWindow({ timeRange: 'any', now }), null)
+    assert.equal(withinWindow({ date: '2026-12-10', precision: 'day' }, week), true)
+    assert.equal(withinWindow({ date: '2026-12-09', precision: 'day' }, week), false)
+    assert.equal(withinWindow({ date: '2026-11-01', precision: 'month' }, week), false, '整月在窗口外')
+    assert.equal(withinWindow({ date: '2026-12-01', precision: 'month' }, week), null, '月精度与窗口部分重叠时不硬判')
+    assert.equal(withinWindow(null, week), null)
+    assert.throws(() => resolveTimeWindow({ timeRange: 'week', after: '2026-12-01', now }), /二选一/)
+    assert.throws(() => resolveTimeWindow({ after: '2026/12/01', now }), /YYYY-MM-DD/)
+    assert.throws(() => resolveTimeWindow({ after: '2026-12-10', before: '2026-12-01', now }), /不能晚于/)
+    assert.throws(() => resolveTimeWindow({ timeRange: 'hour', now }), /time_range 必须是以下值之一/)
+    const context = localDateContext(now)
+    assert.equal(context.date, '2026-12-17')
+    assert.equal(context.weekday, 'Thursday')
+    assert.match(context.offset, /^UTC[+-]\d{2}:\d{2}$/)
+  })
+
+  await check('web: WebSearch annotates dates and filters stale results by time window', async () => {
+    const today = localDateString(new Date())
+    const datedCtx = {
+      ...webCtx,
+      config: { ...webCtx.config, searchProvider: 'bing', searchBaseUrl: `${base}/bing-dated` },
+    }
+    const plain = await executeTool('WebSearch', { query: '新闻', limit: 5 }, datedCtx)
+    assert.match(plain, /Search: 新闻 \(bing\)\n/, '不传时间窗时保持原有标题格式')
+    assert.match(plain, new RegExp(`\\[${today}\\] 新鲜结果`))
+    assert.match(plain, /\[\d{4}-\d{2}-\d{2}\] 过期结果/)
+    assert.match(plain, /无日期结果/)
+    assert.doesNotMatch(plain, /\[日期未知\]/, '没有时间窗时不给无日期结果加标签')
+    assert.ok(plain.indexOf('过期结果') < plain.indexOf('新鲜结果'), '默认保留引擎顺序')
+
+    const sorted = await executeTool('WebSearch', { query: '新闻', sort: 'date', limit: 5 }, datedCtx)
+    assert.ok(sorted.indexOf('新鲜结果') < sorted.indexOf('过期结果'), 'sort=date 把新日期排前面')
+    assert.ok(sorted.indexOf('过期结果') < sorted.indexOf('无日期结果'), '无日期结果排在最后')
+
+    const week = await executeTool('WebSearch', { query: '新闻', time_range: 'week', limit: 5 }, datedCtx)
+    assert.match(week, /Search: 新闻 \(bing, past week \d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}\)/)
+    assert.match(week, new RegExp(`\\[${today}\\] 新鲜结果`))
+    assert.match(week, /\[日期未知\] 无日期结果/)
+    assert.doesNotMatch(week, /\d+\. \[[^\]]+\] 过期结果/, '时间窗外的旧结果不进入主列表')
+    assert.match(week, /\[filtered 1 result\(s\) older than past week /)
+    assert.match(week, /过期结果/)
+    assert.match(week, /have no parseable date/)
+    assert.ok(week.indexOf('新鲜结果') < week.indexOf('无日期结果'), '有日期的排在日期未知的前面')
+
+    const oldCtx = { ...webCtx, config: { ...webCtx.config, searchBaseUrl: `${base}/bing-old` } }
+    const empty = await executeTool('WebSearch', { query: '新闻', time_range: 'week' }, oldCtx)
+    assert.match(empty, /No results within past week/)
+    assert.match(empty, /1 older result\(s\) were filtered out/)
+    assert.match(empty, /过期结果/)
+    assert.match(empty, /Try a wider time_range/)
+  })
+
+  await check('web: WebSearch sends provider-native time filters', async () => {
+    const bingCtx = { ...webCtx, config: { ...webCtx.config, searchBaseUrl: `${base}/bing` } }
+    const baiduCtx = { ...webCtx, config: { ...webCtx.config, searchBaseUrl: `${base}/baidu` } }
+    const searxCtx = { ...webCtx, config: { ...webCtx.config, searchBaseUrl: `${base}/searxng` } }
+    const lastUrl = () => new URL(web.requests.at(-1), base)
+
+    await executeTool('WebSearch', { query: 'x', provider: 'bing', time_range: 'day' }, bingCtx)
+    assert.equal(lastUrl().searchParams.get('filters'), 'ex1:"ez1"')
+    await executeTool('WebSearch', { query: 'x', provider: 'bing', after: '2026-01-01', before: '2026-01-31' }, bingCtx)
+    assert.equal(lastUrl().searchParams.get('filters'), null, '自定义日期范围不套用必应预设')
+
+    await executeTool('WebSearch', { query: 'x', provider: 'baidu', time_range: 'week' }, baiduCtx)
+    const gpc = lastUrl().searchParams.get('gpc')
+    assert.match(gpc, /^stf=\d+,\d+\|stftype=1$/)
+    const [from, to] = gpc.match(/\d+/g).map(Number)
+    assert.ok(from < to, 'gpc 区间 start < end')
+
+    await executeTool('WebSearch', { query: 'x', provider: 'searxng', time_range: 'month', news: true }, searxCtx)
+    assert.equal(lastUrl().searchParams.get('time_range'), 'month')
+    assert.equal(lastUrl().searchParams.get('categories'), 'news')
+    assert.equal(lastUrl().searchParams.get('format'), 'json')
+
+    await executeTool('WebSearch', { query: 'x', provider: 'searxng', time_range: 'week' }, searxCtx)
+    assert.equal(lastUrl().searchParams.get('time_range'), null, 'SearXNG 不支持 week，交给本地过滤')
+  })
+
+  await check('web: WebSearch news vertical uses 360 news with dates and sources', async () => {
+    const today = localDateString(new Date())
+    const ctx = { ...webCtx, config: { ...webCtx.config, searchBaseUrl: `${base}/so360` } }
+    const out = await executeTool('WebSearch', { query: '新闻', provider: 'so360', news: true, time_range: 'week', limit: 5 }, ctx)
+    assert.ok(web.requests.at(-1).startsWith('/so360/news?'), '新闻模式走 360 资讯频道')
+    assert.match(out, /Search: 新闻 \(so360, news, past week /)
+    assert.match(out, new RegExp(`\\[${today}\\] 新鲜新闻 \\(示例日报\\)`))
+    assert.doesNotMatch(out, /视频卡片/, 'data-from=video 的卡片不算新闻')
+    assert.match(out, /\[filtered 1 result\(s\) older than/)
+    assert.match(out, /陈旧新闻/)
+    assert.match(out, /\[日期未知\] 无日期新闻/)
+
+    const newsItems = parseSoNewsResults(
+      '<li class="res-list full-txtnews" data-from="news" data-url="https://news.example/a"><a href="https://news.example/a" title="标题一"><p class="summary">摘要一</p><cite class="sitename">来源一</cite><span class="time">3小时前</span></a></li>',
+    )
+    assert.deepEqual(newsItems, [{ title: '标题一', url: 'https://news.example/a', snippet: '摘要一', dateText: '3小时前', source: '来源一' }])
+
+    const fallbackCtx = { ...webCtx, config: { ...webCtx.config, searchBaseUrl: `${base}/bing` } }
+    const fallback = await executeTool('WebSearch', { query: '新闻', provider: 'bing', news: true }, fallbackCtx)
+    assert.match(fallback, /\[news vertical unavailable for bing; used web search\]/)
+    assert.match(fallback, /第一个结果/)
+  })
+
+  await check('web: SearXNG publishedDate shows up and environment carries local date context', async () => {
+    const expected = localDateString(new Date('2026-12-15T12:00:00Z'))
+    const out = await executeTool(
+      'WebSearch',
+      { query: 'x', provider: 'searxng' },
+      { ...webCtx, config: { ...webCtx.config, searchBaseUrl: `${base}/searxng-dated` } },
+    )
+    assert.match(out, new RegExp(`\\[${expected}\\] SearXNG 带日期结果`))
+
+    const parts = await buildSystemPromptParts(root)
+    const environment = parts.find(part => part.name === 'Environment')
+    assert.match(environment.content, /Date: \d{4}-\d{2}-\d{2} \([A-Z][a-z]+day, (?:[^,]+, )?UTC[+-]\d{2}:\d{2}\)/)
+    assert.match(basePromptFor('coder'), /## 搜索与时效/)
+    assert.match(basePromptFor('coder'), /time_range/)
+    const webSearch = toolDefinitions().find(tool => tool.name === 'WebSearch')
+    assert.deepEqual(webSearch.input_schema.properties.time_range.enum, ['any', 'day', 'week', 'month', 'year'])
+    assert.match(webSearch.description, /time_range/)
+    assert.match(webSearch.description, /\[日期未知\]/)
   })
 
   await check('web: tools stay behind the permission gate', () => {

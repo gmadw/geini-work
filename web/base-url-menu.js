@@ -2,10 +2,6 @@
 // 列表放在 fixed 浮层里，因为表单自己在 .pane-body 里滚动，绝对定位会被裁掉。
 import { icon } from './view.js'
 
-// 云端地址取自《API文档.md》。每家按「协议 → 地址」登记，没有登记的协议就不会出现在清单里，
-// 所以选了 Anthropic 就看不到 OpenAI 的地址。同一家的两种 OpenAI 风格端点共用一条地址时也只写一次。
-// 本地端口是本机部署常见服务的默认值。这几家推理服务三种协议都挂在同一个 /v1 下，
-// 所以一条地址可以出现在三种清单里；One API 这类只转 Chat Completions 的网关只登 openai。
 export const BASE_URL_GROUPS = [
   {
     label: '国内云',
@@ -33,15 +29,6 @@ export const BASE_URL_GROUPS = [
           openai: 'https://api.tokenplus.cn/v1',
           responses: 'https://api.tokenplus.cn/v1',
           anthropic: 'https://api.tokenplus.cn/v1',
-        },
-      },
-      {
-        name: 'Z.AI',
-        endpoints: {
-          openai: 'https://api.z.ai/api/paas/v4',
-          responses: 'https://api.z.ai/api/v1',
-          anthropic: 'https://api.z.ai/api/anthropic',
-          'zai-agent': 'https://api.z.ai/api/v1/agents',
         },
       },
       {
@@ -81,6 +68,14 @@ export const BASE_URL_GROUPS = [
         },
       },
       {
+        name: '火山方舟',
+        endpoints: {
+          openai: 'https://ark.cn-beijing.volces.com/api/v3',
+          responses: 'https://ark.cn-beijing.volces.com/api/v3',
+          anthropic: 'https://ark.cn-beijing.volces.com/api/compatible/v1',
+        },
+      },
+      {
         name: '百度千帆',
         endpoints: {
           // 千帆 OpenAI 兼容接口在 /v2 下，Anthropic 兼容接口在 /anthropic 下。
@@ -109,6 +104,15 @@ export const BASE_URL_GROUPS = [
         endpoints: {
           openai: 'https://open.bigmodel.cn/api/paas/v4',
           responses: 'https://open.bigmodel.cn/api/v1',
+        },
+      },
+      {
+        name: 'Z.AI',
+        endpoints: {
+          openai: 'https://api.z.ai/api/paas/v4',
+          responses: 'https://api.z.ai/api/v1',
+          anthropic: 'https://api.z.ai/api/anthropic',
+          'zai-agent': 'https://api.z.ai/api/v1/agents',
         },
       },
     ],
