@@ -28,7 +28,7 @@ function ariaOf(todo) {
 }
 
 export function createProgressView({ els }) {
-  const state = { snapshot: null, stamp: '', ticker: null, turn: 0 }
+  const state = { snapshot: null, stamp: null, ticker: null, turn: 0 }
 
   // 卡住判定与服务端共用同一份纯函数：浏览器每 5 秒要重算，不能另写一套。
   const stalled = (snapshot, now) => (snapshot ? isStalledAt(snapshot, now) : false)
@@ -58,6 +58,13 @@ export function createProgressView({ els }) {
     if (signature === state.stamp) return
     state.stamp = signature
     els.todoList.replaceChildren()
+    if (!todos.length) {
+      const empty = document.createElement('li')
+      empty.className = 'panel-empty'
+      empty.textContent = '暂无待办：任务开始后会在这里列出步骤与进度。'
+      els.todoList.append(empty)
+      return
+    }
     for (const todo of todos) {
       const item = document.createElement('li')
       item.className = `todo-row is-${todo.status}`
@@ -135,7 +142,7 @@ export function createProgressView({ els }) {
 
   function reset() {
     state.snapshot = null
-    state.stamp = ''
+    state.stamp = null
     paint()
   }
 

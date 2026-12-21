@@ -717,6 +717,8 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 }
 
 .thread-head {
+  position: relative;
+  z-index: 22;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -725,9 +727,50 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   background: var(--paper);
   transition: box-shadow .2s var(--ease);
 }
-.thread-pane:has(.thread.is-scrolled) .thread-head {
+.thread-pane:not(.is-head-hidden):has(.thread.is-scrolled) .thread-head {
   box-shadow: 0 6px 16px -14px rgba(16, 24, 22, .7);
 }
+/* 顶栏下沿正中的小把手：压在分隔线上，点一下收起顶栏。 */
+.head-toggle {
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-3);
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
+}
+.head-toggle .ico {
+  width: 12px;
+  height: 12px;
+  transform: rotate(-90deg);
+  transition: transform .16s var(--ease);
+}
+.head-toggle:hover { border-color: var(--line-strong); background: var(--hover); color: var(--ink); }
+.head-toggle:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+/* 收起后顶栏高度归零，只剩把手挂在内容顶部负责恢复。 */
+.thread-pane.is-head-hidden .thread-head {
+  padding: 0;
+  border-bottom-width: 0;
+  background: transparent;
+}
+.thread-pane.is-head-hidden .thread-head > :not(.head-toggle) { display: none; }
+.thread-pane.is-head-hidden .head-toggle {
+  top: 8px;
+  bottom: auto;
+  box-shadow: var(--shadow-soft);
+}
+.thread-pane.is-head-hidden .head-toggle .ico { transform: rotate(90deg); }
 .thread-id { min-width: 0; flex: 1; }
 .thread-head h1 {
   font-size: 14px;
@@ -800,25 +843,28 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.chip-field { position: relative; padding-right: 22px; color: var(--ink-2); }
-/* 胶囊里放的是按钮而不是原生 select：原生下拉的表格式选项没法排版，也撑不开宽度。 */
-.mode-field { overflow: visible; }
+/* 胶囊里放的是按钮而不是原生 select：原生下拉的表格式选项没法排版，也撑不开宽度。
+   按钮自己就是整颗胶囊，点击区盖满圆角边框，不留只能看不能点的边。 */
+.mode-field { position: relative; display: inline-flex; overflow: visible; }
 .mode-button {
-  display: inline-flex;
-  align-items: center;
-  border: 0;
-  padding: 0;
+  position: relative;
+  padding-right: 22px;
   background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 11.5px;
+  color: var(--ink-2);
+  font-family: inherit;
   cursor: pointer;
-  white-space: nowrap;
+  transition: border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
 }
+.mode-button:hover { border-color: var(--line-strong); background: var(--hover); color: var(--ink); }
 .mode-button:focus { outline: none; }
-.chip-field:focus-within {
+.mode-button:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.mode-field:focus-within .mode-button {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.mode-button[aria-expanded="true"] {
+  border-color: var(--accent);
+  color: var(--ink);
 }
 .chip-caret {
   position: absolute;
@@ -894,23 +940,77 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   background: var(--accent-soft);
   color: var(--accent);
 }
-/* 顶栏这枚胶囊是模型设置的入口：齿轮在前，「模型设置」在后。当前用的是哪个模型不写在这里。 */
-.chip-model {
+/* 齿轮是入口的标识，不是装饰：尺寸跟旁边 11.5px 的字走。 */
+.chip-model .ico { flex: none; width: 13px; height: 13px; color: var(--ink-3); }
+.chip-model:hover .ico,
+.chip-model:focus-visible .ico { color: var(--ink); }
+
+/* ——— 顶栏右侧的两组折叠工具 ———
+   ACP / 模型设置 折成一颗齿轮，助理 / 全权代理 折成一颗路由图标。
+   点开后是一张竖排列表卡片，宽度按最长的一行撑开；每行都铺满整张卡片，整行可点。 */
+.head-cluster { position: relative; display: flex; }
+.head-cluster-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  font-family: inherit;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
   background: transparent;
   color: var(--ink-2);
   cursor: pointer;
   transition: border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
 }
-.chip-model:hover { border-color: var(--line-strong); background: var(--hover); color: var(--ink); }
-.chip-model:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-/* 齿轮是入口的标识，不是装饰：尺寸跟旁边 11.5px 的字走。 */
-.chip-model .ico { flex: none; width: 13px; height: 13px; color: var(--ink-3); }
-.chip-model:hover .ico,
-.chip-model:focus-visible .ico { color: var(--ink); }
+.head-cluster-toggle .ico { width: 14px; height: 14px; }
+.head-cluster-toggle:hover { border-color: var(--line-strong); background: var(--hover); color: var(--ink); }
+.head-cluster-toggle:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.head-cluster-toggle[aria-expanded="true"] { border-color: var(--accent); background: var(--hover); color: var(--ink); }
+/* 收起来时也要看得出助理正开着：图标本身点亮成强调色。 */
+.head-cluster-toggle[data-active="true"] {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.head-cluster-tray {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 46;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  width: max-content;
+  max-width: min(280px, calc(100vw - 24px));
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow-lift);
+  animation: fade .14s var(--ease);
+}
+.head-cluster-tray[hidden] { display: none; }
+.head-cluster-tray [hidden] { display: none !important; }
+.head-cluster-tray .chip {
+  width: auto;
+  max-width: none;
+  height: 30px;
+  padding: 0 9px;
+  justify-content: flex-start;
+  gap: 7px;
+  border-color: transparent;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 12px;
+  overflow: visible;
+  text-overflow: clip;
+}
+.head-cluster-tray .chip:hover { border-color: transparent; background: var(--hover); color: var(--ink); }
+.head-cluster-tray .chip-toggle[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+/* 全权按钮没有前置图标，同样让出图标位，文字和「助理」上下对齐。 */
+.head-cluster-tray #assistant-autonomy { padding-left: 29px; }
 
 .thread {
   --avatar: 26px;
@@ -1916,6 +2016,31 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   padding: 10px 20px 18px;
   background: var(--paper);
 }
+/* 上翻看历史时浮在对话坞上沿正中，点一下回到最新消息末尾。 */
+.jump-latest {
+  position: absolute;
+  top: -20px;
+  left: 50%;
+  z-index: 24;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--paper);
+  color: var(--ink-2);
+  box-shadow: var(--shadow-soft);
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: border-color .16s var(--ease), background .16s var(--ease), color .16s var(--ease);
+}
+.jump-latest[hidden] { display: none; }
+.jump-latest .ico { width: 14px; height: 14px; transform: rotate(180deg); }
+.jump-latest:hover { border-color: var(--accent); background: var(--hover); color: var(--ink); }
+.jump-latest:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .dock-box {
   max-width: var(--measure);
   margin: 0 auto;
@@ -2629,6 +2754,7 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   color: var(--ink-3);
 }
 .attach-chip-tag.is-copy { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+.attach-chip-tag.is-paste { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
 .attach-chip-x {
   display: grid;
   place-items: center;
@@ -2757,15 +2883,23 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   gap: 8px;
   padding: 6px 8px 8px;
 }
-.dock-actions { display: flex; align-items: center; gap: 6px; }
-/* 录音按钮：输入坞左下角，靠 margin-right:auto 独占左侧，右侧动作组保持右对齐。 */
+.dock-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* 权限胶囊贴着录音按钮右边，靠它把右侧动作组顶到最右；输入坞贴着窗口底边，下拉列表向上展开。 */
+.dock-bar > .mode-field { margin-right: auto; }
+.dock-bar .mode-button { font-size: 12px; font-weight: 500; }
+.dock .mode-menu {
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: 0;
+  right: auto;
+}
+/* 录音按钮：输入坞左下角，右侧紧跟权限胶囊，动作组保持右对齐。 */
 .dock-mic {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   flex: none;
   height: 28px;
-  margin-right: auto;
   padding: 0 10px 0 8px;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -2819,15 +2953,20 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   padding: 14px 10px 10px 16px;
   border-bottom: 1px solid var(--line);
 }
-/* 栏眉的两个标签页：与模型设置的左右页同一套下划线语言，尺寸收窄到 320px 栏。 */
+/* 栏眉的三个标签页：与模型设置的左右页同一套下划线语言，尺寸收窄到 320px 栏。 */
 .panel-tabs {
   display: flex;
   align-items: baseline;
   gap: 14px;
   flex: 1;
   min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.panel-tabs::-webkit-scrollbar { display: none; }
 .panel-tab {
+  white-space: nowrap;
+  flex-shrink: 0;
   padding: 0 0 3px;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -2844,19 +2983,29 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 
 .panel-body {
   display: grid;
-  /* 直接子元素共 4 个：待办区、产出文件区、上下分隔条、技能/MCP，
-     所以这里写 4 行；多写一行会生成隐式行，把下方区域挤成一条缝。
-     待办区用 fit-content(40%) 把上限写在「行」上：写 .tasks 的 max-height 只裁元素，
-     行仍按内容撑到 40% 以上，多出来的空白会把分隔条推下去、把下半区挤没。
-     第 2 行是产出文件区：paintSplit 把拖动出来的高度写成像素（--panel-top）。 */
+  /* 直接子元素共 3 个：产出文件区、上下分隔条、技能/MCP，所以这里写 3 行；
+     多写一行会生成隐式行，把下方区域挤成一条缝。
+     第 1 行是产出文件区：paintSplit 把拖动出来的高度写成像素（--panel-top）。 */
   grid-template-rows:
-    fit-content(40%)
     minmax(0, var(--panel-top, 240px))
     13px
     minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
+
+/* 待办页：进度条、状态与清单独自占满整栏；任务运行时自动切到这里。 */
+.panel-todo {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 12px 10px 10px;
+}
+.panel[data-tab="todo"] .panel-todo { display: flex; }
+.panel-todo .tasks { flex: 1; min-height: 0; padding: 0; }
+.panel-todo .task-status { flex: none; }
+.panel-todo .todo-list { flex: 1; min-height: 0; max-height: none; padding-bottom: 6px; }
 
 /* 定时任务页：两个创建入口 + 已排期列表。切换只换这一栏，不动中间的对话。 */
 .panel-cron {
@@ -2866,6 +3015,7 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   min-height: 0;
   padding: 12px 10px 10px;
 }
+.panel[data-tab="todo"] .panel-body,
 .panel[data-tab="cron"] .panel-body { display: none; }
 .panel[data-tab="cron"] .panel-cron { display: flex; }
 
@@ -4882,12 +5032,6 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
   .dock { padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
   .status-bar { padding: 7px 14px 9px; gap: 2px 14px; }
   .permission { width: calc(100% - 24px); margin-bottom: 8px; }
-  .head-tools .chip { display: none; }
-  .head-tools .chip-field { display: none; }
-  /* 助理开关是模式切换而不是信息展示：窄屏也要留一个入口，否则只能靠 /assistant。 */
-  .head-tools .chip-toggle { display: inline-flex; }
-  /* 模型按钮是设置入口：窄屏保留，截断显示，别让用户只能回终端改。 */
-  .head-tools .chip-model { display: inline-flex; max-width: 132px; }
   .intro-title { font-size: 19px; }
 }
 
@@ -4897,9 +5041,6 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
   /* 窄屏只剩动作按钮与两颗切换：「思考」两个字让位给当前值，模型名仍然优先保留。 */
   .dock-switch-key { display: none; }
   .dock-switch { max-width: 128px; }
-  .chip-toggle { padding: 0 8px; }
-  .chip-toggle span { display: none; }
-  .head-tools .chip-model { max-width: 104px; }
   .provider { padding: 12px; }
   .provider .pane-body { padding: 14px 14px 16px; }
   .provider .pane-tabs { padding: 0 14px; }

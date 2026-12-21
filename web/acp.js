@@ -214,7 +214,10 @@ export function createAcpPanel({ api }) {
   function close({ focus = true } = {}) {
     els.panel.classList.add('hidden')
     els.trigger.setAttribute('aria-expanded', 'false')
-    if (focus) els.trigger.focus()
+    if (!focus) return
+    // 触发按钮收在折叠组里时，把焦点还给那颗组按钮，别让键盘用户丢位置。
+    const target = els.trigger.offsetParent ? els.trigger : els.trigger.closest('.head-cluster')?.querySelector('.head-cluster-toggle')
+    target?.focus()
   }
 
   async function toggleRunner(runner) {

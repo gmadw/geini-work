@@ -10,6 +10,7 @@ import { COLORS } from './palette.js'
 import { SELECT_OFF, SELECT_ON, renderTuiSegments } from './segments.js'
 import { GUTTER, screenRows } from './rows.js'
 import { renderTuiProgressLine, renderTuiHeaderWithProgress, renderTuiQueueRows } from './progress.js'
+import { renderTuiPendingDocRows } from './paste.js'
 import { QUESTION_LIST_HINT, QUESTION_TYPING_HINT, renderTuiQuestionRows } from './question.js'
 import { renderTuiTabBar, tuiTabBarRows, tuiTabSpans } from './tabs.js'
 
@@ -209,13 +210,14 @@ export function tuiScrollbarLayout(state, now = 0) {
   const questionRows = state.question ? renderTuiQuestionRows(state, box.textWidth, Math.max(1, bodyRows - 1)) : []
   // 提问面板占满正文预算时不再挤排队行：面板优先，队列等面板收起来再显示。
   const queueRows = state.question ? [] : renderTuiQueueRows(state, box.textWidth)
+  const docRows = state.question ? [] : renderTuiPendingDocRows(state, box.textWidth)
   const picker = state.question ? null : state.picker
   const candidates = picker ? picker.items ?? [] : state.suggestOpen ? state.suggestions ?? [] : []
   const activeIndex = picker ? picker.index ?? 0 : state.suggestIndex ?? 0
   const maxPopup = Math.min(MAX_POPUP_ROWS, Math.max(1, bodyRows - 1))
   const popupStart = Math.max(0, Math.min(activeIndex - maxPopup + 1, candidates.length - maxPopup))
   const popup = candidates.slice(popupStart, popupStart + maxPopup)
-  const visibleRows = Math.max(1, bodyRows - popup.length - questionRows.length - queueRows.length)
+  const visibleRows = Math.max(1, bodyRows - popup.length - questionRows.length - queueRows.length - docRows.length)
   const screen = screenRows(state, box.textWidth)
   const barRows = Math.max(1, visibleRows)
   const geometry = tuiScrollGeometry(
@@ -232,7 +234,7 @@ export function tuiScrollbarLayout(state, now = 0) {
     popup, popupStart, questionRows,
     textWidth: box.textWidth,
     barEnabled: box.barEnabled, barColumn: box.barColumn, barStart: box.barStart,
-    queueRows, screen, geometry, start: geometry.start,
+    queueRows, docRows, screen, geometry, start: geometry.start,
   }
 }
 
@@ -247,7 +249,7 @@ export function tuiSelectionTextFor(state) {
 export function renderTuiFrame(state, info, now = Date.now()) {
   const {
     width, rows, bordered, tabRows, visibleRows, popup, popupStart, questionRows, queueRows,
-    textWidth, barEnabled, screen, geometry, start,
+    docRows, textWidth, barEnabled, screen, geometry, start,
   } = tuiScrollbarLayout(state, now)
 
   const gutterPad = ' '.repeat(barEnabled ? SCROLL_GUTTER : 0)
@@ -284,9 +286,15 @@ export function renderTuiFrame(state, info, now = Date.now()) {
     const bar = barEnabled ? renderTuiScrollCell(geometry, visibleRows + popup.length + offset, visibleRows) : ''
     lines.push(`${row}${gutterPad}${bar}`)
   }
+  // 待发送临时文档贴着输入框：先文档、再排队消息。
+  for (const [offset, row] of docRows.entries()) {
+    const slot = visibleRows + popup.length + questionRows.length + offset
+    const bar = barEnabled ? renderTuiScrollCell(geometry, slot, visibleRows) : ''
+    lines.push(`${row}${gutterPad}${bar}`)
+  }
   // 排队消息贴着输入框：提示用户输入已经排上，Ctrl+O 可以插队。
   for (const [offset, row] of queueRows.entries()) {
-    const slot = visibleRows + popup.length + questionRows.length + offset
+    const slot = visibleRows + popup.length + questionRows.length + docRows.length + offset
     const bar = barEnabled ? renderTuiScrollCell(geometry, slot, visibleRows) : ''
     lines.push(`${row}${gutterPad}${bar}`)
   }

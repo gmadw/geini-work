@@ -604,13 +604,33 @@ export async function openWorkspaceFolder(target, { open = openFile } = {}) {
   return { ok: true, path: dir }
 }
 
+// 默认端口被占用时向后顺延的最大探测次数：并行开多个工作区时不需要手动换端口。
+export const WEB_PORT_SCAN_LIMIT = 50
+
+function listenOn(server, port, host) {
+  return new Promise((resolve, reject) => {
+    const onError = error => {
+      server.off('listening', onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off('error', onError)
+      resolve()
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(port, host)
+  })
+}
+
 export async function startWebServer({
   cwd,
   config,
   runtime = null,
   runtimeReady = null,
   host = '127.0.0.1',
-  port = 8787,
+  port = 8687,
+  fallbackPorts = false,
   token = null,
   cronScheduler = true,
   cronPollMs = undefined,
@@ -3139,16 +3159,23 @@ export async function startWebServer({
     })
   })
 
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(port, host, () => {
-      server.off('error', reject)
-      resolve()
-    })
-  })
+  let boundPort = port
+  const lastPort = fallbackPorts && port > 0
+    ? Math.min(port + WEB_PORT_SCAN_LIMIT - 1, 65535)
+    : port
+  for (;;) {
+    try {
+      await listenOn(server, boundPort, host)
+      break
+    } catch (error) {
+      // 只有自动探测模式才顺延；显式 --port 与端口 0（系统分配）保持原样报错。
+      if (error?.code !== 'EADDRINUSE' || boundPort >= lastPort) throw error
+      boundPort += 1
+    }
+  }
 
   const address = server.address()
-  const actualPort = typeof address === 'object' && address ? address.port : port
+  const actualPort = typeof address === 'object' && address ? address.port : boundPort
 
   // 本机 web 是长期在线的宿主：内置调度器让到点的定时任务真正执行，不必再另开终端跑 daemon。
   // 非 loopback 的 web 属于无人值守宿主且不提供授权，不内置调度器，仍由外部 geini cron daemon 触发。
@@ -3171,6 +3198,7 @@ export async function startWebServer({
   return {
     server,
     host,
+    requestedPort: port,
     port: actualPort,
     url: `http://${host}:${actualPort}`,
     sessionId: () => state.session.id,

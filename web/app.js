@@ -24,7 +24,9 @@ import { createProviderPanel } from './provider.js'
 import { createAcpPanel } from './acp.js'
 import { createCronModal } from './cron-modal.js'
 import { createDockSwitch } from './dock-switch.js'
+import { createHeadClusters } from './head-clusters.js'
 import { createStatusBar } from './status-bar.js'
+import { isLongPaste, normalizePastedDocument, pasteDocumentName } from './paste-doc.js'
 
 const $ = selector => document.querySelector(selector)
 
@@ -32,6 +34,9 @@ const els = {
   shell: $('#shell'),
   splitSidebar: $('#split-sidebar'),
   splitPanel: $('#split-panel'),
+  threadPane: $('.thread-pane'),
+  headToggle: $('#head-toggle'),
+  jumpLatest: $('#jump-latest'),
   log: $('#log'),
   intro: $('#intro'),
   introOpen: $('#intro-open'),
@@ -57,6 +62,8 @@ const els = {
   modeLabel: $('#mode-label'),
   modeMenu: $('#mode-menu'),
   model: $('#model'),
+  acp: $('#acp'),
+  headAssistantToggle: $('#head-assistant-toggle'),
   assistantToggle: $('#assistant-toggle'),
   assistantAutonomy: $('#assistant-autonomy'),
   badge: $('#badge'),
@@ -150,6 +157,10 @@ const state = {
   paletteIndex: 0,
   paletteBase: '',
   attachments: [],
+  // 过长粘贴按顺序落成 paste-N.md 并挂成待发送的临时文档；保存期间先攒成一条链，发送前等它落定。
+  pasteSeq: 0,
+  pasteUploads: 0,
+  pasteChain: Promise.resolve(),
   attachOpen: false,
   attachPanel: '',
   attachData: null,
@@ -544,6 +555,22 @@ const dockSwitch = createDockSwitch({ api, onChanged: paintModel })
 
 const acpPanel = createAcpPanel({ api })
 
+// 顶栏右侧两组折叠工具：设置（ACP / 模型设置）与助理（助理 / 全权代理）。
+const headClusters = createHeadClusters()
+
+// 顶栏下沿的小把手：收起后按钮留在内容顶部，点一下恢复顶栏。
+function setHeadHidden(hidden) {
+  els.threadPane.classList.toggle('is-head-hidden', hidden)
+  els.headToggle.setAttribute('aria-expanded', String(!hidden))
+  const label = hidden ? '展开顶栏' : '收起顶栏'
+  els.headToggle.setAttribute('aria-label', label)
+  els.headToggle.title = label
+  syncJumpLatest()
+}
+els.headToggle.addEventListener('click', () => {
+  setHeadHidden(!els.threadPane.classList.contains('is-head-hidden'))
+})
+
 const statusBar = createStatusBar()
 
 // 输入坞的两组动作（模型/思考/顾问、插队/停止）：收不收折由 CSS 的容器查询按输入坞宽度决定，
@@ -696,6 +723,8 @@ function refreshIdleBadge() {
 
 function setBusy(busy) {
   state.busy = busy
+  // 任务开跑自动翻到右栏「待办」，收工再翻回「产出」；面板自己会忽略没有变化的重复调用。
+  sidePanel.setTaskRunning(busy)
   if (busy) {
     closePalette()
     closeAttach()
@@ -994,13 +1023,23 @@ function wireSplitter(side) {
   })
 }
 
+const JUMP_THRESHOLD = 160
+
 function nearBottom() {
-  return els.log.scrollHeight - els.log.scrollTop - els.log.clientHeight < 160
+  return els.log.scrollHeight - els.log.scrollTop - els.log.clientHeight < JUMP_THRESHOLD
+}
+
+// 上翻到历史内容时露出「回到最新」按钮；已经贴近末尾就收起来。
+function syncJumpLatest() {
+  els.jumpLatest.hidden = nearBottom()
 }
 
 function scrollToBottom(force = false) {
   if (force || nearBottom()) els.log.scrollTop = els.log.scrollHeight
+  syncJumpLatest()
 }
+
+els.jumpLatest.addEventListener('click', () => scrollToBottom(true))
 
 function questionNodes() {
   return Array.from(els.log.querySelectorAll('.msg.user'))
@@ -1101,6 +1140,7 @@ function clearLog({ keepProgress = false } = {}) {
   sidePanel.resetFiles()
   if (!keepProgress) sidePanel.resetProgress()
   syncQnav()
+  syncJumpLatest()
 }
 
 function showIntro() {
@@ -1645,6 +1685,7 @@ async function send() {
     await stopMicAndTranscribe()
     return
   }
+  await settlePasteUploads()
   const text = els.input.value.trim()
   if ((!text && !state.attachments.length) || state.readOnly) {
     if (state.readOnly) showToast('归档记录为只读，请先恢复或新建任务')
@@ -1657,7 +1698,7 @@ async function send() {
       showToast('多媒体消息暂不支持排队或插话：等当前任务结束后再发送')
       return
     }
-    if (!text) return
+    if (!text && !state.attachments.length) return
     if (slashOf(text).startsWith('/')) {
       showToast('任务运行中：命令等这一轮结束再执行')
       return
@@ -1672,7 +1713,9 @@ async function send() {
   }
   const payload = outgoingMessage(text)
   const summary = attachmentSummary()
-  const bubble = text || `（已附加 ${state.attachments.length} 项）`
+  const bubble = text || (state.attachments.every(item => item.kind === 'paste')
+    ? `（临时文档：${state.attachments.map(item => item.name).join('、')}）`
+    : `（已附加 ${state.attachments.length} 项）`)
   await submitMessage(payload, bubble, summary, media)
 }
 
@@ -1697,8 +1740,9 @@ async function queueMessage(text) {
 
 async function sendInterject() {
   if (state.readOnly) return
+  await settlePasteUploads()
   const text = els.input.value.trim()
-  if (!text) {
+  if (!text && !state.attachments.length) {
     // 输入为空时把队首那条插进去，和 TUI 的 Ctrl+O 行为一致。
     const first = state.queued[0]
     if (first) await queueAction('interject', first.id)
@@ -2143,7 +2187,19 @@ async function changeMode(mode) {
   }
 }
 
+function paintHeadTools() {
+  if (!els.headAssistantToggle) return
+  const on = state.assistant === true
+  const full = on && state.assistantAutonomy === true
+  els.headAssistantToggle.dataset.active = String(on || state.assistantAutonomy === true)
+  const summary = on ? `助理已开启${full ? '，全权代理已开启' : ''}` : '助理已关闭'
+  const title = `${summary} · 点击展开助理与全权代理`
+  els.headAssistantToggle.title = title
+  els.headAssistantToggle.setAttribute('aria-label', title)
+}
+
 function paintAssistant() {
+  paintHeadTools()
   if (!els.assistantToggle) return
   els.assistantToggle.setAttribute('aria-pressed', String(state.assistant))
   els.assistantToggle.title = state.assistant
@@ -3502,12 +3558,11 @@ function buildAttachList(rows, emptyText) {
   return list
 }
 
-function addAttachment(item) {
-  const target = state.attachTarget === 'cron' ? 'cron' : 'chat'
+function addAttachment(item, target = state.attachTarget === 'cron' ? 'cron' : 'chat') {
   const bucket = target === 'cron' ? state.cronAttachments : state.attachments
   if (bucket.some(attached => attachKey(attached) === attachKey(item))) {
     showToast(`「${item.name}」已经附上了`)
-    return
+    return false
   }
   bucket.push(item)
   if (target === 'cron') renderCronAttachments()
@@ -3516,7 +3571,9 @@ function addAttachment(item) {
   else if (item.kind === 'mcp') showToast(`已附上 MCP：${item.name}`)
   else if (item.kind === 'session') showToast(`已读入会话：${item.name}${item.total ? `（${item.total} 条，节选 ${item.shown} 条）` : ''}`)
   else if (item.kind === 'folder') showToast(`已附上文件夹：${item.name}${item.mode === 'copy' ? '（副本）' : '（只读）'}`)
+  else if (item.kind === 'paste') showToast(`内容较长，已转为临时文档 ${item.name}（${item.lines} 行），按 Enter 发送`)
   else showToast(`已附上文件：${item.name}`)
+  return true
 }
 
 function removeAttachment(index, target = 'chat') {
@@ -3547,7 +3604,9 @@ function paintAttachmentChips(container, items, target) {
           ? 'folder'
           : item.kind === 'session'
             ? 'archive'
-            : 'clip'
+            : item.kind === 'paste'
+              ? 'file'
+              : 'clip'
     const kindName = item.kind === 'skill'
       ? '技能'
       : item.kind === 'mcp'
@@ -3556,7 +3615,9 @@ function paintAttachmentChips(container, items, target) {
           ? '文件夹'
           : item.kind === 'session'
             ? '会话'
-            : '文件'
+            : item.kind === 'paste'
+              ? '临时文档'
+              : '文件'
     chip.append(icon(iconName))
     chip.append(attachNode('span', 'attach-chip-kind', kindName))
     if (item.kind === 'folder') {
@@ -3565,12 +3626,17 @@ function paintAttachmentChips(container, items, target) {
     if (item.kind === 'session' && item.total) {
       chip.append(attachNode('span', 'attach-chip-tag', `节选 ${item.shown}/${item.total}`))
     }
+    if (item.kind === 'paste') {
+      chip.append(attachNode('span', 'attach-chip-tag is-paste', `${item.lines} 行`))
+    }
     const value = attachNode('span', 'attach-chip-value', item.name)
     value.title = item.kind === 'file'
       ? item.rel || item.path
-      : item.kind === 'folder' || item.kind === 'session'
-        ? item.path
-        : item.name
+      : item.kind === 'paste'
+        ? `${item.rel || item.path}（${item.lines} 行 · ${item.chars} 字）`
+        : item.kind === 'folder' || item.kind === 'session'
+          ? item.path
+          : item.name
     chip.append(value)
     const remove = document.createElement('button')
     remove.type = 'button'
@@ -3597,6 +3663,7 @@ function outgoingMessage(text, items = state.attachments) {
     if (item.kind === 'skill') lines.push(`先调用 Skill 工具加载技能「${item.name}」，再按它的说明完成下面的请求。`)
     else if (item.kind === 'mcp') lines.push(`这次优先使用 MCP 服务器「${item.name}」提供的工具${item.tools ? `（${item.tools} 个）` : ''}。`)
     else if (item.kind === 'file') lines.push(`附件已存到工作区：${item.rel || item.path}`)
+    else if (item.kind === 'paste') lines.push(`临时文档「${item.name}」已保存（${item.lines ?? 1} 行、${item.chars ?? 0} 字）：${item.rel || item.path}\n请先读取该文档的完整内容，再按下面的请求处理。`)
     else if (item.kind === 'folder' && item.mode === 'copy') lines.push(`文件夹已复制到工作区：${item.rel || item.path}（原目录 ${item.source}），后续改动都落在这份副本上。`)
     else if (item.kind === 'folder') lines.push(`文件夹（只读引用，未复制）：${item.path}\n需要读取时直接按这个路径打开，不要复制到工作区；若要改文件，先说明再动手。`)
     else if (item.kind === 'session') lines.push(`会话档案已读入本次上下文：${item.path}${item.total ? `（${item.total} 条发言，节选 ${item.shown} 条）` : ''}。需要更多细节时调用 MCP 服务器 session-recall 的 search_session 或 read_session。`)
@@ -3624,10 +3691,75 @@ function attachmentSummary() {
               ? '文件夹'
               : item.kind === 'session'
                 ? '会话'
-                : '文件'
+                : item.kind === 'paste'
+                  ? '临时文档'
+                  : '文件'
       } ${item.name}`,
     )
     .join(' · ')
+}
+
+// 保存临时文档的上传是异步的：发送/插队前等它落定，避免内容还没挂上就把消息发出去。
+async function settlePasteUploads() {
+  while (state.pasteUploads > 0) await state.pasteChain
+}
+
+function insertInputText(text) {
+  const current = els.input.value
+  const start = els.input.selectionStart ?? current.length
+  const end = els.input.selectionEnd ?? current.length
+  els.input.value = `${current.slice(0, start)}${text}${current.slice(end)}`
+  const caret = start + text.length
+  els.input.setSelectionRange(caret, caret)
+  resizeInput()
+}
+
+async function savePastedDocument(raw, seq) {
+  const doc = normalizePastedDocument(raw)
+  if (!doc.text) return
+  const name = pasteDocumentName(seq)
+  try {
+    const response = await fetch('/api/upload', {
+      method: 'POST',
+      headers: {
+        ...headers(),
+        'x-filename': encodeURIComponent(name),
+        'content-type': 'text/markdown; charset=utf-8',
+      },
+      body: doc.text,
+    })
+    let payload = null
+    try {
+      payload = await response.json()
+    } catch {
+    }
+    if (!response.ok) throw new Error(payload?.error ?? `${response.status} ${response.statusText}`)
+    addAttachment({
+      kind: 'paste',
+      name,
+      path: payload.path,
+      rel: payload.rel,
+      size: payload.size ?? doc.text.length,
+      lines: doc.lines,
+      chars: doc.chars,
+    }, 'chat')
+  } catch (error) {
+    // 落盘失败不能把粘贴的内容弄丢：放回光标处，让用户还能照常发送。
+    insertInputText(raw)
+    showToast(`临时文档保存失败：${error.message}，内容已放回输入框`)
+  } finally {
+    state.pasteUploads -= 1
+  }
+}
+
+function handleInputPaste(event) {
+  if (state.readOnly) return
+  const raw = event.clipboardData?.getData('text/plain') ?? ''
+  if (!isLongPaste(raw)) return
+  event.preventDefault()
+  const seq = ++state.pasteSeq
+  state.pasteUploads += 1
+  state.pasteChain = state.pasteChain.then(() => savePastedDocument(raw, seq)).catch(() => {})
 }
 
 async function uploadFiles(files) {
@@ -4349,6 +4481,9 @@ els.modeMenu.addEventListener('click', event => {
 })
 els.assistantToggle?.addEventListener('click', () => toggleAssistant())
 els.assistantAutonomy?.addEventListener('click', () => toggleAssistantAutonomy())
+// 点开 ACP 或模型设置会弹出一张全屏面板，组里的列表顺手收起。
+els.acp?.addEventListener('click', () => headClusters.closeAll())
+els.model?.addEventListener('click', () => headClusters.closeAll())
 els.themeToggle.addEventListener('click', flipTheme)
 els.panelToggle.addEventListener('click', () => togglePanel())
 els.panelClose.addEventListener('click', () => togglePanel(false))
@@ -4575,6 +4710,7 @@ els.input.addEventListener('input', () => {
   resizeInput()
   syncPalette()
 })
+els.input.addEventListener('paste', handleInputPaste)
 els.input.addEventListener('keydown', event => {
   const open = !els.palette.classList.contains('hidden')
   if (open) {
@@ -4685,6 +4821,7 @@ document.addEventListener('keydown', event => {
     closeModeMenu({ focus: true })
     return
   }
+  if (headClusters.closeOpen()) return
   if (els.shell.classList.contains('sidebar-open') || els.shell.classList.contains('panel-open')) {
     closeOverlays()
     return
@@ -4698,6 +4835,7 @@ document.addEventListener('keydown', event => {
 
 els.log.addEventListener('scroll', () => {
   els.log.classList.toggle('is-scrolled', els.log.scrollTop > 4)
+  syncJumpLatest()
   scheduleQnavPaint()
 }, { passive: true })
 
@@ -4715,6 +4853,7 @@ window.addEventListener('resize', () => {
   repaintRails()
   sidePanel.paintSplit()
   syncOverlay()
+  syncJumpLatest()
   scheduleQnavPaint()
 })
 

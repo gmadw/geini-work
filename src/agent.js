@@ -1,5 +1,3 @@
-// AI生成
-
 import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.js'
 import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } from './permissions.js'
 import { buildSystemPromptParts, buildStableSystemParts, buildRuntimeContextParts } from './system-prompt.js'

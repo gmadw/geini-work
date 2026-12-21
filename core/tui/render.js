@@ -14,6 +14,7 @@ export * from './rows.js'
 export * from './frame.js'
 export * from './document.js'
 export * from './progress.js'
+export * from './paste.js'
 export * from './question.js'
 export * from './tabs.js'
 export * from './welcome.js'
@@ -37,6 +38,8 @@ export function createTuiState() {
     busy: false,
     // 运行中提交的消息：默认排队，Ctrl+O 把输入或队首直接插进正在跑的一轮。
     queued: [],
+    // 多行粘贴生成的临时文档：等 Enter 与输入框文字一起发送。
+    pendingDocs: [],
     permission: null,
     question: null,
     status: '',

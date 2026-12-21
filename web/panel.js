@@ -97,8 +97,10 @@ export function createSidePanel({
 }) {
   const els = {
     body: root.querySelector('#panel-body'),
+    tabTodo: root.querySelector('#panel-tab-todo'),
     tabOutput: root.querySelector('#panel-tab-output'),
     tabCron: root.querySelector('#panel-tab-cron'),
+    todoPane: root.querySelector('#panel-todo'),
     cronPane: root.querySelector('#panel-cron'),
     divider: root.querySelector('#split-files'),
     files: root.querySelector('#file-list'),
@@ -167,8 +169,12 @@ export function createSidePanel({
     addReviewed: false,
   }
 
-  // 栏眉两个标签页：产出页保持原来的四行网格，定时任务页换成一条纵向流。
+  // 栏眉三个标签页：待办页独占任务进度与清单，产出页保持上下可拖动的两段，定时任务页是一条纵向流。
+  const TABS = ['todo', 'output', 'cron']
+  const tabButtons = { todo: els.tabTodo, output: els.tabOutput, cron: els.tabCron }
+  const tabPanes = { todo: els.todoPane, output: els.body, cron: els.cronPane }
   let tab = 'output'
+  let taskRunning = false
   const cronPane = createCronPane({
     api,
     onManual: () => onManualCron?.(),
@@ -179,22 +185,31 @@ export function createSidePanel({
   })
 
   function setTab(next, { focus = false } = {}) {
-    tab = next === 'cron' ? 'cron' : 'output'
-    const isCron = tab === 'cron'
+    tab = TABS.includes(next) ? next : 'output'
     root.dataset.tab = tab
-    for (const [button, active] of [[els.tabOutput, !isCron], [els.tabCron, isCron]]) {
+    for (const name of TABS) {
+      const button = tabButtons[name]
+      const active = name === tab
       button.setAttribute('aria-selected', String(active))
       button.tabIndex = active ? 0 : -1
+      tabPanes[name].setAttribute('aria-hidden', String(!active))
     }
-    els.body.setAttribute('aria-hidden', String(isCron))
-    els.cronPane.setAttribute('aria-hidden', String(!isCron))
-    if (focus) (isCron ? els.tabCron : els.tabOutput).focus()
-    if (isCron) cronPane.refresh()
-    else paintSplit()
+    if (focus) tabButtons[tab].focus()
+    if (tab === 'cron') cronPane.refresh()
+    else if (tab === 'output') paintSplit()
   }
-  els.tabOutput.tabIndex = 0
-  els.tabCron.tabIndex = -1
+  for (const name of TABS) tabButtons[name].tabIndex = name === tab ? 0 : -1
+  els.todoPane.setAttribute('aria-hidden', 'true')
   els.cronPane.setAttribute('aria-hidden', 'true')
+
+  // 任务开跑就自动翻到待办页，收工再翻回产出页；用户自己切去看定时任务时不抢回来。
+  function setTaskRunning(running) {
+    const next = running === true
+    if (next === taskRunning) return
+    taskRunning = next
+    if (next) setTab('todo')
+    else if (tab === 'todo') setTab('output')
+  }
 
   // 客户端拿到的路径可能是相对 cwd 的；统一成绝对路径，才能和服务器发来的产出条目去重。
   function cleanPath(value) {
@@ -300,6 +315,9 @@ export function createSidePanel({
   function beginTask() {
     taskBase = new Set(files.keys())
     touched.clear()
+    // 切到一个已在跑的任务时 busy 可能一直是 true，没有发生翻转：这里也回到待办页。
+    setTaskRunning(true)
+    if (tab !== 'todo') setTab('todo')
   }
 
   function taskFiles() {
@@ -310,7 +328,7 @@ export function createSidePanel({
     els.fileCount.textContent = String(files.size)
     els.files.replaceChildren()
     if (!files.size) {
-      els.files.append(node('li', 'panel-empty', 'agent 写出的文件（含图片）会出现在这里，点一下就能预览。'))
+      els.files.append(node('li', 'panel-empty', '产出文件（含图片），点击可预览。'))
       return
     }
     for (const entry of files.values()) {
@@ -1075,11 +1093,10 @@ export function createSidePanel({
     els.previewBody.replaceChildren(image)
   }
 
-  // 分隔条上方的实际占用：待办区那一行 + 分隔条自身。可拖动空间与上下限都要从这里扣。
+  // 分隔条上方的实际占用：产出文件区加分隔条自身。待办已挪到独立标签页，不再占这一栏的网格行。
   function metrics() {
     const body = els.body.getBoundingClientRect()
-    const tasks = els.tasks.getBoundingClientRect().height
-    return { body, usable: body.height - tasks - HANDLE }
+    return { body, usable: body.height - HANDLE }
   }
 
   function bounds(usable) {
@@ -1113,13 +1130,15 @@ export function createSidePanel({
   }
 
   function wire() {
-    els.tabOutput.addEventListener('click', () => setTab('output'))
-    els.tabCron.addEventListener('click', () => setTab('cron'))
-    for (const button of [els.tabOutput, els.tabCron]) {
+    for (const name of TABS) {
+      const button = tabButtons[name]
+      button.addEventListener('click', () => setTab(name))
       button.addEventListener('keydown', event => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
         event.preventDefault()
-        setTab(tab === 'cron' ? 'output' : 'cron', { focus: true })
+        const delta = event.key === 'ArrowRight' ? 1 : -1
+        const index = (TABS.indexOf(tab) + delta + TABS.length) % TABS.length
+        setTab(TABS[index], { focus: true })
       })
     }
     els.previewBack.addEventListener('click', closePreview)
@@ -1202,12 +1221,6 @@ export function createSidePanel({
 
   wire()
   paintSplit()
-  // 待办区会随着任务增减改变高度（行高由内容决定）；它一变，可拖动空间就变了，
-  // 分隔条要重新夹一次，否则 --panel-top 会超出剩余空间，把下半栏挤成 0。
-  if (typeof ResizeObserver === 'function') {
-    const watchTasks = new ResizeObserver(() => paintSplit())
-    watchTasks.observe(els.tasks)
-  }
   paintFiles()
   paintExtensions()
   progressView.paint()
@@ -1229,6 +1242,7 @@ export function createSidePanel({
     closePreview,
     refreshCron: cronPane.refresh,
     setTab,
+    setTaskRunning,
     repaint() {
       progressView.paint()
       paintSplit()

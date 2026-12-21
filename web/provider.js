@@ -293,7 +293,10 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     tuning.closeMenus()
     els.panel.classList.add('hidden')
     els.model.setAttribute('aria-expanded', 'false')
-    if (focus) els.model.focus()
+    if (!focus) return
+    // 触发按钮收在折叠组里时，把焦点还给那颗组按钮，别让键盘用户丢位置。
+    const target = els.model.offsetParent ? els.model : els.model.closest('.head-cluster')?.querySelector('.head-cluster-toggle')
+    target?.focus()
   }
 
   // 换 API 类型：地址跟着协议对齐（默认地址，或同一家厂商的该协议端点），密钥必须清空——

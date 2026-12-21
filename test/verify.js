@@ -253,6 +253,9 @@ import {
   parseTuiTable,
   renderTuiTable,
   diffTuiFrame,
+  composeTuiMessage,
+  looksLikeBareMultilinePaste,
+  normalizePastedText,
   renderStatusBar,
   clipTuiLine,
   wrapTuiLines,
@@ -8704,6 +8707,62 @@ await check('tui: /model 的分步输入在 footer 掩码，正文拿不到密�
   assert.ok(stripAnsi(footer).includes('https://api.example.com/v1'), '非密钥步骤正常回显')
 })
 
+await check('tui: 多行粘贴转成待发送临时文档，不截断第一行', () => {
+  const state = createTuiState()
+  state.width = 80
+  state.height = 24
+  const bracketed = '\x1b[200~第一行\n第二行\r\n第三行\x1b[201~'
+  assert.deepEqual(parseKeys(bracketed).keys, [bracketed], '括号粘贴整段只产出一个键')
+  assert.equal(parseKeys('\x1b[200~第一行\n第二行').pending, '\x1b[200~第一行\n第二行', '未闭合的粘贴先挂起，等下一块数据')
+  assert.deepEqual(reduceTuiKey(state, bracketed), { type: 'paste-document', text: '第一行\n第二行\n第三行' }, '含换行的粘贴生成待发送文档')
+  assert.equal(state.input, '', '内容不进入单行输入框，也不触发提交')
+  assert.equal(state.pendingDocs.length, 0, '临时文档由宿主落盘后加入待发送列表')
+
+  assert.equal(reduceTuiKey(state, '\x1b[200~只有一行\x1b[201~'), null, '单行粘贴仍按普通文本插入')
+  assert.equal(state.input, '只有一行')
+  state.input = ''
+  state.cursor = 0
+
+  assert.equal(looksLikeBareMultilinePaste('第一行\r\n第二行'), true, '未启用括号粘贴时，多行数据块也识别为粘贴')
+  assert.equal(looksLikeBareMultilinePaste('/mode\r'), false, '单行加回车仍按普通输入处理')
+  assert.equal(looksLikeBareMultilinePaste('streamed line\n'), false, '只以换行结尾的单行不误判成粘贴')
+  assert.equal(normalizePastedText('a\r\nb\rc'), 'a\nb\nc', '换行统一成 LF')
+
+  const doc = { name: 'paste-1.md', path: '/tmp/geini-paste-x/paste-1.md', text: '第一行\n第二行\n第三行', lines: 3 }
+  assert.equal(composeTuiMessage('请总结', []), '请总结')
+  assert.equal(
+    composeTuiMessage('请总结', [doc]),
+    '请总结\n\n[临时文档 1 · paste-1.md · 3 行 · /tmp/geini-paste-x/paste-1.md]\n第一行\n第二行\n第三行',
+    '发送时把输入文字与临时文档原文完整拼在一起',
+  )
+
+  state.pendingDocs = [doc]
+  state.input = '补充说明'
+  state.cursor = Array.from(state.input).length
+  const frame = renderTuiFrame(state, { model: 'm', provider: 'p', mode: 'default', cwd: '/w' })
+  assert.equal(frame.lines.length, 24, '全屏帧高不受待发送文档影响')
+  assert.ok(frame.lines.every(line => displayWidth(stripAnsi(line)) === 80), '每一行仍贴合终端宽度')
+  assert.ok(frame.lines.map(stripAnsi).some(line => line.includes('临时文档 1（待发送）· paste-1.md · 3 行')), '输入坞提示有待发送文档')
+  assert.ok(frame.lines.map(stripAnsi).some(line => line.includes('Enter 发送')), '提示怎么发送')
+
+  const plan = renderTuiDocument(state, { model: 'm', provider: 'p' })
+  assert.ok(plan.footer.map(stripAnsi).some(line => line.includes('临时文档 1（待发送）· paste-1.md · 3 行')), '文档模式输入坞同样显示')
+  assert.equal(plan.inputOffset, 1, '输入行位置不变，光标回位偏移不漂')
+  assert.ok(plan.footer.every(line => displayWidth(stripAnsi(line)) <= 80), '文档模式 footer 不越宽')
+
+  const many = createTuiState()
+  many.width = 60
+  many.pendingDocs = [doc, { ...doc, name: 'paste-2.md' }, { ...doc, name: 'paste-3.md' }]
+  const collapsed = renderTuiFrame(many, { model: 'm', provider: 'p', mode: 'default', cwd: '/w' })
+  assert.ok(collapsed.lines.every(line => displayWidth(stripAnsi(line)) === 60))
+  assert.ok(collapsed.lines.map(stripAnsi).some(line => line.includes('另有 1 个')), '多个文档折叠成计数')
+
+  state.input = ''
+  state.cursor = 0
+  reduceTuiKey(state, '\x7f')
+  assert.equal(state.pendingDocs.length, 0, '空输入时退格移除最后一个待发送文档')
+})
+
 await check('tui: picker renders as a selectable list in the popup area', () => {
   const state = createTuiState()
   state.width = 60
@@ -9033,6 +9092,42 @@ async function withFakeTui(fn, options = {}) {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
+
+await check('tui: 真实输入循环把多行粘贴存成临时文档，Enter 后完整发送', async () => {
+  await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
+    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    assert.ok(textFrom(0).includes('\x1b[?2004h'), '启动时开启括号粘贴')
+
+    const beforeDirs = new Set(await readdir(tmpdir()))
+    stdin.emit('data', Buffer.from('\x1b[200~第一行\n第二行\n第三行\x1b[201~'))
+    await waitFor(() => textFrom(0).includes('临时文档 1（待发送）· paste-1.md'), '待发送文档摘要')
+    await waitFor(() => textFrom(0).includes('3 行'), '文档行数')
+    assert.ok(!textFrom(0).includes('> 第一行'), '粘贴后没有把第一行当成消息发出去')
+    assert.ok(!textFrom(0).includes('Offline run complete'), '没有触发模型回复')
+
+    const dirName = (await readdir(tmpdir())).find(name => /^geini-paste-/.test(name) && !beforeDirs.has(name))
+    assert.ok(dirName, '临时文档写到独立临时目录')
+    assert.equal(
+      await readFile(path.join(tmpdir(), dirName, 'paste-1.md'), 'utf8'),
+      '第一行\n第二行\n第三行\n',
+      '临时文档保存完整原文（统一 LF）',
+    )
+
+    const beforeSend = writes.length
+    stdin.emit('data', Buffer.from('\r'))
+    await waitFor(() => textFrom(beforeSend).includes('第一行'), '发送后的第一行')
+    await waitFor(() => textFrom(beforeSend).includes('第二行') && textFrom(beforeSend).includes('第三行'), '发送后的后续行')
+    await waitFor(() => textFrom(0).includes('Offline run complete'), 'mock 回复')
+    assert.ok(!textFrom(beforeSend).includes('临时文档 1（待发送）· paste-1.md'), '发送后清掉待发送摘要')
+
+    // 未走括号粘贴的终端：整块多行数据同样落成待发送文档。
+    const afterTurn = writes.length
+    stdin.emit('data', Buffer.from('甲行\r\n乙行'))
+    await waitFor(() => textFrom(afterTurn).includes('临时文档 1（待发送）· paste-2.md'), '裸多行粘贴的文档摘要')
+    await waitFor(() => textFrom(afterTurn).includes('2 行'), '裸粘贴行数')
+    assert.ok(!textFrom(afterTurn).includes('> 甲行'), '裸粘贴也不截断发送第一行')
+  })
+})
 
 await check('tui: /exit and /quit stop reading stdin so the process can exit', async () => {
   for (const command of ['/exit', '/quit']) {
@@ -11347,6 +11442,35 @@ await check('web ui: token gates the API and non-loopback bind requires one', as
   }
 })
 
+await check('web: auto port fallback moves to the next free port, explicit port stays strict', async () => {
+  const blocker = net.createServer()
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject)
+    blocker.listen(0, '127.0.0.1', resolve)
+  })
+  const busyPort = blocker.address().port
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const config = { model: 'm', provider: 'anthropic', baseUrl: 'http://x', mock: true, permissionMode: 'default', maxContextTokens: 1000 }
+  try {
+    await assert.rejects(
+      startGeiniWebServer({ cwd: root, config, runtime, port: busyPort }),
+      error => error?.code === 'EADDRINUSE',
+      '没有开启自动顺延时，占用端口必须照旧报错',
+    )
+    const server = await startGeiniWebServer({ cwd: root, config, runtime, port: busyPort, fallbackPorts: true })
+    try {
+      assert.ok(server.port > busyPort, `应顺延到更大的端口，实际 ${server.port}（原 ${busyPort}）`)
+      assert.equal(server.requestedPort, busyPort)
+      assert.equal(server.url, `http://127.0.0.1:${server.port}`)
+      assert.equal((await fetch(`${server.url}/api/state`)).status, 200)
+    } finally {
+      await server.close()
+    }
+  } finally {
+    await new Promise(resolve => blocker.close(resolve))
+  }
+})
+
 await check('permissions: web bound to a non-loopback host refuses elevated modes', async () => {
   const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
   const base = { model: 'm', provider: 'anthropic', baseUrl: 'http://x', mock: true, maxContextTokens: 1000 }
@@ -13014,6 +13138,184 @@ await check('web ui: 输入坞窄了把模型组与插队/停止组各收成一�
   assert.match(app, /event\.key === 'Escape'\) closeDockClusters\(\)/, 'Esc 收起')
   assert.match(app, /getComputedStyle\(dockClusters\[0\]\.toggle\)\.display !== 'none'/, '变宽后清掉展开状态')
   assert.match(app, /els\.runGroup\.classList\.toggle\('hidden', !busy\)/, '运行组的按钮跟着任务状态出现')
+})
+
+await check('web ui: 顶栏右侧折成齿轮与助理两组图标入口，权限胶囊挪到录音按钮右边且整颗可点', async () => {
+  const [html, css, app, clusters] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/head-clusters.js', import.meta.url), 'utf8'),
+  ])
+
+  const tools = html.slice(html.indexOf('class="head-tools"'), html.indexOf('id="panel-toggle"'))
+  const config = tools.slice(tools.indexOf('id="head-config-toggle"'), tools.indexOf('id="head-assistant-toggle"'))
+  const assistant = tools.slice(tools.indexOf('id="head-assistant-toggle"'))
+
+  // 第一组：折叠按钮只画齿轮，点开是 ACP 设置 / 模型设置两行。
+  const configToggle = tools.slice(tools.indexOf('id="head-config-toggle"'), tools.indexOf('</button>'))
+  assert.match(configToggle, /class="head-cluster-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="head-config-tray"/, '齿轮按钮说明展开状态并指向列表')
+  assert.match(configToggle, /<use href="#i-gear"\/>/, '折叠后的按钮只显示齿轮图标')
+  assert.equal(configToggle.slice(configToggle.indexOf('>') + 1).replace(/<[^>]+>/g, '').trim(), '', '折叠按钮上不带文字')
+  assert.match(config, /id="head-config-tray"[^>]*hidden/, '列表默认收起')
+  const configOrder = ['id="acp"', 'id="model"'].map(id => config.indexOf(id))
+  assert.ok(configOrder.every(index => index >= 0), 'ACP 与模型设置在同一组里')
+  assert.ok(configOrder[0] < configOrder[1], '组内按 ACP → 模型设置排列')
+  assert.doesNotMatch(config, /id="mode"/, '权限切换不留在顶栏组里')
+
+  // 第二组：助理与全权折进同一颗路由图标按钮，开启助理才露出全权行。
+  const assistantToggle = assistant.slice(0, assistant.indexOf('</button>'))
+  assert.match(assistantToggle, /class="head-cluster-toggle"[^>]*aria-expanded="false"[^>]*aria-controls="head-assistant-tray"/, '助理组也有自己的图标触发器')
+  assert.match(assistantToggle, /<use href="#i-route"\/>/)
+  assert.equal(assistantToggle.slice(assistantToggle.indexOf('>') + 1).replace(/<[^>]+>/g, '').trim(), '', '助理组折叠按钮上也不带文字')
+  assert.match(assistant, /id="head-assistant-tray"[^>]*hidden/, '列表默认收起')
+  assert.match(assistant, /id="head-assistant-tray"[\s\S]{0,600}?id="assistant-toggle"[\s\S]{0,500}?id="assistant-autonomy"[^>]*hidden/, '助理与全权代理在同一张列表里')
+  assert.match(app, /els\.assistantAutonomy\.hidden = !state\.assistant/, '开启助理时才显示全权按钮')
+
+  // 权限胶囊搬到对话坞录音按钮右边：按钮自己就是整颗胶囊，整颗可点。
+  const bar = html.slice(html.indexOf('class="dock-bar"'), html.indexOf('class="dock-actions"'))
+  assert.match(bar, /id="dock-mic"[\s\S]{0,600}?<span class="mode-field">[\s\S]{0,260}?<button id="mode" class="chip mode-button"[\s\S]{0,500}?id="mode-menu"[^>]*class="mode-menu hidden"/, '权限切换紧跟录音按钮，下拉仍挂在旁边')
+  assert.doesNotMatch(tools, /mode-field|id="mode"/, '顶栏不再留权限切换')
+  assert.match(css, /\.mode-field \{ position: relative; display: inline-flex; overflow: visible; \}/, '胶囊容器不再画边框')
+  assert.match(css, /\.mode-button \{[\s\S]{0,160}?position: relative;[\s\S]{0,200}?padding-right: 22px;/, '权限按钮自己就是整颗胶囊，点击区盖满圆角边框')
+  assert.match(css, /\.dock-bar > \.mode-field \{ margin-right: auto; \}/, '录音与权限贴在左边，动作组保持右对齐')
+  assert.match(css, /\.dock \.mode-menu \{[\s\S]{0,120}?bottom: calc\(100% \+ 8px\);[\s\S]{0,80}?left: 0;/, '权限下拉在输入坞上沿向上展开')
+  assert.match(css, /\.dock-actions \{ display: flex; align-items: center; gap: 6px; min-width: 0; \}/, '窄屏时动作区允许压缩，不把录音挤出输入坞')
+
+  // 列表宽度按最长一行撑开，整行都是点击区；助理点亮状态画在收起后的图标上。
+  assert.match(css, /\.head-cluster-tray \{[\s\S]{0,400}?width: max-content;/, '列表宽度跟最长文字走，不写死宽度')
+  assert.match(css, /\.head-cluster-tray \.chip \{[\s\S]{0,260}?justify-content: flex-start;/, '行内文字左对齐并铺满整行')
+  assert.match(css, /\.head-cluster-tray \[hidden\] \{ display: none !important; \}/, '全权行随助理状态显隐')
+  assert.match(css, /\.head-cluster-toggle\[data-active="true"\]/, '收起时用图标点亮已开启的助理模式')
+  assert.doesNotMatch(css, /\.head-tools \.chip \{ display: none; \}/, '窄屏不再用旧规则藏掉列表里的按钮')
+  assert.doesNotMatch(css, /\.chip-toggle span \{ display: none; \}/, '窄屏也不再把列表文字藏掉')
+
+  // 行为：同一时间只开一组，点别处 / 焦点离开 / Esc 收起，面板关了焦点回到组按钮。
+  assert.match(app, /import \{ createHeadClusters \} from '\.\/head-clusters\.js'/)
+  assert.match(app, /const headClusters = createHeadClusters\(\)/, '顶栏两组交给 head-clusters 管')
+  assert.match(app, /function paintHeadTools\(\)/, '收起后仍要画助理状态提示')
+  assert.match(app, /function paintAssistant\(\) \{\n  paintHeadTools\(\)/, '助理变化时刷新路由图标按钮的当前状态')
+  assert.match(app, /els\.acp\?\.addEventListener\('click', \(\) => headClusters\.closeAll\(\)\)/, '点开 ACP 面板后收起列表')
+  assert.match(app, /els\.model\?\.addEventListener\('click', \(\) => headClusters\.closeAll\(\)\)/, '点开模型设置后收起列表')
+  assert.match(app, /if \(headClusters\.closeOpen\(\)\) return/, 'Esc 收起打开的组')
+  assert.match(clusters, /export function createHeadClusters/, '折叠组逻辑是独立模块')
+  assert.match(clusters, /event\.target\.closest\?\.\('\.head-cluster'\)/, '点组外收起')
+  assert.match(clusters, /if \(group\.dataset\.open === 'true'\) close\(\)/, '再点一次收起')
+  assert.match(clusters, /tray\.addEventListener\('focusout'/, '焦点离开列表收起')
+  assert.match(clusters, /tray\.hidden = false/, '展开时露出列表')
+  assert.match(clusters, /toggle\.setAttribute\('aria-expanded', 'true'\)/)
+})
+
+await check('web ui: 右栏待办独立成标签排在产出左边，任务开跑自动显示待办、收工切回产出', async () => {
+  const [html, css, app, panel] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/panel.js', import.meta.url), 'utf8'),
+  ])
+
+  const tabs = html.slice(html.indexOf('class="panel-tabs"'), html.indexOf('id="timeline-open"'))
+  const order = ['id="panel-tab-todo"', 'id="panel-tab-output"', 'id="panel-tab-cron"'].map(id => tabs.indexOf(id))
+  assert.ok(order.every(index => index >= 0), '栏眉要有待办、产出、定时任务三个标签页')
+  assert.deepEqual([...order].sort((a, b) => a - b), order, '待办排在产出左边，定时任务在最后')
+  assert.match(tabs, /id="panel-tab-todo"[\s\S]{0,180}?aria-controls="panel-todo">待办</, '待办标签指向独立面板')
+  assert.match(tabs, /id="panel-tab-output"[^>]*aria-selected="true"[^>]*aria-controls="panel-body">产出</, '默认仍停在产出页')
+  assert.match(tabs, /id="panel-tab-cron"[\s\S]{0,120}?aria-controls="panel-cron">定时任务</, '定时任务标签保持原位')
+
+  // 待办面板在产出面板之前，进度与清单整块搬进去；产出页只剩产出文件、分隔条与技能/MCP。
+  const todoPane = html.slice(html.indexOf('id="panel-todo"'), html.indexOf('id="panel-body"'))
+  const body = html.slice(html.indexOf('id="panel-body"'), html.indexOf('id="panel-cron"'))
+  assert.match(todoPane, /role="tabpanel"[\s\S]{0,120}?id="tasks"[\s\S]{0,200}?id="todo-count"[\s\S]{0,600}?id="todo-list"/, '待办页独占进度与清单')
+  assert.doesNotMatch(body, /id="tasks"|id="todo-list"/, '产出页不再夹着待办区')
+  assert.match(body, /id="file-list"[\s\S]{0,600}?id="split-files"[\s\S]{0,400}?id="panel-lower"/, '产出页按产出文件、分隔条、技能/MCP 排列')
+
+  assert.match(css, /\.panel-body \{[\s\S]{0,650}?grid-template-rows:\s*minmax\(0, var\(--panel-top, 240px\)\)\s*13px\s*minmax\(0, 1fr\);/, '产出页网格改成三段，不再给待办留一行')
+  assert.match(css, /\.panel\[data-tab="todo"\] \.panel-todo \{ display: flex; \}/, '待办标签激活时露出待办页')
+  assert.match(css, /\.panel\[data-tab="todo"\] \.panel-body,\s*\.panel\[data-tab="cron"\] \.panel-body \{ display: none; \}/, '切到待办或定时任务时藏掉产出页')
+  assert.match(css, /\.panel-todo \.todo-list \{ flex: 1; min-height: 0; max-height: none;/, '待办页的清单用满整栏高度')
+
+  // 标签页导航三个一起轮转；任务状态变化时自动切页。
+  assert.match(panel, /const TABS = \['todo', 'output', 'cron'\]/, '面板按待办 → 产出 → 定时任务维护标签')
+  assert.match(panel, /function setTaskRunning\(running\) \{[\s\S]{0,260}?if \(next\) setTab\('todo'\)[\s\S]{0,80}?else if \(tab === 'todo'\) setTab\('output'\)/, '任务开始显示待办，结束后从待办切回产出')
+  assert.match(panel, /function beginTask\(\) \{[\s\S]{0,260}?setTaskRunning\(true\)[\s\S]{0,80}?if \(tab !== 'todo'\) setTab\('todo'\)/, '切到另一个正在跑的任务时同样显示待办页')
+  assert.match(panel, /const index = \(TABS\.indexOf\(tab\) \+ delta \+ TABS\.length\) % TABS\.length/, '方向键在三个标签间循环')
+  const appBusy = app.slice(app.indexOf('function setBusy(busy)'), app.indexOf('const INPUT_PLACEHOLDER'))
+  assert.match(appBusy, /sidePanel\.setTaskRunning\(busy\)/, '任务忙碌状态变化驱动右栏自动切页')
+  const progress = await readFile(new URL('../web/progress-view.js', import.meta.url), 'utf8')
+  assert.match(progress, /暂无待办/, '待办页空闲时给出空态说明')
+})
+
+await check('web ui: 顶栏可收起并留下恢复把手，上翻历史时对话坞上方出现回到最新按钮', async () => {
+  const [html, css, app] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+  ])
+
+  // 顶栏：下沿正中一颗小把手，说明控制的是整条顶栏。
+  const head = html.slice(html.indexOf('<header id="thread-head"'), html.indexOf('</header>'))
+  const toggle = head.slice(head.indexOf('id="head-toggle"'))
+  assert.match(head, /^<header id="thread-head" class="thread-head">/, '顶栏带可被按钮控制的 id')
+  assert.match(toggle, /aria-controls="thread-head" aria-expanded="true" aria-label="收起顶栏"/, '把手标明展开状态与所属顶栏')
+  assert.match(toggle, /<svg class="ico" aria-hidden="true"><use href="#i-chevron"\/><\/svg>/, '把手只放一个箭头图标')
+  assert.match(css, /\.head-toggle \{[\s\S]{0,320}?position: absolute;[\s\S]{0,160}?left: 50%;[\s\S]{0,160}?bottom: -9px;/, '把手压在顶栏下沿正中')
+  assert.match(css, /\.thread-pane\.is-head-hidden \.thread-head \{[\s\S]{0,160}?padding: 0;[\s\S]{0,160}?border-bottom-width: 0;/, '收起后顶栏高度归零')
+  assert.match(css, /\.thread-pane\.is-head-hidden \.thread-head > :not\(\.head-toggle\) \{ display: none; \}/, '收起时藏掉顶栏内容，只留把手')
+  assert.match(css, /\.thread-pane\.is-head-hidden \.head-toggle \{[\s\S]{0,160}?top: 8px;/, '收起后把手留在内容顶部可点')
+  assert.match(app, /function setHeadHidden\(hidden\) \{[\s\S]{0,220}?classList\.toggle\('is-head-hidden', hidden\)[\s\S]{0,260}?aria-expanded/, '点击切换收起状态并同步无障碍状态')
+  assert.match(app, /els\.headToggle\.addEventListener\('click', \(\) => \{\n  setHeadHidden\(!els\.threadPane\.classList\.contains\('is-head-hidden'\)\)\n\}\)/, '再点把手恢复顶栏')
+
+  // 回到最新：对话坞上沿正中的向下箭头，只在上翻离开末尾时出现。
+  const dock = html.slice(html.indexOf('<footer class="dock">'), html.indexOf('class="dock-box"'))
+  const jump = dock.slice(dock.indexOf('id="jump-latest"'), dock.indexOf('</button>') + 9)
+  assert.match(jump, /class="jump-latest" type="button" aria-label="跳到最新消息" title="跳到最新消息" hidden/, '按钮默认隐藏，等上翻历史再露出')
+  assert.match(jump, /<use href="#i-arrow"\/>/, '用箭头图标（样式里转成向下）')
+  assert.match(css, /\.jump-latest \{[\s\S]{0,260}?position: absolute;[\s\S]{0,160}?top: -20px;[\s\S]{0,160}?left: 50%;/, '按钮浮在对话坞中间靠上')
+  assert.match(css, /\.jump-latest\[hidden\] \{ display: none; \}/, '隐藏时不占位')
+  assert.match(css, /\.jump-latest \.ico \{ width: 14px; height: 14px; transform: rotate\(180deg\); \}/, '箭头朝下')
+  assert.match(app, /function nearBottom\(\) \{\n  return els\.log\.scrollHeight - els\.log\.scrollTop - els\.log\.clientHeight < JUMP_THRESHOLD\n\}/)
+  assert.match(app, /function syncJumpLatest\(\) \{\n  els\.jumpLatest\.hidden = nearBottom\(\)\n\}/, '贴近末尾就收起，上翻历史就露出')
+  assert.match(app, /els\.jumpLatest\.addEventListener\('click', \(\) => scrollToBottom\(true\)\)/, '点击直接跳回最新消息末尾')
+  assert.match(app, /els\.log\.addEventListener\('scroll', \(\) => \{[\s\S]{0,180}?syncJumpLatest\(\)/, '滚动时更新按钮显隐')
+  assert.match(app, /function clearLog[\s\S]{0,500}?syncJumpLatest\(\)/, '清空日志后隐藏按钮')
+})
+
+await check('web ui: 对话坞过长粘贴转为待发送临时文档，不把输入框撑满', async () => {
+  const { isLongPaste, normalizePastedDocument, pasteDocumentName, PASTE_DOC_CHARS, PASTE_DOC_LINES } = await import('../web/paste-doc.js')
+  const [html, css, app] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+  ])
+
+  assert.equal(isLongPaste('短文本'), false, '普通短文本留在输入框')
+  assert.equal(isLongPaste('第一行\n第二行'), false, '几行短内容仍可留在输入框')
+  assert.equal(isLongPaste('字'.repeat(PASTE_DOC_CHARS)), false, '刚好到阈值仍留在输入框')
+  assert.equal(isLongPaste('字'.repeat(PASTE_DOC_CHARS + 1)), true, '超过字符阈值转临时文档')
+  assert.equal(isLongPaste(Array(PASTE_DOC_LINES + 1).fill('行').join('\n')), true, '超过行数阈值也转临时文档')
+  assert.equal(isLongPaste('   \n  '), false, '空白内容不转文档')
+
+  const doc = normalizePastedDocument('第一行\r\n第二行\r\n\r\n')
+  assert.equal(doc.text, '第一行\n第二行\n', '统一 LF 并补一个末尾换行')
+  assert.equal(doc.lines, 2, '行数按正文计算，不把末尾空行算进去')
+  assert.equal(doc.chars, '第一行\n第二行'.length, '字数记正文长度')
+  assert.deepEqual(normalizePastedDocument('  \n'), { text: '', lines: 0, chars: 0 }, '空白粘贴不生成文档')
+  assert.equal(pasteDocumentName(2), 'paste-2.md', '临时文档按顺序命名')
+
+  assert.match(html, /<div id="attachments" class="attach-chips" aria-label="本条消息的附件与临时文档"><\/div>/, '现有附件条同时承载临时文档')
+  assert.match(app, /import \{ isLongPaste, normalizePastedDocument, pasteDocumentName \} from '\.\/paste-doc\.js'/, '对话坞使用同一套粘贴转文档规则')
+  assert.match(app, /function handleInputPaste\(event\) \{[\s\S]{0,420}?event\.clipboardData\?\.getData\('text\/plain'\)[\s\S]{0,260}?isLongPaste\(raw\)[\s\S]{0,200}?event\.preventDefault\(\)/, '过长粘贴拦下默认插入，不把一大堆文本塞进输入框')
+  assert.match(app, /els\.input\.addEventListener\('paste', handleInputPaste\)/, '粘贴事件只挂在对话坞输入框上')
+  const pasteFn = app.slice(app.indexOf('async function savePastedDocument'), app.indexOf('function handleInputPaste'))
+  assert.match(pasteFn, /\/api\/upload/, '临时文档沿用上传接口落盘')
+  assert.match(pasteFn, /addAttachment\(\{[\s\S]{0,260}?kind: 'paste'[\s\S]{0,260}?\}, 'chat'\)/, '把原文落成文档并挂到本条消息的待发送附件')
+  assert.match(app, /async function settlePasteUploads\(\) \{[\s\S]{0,180}?state\.pasteUploads > 0[\s\S]{0,80}?await state\.pasteChain/, '发送前等临时文档保存完成')
+  assert.match(app, /async function send\(\) \{[\s\S]{0,260}?await settlePasteUploads\(\)/, '发送消息时等待临时文档落盘')
+  assert.match(app, /item\.kind === 'paste'\s*\?\s*'临时文档'/, '附件 chip 标明「临时文档」')
+  assert.match(app, /attach-chip-tag is-paste', `\$\{item\.lines\} 行`/, 'chip 上显示文档行数')
+  assert.match(app, /临时文档「\$\{item\.name\}」已保存（\$\{item\.lines \?\? 1\} 行、\$\{item\.chars \?\? 0\} 字）：\$\{item\.rel \|\| item\.path\}[\s\S]{0,120}?请先读取该文档的完整内容/, '发送时把临时文档路径交给 agent 并提示先读原文')
+  assert.match(app, /insertInputText\(raw\)[\s\S]{0,160}?临时文档保存失败/, '保存失败时把原文放回输入框，不丢粘贴内容')
+  assert.match(css, /\.attach-chip-tag\.is-paste \{[\s\S]{0,120}?background: var\(--accent-soft\); color: var\(--accent\); \}/, '临时文档 tag 与既有附件区分开')
 })
 
 await check('web ui: 选完模型自动按模型名起显示名称，重名加序号', async () => {
@@ -15802,7 +16104,7 @@ await check('install: GEINI_NO_INSTALL / --no-install turn the auto-install off'
 })
 
 await check('browser: windows start gets a literal "" title, not an empty arg', () => {
-  const url = 'http://127.0.0.1:8787/?token=a%2Fb&x=1'
+  const url = 'http://127.0.0.1:8687/?token=a%2Fb&x=1'
   const win = browserCommand(url, 'win32')
   assert.equal(win.command, 'cmd')
   assert.deepEqual(
@@ -15833,12 +16135,12 @@ await check('browser: openBrowser detaches the opener and swallows spawn errors'
     calls.push({ command, args, options })
     return { on() {}, unref() {} }
   }
-  assert.equal(openBrowser('  http://127.0.0.1:8787/  ', { platform: 'win32', run: fake }), true)
+  assert.equal(openBrowser('  http://127.0.0.1:8687/  ', { platform: 'win32', run: fake }), true)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].command, 'cmd')
   assert.equal(calls[0].options.detached, true)
   assert.equal(calls[0].options.windowsVerbatimArguments, true)
-  assert.equal(calls[0].args[3], '"http://127.0.0.1:8787/"', 'url is trimmed then quoted')
+  assert.equal(calls[0].args[3], '"http://127.0.0.1:8687/"', 'url is trimmed then quoted')
   assert.equal(openBrowser('', { platform: 'win32', run: fake }), false)
   assert.equal(openBrowser('http://x/', { platform: 'win32', run: () => { throw new Error('boom') } }), false)
 })

@@ -11,6 +11,7 @@ import {
 } from './frame.js'
 import { renderTuiWelcome } from './welcome.js'
 import { renderTuiProgressBlock, renderTuiQueueRows } from './progress.js'
+import { renderTuiPendingDocRows } from './paste.js'
 import { renderTuiQuestionRows } from './question.js'
 
 function formatRow(row) {
@@ -47,9 +48,10 @@ function renderTuiFooter(state, info, now, width) {
   const divider = renderTuiDivider(width)
   // 排队行放在输入框下方：文档模式靠“光标上移行数有界”保证流式重绘不抖动，
   // 可变行数的队列只能放进 footer 的下半部分，不能挤进 body。
+  const docRows = renderTuiPendingDocRows(state, width)
   const queueRows = renderTuiQueueRows(state, width)
   return {
-    rows: [divider, inputRow, ...queueRows, divider, statusRow],
+    rows: [divider, inputRow, ...docRows, ...queueRows, divider, statusRow],
     cursorColumn: barWidth + displayWidth(prompt) + view.column,
   }
 }

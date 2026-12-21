@@ -16,7 +16,7 @@
 ```
 Android App
 ├─ WebView: web/ + core/（静态资源）
-└─ 后台服务: geini web --host 127.0.0.1 --port 8787 --token <随机>
+└─ 后台服务: geini web --host 127.0.0.1 --port 8687 --token <随机>
         └─ Node 运行时（Termux / nodejs-mobile / 打包的 libnode）
 ```
 
@@ -24,7 +24,7 @@ Android App
 
 1. 用 Capacitor 建壳：`npx cap add android`，把 `web/` 作为 `webDir`，并把 `core/` 一并拷入（或构建时复制）。
 2. App 启动时拉起宿主（前台服务/独立进程），生成一次性 token，通过 `?token=` 注入 WebView 首次加载；之后 token 存 `sessionStorage`。
-3. WebView 指向 `http://127.0.0.1:8787/`；`manifest` 的 `start_url` 保持 `/`。
+3. WebView 指向 `http://127.0.0.1:8687/`；`manifest` 的 `start_url` 保持 `/`。
 4. 生命周期：Activity 暂停不杀宿主；通知栏常驻；退出时 `POST /api/abort` 再停服务。
 5. 文件访问：工具仍在宿主侧执行。安卓 10+ 建议先把工作目录放在应用私有目录，再用 SAF 做导入/导出；不要把整个 `/sdcard` 暴露给 Bash。
 

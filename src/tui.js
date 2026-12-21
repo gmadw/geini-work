@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { Agent } from './agent.js'
 import { applyAdvisorOption } from './advisor.js'
@@ -22,6 +24,9 @@ import {
   createTuiQuestion,
   createTuiState,
   diffTuiFrame,
+  composeTuiMessage,
+  looksLikeBareMultilinePaste,
+  normalizePastedText,
   renderTuiDocument,
   renderTuiFrame,
   renderTuiWelcome,
@@ -271,6 +276,25 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       resizeTimer = null
       drawDocument(lane, { replay: true })
     }, RESIZE_SETTLE_MS)
+  }
+
+  // 多行粘贴落成临时文档：每段内容一个文件，等 Enter 和输入框文字一起发送。
+  let pasteDir = null
+  let pasteSeq = 0
+  const savePastedDocument = text => {
+    const normalized = normalizePastedText(text)
+    if (!pasteDir) pasteDir = mkdtempSync(join(tmpdir(), 'geini-paste-'))
+    pasteSeq += 1
+    const name = `paste-${pasteSeq}.md`
+    const docPath = join(pasteDir, name)
+    writeFileSync(docPath, normalized.endsWith('\n') ? normalized : `${normalized}\n`, 'utf8')
+    return {
+      id: `doc-${pasteSeq}`,
+      name,
+      path: docPath,
+      text: normalized,
+      lines: normalized.replace(/\n$/, '').split('\n').length,
+    }
   }
 
   let laneSeq = 0
@@ -592,6 +616,15 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       requestDraw(lane, { force: true })
     }
 
+    // 粘贴的多行内容不直接进单行输入框，也不触发提交：存成临时文档等待一起发送。
+    lane.addPastedDocument = text => {
+      if (closed || lane.closed) return false
+      const doc = savePastedDocument(text)
+      state.pendingDocs.push(doc)
+      state.status = '多行内容已转为临时文档待发送，按 Enter 发送'
+      requestDraw(lane)
+      return true
+    }
     lane.remember = text => {
       if (text) state.history.push(text)
       state.history = state.history.slice(-100)
@@ -783,18 +816,25 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       // Ctrl+O：把输入（或队首）直接插进正在跑的一轮；空闲时等同于普通发送。
       // 放在按键解析之前拦截，避免它被当成正文写进输入框。
       if (key === '\x0f' && !state.question && !state.picker && !state.permission && !state.readText) {
-        const value = state.input.trim()
+        const caption = state.input.trim()
+        const docs = state.pendingDocs ?? []
+        const value = composeTuiMessage(caption, docs)
         state.input = ''
         state.cursor = 0
+        state.pendingDocs = []
+        state.status = ''
         closeSuggestions(state)
         if (value) {
-          lane.remember(value)
+          if (caption) lane.remember(caption)
           if (state.busy && lane.submitInterject(value)) {
             // 已送达运行中的一轮
           } else if (state.busy) {
             lane.queueMessage(value)
-          } else {
-            lane.startOrBlock(value)
+          } else if (!lane.startOrBlock(value) && docs.length) {
+            // 并行上限挡下时把待发送文档和原文字放回输入框，不能把多行全文压回单行输入。
+            state.input = caption
+            state.cursor = Array.from(caption).length
+            state.pendingDocs = docs
           }
         } else if (state.queued.length) {
           const item = state.queued.shift()
@@ -804,6 +844,10 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
         return
       }
       const action = reduceTuiKey(state, key, state.drawAt || Date.now())
+      if (action?.type === 'paste-document') {
+        lane.addPastedDocument(action.text)
+        return
+      }
       if (action?.type === 'switch-tab') {
         activateTab(action.index)
         return
@@ -837,12 +881,14 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
         return
       }
       if (action?.type !== 'submit') return
-      const value = (action.value ?? state.input).trim()
+      const caption = (action.value ?? state.input).trim()
+      const docs = state.pendingDocs ?? []
+      const value = state.permission ? '' : composeTuiMessage(caption, docs)
       state.input = ''
       state.cursor = 0
       closeSuggestions(state)
       if (state.permission) {
-        const answer = value || 'n'
+        const answer = caption || 'n'
         state.permission = null
         state.status = ''
         lane.append(`\n> ${answer}\n`)
@@ -853,12 +899,16 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
         applyAwaiting(lane.progress, { waiting: false, at: Date.now() })
         lane.pace(progressSnapshot(lane.progress, Date.now()))
       } else if (value) {
-        lane.remember(value)
+        state.pendingDocs = []
+        state.status = ''
+        if (caption) lane.remember(caption)
         if (state.busy) {
           // 默认排队：等这一轮收尾后再自动发送，不打断当前任务。
           lane.queueMessage(value)
-        } else {
-          lane.startOrBlock(value)
+        } else if (!lane.startOrBlock(value) && docs.length) {
+          state.input = caption
+          state.cursor = Array.from(caption).length
+          state.pendingDocs = docs
         }
       }
     }
@@ -1082,7 +1132,18 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       clearTimeout(escTimer)
       escTimer = null
     }
-    const parsed = parseKeys(pendingKeys + decoder.write(data))
+    const raw = pendingKeys + decoder.write(data)
+    // 未启用括号粘贴的终端会把整段粘贴塞进同一个数据块：带换行且后面还有内容时按文档处理。
+    const pasteLane = activeLane()
+    if (pendingKeys === '' && pasteLane && looksLikeBareMultilinePaste(raw)) {
+      const s = pasteLane.state
+      if (!s.readText && !s.picker && !s.question && !s.permission && !s.selectMode) {
+        pasteLane.addPastedDocument(raw)
+        if (!closed) requestDraw(pasteLane)
+        return
+      }
+    }
+    const parsed = parseKeys(raw)
     pendingKeys = parsed.pending
     for (const key of parsed.keys) {
       if (closed) break
@@ -1136,6 +1197,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     process.stdin.on('data', onData)
     process.stdout.on('resize', onResize)
     process.stdin.resume()
+    // 开启括号粘贴：多行粘贴整段到达，由 keys.js 识别为临时文档，不把内部换行当回车提交。
+    process.stdout.write('\x1b[?2004h')
     if (fullscreen) process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[2J')
     else {
       first.state.printedStable = 0
@@ -1167,6 +1230,14 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     process.stdout.off('resize', onResize)
     process.stdin.setRawMode(false)
     if (!stdinWasFlowing) process.stdin.pause()
+    process.stdout.write('\x1b[?2004l')
+    if (pasteDir) {
+      try {
+        rmSync(pasteDir, { recursive: true, force: true })
+      } catch {
+        // 临时文档清理失败不应盖住退出流程；系统临时目录会自行回收。
+      }
+    }
     if (fullscreen) process.stdout.write('\x1b[0m\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l')
     else process.stdout.write('\x1b[0m\x1b[?25h\r\n')
   }

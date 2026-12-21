@@ -60,8 +60,9 @@ Usage:
   geini acp run <name> "<prompt>" [--timeout <ms>]
                                call one local ACP runner over stdio
   geini acp remove <name>      delete one runner from the local registry
-  geini web [--port 8787] [--host 127.0.0.1] [--token <t>] [--open]
+  geini web [--port 8687] [--host 127.0.0.1] [--token <t>] [--open]
                                browser UI sharing the same core and tools
+                               (default port busy → auto-picks the next free one)
   geini memory list [--global]  list project and global memory entries
   geini memory add "<text>" [--global]  append an entry (project by default)
   geini memory remove <index> [--global]  delete one entry in that scope
@@ -905,7 +906,7 @@ function waitForServerStop(server) {
 }
 
 async function runWebCommand(opts) {
-  const [{ startWebServer }, { createRuntime, shutdownRuntime }, { hyperlink, openBrowser }] = await Promise.all([
+  const [{ startWebServer, WEB_PORT_SCAN_LIMIT }, { createRuntime, shutdownRuntime }, { hyperlink, openBrowser }] = await Promise.all([
     import('./web-server.js'),
     import('./runtime.js'),
     import('./browser.js'),
@@ -915,7 +916,9 @@ async function runWebCommand(opts) {
   const token = opts.token ?? process.env.GEINI_WEB_TOKEN ?? null
   let runtime = null
   const host = opts.host ?? '127.0.0.1'
-  const port = opts.port ?? 8787
+  // 没写 --port 时用默认端口，被占用就顺延到下一个可用端口；显式 --port 保持严格（脚本/WebView 需要确定地址）。
+  const port = opts.port ?? 8687
+  const fallbackPorts = opts.port == null
 
   const ready = createRuntime({
     cwd,
@@ -936,15 +939,26 @@ async function runWebCommand(opts) {
         runtimeReady: ready,
         host,
         port,
+        fallbackPorts,
         token,
       })
     } catch (error) {
       if (error?.code !== 'EADDRINUSE') throw error
+      if (fallbackPorts) {
+        const lastPort = Math.min(port + WEB_PORT_SCAN_LIMIT - 1, 65535)
+        const range = lastPort > port ? `${port}-${lastPort}` : String(port)
+        process.stderr.write(`端口 ${range} 都已被占用（EADDRINUSE）。\n`)
+        process.stderr.write('  可以用 --port 指定其他端口，例如：geini web --port ' + Math.min(port + 1, 65535) + '\n')
+        return 1
+      }
       const url = `http://${host}:${port}`
       process.stderr.write(`端口 ${port} 已被占用（EADDRINUSE）：${hyperlink(url)}\n`)
       process.stderr.write('  已经有 geini web 在这个端口上。想开新的：geini web --port ' + (port + 1) + '\n')
       if (opts.open) openBrowser(url)
       return 1
+    }
+    if (fallbackPorts && port > 0 && server.port !== port) {
+      process.stderr.write(`默认端口 ${port} 已被占用，已自动改用 ${server.port}。\n`)
     }
     const browserUrl = token ? `${server.url}/?token=${encodeURIComponent(token)}` : server.url
     process.stdout.write(

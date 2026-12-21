@@ -10,6 +10,13 @@ import { tuiScrollbarLayout } from './frame.js'
 import { tuiPopupHit, tuiTabHit } from './hit.js'
 import { reduceTuiQuestionKey } from './question.js'
 import { clearTuiSelection, extendTuiSelection, startTuiSelection } from './select.js'
+import {
+  PASTE_END,
+  PASTE_START,
+  bracketedPasteText,
+  normalizePastedText,
+  pastedDocumentText,
+} from './paste.js'
 
 export { tuiPopupHit, tuiTabHit } from './hit.js'
 
@@ -165,6 +172,23 @@ export function reduceTuiPickerKey(state, key) {
   return null
 }
 
+function insertTuiInput(state, raw) {
+  const text = sanitizeTuiText(raw).replace(/[\r\n\t]/g, ' ')
+  if (!text) return
+  const chars = Array.from(state.input)
+  chars.splice(state.cursor, 0, ...Array.from(text))
+  let cursor = state.cursor + Array.from(text).length
+  if (chars.length > 4096) {
+    const dropped = chars.length - 4096
+    chars.splice(0, dropped)
+    cursor = Math.max(0, cursor - dropped)
+  }
+  state.input = chars.join('')
+  state.cursor = Math.min(chars.length, cursor)
+  if (state.readText) closeSuggestions(state)
+  else refreshSuggestions(state)
+}
+
 export function reduceTuiKey(state, key, now = Date.now()) {
   const mouse = typeof key === 'string' ? key.match(SGR_MOUSE) : null
   if (mouse) {
@@ -186,6 +210,22 @@ export function reduceTuiKey(state, key, now = Date.now()) {
       pressed: code !== 3,
       now,
     })
+  }
+  const pasteRaw = typeof key === 'string' ? bracketedPasteText(key) : null
+  // 直接传入的多行字符串（非括号粘贴的宿主或测试）同样走粘贴逻辑；单字符按键不受影响。
+  const rawPaste = pasteRaw !== null || (typeof key === 'string' && key !== '\r' && key !== '\n' && /[\r\n]/.test(key) && key.length > 1)
+  if (rawPaste) {
+    const text = normalizePastedText(pasteRaw ?? key)
+    // 密钥/选择器/确认态里不生成文档：压成单行按普通输入处理，选择器与提问面板维持原行为。
+    if (state.picker || state.question) return null
+    if (state.readText || state.permission) {
+      insertTuiInput(state, text.replace(/\n/g, ' '))
+      return null
+    }
+    const docText = pastedDocumentText(text)
+    if (docText !== null) return { type: 'paste-document', text: docText }
+    insertTuiInput(state, text)
+    return null
   }
   // 分步输入（/model）：回车提交原值，Esc/Ctrl+G 取消。
   // 历史回溯必须挡掉，否则会把上一条命令带进密钥输入框。
@@ -215,6 +255,9 @@ export function reduceTuiKey(state, key, now = Date.now()) {
       state.cursor--
       if (state.readText) closeSuggestions(state)
       else refreshSuggestions(state)
+    } else if (state.pendingDocs?.length) {
+      state.pendingDocs.pop()
+      refreshSuggestions(state)
     }
     return null
   }
@@ -297,20 +340,7 @@ export function reduceTuiKey(state, key, now = Date.now()) {
     return null
   }
   if (key.startsWith('\x1b')) return null
-  const text = sanitizeTuiText(key).replace(/[\r\n\t]/g, ' ')
-  if (!text) return null
-  const list = chars()
-  list.splice(state.cursor, 0, ...Array.from(text))
-  let cursor = state.cursor + Array.from(text).length
-  if (list.length > 4096) {
-    const dropped = list.length - 4096
-    list.splice(0, dropped)
-    cursor = Math.max(0, cursor - dropped)
-  }
-  state.input = list.join('')
-  state.cursor = Math.min(list.length, cursor)
-  if (state.readText) closeSuggestions(state)
-  else refreshSuggestions(state)
+  insertTuiInput(state, key)
   return null
 }
 
@@ -319,6 +349,15 @@ export function parseKeys(data) {
   let i = 0
   while (i < data.length) {
     const rest = data.slice(i)
+    // 括号粘贴整段只产出一个键：内部换行不能被拆成回车逐个提交。
+    if (rest.startsWith(PASTE_START)) {
+      const end = rest.indexOf(PASTE_END, PASTE_START.length)
+      if (end < 0) break
+      const stop = end + PASTE_END.length
+      keys.push(rest.slice(0, stop))
+      i += stop
+      continue
+    }
     const mouse = rest.match(/^\x1b\[<\d+;\d+;\d+[Mm]/)
     if (mouse) {
       keys.push(mouse[0])
