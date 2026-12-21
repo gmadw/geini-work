@@ -17,6 +17,7 @@ geini work 是一个零运行时依赖的编程智能体，提供终端和浏览
 - [ACP、验证与顾问](#acp验证与顾问)
 - [Worktree 与定时任务](#worktree-与定时任务)
 - [安装与构建](#安装与构建)
+- [版本号管理](#版本号管理)
 - [项目结构](#项目结构)
 - [验证与排障](#验证与排障)
 - [当前边界](#当前边界)
@@ -114,6 +115,12 @@ geini digest big.log --question "限流怎么做的"
 geini digest big.log --only c3,c7 --parallel 4
 geini digest big.log --ranges 1-400
 geini digest big.log --manifest --out chunks.json
+
+# 版本号
+geini --version
+geini version
+geini version check
+geini version bump patch --notes "- 修复退出时报错"
 ```
 
 会话内常用斜杠命令：
@@ -605,6 +612,31 @@ node scripts/build-cli.mjs --all
 - `bin/geini.js` 保持可直接运行，构建不改变源码入口。
 - `geini web` 需要源码目录中的 `web/` 静态资源。
 
+## 版本号管理
+
+版本号的唯一事实来源是 `package.json` 的 `version` 字段（SemVer：`MAJOR.MINOR.PATCH[-prerelease]`）。CLI、TUI、Web `/api/state` 与内置 MCP 服务器都从它派生，不在别处硬编码；CHANGELOG 记录每个版本的变更。
+
+```bash
+# 查看当前版本（--json 输出机器可读信息）
+geini --version
+geini version
+geini version --json
+
+# 检查 package.json 与 CHANGELOG.md 是否一致（退出码非 0 表示不一致）
+geini version check
+npm run version:check
+
+# 递增版本号：同时写 package.json 与 CHANGELOG.md
+geini version bump patch --notes "- 修复退出时报错"
+node scripts/version.mjs minor --dry-run
+node scripts/version.mjs --set 1.0.0 --tag
+```
+
+- `bump` 支持 `patch | minor | major | prerelease | prepatch | preminor | premajor`；`--prerelease-id beta` 可指定预发布标识。
+- 不带 `--notes` 时，会把 `CHANGELOG.md` 里 `## [Unreleased]` 的现有条目搬到新版本下。
+- `--dry-run` 只打印结果，不改文件、不提交；`--tag` 在写文件后执行 `git add`、`git commit` 并打附注标签 `v<version>`。
+- 发布后如需刷新依赖体检报告里的版本号，再跑一次 `node scripts/dep-health.mjs --out docs/dependency-health.md`。
+
 ## 项目结构
 
 | 路径 | 职责 |
@@ -616,11 +648,13 @@ node scripts/build-cli.mjs --all
 | `src/shell-*.js` | Git Bash 检测、shell 选择与 cmd 兼容 |
 | `src/llm.js`、`core/providers/` | 模型协议适配 |
 | `core/` | 平台无关内核，禁止引用 Node 内置模块 |
+| `core/version.js`、`src/version.js` | SemVer 解析/比较/递增、CHANGELOG 维护与版本一致性检查 |
+| `CHANGELOG.md` | 版本变更记录，最新条目必须与 `package.json` 的 `version` 一致 |
 | `web/` | 浏览器/PWA 工作台 |
 | `mcp/` | 项目内置 MCP 与共享库 |
 | `skills/` | 项目技能 |
 | `test/` | 主验证套件、专项回归与 fixtures |
-| `scripts/` | 构建、基准与依赖检查 |
+| `scripts/` | 构建、版本发布、基准与依赖检查 |
 | `docs/` | 架构决策与专题文档 |
 | `vendor/` | 多平台 ripgrep |
 

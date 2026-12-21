@@ -350,6 +350,25 @@ import {
   progressSnapshot,
   todoProgress,
 } from '../core/progress.js'
+import {
+  bumpVersion,
+  compareVersions,
+  formatVersion,
+  hasChangelogEntry,
+  isValidVersion,
+  latestChangelogVersion,
+  parseVersion,
+  releaseChangelog,
+} from '../core/version.js'
+import {
+  APP_NAME,
+  APP_VERSION,
+  bumpProjectVersion,
+  checkVersionConsistency,
+  getAppInfo,
+  getAppVersion,
+  versionLine,
+} from '../src/version.js'
 
 let passed = 0
 let failed = 0
@@ -1579,6 +1598,10 @@ await check('web ui: /api/recall 只读白名单，读入后写进当前会话',
 
     // 注入的消息已经落进当前会话：恢复这个会话时能看到它。
     const state = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(state.app?.version, APP_VERSION, '/api/state 带当前版本号')
+    assert.equal(state.app?.name, APP_NAME)
+    const versionPayload = await (await fetch(`${server.url}/api/version`)).json()
+    assert.equal(versionPayload.version, APP_VERSION, '/api/version 带当前版本号')
     const detail = await (await fetch(`${server.url}/api/session?id=${state.sessionId}`)).json()
     assert.ok(JSON.stringify(detail.messages ?? []).includes('会话档案已读入'))
 
@@ -6545,7 +6568,7 @@ await check('startup: help works without configuration', () => {
   const output = execFileSync(process.execPath, [path.join(import.meta.dirname, '..', 'start.js'), '--help'], {
     encoding: 'utf8',
   })
-  assert.match(output, /geini work — a minimal CLI coding agent/)
+  assert.match(output, /geini work(?: v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)? — a minimal CLI coding agent/)
 })
 
 await check('startup: config command saves model settings to config.json and models.json', async () => {
@@ -25860,6 +25883,146 @@ await check('voice: Web 语音端点保存配置，并走 OpenAI 与百炼两套
     if (before === null) await rm(configFile, { force: true })
     else await writeFile(configFile, before, 'utf8')
     await rm(webRoot, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('version: semver parsing, comparison and bumping follow SemVer', () => {
+  const parsed = parseVersion('1.2.3-beta.1+build.5')
+  assert.deepEqual(parsed, { major: 1, minor: 2, patch: 3, prerelease: ['beta', '1'], build: ['build', '5'] })
+  assert.equal(formatVersion(parsed), '1.2.3-beta.1+build.5')
+  assert.equal(isValidVersion('0.1.0'), true)
+  assert.equal(isValidVersion('v1.0.0'), false)
+  assert.equal(isValidVersion('1.2'), false)
+  assert.equal(isValidVersion('01.2.3'), false)
+
+  assert.equal(compareVersions('0.1.0', '0.2.0'), -1)
+  assert.equal(compareVersions('1.0.0', '1.0.0'), 0)
+  assert.equal(compareVersions('1.0.0-alpha', '1.0.0'), -1)
+  assert.equal(compareVersions('1.0.0-alpha.2', '1.0.0-alpha.10'), -1)
+  assert.equal(compareVersions('1.0.0-alpha', '1.0.0-beta'), -1)
+  assert.equal(compareVersions('1.0.0+build.1', '1.0.0'), 0)
+
+  assert.equal(bumpVersion('0.1.0', 'patch'), '0.1.1')
+  assert.equal(bumpVersion('0.1.9', 'minor'), '0.2.0')
+  assert.equal(bumpVersion('1.2.3', 'major'), '2.0.0')
+  assert.equal(bumpVersion('1.2.3', 'prerelease'), '1.2.4-0')
+  assert.equal(bumpVersion('1.2.3-0', 'prerelease'), '1.2.3-1')
+  assert.equal(bumpVersion('1.2.3', 'prerelease', { prereleaseId: 'beta' }), '1.2.4-beta.0')
+  assert.equal(bumpVersion('1.2.3-beta.1', 'prerelease', { prereleaseId: 'beta' }), '1.2.3-beta.2')
+  assert.equal(bumpVersion('1.2.3-beta.1', 'patch'), '1.2.3')
+  assert.equal(bumpVersion('1.2.3-beta.1', 'minor'), '1.3.0')
+  assert.equal(bumpVersion('1.2.3', 'preminor', { prereleaseId: 'rc' }), '1.3.0-rc.0')
+  assert.throws(() => bumpVersion('1.2', 'patch'), /无效的版本号/)
+  assert.throws(() => bumpVersion('0.1.0', 'banana'), /未知的版本类型/)
+  assert.throws(() => parseVersion('nope'), /SemVer/)
+})
+
+await check('version: changelog release moves unreleased notes under the new version', () => {
+  const base = '# Changelog\n\n## [Unreleased]\n\n- 修了一个 bug\n\n## [0.1.0] - 2026-01-01\n\n- init\n'
+  const next = releaseChangelog(base, { version: '0.1.1', date: '2026-12-21' })
+  assert.match(next, /## \[Unreleased\]\n\n## \[0\.1\.1\] - 2026-12-21\n\n- 修了一个 bug/)
+  assert.match(next, /## \[0\.1\.0\] - 2026-01-01\n\n- init/)
+  assert.equal(latestChangelogVersion(next), '0.1.1')
+  assert.equal(hasChangelogEntry(next, '0.1.1'), true)
+  assert.equal(hasChangelogEntry(next, '9.9.9'), false)
+  assert.throws(() => releaseChangelog(next, { version: '0.1.1', date: '2026-12-22' }), /已存在/)
+
+  const withNotes = releaseChangelog(base, { version: '0.2.0', date: '2026-12-21', notes: '### Added\n- 新功能' })
+  assert.match(withNotes, /## \[0\.2\.0\] - 2026-12-21\n\n### Added\n- 新功能/)
+  assert.match(withNotes, /## \[Unreleased\]\n\n## \[0\.2\.0\]/, 'Unreleased 段落被搬走后清空')
+
+  const seeded = releaseChangelog('', { version: '1.0.0', date: '2026-12-21', notes: '- 首发' })
+  assert.match(seeded, /^# Changelog/)
+  assert.equal(latestChangelogVersion(seeded), '1.0.0')
+})
+
+await check('version: app version comes from package.json and matches CHANGELOG', async () => {
+  const rootDir = path.resolve(import.meta.dirname, '..')
+  const pkg = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'))
+  assert.equal(APP_VERSION, pkg.version)
+  assert.equal(getAppVersion(), pkg.version)
+  assert.equal(APP_NAME, pkg.name)
+  assert.equal(isValidVersion(pkg.version), true)
+  assert.equal(versionLine(), `${pkg.name} ${pkg.version}`)
+  assert.equal(getAppInfo().version, pkg.version)
+  const changelog = await readFile(path.join(rootDir, 'CHANGELOG.md'), 'utf8')
+  assert.equal(latestChangelogVersion(changelog), pkg.version, 'CHANGELOG 最新条目必须等于 package.json 版本')
+  const report = checkVersionConsistency()
+  assert.equal(report.ok, true, report.checks.map(item => `${item.name}:${item.detail}`).join('; '))
+})
+
+await check('version: cli --version, version and version check print the package version', async () => {
+  const rootDir = path.resolve(import.meta.dirname, '..')
+  const pkg = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'))
+  const bin = path.join(rootDir, 'bin', 'geini.js')
+  const home = await mkdtemp(path.join(tmpdir(), 'geini-version-cli-'))
+  const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') }
+  const run = (...args) => execFileSync(process.execPath, [bin, ...args], { env, cwd: home, encoding: 'utf8', timeout: 60_000 })
+  try {
+    assert.equal(run('--version').trim(), `${pkg.name} ${pkg.version}`)
+    assert.equal(run('-v').trim(), `${pkg.name} ${pkg.version}`)
+    assert.equal(run('-V').trim(), `${pkg.name} ${pkg.version}`)
+    const json = JSON.parse(run('version', '--json'))
+    assert.equal(json.name, pkg.name)
+    assert.equal(json.version, pkg.version)
+    assert.equal(typeof json.node, 'string')
+    assert.match(run('version'), new RegExp(`${pkg.name.replace(/\s+/g, '\\s+')} ${pkg.version.replace(/\./g, '\\.')}`))
+    assert.match(run('version', 'check'), /version check passed/)
+    const help = run('--help')
+    assert.match(help, new RegExp(`geini work v?${pkg.version.replace(/\./g, '\\.')}`))
+    assert.match(help, /geini version bump/)
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('version: bump script updates package.json and CHANGELOG.md, dry-run touches nothing', async () => {
+  const rootDir = path.resolve(import.meta.dirname, '..')
+  const script = path.join(rootDir, 'scripts', 'version.mjs')
+  const pkgBefore = await readFile(path.join(rootDir, 'package.json'), 'utf8')
+  const logBefore = await readFile(path.join(rootDir, 'CHANGELOG.md'), 'utf8')
+  const dry = execFileSync(process.execPath, [script, 'patch', '--dry-run'], { cwd: rootDir, encoding: 'utf8', timeout: 60_000 })
+  assert.match(dry, /将把版本从 .* 更新为 /)
+  assert.equal(await readFile(path.join(rootDir, 'package.json'), 'utf8'), pkgBefore, 'dry-run 不改 package.json')
+  assert.equal(await readFile(path.join(rootDir, 'CHANGELOG.md'), 'utf8'), logBefore, 'dry-run 不改 CHANGELOG.md')
+  const checked = execFileSync(process.execPath, [script, '--check'], { cwd: rootDir, encoding: 'utf8', timeout: 60_000 })
+  assert.match(checked, /版本号检查通过/)
+
+  const temp = await mkdtemp(path.join(tmpdir(), 'geini-version-bump-'))
+  try {
+    await writeFile(path.join(temp, 'package.json'), `${JSON.stringify({ name: 'demo', version: '1.2.3' }, null, 2)}\n`)
+    await writeFile(path.join(temp, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n- 修了一个问题\n\n## [1.2.3] - 2026-01-01\n\n- 初始\n')
+    const dryRun = bumpProjectVersion({ root: temp, release: 'patch', dryRun: true })
+    assert.equal(dryRun.to, '1.2.4')
+    assert.equal(JSON.parse(await readFile(path.join(temp, 'package.json'), 'utf8')).version, '1.2.3')
+    const minor = bumpProjectVersion({ root: temp, release: 'minor' })
+    assert.equal(minor.from, '1.2.3')
+    assert.equal(minor.to, '1.3.0')
+    assert.equal(JSON.parse(await readFile(path.join(temp, 'package.json'), 'utf8')).version, '1.3.0')
+    const logAfter = await readFile(path.join(temp, 'CHANGELOG.md'), 'utf8')
+    assert.match(logAfter, /## \[Unreleased\]\n\n## \[1\.3\.0\] - \d{4}-\d{2}-\d{2}\n\n- 修了一个问题/)
+    assert.equal(latestChangelogVersion(logAfter), '1.3.0')
+    assert.equal(checkVersionConsistency({ root: temp }).ok, true)
+    assert.throws(() => bumpProjectVersion({ root: temp, set: '1.0.0' }), /必须高于当前版本/)
+    assert.throws(() => bumpProjectVersion({ root: temp, release: 'banana' }), /未知的版本类型/)
+  } finally {
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('version: built-in MCP servers report the package version', async () => {
+  const rootDir = path.resolve(import.meta.dirname, '..')
+  const pkg = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'))
+  const input = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`
+  for (const name of ['json', 'git', 'text', 'fs-map']) {
+    const out = execFileSync(process.execPath, [path.join(rootDir, 'mcp', `${name}.mjs`)], {
+      input,
+      encoding: 'utf8',
+      timeout: 30_000,
+    })
+    const line = out.split(/\r?\n/).find(item => item.trim().startsWith('{'))
+    const parsed = JSON.parse(line)
+    assert.equal(parsed.result?.serverInfo?.version, pkg.version, `mcp/${name}.mjs 报告 package.json 版本`)
   }
 })
 

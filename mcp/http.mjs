@@ -5,6 +5,7 @@
 import net from 'node:net'
 import { lookup, resolve } from 'node:dns/promises'
 import { startServer, defineTool, text } from './_lib/server.mjs'
+import { APP_VERSION } from '../src/version.js'
 import { requireString, optionalString, optionalInt } from './_lib/args.mjs'
 
 const MAX_BYTES = 512 * 1024
@@ -184,4 +185,4 @@ const tools = [
   }),
 ]
 
-startServer({ name: 'geini-http', version: '0.1.0', tools })
+startServer({ name: 'geini-http', version: APP_VERSION || '0.0.0', tools })

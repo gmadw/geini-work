@@ -18,7 +18,9 @@
     "bench:long-task": "node scripts/long-task-quality.mjs --out docs/long-task-quality.md",
     "dep-health": "node scripts/dep-health.mjs",
     "insights": "node scripts/insights-report.mjs",
-    "build:cli": "node scripts/build-cli.mjs"
+    "build:cli": "node scripts/build-cli.mjs",
+    "version:check": "node scripts/version.mjs --check",
+    "version:bump": "node scripts/version.mjs"
   },
   "files": [
     "bin",
@@ -28,7 +30,8 @@
     "mcp",
     "start.js",
     "start.cmd",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "dependencies": {},
   "license": "MIT"

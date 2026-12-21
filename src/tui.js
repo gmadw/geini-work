@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
@@ -36,18 +36,11 @@ import {
 } from './tui-render.js'
 import { applyAwaiting, applyToolEnd, applyToolStart, applyTodos, applyTurnStart, createProgressState, progressSnapshot } from '../core/progress.js'
 import { usageBadge } from '../core/ledger.js'
+import { APP_VERSION as VERSION } from './version.js'
 
 export * from './tui-render.js'
 export * from './tui-keys.js'
 export * from './tui-tabs.js'
-
-const VERSION = (() => {
-  try {
-    return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version ?? ''
-  } catch {
-    return ''
-  }
-})()
 
 const NATIVE_SCROLL_KEYS = new Set([
   '\x1b[1;5A', '\x1b[1;5B',

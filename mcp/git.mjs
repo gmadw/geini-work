@@ -4,6 +4,7 @@
 
 import { execFile } from 'node:child_process'
 import { startServer, defineTool, text } from './_lib/server.mjs'
+import { APP_VERSION } from '../src/version.js'
 import { gitArgs } from '../src/git-args.js'
 import { requireString, optionalString, optionalInt, optionalBool } from './_lib/args.mjs'
 
@@ -194,4 +195,4 @@ const tools = [
   }),
 ]
 
-startServer({ name: 'geini-git', version: '0.1.0', tools })
+startServer({ name: 'geini-git', version: APP_VERSION || '0.0.0', tools })

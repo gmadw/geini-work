@@ -1,11 +1,15 @@
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
 const entry = join(root, 'bin', 'geini.js')
+
+// 单文件产物里没有磁盘上的 package.json：把当前版本号在编译期注入，
+// 作为 src/version.js 的兜底值，仍然以 package.json 为唯一事实来源。
+const buildVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version ?? ''
 
 const TARGETS = {
   'bun-windows-x64': { out: 'geini.exe', rg: 'rg.exe', host: 'win32' },
@@ -59,7 +63,11 @@ for (const target of targets) {
     process.exit(1)
   }
   const outfile = join(dist, spec.out)
-  const argv = ['build', '--compile', '--target', target, entry, '--outfile', outfile]
+  const argv = [
+    'build', '--compile', '--target', target,
+    '--define', `process.env.GEINI_BUILD_VERSION=${JSON.stringify(buildVersion)}`,
+    entry, '--outfile', outfile,
+  ]
   const result = /\.(cmd|bat)$/i.test(bun)
     ? spawnSync(`"${bun}" ${argv.map(piece => (piece.includes(' ') ? `"${piece}"` : piece)).join(' ')}`, {
         stdio: 'inherit',

@@ -68,6 +68,7 @@ import { createUsageMeter } from './usage-meter.js'
 import { addJob, computeNextRun, loadCron, normalizeSchedule, removeJob, resolveJobCwd, resolveJobSessionId, runJobById, updateJob } from './cron.js'
 import { createCronRunner } from './cron-runner.js'
 import { startCronScheduler } from './cron-scheduler.js'
+import { APP_NAME, APP_VERSION } from './version.js'
 import { MODES, assertModeForHost } from '../core/permissions.js'
 import { argumentChoices, commandList } from '../core/commands.js'
 import { WEB_EVENTS as E, normalizePermissionAnswer, sseFrame } from '../core/protocol.js'
@@ -1544,6 +1545,11 @@ export async function startWebServer({
         return
       }
 
+      if (pathname === '/api/version' && method === 'GET') {
+        sendJson(res, 200, { ok: true, name: APP_NAME, version: APP_VERSION, node: process.version })
+        return
+      }
+
       if (pathname === '/api/state' && method === 'GET') {
         // 登记表读坏了不能让整个工作台起不来：顶栏退回模型 ID，错误留给模型面板去说。
         let modelName = modelLabel(null, liveConfig.model)
@@ -1556,6 +1562,7 @@ export async function startWebServer({
         sendJson(res, 200, {
           ok: true,
           name: 'geini',
+          app: { name: APP_NAME, version: APP_VERSION },
           cwd: state.cwd,
           model: liveConfig.model,
           modelName,

@@ -4,6 +4,7 @@
 import { readdir, stat, lstat } from 'node:fs/promises'
 import path from 'node:path'
 import { startServer, defineTool, text } from './_lib/server.mjs'
+import { APP_VERSION } from '../src/version.js'
 import {
   requireString,
   optionalInt,
@@ -244,4 +245,4 @@ const tools = [
   }),
 ]
 
-startServer({ name: 'geini-fs-map', version: '0.1.0', tools })
+startServer({ name: 'geini-fs-map', version: APP_VERSION || '0.0.0', tools })

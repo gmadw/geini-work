@@ -11,11 +11,27 @@ import { isInteractiveHost } from './host-tty.js'
 import { COLORS } from '../core/tui/palette.js'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import {
+  APP_VERSION,
+  bumpProjectVersion,
+  checkVersionConsistency,
+  createReleaseTag,
+  getAppInfo,
+  versionLine,
+} from './version.js'
 
-const HELP = `geini work — a minimal CLI coding agent
+const VERSION_TAG = APP_VERSION ? ` v${APP_VERSION}` : ''
+
+const HELP = `geini work${VERSION_TAG} — a minimal CLI coding agent
 
 Usage:
   geini                        start interactive session
+  geini --version              print the version and exit
+  geini version [--json]       show version details
+  geini version check          check package.json and CHANGELOG.md agree
+  geini version bump <patch|minor|major|prerelease> [--notes "<text>"] [--dry-run] [--tag]
+                               bump package.json + CHANGELOG.md; --tag commits and tags
+                               (same as node scripts/version.mjs)
   geini -p "<prompt>" [--attach <file>]  run one prompt and exit
   geini assistant              assistant mode: route tasks to projects and sub-agents
   geini -ast                   same as "geini assistant"
@@ -131,6 +147,7 @@ Options:
   --fullscreen / -fs     alt-screen UI (own scrollbar, in-app selection);
                            default is document mode (terminal owns scrolling)
   --cwd <dir>              working directory (default: process.cwd())
+  -v, --version            print the version and exit
   -h, --help               show this help
 
 Extensions (all optional, shared across every workspace):
@@ -174,12 +191,14 @@ export function parseArgs(argv) {
     '--kind', '--session',
     '--question', '--chunk-tokens', '--parallel', '--max-chunks', '--only', '--ranges',
     '--allow-unattended', '--goal', '--goal-turns', '--goal-tokens', '--max-continues',
-    '--advisor',
+    '--advisor', '--notes', '--prerelease-id',
   ])
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '-h' || arg === '--help') opts.help = true
+    else if (arg === '--version' || arg === '-v' || arg === '-V') opts.version = true
+    else if (arg === '--tag') opts.tag = true
     else if (arg === '--mock') opts.mock = true
     else if (arg === '-ast' || arg === '--assistant') opts.assistant = true
     else if (arg === '--assistant-autonomy') opts.assistantAutonomy = true
@@ -249,6 +268,8 @@ export function parseArgs(argv) {
       else if (arg === '--goal-turns') opts.goalTurns = Number(value)
       else if (arg === '--goal-tokens') opts.goalTokens = Number(value)
       else if (arg === '--max-continues') opts.maxContinues = Number(value)
+      else if (arg === '--notes') opts.notes = value
+      else if (arg === '--prerelease-id') opts.prereleaseId = value
       else if (arg === '--attach') opts.attachments = [...(opts.attachments ?? []), value]
       else if (arg === '--allow-unattended') {
         // 允许重复传或逗号分隔：--allow-unattended acceptEdits --allow-unattended bypassPermissions
@@ -976,10 +997,63 @@ async function runWebCommand(opts) {
   }
 }
 
+// 版本子命令：show 只读展示，check 校验 package.json 与 CHANGELOG 一致，
+// bump 与 scripts/version.mjs 共用同一套递增逻辑，避免两处规则漂移。
+async function runVersionCommand(opts) {
+  const action = opts._[1] ?? 'show'
+  if (action === 'show' || action === 'current') {
+    const info = getAppInfo()
+    if (opts.json) process.stdout.write(`${JSON.stringify(info, null, 2)}\n`)
+    else process.stdout.write(`${versionLine()}\nnode ${info.node}\npackage ${info.package}\n`)
+    return 0
+  }
+  if (action === 'check') {
+    const report = checkVersionConsistency()
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`)
+    } else {
+      for (const item of report.checks) {
+        process.stdout.write(`${item.ok ? 'ok  ' : 'FAIL'} ${item.name}: ${item.detail}\n`)
+      }
+      process.stdout.write(report.ok ? 'version check passed\n' : 'version check failed\n')
+    }
+    return report.ok ? 0 : 1
+  }
+  if (action === 'bump') {
+    const release = opts._[2] ?? null
+    if (!release && !opts.set) {
+      throw new Error('用法：geini version bump <patch|minor|major|prerelease>，或 geini version bump --set <x.y.z>')
+    }
+    const result = bumpProjectVersion({
+      release,
+      set: opts.set ?? null,
+      prereleaseId: opts.prereleaseId ?? '',
+      notes: opts.notes ?? '',
+      dryRun: opts.dryRun === true,
+    })
+    let tag = null
+    if (opts.tag) tag = createReleaseTag({ version: result.to, dryRun: opts.dryRun === true })
+    if (opts.json) {
+      process.stdout.write(`${JSON.stringify({ ok: true, from: result.from, to: result.to, dryRun: result.dryRun, tag }, null, 2)}\n`)
+    } else {
+      process.stdout.write(`${result.dryRun ? 'would bump' : 'bumped'} ${result.from} → ${result.to}\n`)
+      if (tag) process.stdout.write(tag.dryRun ? `  [dry-run] ${tag.command}\n` : `  tagged ${tag.tag}\n`)
+      else if (!result.dryRun) process.stdout.write(`  updated package.json + CHANGELOG.md; commit and tag v${result.to} when ready\n`)
+    }
+    return 0
+  }
+  throw new Error(`未知的 version 子命令 "${action}"：可用 show | check | bump`)
+}
+
 export async function main(argv) {
   const opts = parseArgs(argv)
   if (opts.help) {
     process.stdout.write(HELP)
+    return 0
+  }
+  if (opts.version) {
+    if (opts.json) process.stdout.write(`${JSON.stringify(getAppInfo(), null, 2)}\n`)
+    else process.stdout.write(`${versionLine()}\n`)
     return 0
   }
   if (opts.attachments?.length && (
@@ -998,6 +1072,10 @@ export async function main(argv) {
   }
 
   const sub = opts._[0]
+
+  if (sub === 'version') {
+    return runVersionCommand(opts)
+  }
 
   // -ast 只在"没有子命令"时是助理模式开关：cron add --assistant 指的是"这个任务跑助理模式"，
   // 不该把整个进程变成 Router。

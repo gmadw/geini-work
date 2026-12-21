@@ -7,6 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { startServer, defineTool, text } from './_lib/server.mjs'
+import { APP_VERSION } from '../src/version.js'
 import { SUPPORTED_EXTENSIONS, extractSymbols, familyOf, toPosix } from './_lib/symbols.mjs'
 import {
   requireString,
@@ -326,4 +327,4 @@ const tools = [
   }),
 ]
 
-startServer({ name: 'geini-index', version: '0.1.0', tools })
+startServer({ name: 'geini-index', version: APP_VERSION || '0.0.0', tools })

@@ -2,6 +2,7 @@
 // 纯计算、无 IO，模型改配置或看数据时不必自己拼 jq / python -c。
 
 import { startServer, defineTool, text } from './_lib/server.mjs'
+import { APP_VERSION } from '../src/version.js'
 import { requireString, optionalString, optionalInt, optionalBool } from './_lib/args.mjs'
 
 const MAX_INPUT = 2_000_000
@@ -275,4 +276,4 @@ function sortDeep(value) {
   return value
 }
 
-startServer({ name: 'geini-json', version: '0.1.0', tools })
+startServer({ name: 'geini-json', version: APP_VERSION || '0.0.0', tools })

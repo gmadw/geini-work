@@ -3,6 +3,7 @@
 // 不写入、不碰长期记忆，也不给模型任意读本地文件的能力。
 
 import { startServer, defineTool, text } from './_lib/server.mjs'
+import { APP_VERSION } from '../src/version.js'
 import { optionalBool, optionalInt, optionalString, requireString } from './_lib/args.mjs'
 import {
   MAX_MESSAGE_CHARS,
@@ -202,4 +203,4 @@ const tools = [
   }),
 ]
 
-startServer({ name: 'session-recall', version: '0.1.0', tools })
+startServer({ name: 'session-recall', version: APP_VERSION || '0.0.0', tools })

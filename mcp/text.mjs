@@ -6,6 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { unifiedPatch } from '../core/diff.js'
 import { estimateTokens } from '../core/compact.js'
 import { startServer, defineTool, text } from './_lib/server.mjs'
+import { APP_VERSION } from '../src/version.js'
 import { requireString, optionalString, optionalInt, optionalBool, resolveInside } from './_lib/args.mjs'
 
 const MAX_INPUT = 1_000_000
@@ -178,4 +179,4 @@ const tools = [
   }),
 ]
 
-startServer({ name: 'geini-text', version: '0.1.0', tools })
+startServer({ name: 'geini-text', version: APP_VERSION || '0.0.0', tools })
