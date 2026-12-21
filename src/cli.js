@@ -11,11 +11,11 @@ import { isInteractiveHost } from './host-tty.js'
 import { COLORS } from '../core/tui/palette.js'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
+import { RELEASE_TYPES } from '../core/version.js'
 import {
   APP_VERSION,
   bumpProjectVersion,
   checkVersionConsistency,
-  createReleaseTag,
   getAppInfo,
   versionLine,
 } from './version.js'
@@ -31,7 +31,7 @@ Usage:
   geini version check          check package.json and CHANGELOG.md agree
   geini version bump <patch|minor|major|prerelease> [--notes "<text>"] [--dry-run] [--tag]
                                bump package.json + CHANGELOG.md; --tag commits and tags
-                               (same as node scripts/version.mjs)
+                               (also: geini version patch | geini version --set 1.0.0 --tag)
   geini -p "<prompt>" [--attach <file>]  run one prompt and exit
   geini assistant              assistant mode: route tasks to projects and sub-agents
   geini -ast                   same as "geini assistant"
@@ -1000,8 +1000,12 @@ async function runWebCommand(opts) {
 // 版本子命令：show 只读展示，check 校验 package.json 与 CHANGELOG 一致，
 // bump 与 scripts/version.mjs 共用同一套递增逻辑，避免两处规则漂移。
 async function runVersionCommand(opts) {
-  const action = opts._[1] ?? 'show'
-  if (action === 'show' || action === 'current') {
+  const first = opts._[1]
+  const shorthandRelease = first && RELEASE_TYPES.includes(first) ? first : null
+  const hasBumpFlags = Boolean(opts.set || opts.tag || opts.notes || opts.prereleaseId)
+  const action = first ?? 'show'
+  const wantsShow = (action === 'show' || action === 'current') && !hasBumpFlags
+  if (wantsShow) {
     const info = getAppInfo()
     if (opts.json) process.stdout.write(`${JSON.stringify(info, null, 2)}\n`)
     else process.stdout.write(`${versionLine()}\nnode ${info.node}\npackage ${info.package}\n`)
@@ -1019,10 +1023,12 @@ async function runVersionCommand(opts) {
     }
     return report.ok ? 0 : 1
   }
-  if (action === 'bump') {
-    const release = opts._[2] ?? null
+  // 三种写法等价：version bump patch / version patch / version --set 1.0.0 --tag。
+  const bumpMode = action === 'bump' || Boolean(shorthandRelease) || ((action === 'show' || action === 'current') && hasBumpFlags)
+  if (bumpMode) {
+    const release = action === 'bump' ? (opts._[2] ?? null) : shorthandRelease
     if (!release && !opts.set) {
-      throw new Error('用法：geini version bump <patch|minor|major|prerelease>，或 geini version bump --set <x.y.z>')
+      throw new Error('用法：geini version bump <patch|minor|major|prerelease>，或 geini version --set <x.y.z>')
     }
     const result = bumpProjectVersion({
       release,
@@ -1030,9 +1036,9 @@ async function runVersionCommand(opts) {
       prereleaseId: opts.prereleaseId ?? '',
       notes: opts.notes ?? '',
       dryRun: opts.dryRun === true,
+      tag: opts.tag === true,
     })
-    let tag = null
-    if (opts.tag) tag = createReleaseTag({ version: result.to, dryRun: opts.dryRun === true })
+    const tag = result.tag
     if (opts.json) {
       process.stdout.write(`${JSON.stringify({ ok: true, from: result.from, to: result.to, dryRun: result.dryRun, tag }, null, 2)}\n`)
     } else {
@@ -1042,7 +1048,7 @@ async function runVersionCommand(opts) {
     }
     return 0
   }
-  throw new Error(`未知的 version 子命令 "${action}"：可用 show | check | bump`)
+  throw new Error(`未知的 version 子命令 "${action}"：可用 show | check | bump | ${RELEASE_TYPES.join(' | ')}`)
 }
 
 export async function main(argv) {

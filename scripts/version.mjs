@@ -9,7 +9,6 @@ import {
   PROJECT_ROOT,
   bumpProjectVersion,
   checkVersionConsistency,
-  createReleaseTag,
   getAppInfo,
   versionLine,
 } from '../src/version.js'
@@ -122,12 +121,9 @@ function main(argv) {
     notes,
     date: opts.date ?? formatDate(),
     dryRun: opts.dryRun === true,
+    tag: opts.tag === true,
   })
-
-  let tag = null
-  if (opts.tag) {
-    tag = createReleaseTag({ root, version: result.to, dryRun: opts.dryRun === true })
-  }
+  const tag = result.tag
 
   if (json) {
     process.stdout.write(`${JSON.stringify({ ok: true, from: result.from, to: result.to, dryRun: result.dryRun, files: [result.packageFile, result.changelogFile], tag }, null, 2)}\n`)

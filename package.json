@@ -1,7 +1,21 @@
 {
   "name": "geini work",
   "version": "1.0.0",
-  "description": "A minimal, dependency-free CLI coding agent architecture: tool-use loop, permission gate, session transcript.",
+  "description": "A zero-dependency CLI and web coding agent: tool loop, permission gate, sessions, memory, skills/MCP, subagents and decision ledger.",
+  "author": "gmadw",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://gitcode.com/gmadw/geini-work.git"
+  },
+  "homepage": "https://gitcode.com/gmadw/geini-work#readme",
+  "keywords": [
+    "ai-agent",
+    "coding-agent",
+    "cli",
+    "mcp",
+    "zero-dependency"
+  ],
   "type": "module",
   "bin": {
     "geini": "bin/geini.js"
@@ -31,8 +45,8 @@
     "start.js",
     "start.cmd",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "LICENSE"
   ],
-  "dependencies": {},
-  "license": "MIT"
+  "dependencies": {}
 }

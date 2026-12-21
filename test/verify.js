@@ -25968,6 +25968,10 @@ await check('version: cli --version, version and version check print the package
     assert.equal(typeof json.node, 'string')
     assert.match(run('version'), new RegExp(`${pkg.name.replace(/\s+/g, '\\s+')} ${pkg.version.replace(/\./g, '\\.')}`))
     assert.match(run('version', 'check'), /version check passed/)
+    // 不带 bump 的简写同样必须生效：version patch / version --set。
+    const nextPatch = bumpVersion(pkg.version, 'patch')
+    assert.match(run('version', 'patch', '--dry-run'), new RegExp(`would bump .* → ${nextPatch.replace(/\./g, '\\.')}`))
+    assert.match(run('version', '--set', '9.8.7', '--dry-run'), /would bump .* → 9\.8\.7/)
     const help = run('--help')
     assert.match(help, new RegExp(`geini work v?${pkg.version.replace(/\./g, '\\.')}`))
     assert.match(help, /geini version bump/)
@@ -26005,6 +26009,36 @@ await check('version: bump script updates package.json and CHANGELOG.md, dry-run
     assert.equal(checkVersionConsistency({ root: temp }).ok, true)
     assert.throws(() => bumpProjectVersion({ root: temp, set: '1.0.0' }), /必须高于当前版本/)
     assert.throws(() => bumpProjectVersion({ root: temp, release: 'banana' }), /未知的版本类型/)
+  } finally {
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('version: release tag refuses a dirty worktree and does not half-bump files', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'geini-version-tag-'))
+  try {
+    execFileSync('git', ['init'], { cwd: temp, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: temp })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: temp })
+    await writeFile(path.join(temp, 'package.json'), `${JSON.stringify({ name: 'demo', version: '1.2.3' }, null, 2)}\n`)
+    await writeFile(path.join(temp, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-01-01\n\n- init\n')
+    execFileSync('git', ['add', '.'], { cwd: temp })
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: temp, stdio: 'ignore' })
+    await writeFile(path.join(temp, 'feature.js'), 'export const x = 1\n')
+    assert.throws(
+      () => bumpProjectVersion({ root: temp, release: 'patch', tag: true }),
+      /工作区还有未提交的改动/,
+    )
+    assert.equal(JSON.parse(await readFile(path.join(temp, 'package.json'), 'utf8')).version, '1.2.3', '预检失败不能先把版本号写掉')
+    assert.equal((await readFile(path.join(temp, 'CHANGELOG.md'), 'utf8')).includes('1.2.4'), false)
+    await rm(path.join(temp, 'feature.js'))
+    const tagged = bumpProjectVersion({ root: temp, release: 'patch', tag: true })
+    assert.equal(tagged.to, '1.2.4')
+    assert.equal(tagged.tag?.tag, 'v1.2.4')
+    const tags = execFileSync('git', ['tag', '-l'], { cwd: temp, encoding: 'utf8' }).trim()
+    assert.equal(tags, 'v1.2.4')
+    const status = execFileSync('git', ['status', '--porcelain'], { cwd: temp, encoding: 'utf8' }).trim()
+    assert.equal(status, '', '发布提交应把版本文件一并提交干净')
   } finally {
     await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

@@ -2,8 +2,23 @@
 
 geini work 是一个零运行时依赖的编程智能体，提供终端和浏览器两种使用方式。它支持工具调用、权限审批、长期记忆、技能与 MCP 扩展、子代理编排、会话恢复和决策账本，目标是在明确的安全边界内把任务真正执行完。
 
+**Node.js ≥ 22 · 零运行时依赖 · [MIT License](LICENSE)**
+
+> 项目仓库：<https://gitcode.com/gmadw/geini-work>  
+> Copyright (c) 2026 gmadw · 以 [MIT License](LICENSE) 开源
+
+## 功能特性
+
+- **终端 + 浏览器双端**：TUI、REPL 与 Web 工作台共用同一套内核和工具。
+- **可控的工具执行**：文件读写、命令执行、代码搜索与媒体查看都在权限模式和安全守卫下运行。
+- **长任务治理**：多轮窗口、输出截断续跑、上下文压缩、无效循环保护与预算收尾。
+- **多模型协议**：支持 Anthropic Messages、OpenAI Chat Completions、Responses、DashScope 与 Z.AI Agent Chat。
+- **扩展与编排**：技能、MCP、插件、钩子、子代理、助理模式、只读顾问与 ACP 互调。
+- **过程可追溯**：会话记录与决策账本支持 `why` / `replay` 审查，版本号与 CHANGELOG 由脚本统一管理。
+
 ## 目录
 
+- [功能特性](#功能特性)
 - [环境要求与快速开始](#环境要求与快速开始)
 - [常用命令](#常用命令)
 - [配置](#配置)
@@ -20,6 +35,7 @@ geini work 是一个零运行时依赖的编程智能体，提供终端和浏览
 - [版本号管理](#版本号管理)
 - [项目结构](#项目结构)
 - [验证与排障](#验证与排障)
+- [开源许可与版权](#开源许可与版权)
 - [当前边界](#当前边界)
 
 ## 环境要求与快速开始
@@ -49,10 +65,13 @@ npm run web
 启动脚本可以把 `geini` 安装为终端命令：
 
 ```bash
-node start.js 或
-node start.js install 或
+# 直接启动
+node start.js
+
+# 安装为终端命令后使用 geini
+node start.js install
 geini install
-# Windows可双击 start.cmd
+# Windows 也可以直接双击 start.cmd
 ```
 
 只选择 PATH 中当前用户可写的目录，不修改系统 PATH、不自动提权。跳过自动安装可使用 `--no-install` 或 `GEINI_NO_INSTALL=1`。
@@ -628,6 +647,8 @@ npm run version:check
 
 # 递增版本号：同时写 package.json 与 CHANGELOG.md
 geini version bump patch --notes "- 修复退出时报错"
+geini version patch --dry-run        # 也可以省略 bump
+geini version --set 1.0.0 --tag      # 指定目标版本；--tag 提交并打 v1.0.0 标签
 node scripts/version.mjs minor --dry-run
 node scripts/version.mjs --set 1.0.0 --tag
 ```
@@ -635,6 +656,7 @@ node scripts/version.mjs --set 1.0.0 --tag
 - `bump` 支持 `patch | minor | major | prerelease | prepatch | preminor | premajor`；`--prerelease-id beta` 可指定预发布标识。
 - 不带 `--notes` 时，会把 `CHANGELOG.md` 里 `## [Unreleased]` 的现有条目搬到新版本下。
 - `--dry-run` 只打印结果，不改文件、不提交；`--tag` 在写文件后执行 `git add`、`git commit` 并打附注标签 `v<version>`。
+- `--tag` 要求发布前工作树干净（除将被提交的 `package.json` / `CHANGELOG.md` 外没有未提交改动），否则会在改版本号之前直接报错，不会留下打了一半的发布状态。
 - 发布后如需刷新依赖体检报告里的版本号，再跑一次 `node scripts/dep-health.mjs --out docs/dependency-health.md`。
 
 ## 项目结构
@@ -657,6 +679,7 @@ node scripts/version.mjs --set 1.0.0 --tag
 | `scripts/` | 构建、版本发布、基准与依赖检查 |
 | `docs/` | 架构决策与专题文档 |
 | `vendor/` | 多平台 ripgrep |
+| `LICENSE` | MIT 开源许可证全文 |
 
 ## 验证与排障
 
@@ -696,6 +719,17 @@ geini replay <session-id> --full
 `turn_end.endReason` 可区分 `completed`、`round_cap`、`stalled`、`continuation_cap`、`budget`、`aborted` 和 `error`。`round_window_continue` 记录续窗依据，`no_progress` 记录重复批次，`workspace_stall` 记录工作区连续多轮无变化，`context_overflow` 记录上下文溢出恢复，`budget_wrap_up` 记录撞预算墙后的收尾轮。
 
 单轮预算墙由 `turnTokenBudget` / `turnCostBudget` / `turnTimeBudgetMs` 控制（默认 0 = 不限）。撞墙不硬停：宿主注入收尾指令并只保留 `TodoWrite`，让模型记下剩余步骤并输出交接总结，然后以 `endReason: "budget"` 结束。
+
+## 开源许可与版权
+
+- **许可证**：本项目基于 [MIT License](LICENSE) 开源，许可证全文见仓库根目录的 [`LICENSE`](LICENSE) 文件。
+- **版权声明**：Copyright (c) 2026 gmadw。
+- **授权范围**：你可以自由使用、复制、修改、合并、发布、分发、再许可和/或销售本软件的副本，只需在所有副本或重要部分中保留上述版权声明和许可声明。
+- **免责声明**：本软件按“现状”提供，不附带任何明示或暗示的担保，包括但不限于适销性、特定用途适用性和非侵权担保；作者或版权持有人不对任何索赔、损害或其他责任负责。
+- **贡献说明**：提交 Issue、Pull Request 或补丁即表示你同意以 MIT License 发布你的贡献。请确保你有权提交相关内容，并保留第三方代码原有的版权与许可声明。
+- **第三方组件**：本项目不依赖任何 npm 运行时包；`vendor/rg` 中是可选加速用的 [ripgrep](https://github.com/BurntSushi/ripgrep) 二进制，遵循其上游许可证（MIT / Unlicense）。文档中提及的模型服务、产品名称与商标归各自权利人所有。
+- **合规使用**：请遵守你所在地区的法律法规以及所接入模型服务商的使用条款，不要将本项目用于未经授权的访问或攻击行为。
+- **项目仓库**：<https://gitcode.com/gmadw/geini-work>
 
 ## 当前边界
 

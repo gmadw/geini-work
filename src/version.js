@@ -112,7 +112,62 @@ export function checkVersionConsistency({ root = PROJECT_ROOT } = {}) {
   }
 }
 
+export const RELEASE_FILES = ['package.json', 'CHANGELOG.md']
+
+function runGitRaw(root, args) {
+  return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+}
+
+function runGit(root, args) {
+  return runGitRaw(root, args).trim()
+}
+
+function assertGitRepo(root, tag) {
+  let inside = false
+  try {
+    inside = runGit(root, ['rev-parse', '--is-inside-work-tree']) === 'true'
+  } catch {
+    // 非 git 仓库或没装 git：下面统一给出可读错误。
+  }
+  if (!inside) throw new Error(`目录 ${root} 不在 git 仓库内，无法打标签 ${tag}`)
+}
+
+function assertTagAvailable(root, tag) {
+  if (runGit(root, ['tag', '-l', tag])) throw new Error(`标签 ${tag} 已存在`)
+}
+
+// 工作树里除 allowed 之外还有改动时拒绝打标签：否则标签会指向一个只含版本号、
+// 缺少本次功能代码的提交。路径按 git 输出的正斜杠形式比较。
+function assertCleanWorktree(root, { allowed = [], tag = '' } = {}) {
+  const allowedSet = new Set(allowed.map(file => file.split('\\').join('/')))
+  const dirty = []
+  // 不能用 trim 后的输出：首行的状态列以空格开头，裁掉会把路径第一个字符切坏。
+  for (const line of runGitRaw(root, ['status', '--porcelain']).split(/\r?\n/)) {
+    if (!line.trim()) continue
+    let file = line.slice(3).trim()
+    if (file.startsWith('"') && file.endsWith('"')) file = file.slice(1, -1)
+    if (file.includes(' -> ')) file = file.split(' -> ').pop().split('\\').join('/')
+    if (!allowedSet.has(file)) dirty.push(file)
+  }
+  if (dirty.length === 0) return
+  const sample = dirty.slice(0, 5).join('、') + (dirty.length > 5 ? ` 等 ${dirty.length} 个` : '')
+  throw new Error(
+    `工作区还有未提交的改动：${sample}。${tag ? `请先提交这些改动，再用 --tag 发布 ${tag}` : '请先提交后再发布'}`,
+  )
+}
+
+// bump 之前调用：此时版本文件还没改，要求工作树完全干净，避免“版本号写了一半才发现不能打标签”。
+export function preflightReleaseTag({ root = PROJECT_ROOT, version, files = RELEASE_FILES } = {}) {
+  if (!isValidVersion(version)) throw new Error(`无法为无效版本 "${version}" 打标签`)
+  const tag = `v${version}`
+  assertGitRepo(root, tag)
+  assertTagAvailable(root, tag)
+  assertCleanWorktree(root, { allowed: [], tag })
+  return { ok: true, tag, files }
+}
+
 // 递增版本号：同时改 package.json 与 CHANGELOG.md。dryRun 只计算不落盘。
+// tag=true 时先做发布预检（git 仓库、标签不存在、工作树干净），再写文件并提交打标签。
 export function bumpProjectVersion({
   root = PROJECT_ROOT,
   release = null,
@@ -121,6 +176,7 @@ export function bumpProjectVersion({
   notes = '',
   date = formatDate(),
   dryRun = false,
+  tag = false,
 } = {}) {
   const packageFile = path.join(root, 'package.json')
   const logFile = changelogFile(root)
@@ -141,6 +197,8 @@ export function bumpProjectVersion({
     throw new Error('缺少版本类型：请传 patch | minor | major | prerelease 或 --set <x.y.z>')
   }
 
+  if (tag && !dryRun) preflightReleaseTag({ root, version: next })
+
   const changelogBefore = existsSync(logFile) ? readFileSync(logFile, 'utf8') : CHANGELOG_HEADER
   const changelogAfter = releaseChangelog(changelogBefore, { version: next, date, notes })
   const packageAfter = `${JSON.stringify({ ...pkg, version: next }, null, 2)}\n`
@@ -149,6 +207,8 @@ export function bumpProjectVersion({
     writeFileSync(packageFile, packageAfter, 'utf8')
     writeFileSync(logFile, changelogAfter, 'utf8')
   }
+
+  const tagResult = tag ? createReleaseTag({ root, version: next, dryRun }) : null
 
   return {
     ok: true,
@@ -160,6 +220,7 @@ export function bumpProjectVersion({
     changelogFile: logFile,
     packageAfter,
     changelogAfter,
+    tag: tagResult,
   }
 }
 
@@ -167,25 +228,16 @@ export function bumpProjectVersion({
 export function createReleaseTag({
   root = PROJECT_ROOT,
   version,
-  files = ['package.json', 'CHANGELOG.md'],
+  files = RELEASE_FILES,
   message = '',
   dryRun = false,
 } = {}) {
   if (!isValidVersion(version)) throw new Error(`无法为无效版本 "${version}" 打标签`)
   const tag = `v${version}`
   const commitMessage = message || `chore(release): ${tag}`
-  const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-
-  let inside = false
-  try {
-    inside = git(['rev-parse', '--is-inside-work-tree']) === 'true'
-  } catch {
-    // 非 git 仓库或没装 git：下面统一给出可读错误。
-  }
-  if (!inside) throw new Error(`目录 ${root} 不在 git 仓库内，无法打标签 ${tag}`)
-
-  const existing = git(['tag', '-l', tag])
-  if (existing) throw new Error(`标签 ${tag} 已存在`)
+  assertGitRepo(root, tag)
+  assertTagAvailable(root, tag)
+  if (!dryRun) assertCleanWorktree(root, { allowed: files, tag })
 
   if (dryRun) {
     return {
@@ -196,8 +248,8 @@ export function createReleaseTag({
     }
   }
 
-  git(['add', '--', ...files])
-  git(['commit', '-m', commitMessage, '--', ...files])
-  git(['tag', '-a', tag, '-m', tag])
+  runGit(root, ['add', '--', ...files])
+  runGit(root, ['commit', '-m', commitMessage, '--', ...files])
+  runGit(root, ['tag', '-a', tag, '-m', tag])
   return { ok: true, dryRun: false, tag, commit: commitMessage }
 }
