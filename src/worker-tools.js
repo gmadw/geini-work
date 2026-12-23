@@ -19,8 +19,8 @@ export const WORKER_EXCLUDED = new Set([
 
 const EXCLUDED_KEYS = new Set([...WORKER_EXCLUDED].map(name => name.toLowerCase()))
 
-export function resolveWorkerTools(profile) {
-  const available = new Map(toolDefinitions().map(tool => [tool.name.toLowerCase(), tool.name]))
+export function resolveWorkerTools(profile, registry = null) {
+  const available = new Map(toolDefinitions(registry).map(tool => [tool.name.toLowerCase(), tool.name]))
   const names = [...available.values()]
 
   if (!profile?.tools?.length) {

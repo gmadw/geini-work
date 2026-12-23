@@ -21,6 +21,9 @@ import { createAdvisorTool } from './advisor.js'
 import { normalizeShellCommand } from './shell-command.js'
 import { selectShell } from './shell-runtime.js'
 import { mediaReferencesFromPaths } from './media.js'
+import { initToolRegistry, TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions } from './tool-registry.js'
+
+export { TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions }
 
 const MAX_OUTPUT = 30_000
 const READ_LINE_LIMIT = 2000
@@ -457,7 +460,7 @@ function toolSearchTool({ names }, ctx) {
   if (list.length === 0) return '没有要查询的工具名。'
   const out = []
   for (const name of list) {
-    const tool = TOOL_BY_NAME.get(name)
+    const tool = ctx?.registry?.get?.(name) ?? TOOL_BY_NAME.get(name)
     if (!tool) {
       out.push(`## ${name}\n未注册。`)
       continue
@@ -689,26 +692,8 @@ export const TOOLS = [
   ...DB_TOOLS,
 ]
 
-export const TOOL_BY_NAME = new Map(TOOLS.map(t => [t.name, t]))
-
-export function registerTool(def) {
-  if (!def || !def.name) throw new Error('tool definition needs a name')
-  const existing = TOOL_BY_NAME.get(def.name)
-  if (existing && existing !== def) {
-    throw new Error(`Tool already registered with a different definition: ${def.name}`)
-  }
-  TOOL_BY_NAME.set(def.name, def)
-  return def
-}
-
-export function toolDefinitions() {
-  return [...TOOL_BY_NAME.values()].map(t => ({
-    name: t.name,
-    description: t.description,
-    input_schema: t.input_schema,
-    readOnly: t.readOnly === true,
-  }))
-}
+// 全局表只服务旧导入与内置/助理工具；runtime 的工具注册表见 tool-registry.js。
+initToolRegistry(TOOLS)
 
 // MCP 工具的完整 schema 动辄几千 token，而一次任务里绝大多数从没被调用过。清单里只留名称和
 // 一句话说明，模型要用时用 ToolSearch 取回完整定义——工具本身不增不减，前缀缓存不会被打爆，
@@ -725,7 +710,7 @@ export function toolIndexForm(tool) {
 }
 
 export async function executeTool(name, input, ctx) {
-  const tool = TOOL_BY_NAME.get(name)
+  const tool = ctx?.registry?.get?.(name) ?? TOOL_BY_NAME.get(name)
   if (!tool) throw new Error(`Unknown tool: ${name}`)
   const result = await tool.run(input ?? {}, ctx)
   if (isMediaToolResult(result)) return result

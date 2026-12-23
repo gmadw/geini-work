@@ -3,7 +3,7 @@ import { loadSharedHooks } from './shared-agents.js'
 import { loadPlugins } from './plugins.js'
 import { createExtensionRegistry } from './extensions.js'
 import { loadMcpConfig, loadProjectMcpServers, mergeMcpServers } from './mcp.js'
-import { registerTool, TOOL_BY_NAME } from './tools.js'
+import { createToolRegistry, TOOL_BY_NAME } from './tools.js'
 import { createWorktreeTools } from './worktree.js'
 import { createTaskTool, createTaskManageTool } from './subagent.js'
 import { createAcpTool } from './acp.js'
@@ -32,12 +32,16 @@ export async function createRuntime({ cwd, enableMcp = true, enablePlugins = tru
   const projectMcp = enableMcp ? await loadProjectMcpServers(cwd) : {}
   const servers = mergeMcpServers(projectMcp, plugin.mcpServers, await loadMcpConfig())
 
+  // 每个 runtime 自带一张工具表：扩展 / MCP / Task / Verify 只注册到这里，
+  // 全局表保持内置与助理工具不变，同进程里并存两个 runtime 也不会撞名。
+  const registry = createToolRegistry()
   // 技能与 MCP 默认全部关闭：这里只建立目录清单，不读 SKILL.md 正文、不拉起任何 MCP 进程。
   const extensions = await createExtensionRegistry({
     cwd,
     extraSkillDirs: plugin.extraSkillDirs,
     agentsHome,
     mcpServers: enableMcp ? servers : {},
+    registry,
   })
 
   const sharedHooks = await loadSharedHooks(agentsHome ? { home: agentsHome } : undefined)
@@ -55,13 +59,11 @@ export async function createRuntime({ cwd, enableMcp = true, enablePlugins = tru
   const registered = []
   try {
     for (const tool of extraTools) {
-      registerTool(tool)
+      registry.register(tool)
       registered.push(tool)
     }
   } catch (error) {
-    for (const tool of registered) {
-      if (TOOL_BY_NAME.get(tool.name) === tool) TOOL_BY_NAME.delete(tool.name)
-    }
+    for (const tool of registered) registry.remove(tool)
     for (const client of extensions.mcp.clients) {
       try {
         await client.close()
@@ -79,6 +81,7 @@ export async function createRuntime({ cwd, enableMcp = true, enablePlugins = tru
     commands: plugin.commands,
     mcp: extensions.mcp,
     extraTools,
+    registry,
     memory,
   }
 }
@@ -90,7 +93,12 @@ export async function shutdownRuntime(runtime) {
     } catch {
     }
   }
-  for (const tool of runtime?.extraTools ?? []) {
+  const tools = runtime?.extraTools ?? []
+  if (runtime?.registry) {
+    for (const tool of tools) runtime.registry.remove(tool)
+    return
+  }
+  for (const tool of tools) {
     if (TOOL_BY_NAME.get(tool.name) === tool) TOOL_BY_NAME.delete(tool.name)
   }
 }

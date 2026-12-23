@@ -306,9 +306,9 @@ export function memoryBlock(entries, { maxItems = 50, maxChars = 4000 } = {}) {
 }
 
 // 按当前提问排序后的记忆块：老条目不再被"最后 50 条"静默挤掉。
-export async function loadRankedMemoryBlock(cwd, { query = '', now = Date.now(), budgetChars = 4000, maxItems = 50 } = {}) {
+export async function loadRankedMemoryBlock(cwd, { query = '', now = Date.now(), budgetChars = 4000, maxItems = 50, mode = 'bm25' } = {}) {
   const entries = await loadMemory(cwd)
-  const selection = selectMemory(entries, { query, now, budgetChars, maxItems })
+  const selection = selectMemory(entries, { query, now, budgetChars, maxItems, mode })
   return { block: rankedMemoryBlock(selection), selection, entries }
 }
 
@@ -316,7 +316,7 @@ export async function loadRankedMemoryBlock(cwd, { query = '', now = Date.now(),
 // 排序复用 core/insights/memory-rank.js，不做第二套打分；跨层重复条目按语义去重。
 export async function recallMemory(
   cwd,
-  { query = '', scope = 'all', limit = 10, budgetChars = 2000, now = Date.now() } = {},
+  { query = '', scope = 'all', limit = 10, budgetChars = 2000, now = Date.now(), mode = 'bm25' } = {},
 ) {
   const wanted = String(scope ?? 'all').trim().toLowerCase()
   const [project, global, projectCold, globalCold] = await Promise.all([
@@ -339,7 +339,7 @@ export async function recallMemory(
   }
   // 检索必须相关：只按时间衰减排序会把不相关的条目也塞回来，那就退化成"列出全部"了。
   const relevant = query.trim() ? pool.filter(entry => queryOverlap(entry, query) > 0) : pool
-  const selection = selectMemory(relevant, { query, now, budgetChars, maxItems: limit })
+  const selection = selectMemory(relevant, { query, now, budgetChars, maxItems: limit, mode })
   return {
     items: selection.selected.map(item => ({ ...item.entry, score: item.score })),
     chars: selection.chars,

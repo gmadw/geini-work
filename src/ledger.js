@@ -5,6 +5,7 @@ import { sessionsDir } from './config.js'
 import { Session } from './session.js'
 import { groupTurns, sessionTotals } from '../core/ledger.js'
 import { renderMarkdown, renderPatch, renderReplay, renderWhy } from '../core/ledger-render.js'
+import { buildTraceExport } from '../core/trace-export.js'
 
 async function exists(file) {
   try {
@@ -179,6 +180,10 @@ export async function buildReport({ cwd = process.cwd(), id = null, file = null,
   if (format === 'patch') return { resolved, entries, turns, json, text: renderPatch(turns) }
   if (format === 'replay') {
     return { resolved, entries, turns, json, text: renderReplay(entries, { turn: turn === null ? null : Number(turn), full }) }
+  }
+  if (format === 'otlp') {
+    const trace = buildTraceExport(entries, { session: resolved.id, workspace: resolved.workspace })
+    return { resolved, entries, turns, json, trace, text: `${JSON.stringify(trace, null, 2)}\n` }
   }
   if (entries.length === 0) {
     return {

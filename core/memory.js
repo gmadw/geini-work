@@ -18,6 +18,45 @@ export function tagsOf(text) {
   return [...String(text ?? '').matchAll(/#([\w-]+)/g)].map(match => match[1])
 }
 
+const META_SUFFIX = /\s*<!--\s*geini-meta\s+(\{[\s\S]*?\})\s*-->\s*$/
+
+// 元数据以行尾 HTML 注释追加：旧版 parseMemory 仍能把整行当文本读走，新版本解析出字段后
+// 在展示与词法分析里只看到干净的正文。字段非法时按"没有元数据"处理，不能吞掉记忆正文。
+function parseMetaSuffix(body) {
+  const match = body.match(META_SUFFIX)
+  if (!match) return { text: body, meta: null }
+  let raw
+  try {
+    raw = JSON.parse(match[1])
+  } catch {
+    return { text: body, meta: null }
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { text: body, meta: null }
+  const meta = {}
+  const importance = Number(raw.importance)
+  if (Number.isFinite(importance) && importance >= 1 && importance <= 5) meta.importance = importance
+  const invalidAt = raw.invalidAt ?? raw.invalid_at
+  if (typeof invalidAt === 'string' && invalidAt.trim()) meta.invalidAt = invalidAt.trim()
+  const supersededBy = raw.supersededBy ?? raw.superseded_by
+  if (typeof supersededBy === 'string' && supersededBy.trim()) meta.supersededBy = supersededBy.trim()
+  if (Object.keys(meta).length === 0) return { text: body, meta: null }
+  const text = body.slice(0, match.index).trimEnd()
+  return { text, meta }
+}
+
+function metaSuffix(entry) {
+  const importance = Number(entry?.importance)
+  const invalidAt = entry?.invalidAt ?? entry?.invalid_at
+  const supersededBy = entry?.supersededBy ?? entry?.superseded_by
+  const meta = {}
+  if (Number.isFinite(importance) && importance >= 1 && importance <= 5) meta.importance = importance
+  if (typeof invalidAt === 'string' && invalidAt.trim()) meta.invalidAt = invalidAt.trim()
+  if (typeof supersededBy === 'string' && supersededBy.trim()) meta.supersededBy = supersededBy.trim()
+  if (Object.keys(meta).length === 0) return ''
+  const json = JSON.stringify(meta).replace(/-->/g, '--\\u003e')
+  return ` <!-- geini-meta ${json} -->`
+}
+
 // 规则与旧 src/memory.js 的 parseMemoryLines 完全一致，保证已有文件解析结果不变。
 export function parseMemoryText(text) {
   const lines = String(text ?? '').split('\n')
@@ -27,7 +66,9 @@ export function parseMemoryText(text) {
     if (!match) continue
     const body = match[2].trim()
     if (!body) continue
-    entries.push({ date: match[1] ?? '', text: body, tags: tagsOf(body), lineIndex })
+    const { text: clean, meta } = parseMetaSuffix(body)
+    if (!clean) continue
+    entries.push({ date: match[1] ?? '', text: clean, tags: tagsOf(clean), lineIndex, ...(meta ?? {}) })
   }
   return { lines, entries }
 }
@@ -36,7 +77,8 @@ export function parseMemoryText(text) {
 export function serializeMemoryEntries(entries, { fallbackDate = '' } = {}) {
   const lines = entries.map(entry => {
     const date = entry.date || fallbackDate
-    return date ? `- [${date}] ${entry.text}` : `- ${entry.text}`
+    const line = `${entry.text}${metaSuffix(entry)}`
+    return date ? `- [${date}] ${line}` : `- ${line}`
   })
   return `# Memory\n\n${lines.join('\n')}${lines.length ? '\n' : ''}`
 }
@@ -162,7 +204,15 @@ export function mergeColdEntries(existing = [], incoming = [], { maxEntries = 10
       if (seen.has(key)) continue
       seen.add(key)
     }
-    merged.push({ date: entry?.date ?? '', text, tags: entry?.tags ?? tagsOf(text) })
+    const next = { date: entry?.date ?? '', text, tags: entry?.tags ?? tagsOf(text) }
+    if (Number.isFinite(Number(entry?.importance)) && Number(entry.importance) >= 1 && Number(entry.importance) <= 5) {
+      next.importance = Number(entry.importance)
+    }
+    const invalidAt = entry?.invalidAt ?? entry?.invalid_at
+    if (typeof invalidAt === 'string' && invalidAt.trim()) next.invalidAt = invalidAt.trim()
+    const supersededBy = entry?.supersededBy ?? entry?.superseded_by
+    if (typeof supersededBy === 'string' && supersededBy.trim()) next.supersededBy = supersededBy.trim()
+    merged.push(next)
   }
   if (merged.length <= maxEntries) return { entries: merged, dropped: 0 }
 

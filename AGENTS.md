@@ -4,7 +4,7 @@
 
 **读者**：任何在本仓库工作的编码智能体——包括 geini 自己（`src/system-prompt.js` 的 `PROJECT_FILES = ['AGENTS.md', 'GEINI.md']` 会把本文件注入为 `# Project instructions`），以及其他按同名约定读取项目说明的宿主。
 
-**维护权**：本文件由人维护。geini work 的系统提示明确要求智能体"不要改 AGENTS.md"（`src/system-prompt.js`），所以智能体只读不写；发现约定与代码不一致时，在答复里指出并给出建议，由人决定是否改。
+**维护权**：本文件由维护者维护；智能体默认只读不写，只有维护者明确要求修改时才更新。修改文件规模清单后运行 `node scripts/arch-check.mjs` 校验（`--report` 可看逐项对照），避免文档与代码漂移。
 
 **事实来源优先级**：本文件 > `README.md`（用法与能力说明）> `docs/`（记录与报告）。`docs/` 里与本文件冲突的内容以本文件为准；`docs/SOP.md` 是外部模板，**不适用于本仓库**（见该文件顶部说明）。
 
@@ -24,12 +24,13 @@
 | 默认只监听 `127.0.0.1`；监听非 loopback 地址必须同时给 token | `src/web-server.js` 启动前校验，缺 token 直接抛错 |
 | 无人值守宿主默认不得使用 `acceptEdits` / `bypassPermissions`，除非按场景显式 opt-in。**哪些宿主算无人值守，以"安全底线"的宿主清单为唯一事实来源**；清单外的新宿主必须显式表态 | `test/verify.js` 用例 `permissions: unattended hosts refuse elevated modes`、`permissions: unattended grant is explicit, per-mode and never implicit`、`permissions: every Agent host gates elevated modes or is explicitly exempt`、`permissions: grant travels host → agent → subagent`、`permissions: cron grant is per job, not per daemon`、`permissions: Task subagent inherits the parent grant but never widens it`、`permissions: acp never accepts an unattended grant`、`acp: server refuses to start with an elevated mode`、`cli: non-interactive -p refuses elevated modes from flag and config`、`cli: --allow-unattended opts in per invocation and announces itself` |
 | 新增能力必须补 `test/verify.js` 用例 | 由评审与 `node test/verify.js` 的 0 failed 共同保证 |
+| 结构守卫：`core/` 平台无关、无反向分层、无依赖环；超限基线文件只减不增，新增文件 ≤350 行 | `npm run arch`（`scripts/arch-check.mjs`）；`test/verify.js` 的 `arch:` 用例 |
 
 可选加速产物是**允许的例外**：多平台 ripgrep 二进制（`vendor/rg/`）与 `dist/` 里的原生单文件（`scripts/build-cli.mjs` 用 bun 编译）属于构建物，不写进 `dependencies`；缺失时 CLI / Web 必须回退到纯 JS 实现。
 
 ## 约定（需要判断，不做机器校验）
 
-- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。既有超限文件（`src/web-server.js` 1835、`src/agent.js` 1038、`src/repl.js` 813、`src/cli.js` 779、`src/tui.js` 659、`src/mcp.js` 643、`src/tools.js` 514、`src/acp.js` 409、`src/extensions.js` 404、`src/acp-stdio.js` 367、`core/ledger-render.js` 351）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务。
+- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。以下既有超限文件（当前行数：`web/app.js` 4886、`src/agent.js` 4408、`src/web-server.js` 1692、`src/cli.js` 1315、`web/panel.js` 1251、`src/tui.js` 1237、`src/repl.js` 1195、`src/mcp.js` 767、`web/view.js` 740、`src/cron.js` 720、`src/tools.js` 718、`src/voice.js` 669、`src/web.js` 645、`src/assistant.js` 555、`src/acp.js` 515、`web/provider.js` 514、`web/cron-modal.js` 506、`mcp/_lib/sessions.mjs` 485、`core/ledger.js` 475、`src/config.js` 464、`core/advisor.js` 456、`web/base-url-menu.js` 452、`src/acp-stdio-client.js` 428、`src/session.js` 412、`src/extensions.js` 404、`core/goal.js` 400、`core/ledger-render.js` 400、`src/acp-stdio.js` 388、`src/advisor.js` 387、`core/tui/keys.js` 386、`src/assistant-tools.js` 384、`web/format.js` 360）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务；基线以 `scripts/arch-check.mjs` 的 `OVERSIZE_BUDGET` 为准。
 - 空 `catch` 必须写注释说明为什么可以忽略。
 - 错误信息面向使用者，写清"发生了什么 + 怎么改"。
 - 公共函数尽量可测试：把纯逻辑与 IO 分开。
@@ -42,13 +43,19 @@ bin/geini.js          入口（首行无 shebang）
 core/*.js             平台无关内核（宽度 / 渲染 / 会话 / 压缩 / provider / 协议 / 账本 / 权限 / 守卫 / 差异 / 进度 /
                       分块 / 消化 reduce）
 core/tui/*.js         平台无关 TUI（document / frame / rows / keys / select / suggest / table / palette / wordmark …）
-core/providers/*.js   三协议适配：anthropic（Messages）/ openai（Chat Completions）/ responses
-core/session/*.js     会话事件与修复
+core/providers/*.js   模型协议适配：anthropic（Messages）/ openai（Chat Completions）/ responses /
+                      dashscope / zai-agent
+core/session/*.js     会话事件、压缩与工具检查点、中断修复（恢复优先复用已完成结果）
 core/text/*.js        宽度计算
 core/highlight/*.js   语法高亮
 core/insights/*.js    数据飞轮内核（度量 / 签名 / 蒸馏 / 记忆排序 / 候选队列 / 渲染）
 core/assistant/*.js   助理（Router）内核（路由表 / 派发计划 / 任务上下文 / 时间线 / 闭环 / 版本回退）
+core/trace-export.js  账本事件 → OTLP/JSON trace 适配（零依赖，只读导出）
 src/*.js              Node 适配层，一个模块一个主题（agent / tools / mcp / acp / web-server / cron / digest / plugins …）
+src/agent/*.js        Agent.send() 协作者（轮次准入 turn-gates / 模型请求 request-runner）
+src/session-wal.js    工具结果 sidecar WAL；主会话提交配对的 tool_result 后清理对应检查点
+src/tool-registry.js  runtime 工具注册表实例（同名不同定义冲突，全局表仅兼容回退）
+src/web-router.js     Web 路由表；src/web-routes/*.js 按域拆分的 API handlers
 src/tui-*.js 等       兼容 shim，实现一律来自 core/（另有 transcript / compact / commands / api-url / sse /
                       model-probe / openai / responses）
 mcp/*.mjs             项目级内置 MCP 服务器（零依赖、只读；`_` 前缀文件与子目录是共享库，不被发现）
@@ -56,14 +63,14 @@ mcp/mcp.json          可选清单：覆盖 / 禁用（"disabled": true）/ 新�
 web/                  浏览器 UI 与 PWA manifest（只依赖 `/core/*` 与 `/api/*`）
 skills/               项目级技能（受版本控制）。geini work 会把 `<cwd>/skills` 作为第一优先级技能目录加载，
                       改动会直接影响本仓库会话里可用的技能
-test/verify.js        测试主入口（全部用例）
+test/verify.js        测试主入口（全部用例；支持 --filter/--grep，过滤只适合独立前缀）
+test/harness.mjs      测试 harness（createChecker / parseFilter / matchesFilter）
 test/bench.mjs        性能基准
 test/workload.mjs     TUI / 工具工作负载
-test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP）
-scripts/              build-cli（单文件编译）、dep-health、insights-report
-docs/                 依赖体检、洞察报告、性能记录、安卓路线、决策记录（decisions/）、特性规格（features/）、
+test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP、memory-eval.json）
+scripts/              build-cli、arch-check、memory-eval、dep-health、insights-report、long-task-quality、version
+docs/                 架构评审、依赖体检、洞察报告、长任务质量、决策记录（decisions/）、特性规格（features/）、
                       讨论（discussions/）、预览图（preview/）
-examples/             接入示例片段（Python MCP 服务器、ACP runner 配置）
 vendor/rg/            多平台 ripgrep 二进制
 BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
 根启动器              geini（POSIX）、geini.cmd / geini-web.cmd / start.cmd（Windows）、start.js
@@ -81,9 +88,17 @@ BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
 - **项目约定**：`AGENTS.md` 优先，其次 `GEINI.md`，取第一个存在的注入为 `# Project instructions`。
 - **用户档案**：`~/.geini/USER.md`，跨工作区共享；工作区里的 `USER.md` 不读取。
 - **长期记忆**：`~/.geini/projects/<workspace>-<hash>/memory.md` 是热层（进提示）；压缩时被挤出的过期/超上限条目移入同目录的 `memory.cold.md`（不进提示，仍可被 `Memory` 的 `recall` 检索）。被上下文压缩驱逐的消息原文保留在会话文件的 `compaction` 事件里，`Recall` 工具按关键词回取。会话记录在同目录的 `sessions/*.jsonl`。**仓库根的 `memory/` 与此无关。**
+- **记忆元数据与排序**：记忆行尾可追加 `<!-- geini-meta {"importance":1-5,"invalidAt":"...","supersededBy":"..."} -->`（旧解析兼容，失效条目会被过滤）；`memoryRankingMode` 默认 `bm25`，必要时可设 `legacy` 回退，`GEINI_MEMORY_RANKING` 可覆盖。改动打分后运行 `npm run memory:eval` 并保留 `test/verify.js` 用例。
 - **MCP 三层**，优先级从低到高：`<cwd>/mcp/*.mjs`（项目内置）< `~/.geini/plugins/*/plugin.json` < `~/.geini/mcp.json`。后层同名条目覆盖前层；写 `null` 或 `{ "disabled": true }` 是墓碑，会屏蔽前层的同名服务器。内置服务器同样**默认关闭**，发现阶段只读目录名，不 spawn 进程。
 - **技能目录优先级**：`<cwd>/skills` > `~/.geini/skills` > `~/.agents/skills`（可用 `GEINI_AGENTS_HOME` 改）> 插件附加目录。
 - **钩子事件**：`SessionStart` / `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop`。`SessionStart` 与 `UserPromptSubmit` 可通过 `hookSpecificOutput.enableMcp` / `enableSkills` 按名字开启扩展。
+
+## 会话恢复与审计
+
+- 会话主文件是 append-only JSONL；工具检查点先写入旁边的 `.wal` 文件，配对的 `tool_result` 提交到主会话后才清理 WAL，不把暂存检查点混入正常事件流。
+- Agent 每完成一个工具就记录检查点。恢复时合并主会话与 WAL：已完成工具复用原结果，未完成工具标记为“执行中断”，**不得自动重放**，避免副作用工具绕过权限或重复执行。
+- 改动会话恢复逻辑必须覆盖“批次中途崩溃、部分结果已提交、正常提交后 WAL 清理”三类路径；真实进程崩溃回归在 `test/long-task-p1.js`。
+- 决策账本可导出为 OTLP/JSON trace：`geini why --format otlp --out trace.json`。导出只读账本，不引入 OpenTelemetry SDK 或运行时依赖。
 
 ## 验证要求
 
@@ -98,6 +113,9 @@ node test/verify.js     # 全部用例，必须 0 failed
 ```bash
 node test/bench.mjs                                           # 改到 Grep、启动路径或热循环
 node test/workload.mjs                                        # 改到 core/tui、工具执行或进度渲染
+node test/long-task-p1.js                                     # 改到会话恢复 / checkpoint / sidecar WAL / 墙钟预算
+npm run arch                                                  # 改到导入关系/新增模块/文件规模（结构、环、行数棘轮）
+npm run memory:eval                                           # 改到记忆排序 / BM25 / 失效标记
 node scripts/dep-health.mjs --out docs/dependency-health.md   # 新增/移动模块或改依赖
 node scripts/insights-report.mjs --out docs/insights.md       # 改了账本字段、度量或经验规则
 ```

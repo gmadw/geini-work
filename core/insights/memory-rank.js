@@ -1,9 +1,13 @@
+// AI生成
 // 记忆排序、去重与预算选择：取代"最后 50 条平铺 + 硬截断"。
-// 打分是确定性的词重叠 + 时间衰减，没有嵌入、没有模型调用。
+// 打分是确定性的词重叠或 BM25 + 时间衰减 + 重要性，没有嵌入、没有模型调用。
 
 import { round } from './util.js'
 
 const DAY_MS = 86_400_000
+const BM25_K1 = 1.2
+const BM25_B = 0.75
+const DEFAULT_IMPORTANCE = 3
 
 // 记忆块的头部必须自己说清优先级：模型看到一段没有主次的"事实"时，
 // 会把过期的旧笔记当成和本轮指令同级的约束。
@@ -23,13 +27,24 @@ export function normalizeMemoryKey(text) {
 }
 
 // 英文按词、中文按二元组：中文没有空格，按字切会丢语义，按词切又切不准。
-export function tokenize(text) {
+function tokenCounts(text) {
   const value = String(text ?? '').toLowerCase()
-  const tokens = new Set()
-  for (const word of value.match(/[a-z0-9_]{2,}/g) ?? []) tokens.add(word)
-  const cjk = value.match(/[\u3400-\u9fff]/g) ?? []
-  for (let index = 0; index + 1 < cjk.length; index += 1) tokens.add(cjk[index] + cjk[index + 1])
-  return tokens
+  const counts = new Map()
+  const add = token => counts.set(token, (counts.get(token) ?? 0) + 1)
+  for (const word of value.match(/[a-z0-9_]{2,}/g) ?? []) add(word)
+  for (const run of value.match(/[\u3400-\u9fff]+/g) ?? []) {
+    for (let index = 0; index + 1 < run.length; index += 1) add(run[index] + run[index + 1])
+  }
+  return counts
+}
+
+export function tokenize(text) {
+  return new Set(tokenCounts(text).keys())
+}
+
+function entryTags(entry) {
+  if (Array.isArray(entry?.tags)) return entry.tags
+  return [...String(entry?.text ?? '').matchAll(/#([\w-]+)/g)].map(match => match[1])
 }
 
 export function dedupeEntries(entries) {
@@ -57,12 +72,11 @@ function ageDays(date, now) {
   return Math.max(0, (now - time) / DAY_MS)
 }
 
-// 查询与条目的词重叠比例（0–1）。scoreEntry 与 recall 的"必须相关"过滤共用这一份实现。
-export function queryOverlap(entry, query = '') {
-  const queryTokens = tokenize(query)
+// 查询与条目的词重叠比例（0–1）。scoreEntry（legacy）与 recall 的"必须相关"过滤共用这一份实现。
+export function queryOverlap(entry, query = '', tokens = null) {
+  const queryTokens = tokens ?? tokenize(query)
   if (queryTokens.size === 0) return 0
-  const tags = entry?.tags ?? []
-  const entryTokens = tokenize(`${entry?.text ?? ''} ${tags.join(' ')}`)
+  const entryTokens = tokenize(`${entry?.text ?? ''} ${entryTags(entry).join(' ')}`)
   let overlap = 0
   for (const token of queryTokens) {
     if (entryTokens.has(token)) overlap += 1
@@ -70,13 +84,117 @@ export function queryOverlap(entry, query = '') {
   return overlap / queryTokens.size
 }
 
-export function scoreEntry(entry, { query = '', now = 0, halfLifeDays = 90, pinTag = 'pin' } = {}) {
-  const tags = entry?.tags ?? []
-  const overlapScore = queryOverlap(entry, query)
+export function buildBm25Index(entries = []) {
+  const docs = entries.map(entry => {
+    const counts = tokenCounts(`${entry?.text ?? ''} ${entryTags(entry).join(' ')}`)
+    let length = 0
+    for (const value of counts.values()) length += value
+    return { counts, length }
+  })
+  const df = new Map()
+  for (const doc of docs) {
+    for (const token of doc.counts.keys()) df.set(token, (df.get(token) ?? 0) + 1)
+  }
+  const total = docs.reduce((sum, doc) => sum + doc.length, 0)
+  return { docs, df, N: docs.length, avgdl: docs.length ? total / docs.length : 0 }
+}
+
+const BM25_INDEX_CACHE_MIN_DOCS = 256
+
+export function createMemoryIndexCache(limit = 4) {
+  const entries = new Map()
+  const size = Math.max(1, Math.floor(Number(limit) || 4))
+  let hits = 0
+  let misses = 0
+  return {
+    get(version) {
+      const index = entries.get(version)
+      hits += index ? 1 : 0
+      misses += index ? 0 : 1
+      if (index) {
+        entries.delete(version)
+        entries.set(version, index)
+      }
+      return index ?? null
+    },
+    set(version, index) {
+      entries.delete(version)
+      entries.set(version, index)
+      while (entries.size > size) entries.delete(entries.keys().next().value)
+      return index
+    },
+    get stats() {
+      return { hits, misses, size: entries.size }
+    },
+  }
+}
+
+const sharedBm25IndexCache = createMemoryIndexCache()
+
+function indexVersion(entries) {
+  return JSON.stringify(entries.map(entry => [String(entry?.text ?? ''), entryTags(entry)]))
+}
+
+function bm25IndexFor(entries, cache) {
+  if (!cache || entries.length < BM25_INDEX_CACHE_MIN_DOCS) return buildBm25Index(entries)
+  const version = indexVersion(entries)
+  const cached = cache.get(version)
+  if (cached) return cached
+  return cache.set(version, buildBm25Index(entries))
+}
+
+function bm25DocScore(doc, queryTokens, index) {
+  if (!doc || !index || index.N === 0 || doc.length === 0 || queryTokens.size === 0) return 0
+  let raw = 0
+  for (const token of queryTokens) {
+    const tf = doc.counts.get(token) ?? 0
+    if (!tf) continue
+    const df = index.df.get(token) ?? 0
+    const idf = Math.log(1 + (index.N - df + 0.5) / (df + 0.5))
+    const norm = BM25_K1 * (1 - BM25_B + BM25_B * doc.length / (index.avgdl || 1))
+    raw += idf * (tf * (BM25_K1 + 1)) / (tf + norm)
+  }
+  // 原始 BM25 无上界，封顶到与旧 overlap（0–3）同一量级，避免相关性压过 pin/预算语义。
+  return Math.min(3, raw * 1.2)
+}
+
+// 失效标记优先于一切：supersededBy 存在即失效；invalidAt 到点后失效。
+export function isEntryInvalid(entry, now = 0) {
+  if (!entry) return true
+  const supersededBy = entry.supersededBy ?? entry.superseded_by
+  if (typeof supersededBy === 'string' && supersededBy.trim()) return true
+  const invalidAt = entry.invalidAt ?? entry.invalid_at
+  if (typeof invalidAt === 'string' && invalidAt.trim()) {
+    const time = Date.parse(invalidAt.trim())
+    const current = Number(now) || 0
+    if (Number.isFinite(time) && current > 0 && current >= time) return true
+  }
+  return false
+}
+
+function importanceScore(entry) {
+  const value = Number(entry?.importance)
+  if (!Number.isFinite(value)) return 0
+  const clamped = Math.min(5, Math.max(1, value))
+  return (clamped - DEFAULT_IMPORTANCE) * 0.5
+}
+
+export function scoreEntry(
+  entry,
+  { query = '', now = 0, halfLifeDays = 90, pinTag = 'pin', mode = 'bm25', index = null, docIndex = 0, queryTokens = null } = {},
+) {
+  const tags = entryTags(entry)
   const age = ageDays(entry?.date, now)
   const recency = age === null ? 0.5 : 0.5 ** (age / halfLifeDays)
+  if (mode === 'legacy') {
+    const overlapScore = queryOverlap(entry, query, queryTokens)
+    return round(3 * overlapScore + 0.8 * recency + (tags.includes('lesson') ? 1 : 0) + (tags.includes(pinTag) ? 1000 : 0), 6)
+  }
+  const scoringIndex = index ?? buildBm25Index([entry])
+  const relevance = bm25DocScore(scoringIndex.docs[docIndex] ?? scoringIndex.docs[0], queryTokens ?? tokenize(query), scoringIndex)
   return round(
-    3 * overlapScore + 0.8 * recency + (tags.includes('lesson') ? 1 : 0) + (tags.includes(pinTag) ? 1000 : 0),
+    relevance + 0.8 * recency + (tags.includes('lesson') ? 1 : 0) + importanceScore(entry) +
+      (tags.includes(pinTag) ? 1000 : 0),
     6,
   )
 }
@@ -89,11 +207,55 @@ function memoryLine(entry) {
 
 export function selectMemory(
   entries,
-  { budgetChars = 4000, maxItems = 50, query = '', now = 0, halfLifeDays = 90, pinTag = 'pin' } = {},
+  {
+    budgetChars = 4000,
+    maxItems = 50,
+    query = '',
+    now = 0,
+    halfLifeDays = 90,
+    pinTag = 'pin',
+    mode = 'bm25',
+    indexCache = sharedBm25IndexCache,
+  } = {},
 ) {
-  const { kept, duplicates } = dedupeEntries(entries ?? [])
+  // 失效条目先出局（不能让一条已被取代的旧笔记挡住后来的有效重复条目），再做去重与打分。
+  const kept = []
+  const dropped = []
+  const seen = new Map()
+  const list = Array.isArray(entries) ? entries : []
+  list.forEach((entry, position) => {
+    const index = position + 1
+    if (isEntryInvalid(entry, now)) {
+      dropped.push({ index, reason: 'invalid' })
+      return
+    }
+    const key = normalizeMemoryKey(entry?.text ?? '')
+    const first = seen.get(key)
+    if (key && first !== undefined) {
+      dropped.push({ index, reason: 'duplicate', of: first })
+      return
+    }
+    if (key) seen.set(key, index)
+    kept.push({ entry, index })
+  })
+
+  const effectiveMode = mode === 'legacy' ? 'legacy' : 'bm25'
+  const queryTokens = tokenize(query)
+  const index = effectiveMode === 'bm25' ? bm25IndexFor(kept.map(item => item.entry), indexCache) : null
   const scored = kept
-    .map(item => ({ ...item, score: scoreEntry(item.entry, { query, now, halfLifeDays, pinTag }) }))
+    .map((item, docIndex) => ({
+      ...item,
+      score: scoreEntry(item.entry, {
+        query,
+        now,
+        halfLifeDays,
+        pinTag,
+        mode: effectiveMode,
+        index,
+        docIndex,
+        queryTokens,
+      }),
+    }))
     .sort(
       (left, right) =>
         right.score - left.score ||
@@ -102,7 +264,6 @@ export function selectMemory(
     )
 
   const selected = []
-  const dropped = duplicates.map(item => ({ index: item.index, reason: 'duplicate' }))
   let chars = 0
   for (const item of scored) {
     if (selected.length >= maxItems) {
@@ -119,7 +280,7 @@ export function selectMemory(
     chars += line.length
   }
 
-  return { selected, dropped, chars }
+  return { selected, dropped, chars, mode: effectiveMode }
 }
 
 export function rankedMemoryBlock(selection, { title = '# Memory (long-term)' } = {}) {

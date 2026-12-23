@@ -10,6 +10,7 @@ import { COLORS } from './palette.js'
 import { SELECT_OFF, SELECT_ON, renderTuiSegments } from './segments.js'
 import { GUTTER, screenRows } from './rows.js'
 import { renderTuiProgressLine, renderTuiHeaderWithProgress, renderTuiQueueRows } from './progress.js'
+import { formatDuration } from './duration.js'
 import { renderTuiPendingDocRows } from './paste.js'
 import { QUESTION_LIST_HINT, QUESTION_TYPING_HINT, renderTuiQuestionRows } from './question.js'
 import { renderTuiTabBar, tuiTabBarRows, tuiTabSpans } from './tabs.js'
@@ -34,13 +35,8 @@ export function tuiContentBox(width) {
 
 export const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 
-export function formatDuration(ms) {
-  const total = Math.max(0, Math.round(ms / 1000))
-  if (total < 60) return `${total}s`
-  const minutes = Math.floor(total / 60)
-  if (minutes < 60) return `${minutes}m${String(total % 60).padStart(2, '0')}s`
-  return `${Math.floor(minutes / 60)}h${String(minutes % 60).padStart(2, '0')}m`
-}
+// 兼容旧导入：formatDuration 已下沉到 duration.js，frame 继续转出同名函数。
+export { formatDuration }
 
 export function renderTuiHeader(info, width) {
   const segments = [

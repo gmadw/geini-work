@@ -1,7 +1,10 @@
+// AI生成
 import { mkdir, appendFile, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { repairInterruptedToolUses } from '../core/session/repair.js'
+import { appendSessionWal, commitSessionWal, readSessionWal, sessionWalFile } from './session-wal.js'
+import { checkpointsFromEvents, compactCheckpointProblem } from '../core/session/checkpoints.js'
 import { summarizeEvents } from '../core/session/events.js'
 import { migrateSession, stampSessionEvent } from '../core/session/format.js'
 import { CONFIG_DIR, projectStateDir, sessionArtifactsDir, sessionsDir } from './config.js'
@@ -12,9 +15,7 @@ import { addCost, addUsage, buildTurnMeta } from '../core/ledger.js'
 const SAFE_ID = /^[A-Za-z0-9._-]+$/
 
 export function assertSessionId(id) {
-  if (!SAFE_ID.test(id) || id === '.' || id === '..') {
-    throw new Error(`会话 id 无效：${id}（只允许字母、数字、. _ -）`)
-  }
+  if (!SAFE_ID.test(id) || id === '.' || id === '..') throw new Error(`会话 id 无效：${id}（只允许字母、数字、. _ -）`)
 }
 
 async function ensureWorkspaceFile(cwd) {
@@ -32,28 +33,6 @@ async function ensureWorkspaceFile(cwd) {
 
 function sessionMeta(state, id) {
   return state?.sessions?.[id] ?? {}
-}
-
-function compactCheckpointProblem(event) {
-  if (!Array.isArray(event?.messages) || event.messages.length === 0) return 'messages 不是非空数组'
-  if (!event.messages.every(message => message && typeof message === 'object' && typeof message.role === 'string')) {
-    return 'messages 中存在缺少 role 的消息'
-  }
-  if (event.window !== undefined && event.window !== null) {
-    const window = Number(event.window)
-    if (!Number.isFinite(window) || window <= 0) return 'window 不是正数'
-  }
-  if (event.prefillInputTotal !== undefined && event.prefillInputTotal !== null) {
-    const total = Number(event.prefillInputTotal)
-    if (!Number.isFinite(total) || total < 0) return 'prefillInputTotal 不是非负数'
-  }
-  if (event.tools !== undefined && (!Array.isArray(event.tools) || !event.tools.every(tool => typeof tool === 'string'))) {
-    return 'tools 不是字符串数组'
-  }
-  if (event.grants !== undefined && (!event.grants || typeof event.grants !== 'object' || Array.isArray(event.grants))) {
-    return 'grants 不是对象'
-  }
-  return null
 }
 
 // "停在第 turn 轮结束处"：第 turn+1 个 turn_start 之前的事件全部保留。
@@ -119,6 +98,7 @@ export class Session {
     this.id = id ?? `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
     this.dir = sessionsDir(cwd)
     this.file = path.join(this.dir, `${this.id}.jsonl`)
+    this.walFile = sessionWalFile(this.file)
     this.artifactsDir = sessionArtifactsDir(cwd, this.id)
     this.ready = mkdir(this.dir, { recursive: true }).then(() => ensureWorkspaceFile(this.cwd))
   }
@@ -133,7 +113,13 @@ export class Session {
   }
 
   async appendMessage(message) {
-    return this.append({ type: 'message', message })
+    await this.append({ type: 'message', message })
+    await commitSessionWal(this.walFile, message)
+  }
+
+  async appendCheckpoint(event) {
+    await this.ready
+    await appendSessionWal(this.walFile, event)
   }
 
   static async load(cwd, id) {
@@ -154,7 +140,8 @@ export class Session {
     session.file = file
     // 版本先判后读：未来版本必须当场拒绝，不能按旧含义解释新文件。
     const migrated = migrateSession(events, { id, file })
-    return { session, events: migrated.events, format: migrated.from }
+    const wal = migrateSession(await readSessionWal(session.walFile), { id, file: session.walFile })
+    return { session, events: migrated.events, walEvents: wal.events, format: migrated.from }
   }
 
   // 会话分叉：从某一段历史另起一个会话，原会话一个字节都不动。
@@ -228,7 +215,7 @@ export class Session {
         throw new Error('会话已归档，不能继续交互；请先恢复该会话或工作区')
       }
     }
-    const { events } = await Session.load(cwd, id)
+    const { events, walEvents = [] } = await Session.load(cwd, id)
     const raw = []
     const turns = []
     let checkpoint = null
@@ -325,7 +312,9 @@ export class Session {
       const files = await producedFromEvents(events, { cwd })
       if (files.length) turns.push({ at: raw.length, files })
     }
-    const messages = repairInterruptedToolUses(raw)
+    const messages = repairInterruptedToolUses(raw, {
+      checkpoints: [...checkpointsFromEvents(events), ...checkpointsFromEvents(walEvents)],
+    })
     // 不改变数组的 JSON 形状：把 checkpoint 作为不可枚举属性挂在消息数组上，
     // 既能让 restoreMessages 恢复压缩基线，又不会把元数据混进聊天消息。
     if (checkpoint) Object.defineProperty(messages, 'checkpoint', { value: checkpoint, enumerable: false })

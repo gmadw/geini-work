@@ -1,3 +1,4 @@
+// AI生成
 
 import './fixtures/temp-home.mjs'
 
@@ -116,6 +117,48 @@ await check('workspace snapshot reports degradation instead of silently returnin
     const snapshot = await workspaceSnapshot(dir)
     assert.ok(snapshot.degraded.length > 0)
     assert.match(snapshot.degraded.join('\n'), /git/i)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await check('sidecar WAL recovers a real process crash and clears after the repaired commit', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-real-crash-wal-'))
+  const script = path.join(dir, 'crash-wal.mjs')
+  const sessionUrl = new URL('../src/session.js', import.meta.url).href
+  const done = { type: 'tool_result', tool_use_id: 'crash-done', content: '崩溃前已完成', is_error: false }
+  await writeFile(script, `import { Session } from ${JSON.stringify(sessionUrl)}
+const session = new Session(process.argv[2], { id: 'real-crash-wal' })
+await session.appendMessage({ role: 'assistant', content: [
+  { type: 'tool_use', id: 'crash-done', name: 'Read', input: { file_path: 'a' } },
+  { type: 'tool_use', id: 'crash-pending', name: 'Bash', input: { command: 'sleep 10' } },
+] })
+await session.appendCheckpoint({ type: 'checkpoint', turn: 1, round: 1, completedToolUseIds: ['crash-done'], result: ${JSON.stringify(done)}, messagesVersion: 1 })
+process.exit(23)
+`)
+  try {
+    let crash = null
+    try {
+      await execFileAsync(process.execPath, [script, dir])
+    } catch (error) {
+      crash = error
+    }
+    assert.equal(crash?.code, 23, '子进程必须在 tool_result 落盘前自行退出')
+
+    const pending = await Session.load(dir, 'real-crash-wal')
+    assert.equal(pending.events.some(event => event.type === 'checkpoint'), false)
+    assert.equal(pending.walEvents.length, 1)
+    const resumed = await Session.resumeMessages(dir, 'real-crash-wal')
+    assert.deepEqual(
+      resumed[1].content.map(block => [block.tool_use_id, block.content, block.is_error]),
+      [['crash-done', '崩溃前已完成', false], ['crash-pending', '执行中断', true]],
+    )
+
+    const session = new Session(dir, { id: 'real-crash-wal' })
+    await session.appendMessage({ role: 'user', content: [done] })
+    const committed = await Session.load(dir, 'real-crash-wal')
+    assert.equal(committed.walEvents.length, 0)
+    assert.equal(committed.events.some(event => event.type === 'checkpoint'), false)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

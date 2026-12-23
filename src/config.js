@@ -97,6 +97,7 @@ export const DEFAULTS = {
   webMaxBytes: 2_000_000,
   // 数据飞轮：记忆排序、经验注入与洞察扫描的开关和预算。
   memoryRanking: true,
+  memoryRankingMode: 'bm25',
   lessonsInjection: true,
   lessonBudgetChars: 600,
   insightsMaxSessions: 60,
@@ -286,6 +287,7 @@ function validate(config) {
   for (const key of ['memoryRanking', 'lessonsInjection', 'memoryAutoWrite', 'memoryAutoCompact', 'streamUsage', 'assistantAutonomy']) {
     if (typeof config[key] !== 'boolean') throw new Error(`${key} 必须是布尔值`)
   }
+  if (!['legacy', 'bm25'].includes(config.memoryRankingMode)) throw new Error('memoryRankingMode 必须是 legacy 或 bm25')
   {
     const raw = config.compactThresholdRatio
     const value = typeof raw === 'string' && raw.trim() ? Number(raw) : raw
@@ -390,14 +392,12 @@ export async function loadConfig(overrides = {}) {
       overrides.searchProvider ?? process.env.GEINI_SEARCH_PROVIDER ?? file.searchProvider ?? DEFAULTS.searchProvider,
     searchBaseUrl:
       overrides.searchBaseUrl ?? process.env.GEINI_SEARCH_BASE_URL ?? file.searchBaseUrl ?? '',
-    webAllowPrivateNetwork:
-      overrides.webAllowPrivateNetwork ??
-      envBool(process.env.GEINI_WEB_ALLOW_PRIVATE, file.webAllowPrivateNetwork ?? DEFAULTS.webAllowPrivateNetwork),
-    webTimeoutMs:
-      overrides.webTimeoutMs ?? process.env.GEINI_WEB_TIMEOUT_MS ?? file.webTimeoutMs ?? DEFAULTS.webTimeoutMs,
+    webAllowPrivateNetwork: overrides.webAllowPrivateNetwork ?? envBool(process.env.GEINI_WEB_ALLOW_PRIVATE, file.webAllowPrivateNetwork ?? DEFAULTS.webAllowPrivateNetwork),
+    webTimeoutMs: overrides.webTimeoutMs ?? process.env.GEINI_WEB_TIMEOUT_MS ?? file.webTimeoutMs ?? DEFAULTS.webTimeoutMs,
     webMaxBytes:
       overrides.webMaxBytes ?? process.env.GEINI_WEB_MAX_BYTES ?? file.webMaxBytes ?? DEFAULTS.webMaxBytes,
     memoryRanking: overrides.memoryRanking ?? file.memoryRanking ?? DEFAULTS.memoryRanking,
+    memoryRankingMode: overrides.memoryRankingMode ?? (process.env.GEINI_MEMORY_RANKING ? String(process.env.GEINI_MEMORY_RANKING).trim().toLowerCase() : (file.memoryRankingMode ?? DEFAULTS.memoryRankingMode)),
     // GEINI_LESSONS=0 可以做注入效果的 A/B 对照，不必改配置文件。
     lessonsInjection:
       overrides.lessonsInjection ??

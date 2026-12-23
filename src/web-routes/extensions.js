@@ -1,0 +1,240 @@
+// Web 宿主 extensions 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
+
+import { addMcpServer, installSkill, reviewSkillSource } from '../extension-add.js'
+import { HttpError, readJson, sendJson } from '../http-utils.js'
+import { SkillReviewBlocked } from '../skill-review.js'
+import { pruneStages, removeStaged, stageSkillUpload } from '../skill-stage.js'
+import path from 'node:path'
+
+export function createExtensionsRoutes(api) {
+  const {
+    EXTENSIONS_WAIT_MS, config, cwd, ready, runtime, state,
+  } = api
+  return [
+    {
+      method: 'GET',
+      path: '/api/extensions',
+      handler: async (req, res, url, method) => {
+        if (!api.readyDone && !api.readyError) {
+          await Promise.race([
+            ready,
+            new Promise(resolve => setTimeout(resolve, EXTENSIONS_WAIT_MS)),
+          ]).catch(error => {
+            if (!api.readyError) api.readyError = error instanceof Error ? error : new Error(String(error))
+          })
+        }
+        const runtimeNow = api.activeRuntime
+        const warming = !api.readyDone && !api.readyError
+        if (!runtimeNow) {
+          sendJson(res, 200, {
+            ok: true,
+            ready: false,
+            warming,
+            error: api.readyError ? api.readyError.message : null,
+            skills: [],
+            plugins: [],
+            mcp: { servers: [], errors: [] },
+          })
+          return
+        }
+        const skills = runtimeNow.skills instanceof Map ? [...runtimeNow.skills.values()] : []
+        const plugins = runtimeNow.plugins ?? []
+        const clients = runtimeNow.mcp?.clients ?? []
+        const failures = runtimeNow.mcp?.errors ?? []
+        const registry = runtimeNow.extensions
+        if (typeof registry?.listSkills === 'function') {
+          const catalog = await registry.listSkills({ describe: true })
+          const servers = registry.listMcp()
+          sendJson(res, 200, {
+            ok: true,
+            ready: api.readyDone,
+            warming,
+            error: api.readyError ? api.readyError.message : null,
+            skills: catalog.map(skill => ({
+              name: skill.name,
+              description: skill.description ?? '',
+              enabled: skill.enabled,
+            })),
+            plugins: plugins.map(plugin => ({
+              name: plugin.name,
+              version: plugin.version ?? '',
+              description: plugin.description ?? '',
+            })),
+            mcp: {
+              servers: servers.map(server => ({
+                name: server.name,
+                enabled: server.enabled,
+                tools: server.tools,
+              })),
+              errors: failures.map(item => ({
+                name: item.name,
+                error: String(item.error?.message ?? item.error),
+              })),
+            },
+          })
+          return
+        }
+        sendJson(res, 200, {
+          ok: true,
+          ready: api.readyDone,
+          warming,
+          error: api.readyError ? api.readyError.message : null,
+          skills: skills.map(skill => ({ name: skill.name, description: skill.description ?? '', enabled: true })),
+          plugins: plugins.map(plugin => ({
+            name: plugin.name,
+            version: plugin.version ?? '',
+            description: plugin.description ?? '',
+          })),
+          mcp: {
+            servers: clients.map(client => ({
+              name: client.name,
+              enabled: true,
+              tools: (client.tools ?? []).map(tool => tool.name),
+            })),
+            errors: failures.map(item => ({
+              name: item.name,
+              error: String(item.error?.message ?? item.error),
+            })),
+          },
+        })
+        return
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/extensions',
+      handler: async (req, res, url, method) => {
+        const turnRuntime = await ready
+        const registry = turnRuntime?.extensions
+        if (typeof registry?.enableSkill !== 'function') {
+          throw new HttpError(400, 'extensions are not available in this runtime')
+        }
+        const body = await readJson(req)
+        const type = String(body.type ?? '')
+        const name = String(body.name ?? '').trim()
+        const enabled = body.enabled !== false
+        const selected = body.selected === true
+        if (type !== 'skill' && type !== 'mcp') throw new HttpError(400, 'type must be skill or mcp')
+        if (!name) throw new HttpError(400, 'name is required')
+        try {
+          if (type === 'skill') {
+            if (enabled) await registry.enableSkill(name, { selected })
+            else registry.disableSkill(name)
+          } else if (enabled) {
+            await registry.enableMcp(name, { selected })
+          } else {
+            await registry.disableMcp(name)
+          }
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        sendJson(res, 200, { ok: true, type, name, enabled })
+        return
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/extensions/skill/review',
+      handler: async (req, res, url, method) => {
+        const body = await readJson(req)
+        try {
+          sendJson(res, 200, { ok: true, ...(await reviewSkillSource(body.source, { cwd: state.cwd })) })
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        return
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/extensions/skill/upload',
+      handler: async (req, res, url, method) => {
+        const body = await readJson(req, 24 * 1024 * 1024)
+        let staged
+        try {
+          staged = await stageSkillUpload(body)
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        await pruneStages().catch(() => {})
+        sendJson(res, 200, { ok: true, ...staged })
+        return
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/extensions/skill',
+      handler: async (req, res, url, method) => {
+        const body = await readJson(req)
+        const turnRuntime = await ready
+        const registry = turnRuntime?.extensions
+        if (typeof registry?.rescan !== 'function' || typeof registry.enableSkill !== 'function') {
+          throw new HttpError(400, 'extensions are not available in this runtime')
+        }
+        let result
+        try {
+          result = await installSkill(body.source, {
+            cwd: state.cwd,
+            target: body.target === 'project' ? 'project' : 'user',
+            overwrite: body.overwrite === true,
+            skipReview: body.review === false,
+          })
+        } catch (error) {
+          if (error instanceof SkillReviewBlocked) {
+            // 拦下时保留暂存目录：勾掉安全审查再点一次就能装，不必重新拖入。
+            sendJson(res, 422, { ok: false, type: 'skill', error: error.message, review: error.review })
+            return
+          }
+          await removeStaged(body.source)
+          throw new HttpError(400, error.message)
+        }
+        await removeStaged(body.source)
+        await registry.rescan({ cwd: state.cwd })
+        let enabled = true
+        let warning = ''
+        try {
+          const skill = await registry.enableSkill(result.name)
+          result.name = skill?.name || result.name
+        } catch (error) {
+          // 装是装上了，只是没能开启：列表里仍然能看到，原因照实回给用户。
+          enabled = false
+          warning = error.message
+        }
+        sendJson(res, 200, { ok: true, type: 'skill', ...result, enabled, warning })
+        return
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/extensions/mcp',
+      handler: async (req, res, url, method) => {
+        const body = await readJson(req)
+        const turnRuntime = await ready
+        const registry = turnRuntime?.extensions
+        if (!(registry?.mcpCatalog instanceof Map)) {
+          throw new HttpError(400, 'extensions are not available in this runtime')
+        }
+        let added
+        try {
+          added = await addMcpServer({
+            name: body.name,
+            config: body,
+            overwrite: body.overwrite === true,
+          })
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        registry.mcpCatalog.set(added.name, added.config)
+        registry.version++
+        sendJson(res, 200, {
+          ok: true,
+          type: 'mcp',
+          name: added.name,
+          file: added.file,
+          enabled: false,
+        })
+        return
+      },
+    },
+  ]
+}

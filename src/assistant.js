@@ -168,7 +168,7 @@ async function spawnWorker(state, task, { project, agent: profile, model = '', t
   const taskMemory = taskMemoryBlock(memory, task, { now: Date.now() })
   // 执行 Agent 用自己的记忆与技能视图：别的项目的扩展状态不该渗进来。
   const runtime = { ...router.runtime, memory: [], extensions: undefined, skills: new Map() }
-  const allowed = resolveWorkerTools(profile)
+  const allowed = resolveWorkerTools(profile, router.registry)
   // 续用：同一个任务再来一次时接上上一次的对话与判断，而不是重读一遍材料、再问一遍已经定好的事。
   const record = task.continues ? await loadTaskRecord(project.path, task.continues) : null
   const carry = recordCarry(record)

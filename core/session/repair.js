@@ -1,12 +1,28 @@
-export function repairInterruptedToolUses(messages) {
+function checkpointResults(checkpoints = []) {
+  const byId = new Map()
+  for (const event of checkpoints) {
+    if (!event || typeof event !== 'object') continue
+    const blocks = []
+    if (event.result && typeof event.result === 'object') blocks.push(event.result)
+    if (Array.isArray(event.results)) blocks.push(...event.results)
+    for (const block of blocks) {
+      if (!block || block.type !== 'tool_result' || typeof block.tool_use_id !== 'string') continue
+      byId.set(block.tool_use_id, block)
+    }
+  }
+  return byId
+}
+
+export function repairInterruptedToolUses(messages, { checkpoints = [] } = {}) {
   const repaired = []
+  const recovered = checkpointResults(checkpoints)
   let pending = []
-  const interrupted = id => ({
+  const interrupted = id => recovered.get(id) ?? {
     type: 'tool_result',
     tool_use_id: id,
     content: '执行中断',
     is_error: true,
-  })
+  }
   const flush = () => {
     if (pending.length === 0) return
     repaired.push({ role: 'user', content: pending.map(interrupted) })

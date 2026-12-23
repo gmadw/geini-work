@@ -1,3 +1,4 @@
+// AI生成
 
 import { mkdtemp, rm, readFile, readdir, readlink, symlink, unlink, writeFile, mkdir, truncate, utimes } from 'node:fs/promises'
 import { deflateRawSync } from 'node:zlib'
@@ -8,8 +9,9 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
 import { TEST_HOME } from './fixtures/temp-home.mjs'
+import { createChecker, matchesFilter, parseFilter } from './harness.mjs'
 
-import { executeTool, toolDefinitions, registerTool, TOOL_BY_NAME } from '../src/tools.js'
+import { executeTool, toolDefinitions, registerTool, TOOL_BY_NAME, createToolRegistry } from '../src/tools.js'
 import { decide, assertModeForHost, parseUnattendedGrant, allowsUnattendedMode, formatUnattendedNotice } from '../src/permissions.js'
 import { Agent } from '../src/agent.js'
 import { advisorIdentity } from '../core/advisor.js'
@@ -54,6 +56,7 @@ import {
   withinWindow,
 } from '../src/web-dates.js'
 import { startWebServer } from './fixtures/web-server.mjs'
+import { createWebRouter } from '../src/web-router.js'
 import { splitRow, parseTable, fenceTokens, renderProse, formatCost, formatRate, stampTime } from '../web/format.js'
 import { createAssistantTurn, setSpeakButton } from '../web/view.js'
 import { isMindmapSource, layoutMindmap, mindmapFileName, mindmapSvg, parseMindmap } from '../core/mermaid/mindmap.js'
@@ -370,26 +373,35 @@ import {
   versionLine,
 } from '../src/version.js'
 
-let passed = 0
-let failed = 0
-
-function check(name, fn) {
-  return Promise.resolve()
-    .then(fn)
-    .then(() => {
-      passed++
-      console.log(`  ok   ${name}`)
-    })
-    .catch(error => {
-      failed++
-      console.log(`  FAIL ${name}\n       ${error.message}`)
-    })
-}
+const checker = createChecker()
+const { check } = checker
 
 const root = await mkdtemp(path.join(tmpdir(), 'geini-verify-'))
 const ctx = { cwd: root, todos: [] }
 
-console.log(`verify workspace: ${root}\n`)
+console.log(`verify workspace: ${root}${checker.filter ? `\nfilter: ${checker.filter}` : ''}\n`)
+
+await check('harness: filter matches substrings, regex and reports skipped counts', async () => {
+  assert.equal(parseFilter([], {}), '')
+  assert.equal(parseFilter(['--filter', 'memory:'], {}), 'memory:')
+  assert.equal(parseFilter(['--grep=ledger'], {}), 'ledger')
+  assert.equal(parseFilter([], { GEINI_VERIFY_FILTER: ' trace ' }), 'trace')
+  assert.equal(matchesFilter('memory: ranking dedupes', 'memory:'), true)
+  assert.equal(matchesFilter('memory: ranking dedupes', 'ledger'), false)
+  assert.equal(matchesFilter('memory: ranking dedupes', 'ledger|memory'), true)
+  assert.equal(matchesFilter('memory: ranking dedupes', '/ranking\\s+dedupes/'), true)
+  assert.equal(matchesFilter('anything /[/ literal', '/[/'), true, 'invalid regex falls back to substring match')
+
+  const lines = []
+  const isolated = createChecker({ filter: 'alpha', log: line => lines.push(line) })
+  await isolated.check('alpha runs', () => {})
+  await isolated.check('beta skipped', () => { throw new Error('should not run') })
+  assert.equal(isolated.passed, 1)
+  assert.equal(isolated.failed, 0)
+  assert.equal(isolated.skipped, 1)
+  assert.deepEqual(lines, ['  ok   alpha runs'])
+  assert.equal(isolated.summary(), '\n1 passed, 0 failed, 1 skipped')
+})
 
 await check('Write creates nested file', async () => {
   const out = await executeTool('Write', { file_path: 'src/hello.js', content: 'export const x = 1\n' }, ctx)
@@ -2663,7 +2675,7 @@ await check('agent: model-enabled extensions refresh the system prompt in the sa
 await check('runtime: skills and MCP start off and only load when enabled', async () => {
   const runtime = await createRuntime({ cwd: root })
   try {
-    const names = () => toolDefinitions().map(d => d.name)
+    const names = () => toolDefinitions(runtime.registry).map(d => d.name)
     assert.ok(names().includes('Extensions'), 'Extensions tool registered')
     assert.ok(!names().includes('Skill'), 'Skill tool stays off by default')
     assert.ok(!names().includes('mcp__fixture__echo'), 'MCP tools stay off by default')
@@ -2685,6 +2697,42 @@ await check('runtime: skills and MCP start off and only load when enabled', asyn
     assert.ok(!names().includes('Skill'))
   } finally {
     await shutdownRuntime(runtime)
+  }
+})
+
+await check('tools: runtime registries isolate same-name tools while built-ins stay visible', async () => {
+  const name = '__scoped_probe'
+  const regA = createToolRegistry()
+  const regB = createToolRegistry()
+  const toolA = { name, readOnly: false, description: 'A', input_schema: { type: 'object' }, run: async () => 'A' }
+  const toolB = { name, readOnly: true, description: 'B', input_schema: { type: 'object' }, run: async () => 'B' }
+  regA.register(toolA)
+  regB.register(toolB)
+  assert.equal(await executeTool(name, {}, { registry: regA }), 'A')
+  assert.equal(await executeTool(name, {}, { registry: regB }), 'B')
+  assert.equal(regA.get(name), toolA, '同名注册互不覆盖')
+  assert.equal(regB.get(name), toolB, '同名注册互不覆盖')
+  assert.ok(!TOOL_BY_NAME.has(name), 'runtime 工具不写全局表')
+  assert.ok(toolDefinitions(regA).some(tool => tool.name === 'Read'), '读路径仍回退到全局内置工具')
+  assert.equal(decide({ toolName: name, input: {}, mode: 'plan', registry: regB }).allowed, true)
+  assert.equal(decide({ toolName: name, input: {}, mode: 'plan', registry: regA }).allowed, false)
+  assert.throws(
+    () => regA.register({ ...toolA, description: 'other' }),
+    /Tool already registered with a different definition/,
+  )
+  assert.equal(regA.remove(toolA), true)
+  assert.ok(!regA.has(name))
+  assert.equal(regB.get(name), toolB, '移除一个注册表的工具不影响另一个')
+
+  const r1 = await createRuntime({ cwd: root, enableMcp: false, enablePlugins: false })
+  const r2 = await createRuntime({ cwd: root, enableMcp: false, enablePlugins: false })
+  try {
+    assert.notEqual(r1.registry, r2.registry)
+    assert.ok(r1.registry.has('Extensions') && r2.registry.has('Extensions'), '两个 runtime 可同时注册同名扩展工具')
+    assert.equal(TOOL_BY_NAME.has('Extensions'), false, 'runtime 额外工具不再泄漏到全局表')
+  } finally {
+    await shutdownRuntime(r1)
+    await shutdownRuntime(r2)
   }
 })
 
@@ -4983,6 +5031,64 @@ await check('agent: the same call is refused after two failures in one turn', as
   }
 })
 
+await check('agent: read-only preparation skips snapshots and first execution keeps a pre-write baseline', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-workspace-baseline-'))
+  try {
+    const session = new Session(dir)
+    const snapshots = []
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      snapshotWorkspace: async () => {
+        const signature = snapshots.length === 0 ? 'before' : 'after'
+        snapshots.push(signature)
+        return { signature, degraded: [] }
+      },
+    })
+    await agent.init()
+    let calls = 0
+    agent.client.createMessageStream = async () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          content: [{ type: 'tool_use', id: 'read', name: 'Read', input: { file_path: 'same.txt' } }],
+          stop_reason: 'tool_use',
+        }
+      }
+      if (calls <= 5) {
+        return {
+          content: [{
+            type: 'tool_use', id: `exec-${calls}`, name: 'Bash',
+            input: { command: 'printf same', description: `执行步骤 ${calls}` },
+          }],
+          stop_reason: 'tool_use',
+        }
+      }
+      return { content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' }
+    }
+    agent.runToolBatch = async toolUses => toolUses.map(use => ({
+      type: 'tool_result',
+      tool_use_id: use.id,
+      content: 'same',
+    }))
+    await agent.send('先读再执行')
+
+    const events = (await readSessionFile(session.file)).filter(event => event.type === 'ledger')
+    const stall = events.find(event => event.event === 'workspace_stall')
+    assert.ok(stall, '执行阶段仍必须保留工作区停滞提醒')
+    assert.equal(stall.round, 5, '首次执行的工作区变化算进展，提醒不能提前一轮')
+    assert.deepEqual(snapshots, ['before', 'after', 'after', 'after', 'after'],
+      '只读准备不扫描；首次执行前后各扫描一次，后续执行批次各一次')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('agent: execution without progress across all signals nudges after three rounds', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-workspace-stall-'))
   const script = path.join(dir, 'scenario.json')
@@ -6864,6 +6970,151 @@ await check('session: compact snapshots and interrupted tools resume safely', as
   assert.equal(repaired[1].content[0].is_error, true)
 })
 
+await check('session: sidecar WAL recovers unfinished batches and clears after commit', async () => {
+  const session = new Session(root, { id: 'checkpoint-sidecar-wal' })
+  const done = { type: 'tool_result', tool_use_id: 'wal-done', content: '已完成的工具结果', is_error: false }
+  await session.appendMessage({
+    role: 'assistant',
+    content: [
+      { type: 'tool_use', id: 'wal-done', name: 'Read', input: { file_path: 'a' } },
+      { type: 'tool_use', id: 'wal-pending', name: 'Bash', input: { command: 'sleep 10' } },
+    ],
+  })
+  await session.appendCheckpoint({
+    type: 'checkpoint',
+    turn: 1,
+    round: 1,
+    completedToolUseIds: ['wal-done'],
+    result: done,
+    messagesVersion: 1,
+  })
+
+  const pending = await Session.load(root, session.id)
+  assert.equal(pending.events.some(event => event.type === 'checkpoint'), false, 'WAL 不进入主会话事件流')
+  assert.equal(pending.walEvents.length, 1)
+  const resumed = await Session.resumeMessages(root, session.id)
+  assert.deepEqual(
+    resumed[1].content.map(block => [block.tool_use_id, block.content, block.is_error]),
+    [['wal-done', '已完成的工具结果', false], ['wal-pending', '执行中断', true]],
+  )
+
+  await session.appendMessage({ role: 'user', content: [done] })
+  const committed = await Session.load(root, session.id)
+  assert.equal(committed.walEvents.length, 0, '已配对 tool_result 落盘后清除 WAL')
+  assert.equal(committed.events.some(event => event.type === 'checkpoint'), false)
+  await assert.rejects(() => readFile(session.walFile, 'utf8'), /ENOENT/, '正常提交后 sidecar 文件本身也要删除')
+})
+
+await check('session: tool checkpoints preserve completed results across a mid-batch crash', async () => {
+  const mid = new Session(root, { id: 'checkpoint-mid-batch' })
+  await mid.appendMessage({ role: 'user', content: '开始' })
+  await mid.appendMessage({
+    role: 'assistant',
+    content: [
+      { type: 'tool_use', id: 'done-1', name: 'Read', input: { file_path: 'a' } },
+      { type: 'tool_use', id: 'slow-2', name: 'Bash', input: { command: 'sleep 10' } },
+    ],
+  })
+  await mid.append({
+    type: 'checkpoint',
+    turn: 1,
+    round: 1,
+    completedToolUseIds: ['done-1'],
+    result: { type: 'tool_result', tool_use_id: 'done-1', content: '第一项完整结果', is_error: false },
+    messagesVersion: 2,
+  })
+  const view = await Session.resumeWithProduced(root, mid.id)
+  assert.equal(view.messages.length, 3)
+  const blocks = view.messages[2].content
+  assert.equal(blocks.length, 2)
+  assert.equal(blocks[0].tool_use_id, 'done-1')
+  assert.equal(blocks[0].content, '第一项完整结果', 'completed tool result comes from checkpoint, not interrupted text')
+  assert.equal(blocks[0].is_error, false)
+  assert.equal(blocks[1].tool_use_id, 'slow-2')
+  assert.equal(blocks[1].content, '执行中断')
+  assert.equal(blocks[1].is_error, true)
+
+  const partial = new Session(root, { id: 'checkpoint-partial' })
+  await partial.appendMessage({
+    role: 'assistant',
+    content: [
+      { type: 'tool_use', id: 'have-result', name: 'Read', input: { file_path: 'a' } },
+      { type: 'tool_use', id: 'from-checkpoint', name: 'Read', input: { file_path: 'b' } },
+      { type: 'tool_use', id: 'never-finished', name: 'Bash', input: { command: 'sleep 10' } },
+    ],
+  })
+  await partial.append({
+    type: 'checkpoint',
+    turn: 1,
+    round: 1,
+    completedToolUseIds: ['from-checkpoint'],
+    result: { type: 'tool_result', tool_use_id: 'from-checkpoint', content: '恢复的结果', is_error: false },
+    messagesVersion: 1,
+  })
+  await partial.appendMessage({
+    role: 'user',
+    content: [{ type: 'tool_result', tool_use_id: 'have-result', content: '已有结果', is_error: false }],
+  })
+  const merged = await Session.resumeMessages(root, partial.id)
+  assert.equal(merged.length, 2, 'partial user tool_result message is reused, not duplicated')
+  assert.deepEqual(
+    merged[1].content.map(block => [block.tool_use_id, block.content, block.is_error]),
+    [
+      ['have-result', '已有结果', false],
+      ['from-checkpoint', '恢复的结果', false],
+      ['never-finished', '执行中断', true],
+    ],
+    'existing results win, checkpoint fills completed ones, unfinished tools are marked interrupted',
+  )
+})
+
+await check('agent: completed tools use a sidecar checkpoint and clear it after commit', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-checkpoint-agent-'))
+  try {
+    await writeFile(path.join(dir, 'note.txt'), 'hello checkpoint', 'utf8')
+    const session = new Session(dir, { id: 'checkpoint-agent' })
+    let pendingCheckpoints = []
+    const appendMessage = session.appendMessage.bind(session)
+    session.appendMessage = async message => {
+      if (Array.isArray(message.content) && message.content.some(block => block?.type === 'tool_result')) {
+        pendingCheckpoints = (await Session.load(dir, session.id)).walEvents
+      }
+      await appendMessage(message)
+    }
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map(), memory: [] },
+    })
+    await agent.init()
+    agent.client.setScenario([
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: path.join(dir, 'note.txt') } }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '完成' }] },
+    ])
+    await agent.send('读取文件')
+    const { events, walEvents } = await Session.load(dir, session.id)
+    assert.ok(pendingCheckpoints.length >= 1, 'tool_result 提交前，已完成的工具先进入 sidecar WAL')
+    assert.deepEqual(pendingCheckpoints[0].completedToolUseIds, ['read-1'])
+    assert.equal(pendingCheckpoints[0].result.tool_use_id, 'read-1')
+    assert.match(String(pendingCheckpoints[0].result.content), /hello checkpoint/)
+    assert.equal(typeof pendingCheckpoints[0].turn, 'number')
+    assert.equal(typeof pendingCheckpoints[0].round, 'number')
+    assert.equal(typeof pendingCheckpoints[0].messagesVersion, 'number')
+    assert.equal(events.some(event => event.type === 'checkpoint'), false, '主会话不再永久复制 checkpoint')
+    assert.equal(walEvents.length, 0, 'tool_result 提交后 WAL 已清空')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 await check('session: latest compact keeps checkpoint metadata and refuses a corrupt newer snapshot', async () => {
   const id = 'compact-checkpoint-meta'
   const session = new Session(root, { id })
@@ -7148,7 +7399,7 @@ await check('acp: empty input is rejected with 400', async () => {
 await check('acp: AcpCall tool is registered for the caller side', async () => {
   const runtime = await createRuntime({ cwd: root, enableMcp: false })
   try {
-    const names = toolDefinitions().map(def => def.name)
+    const names = toolDefinitions(runtime.registry).map(def => def.name)
     assert.ok(names.includes('AcpCall'))
   } finally {
     await shutdownRuntime(runtime)
@@ -7360,9 +7611,9 @@ await check('acp runners: AcpCall dispatches a prompt by agent name', async () =
   ], { file })
   const runtime = await createRuntime({ cwd: root, enableMcp: false })
   try {
-    const def = toolDefinitions().find(item => item.name === 'AcpCall')
+    const def = toolDefinitions(runtime.registry).find(item => item.name === 'AcpCall')
     assert.match(def.description, /self/, '已配置的 runner 名字要出现在工具描述里')
-    const out = await executeTool('AcpCall', { agent: 'self', input: 'inspect the workspace', cwd: root }, ctx)
+    const out = await executeTool('AcpCall', { agent: 'self', input: 'inspect the workspace', cwd: root }, { ...ctx, registry: runtime.registry })
     assert.match(out, /\[ACP self\]/)
     assert.match(out, /Offline run complete/)
   } finally {
@@ -11153,6 +11404,54 @@ await check('core: platform-neutral modules never import node built-ins', async 
   }
 })
 
+await check('arch: repository graph is acyclic and respects layer boundaries', async () => {
+  const { analyzeArchitecture } = await import('../scripts/arch-check.mjs')
+  const result = await analyzeArchitecture()
+  assert.ok(result.files >= 200, `expected to scan source files, found ${result.files}`)
+  assert.deepEqual(result.violations, [], result.violations.map(item => `${item.rule}: ${item.file} -> ${item.target ?? ''}`).join('; '))
+  assert.deepEqual(result.cycles, [], result.cycles.map(cycle => cycle.join(' -> ')).join(' | '))
+})
+
+await check('arch: repository file-size ratchet holds', async () => {
+  const { analyzeArchitecture, FILE_LINE_LIMIT } = await import('../scripts/arch-check.mjs')
+  const result = await analyzeArchitecture()
+  assert.equal(FILE_LINE_LIMIT, 350)
+  assert.deepEqual(result.sizeViolations, [], result.sizeViolations.map(item => `${item.rule}: ${item.file}`).join('; '))
+})
+
+await check('arch: guard detects cycles, layer breaks, new oversized files and growth', async () => {
+  const { analyzeArchitecture } = await import('../scripts/arch-check.mjs')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-arch-'))
+  await mkdir(path.join(dir, 'core'), { recursive: true })
+  await mkdir(path.join(dir, 'src'), { recursive: true })
+  await mkdir(path.join(dir, 'web'), { recursive: true })
+  await writeFile(path.join(dir, 'core', 'a.js'), "import { b } from '../src/b.js'\nexport const a = 1\n")
+  await writeFile(path.join(dir, 'src', 'b.js'), "import { a } from '../core/a.js'\nexport const b = () => a\n")
+  await writeFile(path.join(dir, 'web', 'x.js'), "import fs from 'node:fs'\nimport { a } from '../core/a.js'\nimport { b } from '../src/b.js'\nexport const x = [fs, a, b]\n")
+  await writeFile(path.join(dir, 'core', 'big.js'), 'export const n = 1\n'.repeat(351))
+  await writeFile(path.join(dir, 'src', 'agent.js'), 'export const n = 1\n'.repeat(4615))
+  const result = await analyzeArchitecture(dir)
+  const rules = new Set(result.violations.map(item => item.rule))
+  assert.ok(rules.has('layer-direction'), 'core -> src and web -> src must be reported')
+  assert.ok(rules.has('web-node-import'), 'web importing node: must be reported')
+  assert.equal(result.cycles.length, 1, 'core a.js <-> src b.js must be reported as a cycle')
+  const sizeRules = new Set(result.sizeViolations.map(item => item.rule))
+  assert.ok(sizeRules.has('new-oversize'), 'a new file over the line limit must be reported')
+  assert.ok(sizeRules.has('oversize-growth'), 'an oversized file over its budget must be reported')
+  await rm(dir, { recursive: true, force: true })
+})
+
+await check('arch: TUI formatDuration is a leaf shared by frame and progress', async () => {
+  const frame = await import('../core/tui/frame.js')
+  const duration = await import('../core/tui/duration.js')
+  const progress = await import('../core/tui/progress.js')
+  assert.equal(frame.formatDuration, duration.formatDuration, 'frame must keep a compatibility re-export')
+  assert.equal(duration.formatDuration(1234), '1s')
+  assert.equal(typeof progress.renderTuiHeaderWithProgress, 'function')
+  const source = await readFile(fileURLToPath(new URL('../core/tui/progress.js', import.meta.url)), 'utf8')
+  assert.doesNotMatch(source, /from\s+['"]\.\/frame\.js['"]/, 'progress must not import frame (would recreate the cycle)')
+})
+
 await check('entry: bin/geini.js has no shebang', async () => {
   // 运行环境会在首行注入合规注释，入口自己不能再占第一行。
   const entry = fileURLToPath(new URL('../bin/geini.js', import.meta.url))
@@ -11463,6 +11762,34 @@ await check('web ui: token gates the API and non-loopback bind requires one', as
   } finally {
     await server.close()
   }
+})
+
+await check('web router: exact routes win over patterns and duplicate paths fail fast', async () => {
+  const router = createWebRouter()
+  const exact = async () => {}
+  const dynamic = async () => {}
+  const fallback = async () => {}
+  router.addRoutes([
+    { method: 'GET', path: '/api/item/special', handler: exact },
+    { method: 'GET', pattern: /^\/api\/item\/([a-z]+)$/, handler: dynamic },
+    { method: 'POST', pattern: /^\/api\/item\/([a-z]+)$/, handler: fallback },
+  ])
+  assert.equal(router.size, 3)
+  assert.equal(router.match('GET', '/api/item/special').handler, exact, 'exact route wins over pattern')
+  const matched = router.match('GET', '/api/item/notes')
+  assert.equal(matched.handler, dynamic)
+  assert.equal(matched.params[1], 'notes')
+  assert.equal(router.match('POST', '/api/item/notes').handler, fallback)
+  assert.equal(router.match('DELETE', '/api/item/notes'), null)
+  assert.equal(router.match('DELETE', '/api/item/special'), null)
+  assert.equal(router.match('GET', '/api/unknown'), null)
+  assert.throws(
+    () => router.add({ method: 'GET', path: '/api/item/special', handler: exact }),
+    /Duplicate web route: GET \/api\/item\/special/,
+  )
+  assert.throws(() => router.add({ method: 'GET', path: 'api/no-slash', handler: exact }), /must start with/)
+  assert.throws(() => router.add({ method: 'GET', pattern: '/not-regex/', handler: exact }), /must be a RegExp/)
+  assert.throws(() => router.add({ method: 'GET' }), /handler function/)
 })
 
 await check('web: auto port fallback moves to the next free port, explicit port stays strict', async () => {
@@ -16848,6 +17175,168 @@ await check('ledger: a mock turn records injection, model, tools, cost and end',
   }
 })
 
+await check('trace export: ledger JSONL maps to deterministic OTLP spans', async () => {
+  const { buildTraceExport } = await import('../core/trace-export.js')
+  const entries = [
+    { type: 'ledger', event: 'turn_start', turn: 1, ts: '2026-12-23T00:00:00.000Z', model: 'mock', prompt: 'hello trace', cwd: '/w' },
+    { type: 'ledger', event: 'model_request', turn: 1, round: 1, ts: '2026-12-23T00:00:01.000Z', toolCount: 2 },
+    {
+      type: 'ledger', event: 'model_response', turn: 1, round: 1, ts: '2026-12-23T00:00:03.000Z', durationMs: 2000,
+      stopReason: 'tool_use', toolCalls: 1, said: 'use tool', usage: { input: 100, output: 20, total: 120, known: true }, cost: { total: 0.01 },
+    },
+    { type: 'ledger', event: 'tool_call', turn: 1, round: 1, ts: '2026-12-23T00:00:03.500Z', id: 'tool-1', name: 'Read', input: { file_path: 'a.txt' } },
+    {
+      type: 'ledger', event: 'tool_result', turn: 1, round: 1, ts: '2026-12-23T00:00:04.500Z', durationMs: 1000,
+      id: 'tool-1', name: 'Read', ok: true, preview: 'file content', bytes: 12,
+    },
+    {
+      type: 'ledger', event: 'turn_end', turn: 1, ts: '2026-12-23T00:00:05.000Z', status: 'completed', endReason: 'completed',
+      usage: { input: 100, output: 20, total: 120, known: true }, cost: { total: 0.02 },
+    },
+  ]
+  const trace = buildTraceExport(entries, { session: 's-trace', workspace: '/w' })
+  const nano = iso => (BigInt(Date.parse(iso)) * 1_000_000n).toString()
+  const resource = trace.resourceSpans[0].resource
+  assert.ok(resource.attributes.some(item => item.key === 'service.name' && item.value.stringValue === 'geini'))
+  const scope = trace.resourceSpans[0].scopeSpans[0]
+  assert.equal(scope.scope.name, 'geini.ledger')
+  const spans = scope.spans
+  assert.deepEqual(spans.map(span => span.name), ['invoke_agent', 'chat', 'execute_tool Read'])
+  assert.match(spans[0].traceId, /^[0-9a-f]{32}$/)
+  for (const span of spans) assert.match(span.spanId, /^[0-9a-f]{16}$/)
+  assert.equal(spans[0].parentSpanId, undefined)
+  assert.equal(spans[1].parentSpanId, spans[0].spanId)
+  assert.equal(spans[2].parentSpanId, spans[1].spanId)
+  assert.equal(spans[0].startTimeUnixNano, nano('2026-12-23T00:00:00.000Z'))
+  assert.equal(spans[0].endTimeUnixNano, nano('2026-12-23T00:00:05.000Z'))
+  assert.equal(spans[1].startTimeUnixNano, nano('2026-12-23T00:00:01.000Z'))
+  assert.equal(spans[1].endTimeUnixNano, nano('2026-12-23T00:00:03.000Z'))
+  assert.equal(spans[2].startTimeUnixNano, nano('2026-12-23T00:00:03.500Z'))
+  assert.equal(spans[2].endTimeUnixNano, nano('2026-12-23T00:00:04.500Z'))
+  const attr = (span, key) => span.attributes.find(item => item.key === key)?.value
+  assert.equal(attr(spans[0], 'gen_ai.request.model').stringValue, 'mock')
+  assert.equal(attr(spans[0], 'geini.turn').intValue, '1')
+  assert.equal(attr(spans[1], 'gen_ai.usage.input_tokens').intValue, '100')
+  assert.equal(attr(spans[2], 'gen_ai.tool.name').stringValue, 'Read')
+  assert.equal(attr(spans[2], 'geini.tool.ok').boolValue, true)
+  assert.equal(spans[0].status.code, 1)
+  assert.equal(spans[1].status.code, 1)
+  assert.equal(spans[2].status.code, 1)
+
+  const again = buildTraceExport(entries, { session: 's-trace', workspace: '/w' })
+  assert.deepEqual(again, trace, 'export is deterministic for the same ledger')
+  const failedEntries = entries.map(entry =>
+    entry.event === 'tool_result' ? { ...entry, ok: false, blockedBy: 'permission', error: 'denied' } : entry,
+  )
+  const failed = buildTraceExport(failedEntries, { session: 's-trace', workspace: '/w' })
+  const failedTool = failed.resourceSpans[0].scopeSpans[0].spans[2]
+  assert.equal(failedTool.status.code, 2)
+  assert.match(failedTool.status.message, /denied|permission/)
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-trace-'))
+  try {
+    const session = new Session(dir, { id: 'trace-report' })
+    for (const entry of entries) await session.append(entry)
+    const report = await buildReport({ cwd: dir, id: session.id, file: session.file, format: 'otlp' })
+    const parsed = JSON.parse(report.text)
+    assert.equal(parsed.resourceSpans[0].scopeSpans[0].spans.length, 3)
+    assert.equal(parsed.resourceSpans[0].resource.attributes.some(item => item.key === 'geini.session'), true)
+    assert.deepEqual(report.trace, parsed)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await check('characterization: tool turn ledger order stays turn_start → model → tool → turn_end', async () => {
+  const events = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    ask: async () => 'y',
+    ledgerSink: (event, data) => events.push({ event, ...data }),
+  })
+  await agent.init()
+  agent.client.setScenario([
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'char-1', name: 'Glob', input: { pattern: '__characterization_no_match__*' } }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'probe done' }] },
+  ])
+  await agent.send('characterize tool turn')
+  const names = events.map(item => item.event)
+  assert.equal(names[0], 'turn_start', 'turn_start 必须打头')
+  assert.equal(names[names.length - 1], 'turn_end', 'turn_end 必须收尾')
+  const firstRequest = names.indexOf('model_request')
+  const firstResponse = names.indexOf('model_response')
+  const toolCall = names.indexOf('tool_call')
+  const toolResult = names.indexOf('tool_result')
+  assert.ok(firstRequest > 0 && firstResponse > firstRequest, 'model_request 在 model_response 之前')
+  assert.ok(toolCall > firstResponse && toolResult > toolCall, 'tool_call 在 tool_result 之前')
+  assert.ok(names.lastIndexOf('model_request') > toolResult, '工具结果之后还有一次模型请求')
+  assert.equal(events[events.length - 1].status, 'completed')
+})
+
+await check('characterization: text-only turn records request, response and end without tool events', async () => {
+  const events = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    ask: async () => 'y',
+    ledgerSink: (event, data) => events.push({ event, ...data }),
+  })
+  await agent.init()
+  agent.client.setScenario([{ role: 'assistant', content: [{ type: 'text', text: 'pong' }] }])
+  await agent.send('ping')
+  const names = events.map(item => item.event)
+  assert.equal(names[0], 'turn_start')
+  assert.equal(names[names.length - 1], 'turn_end')
+  assert.ok(names.indexOf('model_request') < names.indexOf('model_response'))
+  assert.ok(!names.includes('tool_call') && !names.includes('tool_result'), '纯文本轮不产生工具事件')
+  assert.equal(events[events.length - 1].status, 'completed')
+})
+
+await check('characterization: a blocked prompt opens no turn', async () => {
+  const events = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    ask: async () => 'y',
+    ledgerSink: (event, data) => events.push({ event, ...data }),
+  })
+  await agent.init()
+  agent.fireHooks = async () => ({ blocked: true, reason: 'blocked by characterization' })
+  const result = await agent.send('blocked prompt')
+  assert.deepEqual(result, { blocked: true, reason: 'blocked by characterization' })
+  assert.equal(events.length, 0, '被钩子拒绝的请求不能产生 turn_start 或任何账本事件')
+})
+
+await check('characterization: breaker pause refuses before the turn opens', async () => {
+  const { createBreakerState, fingerprintText } = await import('../core/breaker.js')
+  const events = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    unattended: true,
+    output: () => {},
+    ask: async () => 'y',
+    ledgerSink: (event, data) => events.push({ event, ...data }),
+  })
+  await agent.init()
+  agent.breaker = { ...createBreakerState(), paused: true, prompt: fingerprintText('repeat the same prompt') }
+  const result = await agent.send('repeat the same prompt')
+  assert.equal(result.blocked, true)
+  assert.deepEqual(events.map(item => item.event), ['breaker_refused'])
+})
+
 await check('ledger: memory_auto_write stays inside the first turn', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-ledger-memory-'))
   const globalFile = globalMemoryFile()
@@ -17643,6 +18132,117 @@ await check('memory: ranking dedupes, pins, decays and respects the char budget'
 
   assert.match(rankedMemoryBlock(selection), /# Memory \(long-term\)/)
   assert.equal(rankedMemoryBlock({ selected: [] }), '')
+})
+
+await check('memory: BM25 ranks rare terms, importance lifts notes and invalidation filters entries', async () => {
+  const { selectMemory, isEntryInvalid } = await import('../core/insights/memory-rank.js')
+  const now = Date.parse('2026-12-20T00:00:00.000Z')
+  const entries = [
+    { id: 'rollback', date: '2026-02-01', text: '发布前先确认回滚脚本可用', tags: [] },
+    { id: 'd1', date: '2026-12-18', text: '部署服务到测试环境第一步', tags: [] },
+    { id: 'd2', date: '2026-12-17', text: '部署服务到测试环境第二步', tags: [] },
+    { id: 'd3', date: '2026-12-16', text: '部署服务到测试环境第三步', tags: [] },
+    { id: 'must', date: '2026-08-01', text: '测试数据库连接必须走只读账号', tags: [], importance: 5 },
+    { id: 'weak', date: '2026-11-01', text: '只读账号用于测试数据库连接检查', tags: [], importance: 1 },
+    { id: 'dead', date: '2026-12-10', text: '旧版构建命令 make build', tags: [], supersededBy: 'build-v2' },
+    { id: 'expired', date: '2026-10-10', text: '临时端口 9000 已停用', tags: [], invalidAt: '2026-12-01' },
+    { id: 'future', date: '2026-10-11', text: '临时端口 9001 仍可用', tags: [], invalidAt: '2027-01-01' },
+  ]
+  const bm25 = selectMemory(entries, { query: '部署 回滚', now, mode: 'bm25' })
+  const legacy = selectMemory(entries, { query: '部署 回滚', now, mode: 'legacy' })
+  assert.equal(bm25.selected[0].entry.id, 'rollback', 'BM25 gives the rare term enough weight to beat newer distractors')
+  assert.notEqual(legacy.selected[0].entry.id, 'rollback', 'legacy overlap ties and lets recency win')
+  assert.equal(bm25.mode, 'bm25')
+  assert.equal(legacy.mode, 'legacy')
+
+  const importance = selectMemory(entries, { query: '测试 数据库 连接', now, mode: 'bm25' })
+  assert.equal(importance.selected[0].entry.id, 'must', 'importance raises the older authoritative note')
+  assert.equal(selectMemory(entries, { query: '', now }).selected.some(item => item.entry.id === 'future'), true)
+  const filtered = selectMemory(entries, { query: '', now, mode: 'bm25' })
+  const droppedReasons = filtered.dropped.map(item => `${item.index}:${item.reason}`)
+  assert.ok(filtered.dropped.some(item => item.reason === 'invalid' && item.index === 7), 'superseded entries are dropped')
+  assert.ok(filtered.dropped.some(item => item.reason === 'invalid' && item.index === 8), 'past invalidAt entries are dropped')
+  assert.equal(droppedReasons.includes('9:invalid'), false, 'future invalidAt stays active')
+  assert.equal(isEntryInvalid(entries[6], now), true)
+  assert.equal(isEntryInvalid(entries[7], now), true)
+  assert.equal(isEntryInvalid(entries[8], now), false)
+  assert.equal(isEntryInvalid({ text: 'x', invalidAt: 'not-a-date' }, now), false)
+
+  const pool = Array.from({ length: 40 }, (_, index) => ({
+    date: `2026-${String((index % 12) + 1).padStart(2, '0')}-01`,
+    text: `记忆条目 ${index} 包含查询关键词 ${index % 5 === 0 ? '部署 回滚' : '日常记录'}`,
+    tags: index % 7 === 0 ? ['pin'] : [],
+    importance: (index % 5) + 1,
+  }))
+  for (let index = 0; index < 5; index += 1) selectMemory(pool, { query: '部署 回滚', now })
+  const started = performance.now()
+  for (let index = 0; index < 30; index += 1) selectMemory(pool, { query: '部署 回滚', now })
+  const avgMs = (performance.now() - started) / 30
+  assert.ok(avgMs < 1, `selectMemory BM25 stays under 1ms on 40 entries (got ${avgMs.toFixed(3)}ms)`)
+})
+
+await check('memory: large BM25 indexes reuse a content version and invalidate on changes', async () => {
+  const { createMemoryIndexCache, selectMemory } = await import('../core/insights/memory-rank.js')
+  const now = Date.parse('2026-12-20T00:00:00.000Z')
+  const entries = Array.from({ length: 300 }, (_, index) => ({
+    id: `entry-${index}`,
+    date: '2026-12-01',
+    text: `记忆条目 ${index} ${index === 42 ? '部署 回滚' : '日常记录'}`,
+    tags: [],
+  }))
+  const cache = createMemoryIndexCache()
+  const options = { query: '部署 回滚', now, indexCache: cache }
+  const first = selectMemory(entries, options)
+  assert.deepEqual(cache.stats, { hits: 0, misses: 1, size: 1 })
+
+  const cloned = entries.map(entry => ({ ...entry }))
+  const second = selectMemory(cloned, options)
+  assert.deepEqual(second.selected.map(item => item.entry.id), first.selected.map(item => item.entry.id))
+  assert.deepEqual(cache.stats, { hits: 1, misses: 1, size: 1 }, '同内容的新数组也复用索引')
+
+  const changed = cloned.map((entry, index) => index === 0 ? { ...entry, text: '新的部署 回滚 记录' } : entry)
+  selectMemory(changed, options)
+  assert.deepEqual(cache.stats, { hits: 1, misses: 2, size: 2 }, '正文变化必须使用新版本索引')
+
+  const smallCache = createMemoryIndexCache()
+  selectMemory(entries.slice(0, 40), { ...options, indexCache: smallCache })
+  assert.deepEqual(smallCache.stats, { hits: 0, misses: 0, size: 0 }, '小规模热层不付缓存版本成本')
+})
+
+await check('core memory: metadata suffix round-trips without breaking legacy lines', () => {
+  const text = [
+    '# Memory',
+    '',
+    '- [2026-12-01] 使用 BM25 排序 <!-- geini-meta {"importance":5,"invalidAt":"2027-01-01","supersededBy":"newer-note"} -->',
+    '- [2026-12-02] 旧格式仍按正文解析 <!-- geini-meta {broken json} -->',
+    '- [2026-12-03] 普通条目 #style',
+    '',
+  ].join('\n')
+  const { entries } = parseMemoryText(text)
+  assert.equal(entries.length, 3)
+  assert.equal(entries[0].text, '使用 BM25 排序')
+  assert.equal(entries[0].importance, 5)
+  assert.equal(entries[0].invalidAt, '2027-01-01')
+  assert.equal(entries[0].supersededBy, 'newer-note')
+  assert.equal(entries[1].text, '旧格式仍按正文解析 <!-- geini-meta {broken json} -->')
+  assert.deepEqual(entries[2], {
+    date: '2026-12-03',
+    text: '普通条目 #style',
+    tags: ['style'],
+    lineIndex: 4,
+  })
+  const serialized = serializeMemoryEntries(entries, { fallbackDate: '2026-12-31' })
+  const reparsed = parseMemoryText(serialized).entries
+  assert.equal(reparsed[0].text, '使用 BM25 排序')
+  assert.equal(reparsed[0].importance, 5)
+  assert.equal(reparsed[0].invalidAt, '2027-01-01')
+  assert.equal(reparsed[0].supersededBy, 'newer-note')
+  assert.ok(!reparsed[1].text.includes('geini-meta {"importance"'))
+
+  const merged = mergeColdEntries([], [entries[0]])
+  assert.equal(merged.entries[0].importance, 5)
+  assert.equal(merged.entries[0].invalidAt, '2027-01-01')
+  assert.equal(merged.entries[0].supersededBy, 'newer-note')
 })
 
 await check('memory: tool rejects secrets, multiline, overlong and duplicate entries', async () => {
@@ -18908,6 +19508,10 @@ await check('config: memory automation flags and limits load and validate', asyn
     await assert.rejects(() => loadConfig({ memoryMaxEntries: 0 }), /memoryMaxEntries 必须为正整数/)
     await assert.rejects(() => loadConfig({ memoryRetentionDays: -1 }), /memoryRetentionDays 必须为正整数/)
     await assert.rejects(() => loadConfig({ memoryAutoWrite: 'yes' }), /memoryAutoWrite 必须是布尔值/)
+    assert.equal(defaults.memoryRanking, true)
+    assert.equal(defaults.memoryRankingMode, 'bm25')
+    assert.equal((await loadConfig({ memoryRankingMode: 'legacy' })).memoryRankingMode, 'legacy')
+    await assert.rejects(() => loadConfig({ memoryRankingMode: 'bogus' }), /memoryRankingMode 必须是 legacy 或 bm25/)
   } finally {
     for (const key of keys) {
       if (saved[key] === undefined) delete process.env[key]
@@ -22544,9 +23148,12 @@ await check('verify: tool is registered read-only and sub-agents cannot widen pe
   const script = [
     "import { createRuntime, shutdownRuntime } from './src/runtime.js'",
     "import { toolDefinitions } from './src/tools.js'",
+    "import { decide } from './src/permissions.js'",
     "const runtime = await createRuntime({ cwd: process.cwd(), enableMcp: false, enablePlugins: false })",
-    "const def = toolDefinitions().find(item => item.name === 'Verify')",
-    "console.log(`RESULT ${JSON.stringify({ registered: Boolean(def), readOnly: def?.readOnly === true })}`)",
+    "const def = toolDefinitions(runtime.registry).find(item => item.name === 'Verify')",
+    "const plan = decide({ toolName: 'Verify', mode: 'plan', registry: runtime.registry }).allowed",
+    "const defaultMode = decide({ toolName: 'Verify', mode: 'default', registry: runtime.registry }).allowed",
+    "console.log(`RESULT ${JSON.stringify({ registered: Boolean(def), readOnly: def?.readOnly === true, plan, defaultMode })}`)",
     'await shutdownRuntime(runtime)',
   ].join('\n')
   const result = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
@@ -22560,8 +23167,8 @@ await check('verify: tool is registered read-only and sub-agents cannot widen pe
   const registered = JSON.parse(line.slice('RESULT '.length))
   assert.equal(registered.registered, true, 'Verify 必须注册进工具表')
   assert.equal(registered.readOnly, true, 'Verify 必须声明只读：plan 与无人值守都要能用')
-  assert.equal(decide({ toolName: 'Verify', mode: 'plan' }).allowed, true, 'Verify 在 plan 模式必须放行')
-  assert.equal(decide({ toolName: 'Verify', mode: 'default' }).allowed, true, 'Verify 不该触发权限确认')
+  assert.equal(registered.plan, true, 'Verify 在 plan 模式必须放行')
+  assert.equal(registered.defaultMode, true, 'Verify 不该触发权限确认')
 
   // 子代理只能收窄权限：验证用 plan，普通 Task 仍继承原模式，想放宽直接报错。
   const agent = new Agent({
@@ -24502,6 +25109,60 @@ await check('agent: 连续只读工具并行执行且受上限约束，写工具
   assert.ok(events.indexOf('start:r4') > events.indexOf('end:w1'), '写之后的读取不会越过写操作')
 })
 
+await check('agent: MCP readOnly 工具按元数据限量并行并保留写屏障', async () => {
+  const registry = createToolRegistry()
+  const readNames = Array.from({ length: 6 }, (_, index) => `mcp__demo__read_${index + 1}`)
+  for (const name of [...readNames, 'mcp__demo__after_write']) {
+    registry.register({
+      name,
+      readOnly: true,
+      description: 'MCP read probe',
+      input_schema: { type: 'object' },
+      run: async () => 'unused',
+    })
+  }
+  registry.register({
+    name: 'mcp__demo__write',
+    readOnly: false,
+    description: 'MCP write probe',
+    input_schema: { type: 'object' },
+    run: async () => 'unused',
+  })
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+    runtime: { hooks: {}, skills: new Map(), registry },
+  })
+  const events = []
+  let running = 0
+  let peak = 0
+  agent.runToolWithPreview = async use => {
+    running += 1
+    peak = Math.max(peak, running)
+    events.push(`start:${use.id}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    events.push(`end:${use.id}`)
+    running -= 1
+    return { type: 'tool_result', tool_use_id: use.id, content: use.id }
+  }
+  const uses = [
+    ...readNames.map((name, index) => ({ id: `r${index + 1}`, name, input: {} })),
+    { id: 'write', name: 'mcp__demo__write', input: {} },
+    { id: 'after', name: 'mcp__demo__after_write', input: {} },
+  ]
+  const results = await agent.runToolBatch(uses)
+  assert.equal(peak, 4, 'MCP readOnly 工具与内置只读工具共用四路上限')
+  assert.deepEqual(results.map(result => result.content), uses.map(use => use.id), '结果仍按调用顺序返回')
+  const firstGroupEnd = Math.max(...readNames.map((_, index) => events.indexOf(`end:r${index + 1}`)))
+  assert.ok(events.indexOf('start:write') > firstGroupEnd, 'MCP 写工具必须等前面的只读组全部结束')
+  assert.ok(events.indexOf('start:after') > events.indexOf('end:write'), '后续只读工具不能越过 MCP 写屏障')
+})
+
 await check('subagent: Task 批处理受 subagentMaxParallel 约束并按原顺序返回', async () => {
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', subagentMaxParallel: 2 },
@@ -26064,5 +26725,5 @@ await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDe
 
 await rm(TEST_HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
-console.log(`\n${passed} passed, ${failed} failed`)
-if (failed > 0) process.exit(1)
+console.log(checker.summary())
+if (checker.failed > 0) process.exit(1)

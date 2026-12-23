@@ -97,7 +97,7 @@ Usage:
   geini why [session-id]       explain the latest turn: injected context, why each
                                tool ran, token use and cost
   geini why --turn 2 --json    machine-readable ledger for one turn
-  geini why --format md|patch  export review material (markdown or unified diff)
+  geini why --format md|patch|otlp export review material (markdown, diff or OTLP trace)
                                combine with --out <file> to save it
   geini replay [session-id]    replay the ledger frame by frame, including the
                                messages that compaction removed
@@ -106,7 +106,7 @@ Ledger options:
   --turn <n>               limit to one turn (1-based)
   --json                   print the ledger as JSON
   --full                   include full tool input and evicted message text
-  --format <why|md|patch>  output format (default: why)
+  --format <why|md|patch|otlp> output format (default: why)
   --out <file>             write the export to a file instead of stdout
 
 Options:
@@ -1181,8 +1181,8 @@ export async function main(argv) {
   }
 
   if (sub === 'why' || sub === 'replay') {
-    if (opts.format && !['why', 'md', 'patch', 'json'].includes(opts.format)) {
-      throw new Error('--format must be one of: why, md, patch, json')
+    if (opts.format && !['why', 'md', 'patch', 'json', 'otlp'].includes(opts.format)) {
+      throw new Error('--format must be one of: why, md, patch, json, otlp')
     }
     const { runLedgerCommand } = await import('./ledger.js')
     return runLedgerCommand(sub, opts)

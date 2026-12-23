@@ -197,7 +197,7 @@ export function createRouteTool() {
         // 画像的工具清单先在这里验一遍：派发出去才发现工具集是空的，整批任务都白跑。
         if (agent) {
           try {
-            resolveWorkerTools(agent)
+            resolveWorkerTools(agent, state.agent?.registry ?? null)
           } catch (error) {
             profileErrors.push(`任务 "${task.id}"：${error.message}`)
           }
@@ -209,7 +209,7 @@ export function createRouteTool() {
         }
         if (fallbackAgent) {
           try {
-            resolveWorkerTools(fallbackAgent)
+            resolveWorkerTools(fallbackAgent, state.agent?.registry ?? null)
           } catch (error) {
             profileErrors.push(`任务 "${task.id}" 的 fallback_agent：${error.message}`)
           }

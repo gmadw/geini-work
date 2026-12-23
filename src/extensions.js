@@ -9,6 +9,7 @@ import { mentionsSkill, mentionsMcp, extensionPromptBlock } from './extension-me
 import { createExtensionTool } from './extension-tool.js'
 
 const SKILL_FILE = 'SKILL.md'
+const toolOf = (registry, name) => (registry ? registry.get(name) : TOOL_BY_NAME.get(name))
 
 export function extensionSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME }) {
   return [
@@ -20,8 +21,9 @@ export function extensionSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HO
 }
 
 export class ExtensionRegistry {
-  constructor({ cwd, extraSkillDirs = [], agentsHome = AGENTS_HOME, mcpServers = {}, mcpNotes = {} } = {}) {
+  constructor({ cwd, extraSkillDirs = [], agentsHome = AGENTS_HOME, mcpServers = {}, mcpNotes = {}, registry = null } = {}) {
     this.cwd = cwd
+    this.registry = registry
     this.extraSkillDirs = extraSkillDirs
     this.agentsHome = agentsHome
     this.catalog = new Map()
@@ -50,21 +52,19 @@ export class ExtensionRegistry {
   }
 
   addTool(tool) {
-    const existing = TOOL_BY_NAME.get(tool.name)
-    if (existing && existing !== tool) {
-      throw new Error(`Tool already registered with a different definition: ${tool.name}`)
-    }
-    registerTool(tool)
+    const existing = toolOf(this.registry, tool.name)
+    if (existing && existing !== tool) throw new Error(`Tool already registered with a different definition: ${tool.name}`)
+    this.registry ? this.registry.register(tool) : registerTool(tool)
     if (this.extraTools && !this.extraTools.includes(tool)) this.extraTools.push(tool)
   }
 
   removeTool(tool) {
     const name = typeof tool === 'string' ? tool : tool?.name
     if (!name) return
-    const current = TOOL_BY_NAME.get(name)
+    const current = toolOf(this.registry, name)
     // 只移除自己注册的那一份，避免误删同名的外部工具。
     if (!current || (typeof tool !== 'string' && current !== tool)) return
-    TOOL_BY_NAME.delete(name)
+    if (this.registry ? !this.registry.remove(current) : !TOOL_BY_NAME.delete(name)) return
     if (this.extraTools) {
       const index = this.extraTools.indexOf(current)
       if (index !== -1) this.extraTools.splice(index, 1)
@@ -238,7 +238,7 @@ export class ExtensionRegistry {
       this.recordMcpError(name, errors[0].error)
       throw new Error(errors[0].error)
     }
-    const clash = tools.find(tool => TOOL_BY_NAME.has(tool.name))
+    const clash = tools.find(tool => toolOf(this.registry, tool.name) != null)
     if (clash) {
       for (const client of clients) {
         try {

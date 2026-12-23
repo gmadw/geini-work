@@ -2,7 +2,7 @@
 // 纯函数：只依赖 state 与 core/progress.js 的快照，不碰终端写入。
 import { clipTuiLine, displayWidth, fitTuiText } from '../text/width.js'
 import { COLORS } from './palette.js'
-import { formatDuration } from './frame.js'
+import { formatDuration } from './duration.js'
 
 const STATUS_MARK = { completed: '✓', in_progress: '·', pending: ' ' }
 const MAX_TODO_ROWS = 4
