@@ -1,6 +1,6 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-24T12:43:06.301Z
+生成时间：2026-12-24T13:01:13.939Z
 扫描范围：318 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
 
 ## 结论
@@ -67,7 +67,7 @@
 - `scripts/dep-health.mjs` — node:path:2, node:fs/promises:1, node:url:3
 - `scripts/insights-report.mjs` — node:path:5, node:fs/promises:4, node:url:6
 - `scripts/long-task-quality.mjs` — node:path:5, node:fs/promises:3, node:os:4, node:assert/strict:2
-- `scripts/memory-eval.mjs` — node:path:6, node:fs/promises:5, node:url:7
+- `scripts/memory-eval.mjs` — node:path:7, node:fs/promises:6, node:url:8
 - `scripts/prompt-shadow.mjs` — node:path:10, node:fs/promises:8, node:os:9
 - `scripts/version.mjs` — node:path:6, node:fs:5
 - `src/acp-runners.js` — node:path:2, node:fs/promises:1
@@ -168,7 +168,7 @@
 
 | 全局 | 出现次数 | 说明 | 文件 |
 | --- | ---: | --- | --- |
-| `process` | 582 | process env/argv/stdout — replace with injected host object | `bin/geini.js`, `mcp/_lib/server.mjs`, `mcp/_lib/sessions.mjs`, `mcp/fs-map.mjs`, `mcp/git.mjs`, `mcp/index.mjs`, `mcp/sysinfo.mjs`, `mcp/text.mjs`, `scripts/arch-check.mjs`, `scripts/build-cli.mjs`, `scripts/dep-health.mjs`, `scripts/insights-report.mjs`, `scripts/long-task-quality.mjs`, `scripts/memory-eval.mjs`, `scripts/prompt-shadow.mjs`, `scripts/version.mjs`, `src/acp-runners.js`, `src/acp-stdio-client.js`, `src/acp-stdio.js`, `src/advisor.js`, `src/agent.js`, `src/assistant-cli.js`, `src/browser.js`, `src/cli.js`, `src/clipboard.js`, `src/config-command.js`, `src/config.js`, `src/cron-runner.js`, `src/cron-scheduler.js`, `src/cron.js`, `src/db-tools.js`, `src/digest.js`, `src/extension-add.js`, `src/forgotten.js`, `src/fs-atomic.js`, `src/history.js`, `src/hooks.js`, `src/host-tty.js`, `src/insights.js`, `src/install.js`, `src/ledger.js`, `src/llm.js`, `src/mcp.js`, `src/media.js`, `src/memory-candidates.js`, `src/memory-evidence.js`, `src/memory.js`, `src/model-registry.js`, `src/path-guard.js`, `src/plugin-command.js`, `src/plugin-manager.js`, `src/plugin-source.js`, `src/ports.js`, `src/process-utils.js`, `src/produced-files.js`, `src/recall-source.js`, `src/repl.js`, `src/ripgrep.js`, `src/runtime.js`, `src/sandbox.js`, `src/shared-agents.js`, `src/shell-command.js`, `src/shell-runtime.js`, `src/spaces.js`, `src/system-prompt.js`, `src/tail-stdin.js`, `src/task-record.js`, `src/tools.js`, `src/tui.js`, `src/user-profile-facts.js`, `src/user-profile.js`, `src/version.js`, `src/versions.js`, `src/voice-player.js`, `src/voice-proc.js`, `src/voice-recorder.js`, `src/web-routes/config.js`, `src/web-server.js`, `src/workspace-state.js`, `src/worktree.js`, `start.js` |
+| `process` | 587 | process env/argv/stdout — replace with injected host object | `bin/geini.js`, `mcp/_lib/server.mjs`, `mcp/_lib/sessions.mjs`, `mcp/fs-map.mjs`, `mcp/git.mjs`, `mcp/index.mjs`, `mcp/sysinfo.mjs`, `mcp/text.mjs`, `scripts/arch-check.mjs`, `scripts/build-cli.mjs`, `scripts/dep-health.mjs`, `scripts/insights-report.mjs`, `scripts/long-task-quality.mjs`, `scripts/memory-eval.mjs`, `scripts/prompt-shadow.mjs`, `scripts/version.mjs`, `src/acp-runners.js`, `src/acp-stdio-client.js`, `src/acp-stdio.js`, `src/advisor.js`, `src/agent.js`, `src/assistant-cli.js`, `src/browser.js`, `src/cli.js`, `src/clipboard.js`, `src/config-command.js`, `src/config.js`, `src/cron-runner.js`, `src/cron-scheduler.js`, `src/cron.js`, `src/db-tools.js`, `src/digest.js`, `src/extension-add.js`, `src/forgotten.js`, `src/fs-atomic.js`, `src/history.js`, `src/hooks.js`, `src/host-tty.js`, `src/insights.js`, `src/install.js`, `src/ledger.js`, `src/llm.js`, `src/mcp.js`, `src/media.js`, `src/memory-candidates.js`, `src/memory-evidence.js`, `src/memory.js`, `src/model-registry.js`, `src/path-guard.js`, `src/plugin-command.js`, `src/plugin-manager.js`, `src/plugin-source.js`, `src/ports.js`, `src/process-utils.js`, `src/produced-files.js`, `src/recall-source.js`, `src/repl.js`, `src/ripgrep.js`, `src/runtime.js`, `src/sandbox.js`, `src/shared-agents.js`, `src/shell-command.js`, `src/shell-runtime.js`, `src/spaces.js`, `src/system-prompt.js`, `src/tail-stdin.js`, `src/task-record.js`, `src/tools.js`, `src/tui.js`, `src/user-profile-facts.js`, `src/user-profile.js`, `src/version.js`, `src/versions.js`, `src/voice-player.js`, `src/voice-proc.js`, `src/voice-recorder.js`, `src/web-routes/config.js`, `src/web-server.js`, `src/workspace-state.js`, `src/worktree.js`, `start.js` |
 | `Buffer` | 45 | Uint8Array / TextEncoder | `mcp/_lib/sessions.mjs`, `mcp/text.mjs`, `scripts/dep-health.mjs`, `src/acp.js`, `src/agent.js`, `src/cron.js`, `src/fs-atomic.js`, `src/http-utils.js`, `src/mcp.js`, `src/media.js`, `src/plugin-source.js`, `src/plugin-zip.js`, `src/process-utils.js`, `src/skill-stage.js`, `src/skills.js`, `src/voice.js`, `src/web-routes/workspace.js`, `src/web-server.js`, `src/web.js`, `start.js` |
 | `__dirname` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.mjs` |
 | `__filename` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.mjs` |

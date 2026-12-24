@@ -189,6 +189,37 @@ export function aggregateVerdicts(results) {
   return 'pass'
 }
 
+function normalizeQuoteText(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim()
+}
+
+// 核对 pass 证据里的 file/quote 是否能在真实磁盘文件里找到（纯函数，文件内容由调用方预读传入）。
+// fileContents: Map<string, string|null>，key 为证据里的 file 原串，null 表示文件不存在、不可读或越界。
+// 通过条件：至少一条带 quote 的文件证据在磁盘命中，且所有声明了 file 的证据项都不能失真。
+// 忽略 line 微小偏差（模型数行号常差一两行），但必须能在该文件内容里找到 quote 原文。
+export function assessEvidenceAuthenticity(evidence, fileContents) {
+  const list = Array.isArray(evidence) ? evidence : []
+  const fileEntries = list.filter(entry => entry && typeof entry.file === 'string' && entry.file)
+  let verifiedCount = 0
+  let mismatchCount = 0
+  for (const entry of fileEntries) {
+    const content = fileContents instanceof Map ? fileContents.get(entry.file) : fileContents?.[entry.file]
+    const quote = normalizeQuoteText(entry.quote)
+    if (typeof content !== 'string' || !quote || !normalizeQuoteText(content).includes(quote)) {
+      mismatchCount += 1
+    } else {
+      verifiedCount += 1
+    }
+  }
+  if (verifiedCount > 0 && mismatchCount === 0) return { ok: true, verifiedCount, reason: '' }
+  const reason = fileEntries.length === 0
+    ? 'pass 缺少可在工作区磁盘核对的文件原文证据（file + quote），证据不足降为 unknown'
+    : mismatchCount > 0
+      ? `pass 有 ${mismatchCount} 条文件证据在磁盘上核对失败（文件不存在、越界或 quote 与原文不符），降为 unknown`
+      : 'pass 没有带非空原文引用且核对通过的文件证据，降为 unknown'
+  return { ok: false, verifiedCount, reason }
+}
+
 // 用 git status 的前后差异判断“验证期间现场被改过没有”。
 // 只比文本集合，不解释状态字母：任何新增/消失的行都算变化。
 export function diffStatus(before, after) {

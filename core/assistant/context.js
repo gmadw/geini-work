@@ -3,7 +3,7 @@
 // 只给"这个任务需要的那部分"——目标、验收、依赖结果、未完成待办与按目标排序后的记忆。
 // 预算超了就整段省略并说明，不做半截截断：半条上下文比没有更容易误导。
 
-import { queryOverlap, rankedMemoryBlock, selectMemory } from '../insights/memory-rank.js'
+import { rankedMemoryBlock, selectMemory } from '../insights/memory-rank.js'
 
 function clip(text, limit) {
   const value = String(text ?? '').trim()
@@ -82,14 +82,12 @@ export function workerSystemBlock({ project = null, agent = null, tools = [] } =
 
 // 记忆按任务目标重新筛选并排序：Router 的全量记忆不会整块下发，
 // 与任务没有词重叠的条目直接不下发（pin 除外），只留这个任务用得上的那部分。
-export function taskMemoryBlock(entries, task, { budgetChars = 2000, now = 0, maxItems = 12 } = {}) {
+export function taskMemoryBlock(entries, task, { budgetChars = 2000, now = 0, maxItems = 12, mode = 'bm25' } = {}) {
   if (!entries || entries.length === 0) return ''
   const query = [task.goal, task.context, task.acceptance, task.notes, ...(task.constraints ?? []), ...(task.files ?? [])].filter(Boolean).join(' ')
-  const relevant = entries.filter(
-    entry => (entry?.tags ?? []).includes('pin') || queryOverlap(entry, query) > 0,
-  )
-  if (relevant.length === 0) return ''
-  const selection = selectMemory(relevant, { query, now, budgetChars, maxItems })
+  if (!query.trim()) return ''
+  const selection = selectMemory(entries, { query, now, budgetChars, maxItems, mode, requireRelevant: true, keepPinned: true })
+  if (selection.selected.length === 0) return ''
   return rankedMemoryBlock(selection, { title: '# Memory (task-relevant)' })
 }
 

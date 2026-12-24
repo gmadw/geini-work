@@ -14,7 +14,7 @@ import {
   createBreakerState,
 } from '../core/breaker.js'
 import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.js'
-import { lastExitCode } from '../core/tool-output.js'
+import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.js'
 import { classifyTurn } from '../core/assistant/silence.js'
 import { mapWithLimit } from '../core/parallel.js'
 import {
@@ -346,6 +346,8 @@ export class Agent {
       waitForBackground: payload => this.waitForBackground(payload),
       askChoice: question => this.requestChoice(question),
     }
+    // 工具结果脱敏用的宿主密钥字面量；每次取结果前 refreshToolSecrets() 重新采集，识别运行期新写入的环境变量。
+    this.toolSecretValues = collectEnvSecretValues(process.env)
     this.messages = []
     this.system = null
     // 本 Agent 在 init / /cd 时加载的记忆快照（不跟共享 runtime 混用）。
@@ -511,6 +513,7 @@ export class Agent {
     this.memorySelectionInitialized = false
     this.contextMessage = null
     this.contextMessageBuilt = false
+    this.contextPromptApplied = false
     this.runtimeParts = []
     this.system = await this.buildSystem()
   }
@@ -552,9 +555,10 @@ export class Agent {
   async buildSystem({ prompt = '', resetMemory = false } = {}) {
     this.systemVersion = this.runtime.extensions?.version ?? 0
     const entries = this.memory ?? this.runtime.memory ?? []
-    // KV cache 改造：记忆在会话内只选一次。首轮（或显式 reset）按 query 排序，
-    // 之后复用同一份选择，避免每轮提问改变 Memory 块内容而破坏前缀稳定。
-    if (resetMemory || !this.memorySelectionInitialized) {
+    // KV cache 改造：记忆在会话内只按首轮真实提问选一次（init 预建时 query 为空，
+    // 必须在 send 首轮 syncSystem 时用真实提问重选一次），之后复用同一份选择保持前缀逐字节稳定。
+    const firstPromptReady = !this.contextPromptApplied && String(prompt ?? '').trim() !== ''
+    if (resetMemory || !this.memorySelectionInitialized || firstPromptReady) {
       this.memorySelection =
         this.config.memoryRanking === false
           ? null
@@ -579,14 +583,15 @@ export class Agent {
     // 静态块进入 system 字段——会话内逐字节稳定，是 KV cache 的前缀主体。
     this.systemParts = await buildStableSystemParts(this.cwd, options)
     this.system = this.systemParts.map(part => part.content).join('\n\n')
-    // 动态块只在会话开始时构建一次。后续 syncSystem(true) 只刷新静态块
+    // 动态块只在首轮提问落定前允许按 query 重排一次；首轮开始后 syncSystem 只刷新静态块
     // （扩展开关），不触碰这条上下文消息，保证请求前缀逐字节稳定。
-    if (!this.contextMessageBuilt) {
+    if (!this.contextMessageBuilt || firstPromptReady) {
       this.runtimeParts = buildRuntimeContextParts(this.cwd, options)
       this.contextMessage = this.runtimeParts.length
         ? { role: 'user', content: this.runtimeParts.map(part => part.content).join('\n\n') }
         : null
       this.contextMessageBuilt = true
+      if (firstPromptReady) this.contextPromptApplied = true
     }
     return this.system
   }
@@ -1004,6 +1009,7 @@ export class Agent {
     this.runtimeParts = []
     this.contextMessage = null
     this.contextMessageBuilt = false
+    this.contextPromptApplied = false
     this.system = null
     await this.refreshContext()
     const restored = await loadTodos(this.todosFile)
@@ -2947,6 +2953,7 @@ export class Agent {
     // 失败归因：账本只记"失败了"没法沉淀经验，这里记清是被谁挡住的。
     let blockedBy = null
     let bashExitCode = null
+    let secretRedacted = false
     const startedAt = Date.now()
     const round = this.round
     this.print(`\n\x1b[36m· ${name}${summarizeInput(name, input)}\x1b[0m`)
@@ -3176,8 +3183,14 @@ export class Agent {
       }
 
       // Bash 非零退出通过末尾 [exit code: N] 表达，必须转成 is_error：否则失败的 npm test
-      // 会被完成闸门当成验证通过、也不会触发同参数失败拦截。
+      // 会被完成闸门当成验证通过、也不会触发同参数失败拦截。脱敏与外部边界在进钩子、进上下文前统一做，
+      // 保证“模型看到的”与“会话/账本记录的”是同一份脱敏后文本（不破坏模型可见⟺已记录）。
       if (bashExitCode !== null && bashExitCode !== 0) result.is_error = true
+      if (result && typeof result.content === 'string') {
+        const cleaned = sanitizeToolResult(name, result.content, this.refreshToolSecrets())
+        result.content = cleaned.content
+        secretRedacted = secretRedacted || cleaned.redacted
+      }
 
       if (!this.signal.aborted) {
         const post = await this.fireHooks('PostToolUse', {
@@ -3196,6 +3209,12 @@ export class Agent {
           replace: post.replaceOutput,
         })
         if (bashExitCode !== null && bashExitCode !== 0) result.is_error = true
+        // 钩子可能改写/替换输出（含把外部内容塞回来），返回前再脱敏、再包边界一次。
+        if (result && typeof result.content === 'string') {
+          const cleaned = sanitizeToolResult(name, result.content, this.refreshToolSecrets())
+          result.content = cleaned.content
+          secretRedacted = secretRedacted || cleaned.redacted
+        }
       }
       return result
     } catch (error) {
@@ -3227,9 +3246,17 @@ export class Agent {
         durationMs: Date.now() - startedAt,
         preview: preview(content, 300),
         error: result?.is_error ? preview(content, 600) : null,
+        ...(secretRedacted ? { secretRedacted: true } : {}),
       })
       this.events?.onToolEnd?.(id, result)
     }
+  }
+
+  // 宿主环境在运行期可能被配置更新写入新的密钥（切模型、改 key）；每次取工具结果前重新采集，
+  // 不依赖构造时的一次性快照。只取变量名像凭据且不含空白的值，避免误抹普通环境变量。
+  refreshToolSecrets() {
+    this.toolSecretValues = collectEnvSecretValues(process.env)
+    return this.toolSecretValues
   }
 
   // 超大工具结果：全文落会话产物目录，上下文只留头部 + 指针。工具层的截断是"直接丢"，

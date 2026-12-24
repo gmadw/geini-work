@@ -1,31 +1,442 @@
 {
   "now": "2026-12-20T00:00:00.000Z",
   "entries": [
-    { "id": "rare-rollback", "date": "2026-02-01", "text": "发布前先确认回滚脚本可用 #release", "tags": ["release"] },
-    { "id": "deploy-1", "date": "2026-12-18", "text": "部署服务到测试环境第一步 #deploy", "tags": ["deploy"] },
-    { "id": "deploy-2", "date": "2026-12-16", "text": "部署服务到测试环境第二步 #deploy", "tags": ["deploy"] },
-    { "id": "deploy-3", "date": "2026-12-14", "text": "部署服务到测试环境第三步 #deploy", "tags": ["deploy"] },
-    { "id": "deploy-4", "date": "2026-12-12", "text": "部署服务到测试环境第四步 #deploy", "tags": ["deploy"] },
-    { "id": "db-readonly-must", "date": "2026-08-01", "text": "测试数据库连接必须走只读账号 #db", "tags": ["db"], "importance": 5 },
-    { "id": "db-readonly-weak", "date": "2026-11-01", "text": "只读账号用于测试数据库连接检查 #db", "tags": ["db"], "importance": 1 },
-    { "id": "build-old-invalid", "date": "2026-12-10", "text": "构建命令使用 make build #build", "tags": ["build"], "supersededBy": "build-cmd-new" },
-    { "id": "build-cmd-new", "date": "2026-05-01", "text": "构建命令使用 node scripts/build.mjs #build", "tags": ["build"] },
-    { "id": "rank-bm25", "date": "2026-03-01", "text": "记忆检索按查询相关性排序 #memory", "tags": ["memory"] },
-    { "id": "rank-recent-1", "date": "2026-12-15", "text": "记忆文件按日期追加条目 #memory", "tags": ["memory"] },
-    { "id": "rank-recent-2", "date": "2026-12-11", "text": "记忆压缩把过期条目移入冷层 #memory", "tags": ["memory"] },
-    { "id": "cron-rerun", "date": "2026-04-01", "text": "定时任务过期未执行可以提供补跑按钮 #cron", "tags": ["cron"], "importance": 4 },
-    { "id": "cron-recent-1", "date": "2026-12-17", "text": "定时任务列表显示已执行状态 #cron", "tags": ["cron"] },
-    { "id": "cron-recent-2", "date": "2026-12-10", "text": "定时任务支持多段触发时间 #cron", "tags": ["cron"] },
-    { "id": "expired-entry", "date": "2026-01-01", "text": "旧版接口使用临时端口 9000 #legacy", "tags": ["legacy"], "invalidAt": "2026-11-01" },
-    { "id": "note-style", "date": "2026-10-01", "text": "回答优先用中文并保持简洁 #style", "tags": ["style"] },
-    { "id": "note-verify", "date": "2026-09-01", "text": "修改代码后运行 node test/verify.js 验证 #build", "tags": ["build"] }
+    {
+      "id": "rare-rollback",
+      "date": "2026-02-01",
+      "text": "发布前先确认回滚脚本可用 #release",
+      "tags": [
+        "release"
+      ]
+    },
+    {
+      "id": "deploy-1",
+      "date": "2026-12-18",
+      "text": "部署服务到测试环境第一步 #deploy",
+      "tags": [
+        "deploy"
+      ]
+    },
+    {
+      "id": "deploy-2",
+      "date": "2026-12-16",
+      "text": "部署服务到测试环境第二步 #deploy",
+      "tags": [
+        "deploy"
+      ]
+    },
+    {
+      "id": "deploy-3",
+      "date": "2026-12-14",
+      "text": "部署服务到测试环境第三步 #deploy",
+      "tags": [
+        "deploy"
+      ]
+    },
+    {
+      "id": "deploy-4",
+      "date": "2026-12-12",
+      "text": "部署服务到测试环境第四步 #deploy",
+      "tags": [
+        "deploy"
+      ]
+    },
+    {
+      "id": "db-readonly-must",
+      "date": "2026-08-01",
+      "text": "测试数据库连接必须走只读账号 #db",
+      "tags": [
+        "db"
+      ],
+      "importance": 5
+    },
+    {
+      "id": "db-readonly-weak",
+      "date": "2026-11-01",
+      "text": "只读账号用于测试数据库连接检查 #db",
+      "tags": [
+        "db"
+      ],
+      "importance": 1
+    },
+    {
+      "id": "build-old-invalid",
+      "date": "2026-12-10",
+      "text": "构建命令使用 make build #build",
+      "tags": [
+        "build"
+      ],
+      "supersededBy": "build-cmd-new"
+    },
+    {
+      "id": "build-cmd-new",
+      "date": "2026-05-01",
+      "text": "构建命令使用 node scripts/build.mjs #build",
+      "tags": [
+        "build"
+      ]
+    },
+    {
+      "id": "rank-bm25",
+      "date": "2026-03-01",
+      "text": "记忆检索按查询相关性排序 #memory",
+      "tags": [
+        "memory"
+      ]
+    },
+    {
+      "id": "rank-recent-1",
+      "date": "2026-12-15",
+      "text": "记忆文件按日期追加条目 #memory",
+      "tags": [
+        "memory"
+      ]
+    },
+    {
+      "id": "rank-recent-2",
+      "date": "2026-12-11",
+      "text": "记忆压缩把过期条目移入冷层 #memory",
+      "tags": [
+        "memory"
+      ]
+    },
+    {
+      "id": "cron-rerun",
+      "date": "2026-04-01",
+      "text": "定时任务过期未执行可以提供补跑按钮 #cron",
+      "tags": [
+        "cron"
+      ],
+      "importance": 4
+    },
+    {
+      "id": "cron-recent-1",
+      "date": "2026-12-17",
+      "text": "定时任务列表显示已执行状态 #cron",
+      "tags": [
+        "cron"
+      ]
+    },
+    {
+      "id": "cron-recent-2",
+      "date": "2026-12-10",
+      "text": "定时任务支持多段触发时间 #cron",
+      "tags": [
+        "cron"
+      ]
+    },
+    {
+      "id": "expired-entry",
+      "date": "2026-01-01",
+      "text": "旧版接口使用临时端口 9000 #legacy",
+      "tags": [
+        "legacy"
+      ],
+      "invalidAt": "2026-11-01"
+    },
+    {
+      "id": "note-style",
+      "date": "2026-10-01",
+      "text": "回答优先用中文并保持简洁 #style",
+      "tags": [
+        "style"
+      ]
+    },
+    {
+      "id": "note-verify",
+      "date": "2026-09-01",
+      "text": "修改代码后运行 node test/verify.js 验证 #build",
+      "tags": [
+        "build"
+      ]
+    }
   ],
   "queries": [
-    { "query": "部署 回滚", "expect": "rare-rollback" },
-    { "query": "测试 数据库 连接", "expect": "db-readonly-must" },
-    { "query": "构建 命令", "expect": "build-cmd-new" },
-    { "query": "记忆 查询 相关性", "expect": "rank-bm25" },
-    { "query": "定时任务 补跑", "expect": "cron-rerun" },
-    { "query": "回答 中文 简洁", "expect": "note-style" }
+    {
+      "query": "部署 回滚",
+      "expect": "rare-rollback"
+    },
+    {
+      "query": "测试 数据库 连接",
+      "expect": "db-readonly-must"
+    },
+    {
+      "query": "构建 命令",
+      "expect": "build-cmd-new"
+    },
+    {
+      "query": "记忆 查询 相关性",
+      "expect": "rank-bm25"
+    },
+    {
+      "query": "定时任务 补跑",
+      "expect": "cron-rerun"
+    },
+    {
+      "query": "回答 中文 简洁",
+      "expect": "note-style"
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "boilerplate-interference",
+      "now": "2026-12-20T00:00:00.000Z",
+      "entries": [
+        {
+          "id": "filler-target",
+          "date": "2026-01-15",
+          "text": "发版前确认快照校验已通过 #release",
+          "tags": [
+            "release"
+          ]
+        },
+        {
+          "id": "filler-01",
+          "date": "2026-12-31",
+          "text": "周报 同步 进展 编号 01",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-02",
+          "date": "2026-12-30",
+          "text": "周报 同步 进展 编号 02",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-03",
+          "date": "2026-12-29",
+          "text": "周报 同步 进展 编号 03",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-04",
+          "date": "2026-12-28",
+          "text": "周报 同步 进展 编号 04",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-05",
+          "date": "2026-12-27",
+          "text": "周报 同步 进展 编号 05",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-06",
+          "date": "2026-12-26",
+          "text": "周报 同步 进展 编号 06",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-07",
+          "date": "2026-12-25",
+          "text": "周报 同步 进展 编号 07",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-08",
+          "date": "2026-12-24",
+          "text": "周报 同步 进展 编号 08",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-09",
+          "date": "2026-12-23",
+          "text": "周报 同步 进展 编号 09",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-10",
+          "date": "2026-12-22",
+          "text": "周报 同步 进展 编号 10",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-11",
+          "date": "2026-12-21",
+          "text": "周报 同步 进展 编号 11",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-12",
+          "date": "2026-12-20",
+          "text": "周报 同步 进展 编号 12",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-13",
+          "date": "2026-12-19",
+          "text": "周报 同步 进展 编号 13",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-14",
+          "date": "2026-12-18",
+          "text": "周报 同步 进展 编号 14",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-15",
+          "date": "2026-12-17",
+          "text": "周报 同步 进展 编号 15",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-16",
+          "date": "2026-12-16",
+          "text": "周报 同步 进展 编号 16",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-17",
+          "date": "2026-12-15",
+          "text": "周报 同步 进展 编号 17",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-18",
+          "date": "2026-12-14",
+          "text": "周报 同步 进展 编号 18",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-19",
+          "date": "2026-12-13",
+          "text": "周报 同步 进展 编号 19",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-20",
+          "date": "2026-12-12",
+          "text": "周报 同步 进展 编号 20",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-21",
+          "date": "2026-12-31",
+          "text": "周报 同步 进展 编号 21",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-22",
+          "date": "2026-12-30",
+          "text": "周报 同步 进展 编号 22",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-23",
+          "date": "2026-12-29",
+          "text": "周报 同步 进展 编号 23",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-24",
+          "date": "2026-12-28",
+          "text": "周报 同步 进展 编号 24",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-25",
+          "date": "2026-12-27",
+          "text": "周报 同步 进展 编号 25",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-26",
+          "date": "2026-12-26",
+          "text": "周报 同步 进展 编号 26",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-27",
+          "date": "2026-12-25",
+          "text": "周报 同步 进展 编号 27",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-28",
+          "date": "2026-12-24",
+          "text": "周报 同步 进展 编号 28",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-29",
+          "date": "2026-12-23",
+          "text": "周报 同步 进展 编号 29",
+          "tags": [
+            "misc"
+          ]
+        },
+        {
+          "id": "filler-30",
+          "date": "2026-12-22",
+          "text": "周报 同步 进展 编号 30",
+          "tags": [
+            "misc"
+          ]
+        }
+      ],
+      "queries": [
+        {
+          "query": "快照 周报 同步",
+          "expect": "filler-target"
+        }
+      ]
+    }
   ]
 }

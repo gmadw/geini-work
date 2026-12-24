@@ -2,7 +2,7 @@ import { readFile, writeFile, mkdir, rename, copyFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { geiniPath, projectStateDir } from './config.js'
-import { queryOverlap, rankedMemoryBlock, selectMemory, MEMORY_PRECEDENCE } from '../core/insights/memory-rank.js'
+import { rankedMemoryBlock, selectMemory, MEMORY_PRECEDENCE } from '../core/insights/memory-rank.js'
 import {
   MEMORY_SCOPES,
   mergeColdEntries,
@@ -337,13 +337,14 @@ export async function recallMemory(
     push(global, 'hot')
     push(globalCold, 'cold')
   }
-  // 检索必须相关：只按时间衰减排序会把不相关的条目也塞回来，那就退化成"列出全部"了。
-  const relevant = query.trim() ? pool.filter(entry => queryOverlap(entry, query) > 0) : pool
-  const selection = selectMemory(relevant, { query, now, budgetChars, maxItems: limit, mode })
+  // 检索必须相关，但相关性过滤放在全量有效去重池算完 IDF/BM25 之后（selectMemory 的 requireRelevant）：
+  // 先过滤再算 IDF 会把语料截断成“命中的那几条”，常见词被误当成稀有词。
+  const selection = selectMemory(pool, { query, now, budgetChars, maxItems: limit, mode, requireRelevant: true })
   return {
     items: selection.selected.map(item => ({ ...item.entry, score: item.score })),
     chars: selection.chars,
     dropped: selection.dropped,
     total: pool.length,
+    mode: selection.mode,
   }
 }

@@ -11,7 +11,7 @@ import { openTodos, repeatedTasks } from '../core/assistant/loop.js'
 import { readSpace, listSpaces } from './spaces.js'
 import { gitLog, gitStatus } from './versions.js'
 import { loadGlobalMemory, loadMemory, loadProjectMemory } from './memory.js'
-import { queryOverlap, selectMemory } from '../core/insights/memory-rank.js'
+import { selectMemory } from '../core/insights/memory-rank.js'
 import { resolveWorkerTools } from './worker-tools.js'
 import { resolveModelEntry } from './model-registry.js'
 
@@ -33,16 +33,13 @@ function currentProjectName(state) {
   return current?.name ?? ''
 }
 
-function relevantMemoryLines(entries, query, { maxItems = 3, budgetChars = 900 } = {}) {
-  const relevant = query
-    ? entries.filter(entry => (entry?.tags ?? []).includes('pin') || queryOverlap(entry, query) > 0)
-    : entries
-  return selectMemory(relevant, { query, now: Date.now(), maxItems, budgetChars }).selected.map(item =>
-    `- ${item.entry.date ? `[${item.entry.date}] ` : ''}${item.entry.text}`,
-  )
+function relevantMemoryLines(entries, query, { maxItems = 3, budgetChars = 900, mode = 'bm25' } = {}) {
+  if (!entries?.length) return []
+  const options = { query, now: Date.now(), maxItems, budgetChars, mode, requireRelevant: true, keepPinned: true }
+  return selectMemory(entries, options).selected.map(item => `- ${item.entry.date ? `[${item.entry.date}] ` : ''}${item.entry.text}`)
 }
 
-async function projectLine(project, cache, query = '') {
+async function projectLine(project, cache, query = '', mode = 'bm25') {
   // 同一轮里 Perceive 可能被调用多次：git 子进程与记忆读取按项目缓存，避免重复 IO。
   let pending = cache?.get(project.path)
   if (!pending) {
@@ -62,7 +59,7 @@ async function projectLine(project, cache, query = '') {
     parts.push(head ? `  HEAD：${head.short} ${head.subject}` : '  HEAD：还没有提交')
   }
   parts.push(`  项目记忆：${memory.length} 条`)
-  const relevant = relevantMemoryLines(memory, query)
+  const relevant = relevantMemoryLines(memory, query, { mode })
   if (relevant.length) parts.push(`  相关记忆：\n${relevant.map(line => `  ${line}`).join('\n')}`)
   if (project.description) parts.push(`  说明：${project.description}`)
   return parts.join('\n')
@@ -92,13 +89,14 @@ export function createPerceiveTool() {
         ? [resolveProject(state.registry, wanted)]
         : state.registry.projects
       const query = String(input?.query ?? state.cycle?.goal ?? '').trim()
+      const memoryMode = state.agent?.config?.memoryRankingMode === 'legacy' ? 'legacy' : 'bm25'
       const lines = [describeRegistry(state.registry), '', '## 项目状态']
       // 每个项目两次 git 子进程：串行等会把一轮感知拖成几秒，并行后再拼回原顺序。
-      const projectLines = await Promise.all(projects.map(project => projectLine(project, state.perceiveCache, query)))
+      const projectLines = await Promise.all(projects.map(project => projectLine(project, state.perceiveCache, query, memoryMode)))
       for (const line of projectLines) lines.push(line)
 
       state.globalMemoryCache ??= loadGlobalMemory().catch(() => [])
-      const globalMemory = relevantMemoryLines(await state.globalMemoryCache, query)
+      const globalMemory = relevantMemoryLines(await state.globalMemoryCache, query, { mode: memoryMode })
       if (globalMemory.length) lines.push('', '## 相关全局记忆', ...globalMemory)
 
       const open = openTodos(ctx.todos)

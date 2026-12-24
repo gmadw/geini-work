@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { runAcpRunner } from './acp-stdio-client.js'
 import { resolveInside } from './path-guard.js'
 import {
   aggregateVerdicts,
+  assessEvidenceAuthenticity,
   assignRunners,
   chooseBackend,
   diffStatus,
@@ -19,6 +20,25 @@ const execFileAsync = promisify(execFile)
 const DEFAULT_TIMEOUT_MS = 180_000
 const MAX_TIMEOUT_MS = 900_000
 const MAX_CONCURRENCY = 4
+const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024
+
+// 读取证据引用的工作区内文件用于核对 quote；任何读取/越界失败都记为 null（核对时算不匹配）。
+async function loadEvidenceFileContents(cwd, evidence) {
+  const map = new Map()
+  const files = [...new Set((evidence ?? []).map(entry => entry?.file).filter(Boolean))]
+  for (const name of files) {
+    let content = null
+    try {
+      const target = await resolveInside(cwd, name)
+      const info = await stat(target)
+      if (info.isFile() && info.size <= MAX_EVIDENCE_FILE_BYTES) content = await readFile(target, 'utf8')
+    } catch {
+      // 文件不存在、越界或读取失败都保留 null，由 assessEvidenceAuthenticity 判为不匹配。
+    }
+    map.set(name, content)
+  }
+  return map
+}
 
 function clampInt(value, fallback, min, max) {
   const number = Number(value)
@@ -136,9 +156,9 @@ export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot
       const concurrency = clampInt(options.concurrency, 3, 1, MAX_CONCURRENCY)
       const timeoutMs = clampInt(options.timeout, DEFAULT_TIMEOUT_MS, 5_000, MAX_TIMEOUT_MS)
 
-      // 只读后端也要留快照：外部 agent 有自己的工具，协议挡不住它亲自写盘。
+      // 只读后端也要留快照：外部 agent 与 Task 子代理都有自己的工具/子进程，模型或钩子行为不受单条协议字段绝对保证。
       const before = new Map()
-      if (choice.backend === 'acp' && typeof snapshot === 'function') {
+      if (typeof snapshot === 'function') {
         for (const cwd of new Set(resolved.map(check => check.cwd))) {
           before.set(cwd, await snapshot(cwd))
         }
@@ -175,10 +195,22 @@ export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot
           const parsed = parseVerdict(text)
           let verdict = parsed.verdict
           let note = parsed.note ?? ''
+          // parseVerdict 只查 evidence 非空，这里进一步到磁盘核对 file/quote 真伪：
+          // 引用不存在的文件或编造原文的 pass 一律降级 unknown，防止验证者“写个像真的引用”混过闸门。
+          if (verdict === 'pass') {
+            const fileContents = await loadEvidenceFileContents(check.cwd, parsed.evidence)
+            const authenticity = assessEvidenceAuthenticity(parsed.evidence, fileContents)
+            if (!authenticity.ok) {
+              verdict = 'unknown'
+              note = [note, authenticity.reason].filter(Boolean).join('；')
+            }
+          }
           // 验证者试图做被只读策略拒绝的动作：即使它给出了 pass，也说明证据来源不可信。
           if (verdict === 'pass' && blocked.length > 0) {
             verdict = 'unknown'
-            note = `验证者尝试了被只读策略拒绝的操作（${blocked[0]?.kind ?? 'unknown'}），证据不可信`
+          }
+          if (blocked.length > 0) {
+            note = [note, `验证者尝试了被只读策略拒绝的操作（${blocked[0]?.kind ?? 'unknown'}），证据不可信`].filter(Boolean).join('；')
           }
           return {
             ...check,
@@ -213,7 +245,7 @@ export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot
         }
       })
 
-      if (choice.backend === 'acp' && typeof snapshot === 'function') {
+      if (typeof snapshot === 'function') {
         for (const cwd of new Set(resolved.map(check => check.cwd))) {
           const first = before.get(cwd)
           if (!first?.ok) {

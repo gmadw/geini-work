@@ -175,7 +175,8 @@ export function createMemoryTool() {
           throw new Error(`recall 的 scope "${input?.scope}" 不支持：只接受 project、global 或 all`)
         }
         const limit = Number.isInteger(Number(input?.limit)) ? Math.min(Math.max(Number(input.limit), 1), 50) : 10
-        const result = await recallMemory(cwd, { query, scope: requested, limit })
+        const mode = ctx?.config?.memoryRankingMode === 'legacy' ? 'legacy' : 'bm25'
+        const result = await recallMemory(cwd, { query, scope: requested, limit, mode })
         if (result.items.length === 0) {
           return `No memory entries matched "${query}" (searched ${result.total} entries across hot and cold layers)`
         }

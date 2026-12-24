@@ -27,12 +27,18 @@ export function normalizeMemoryKey(text) {
 }
 
 // 英文按词、中文按二元组：中文没有空格，按字切会丢语义，按词切又切不准。
+// 连续汉字段里孤立存在的单字（前后是英文/空格/标点）保留为单字 token：否则“铜 锁”这类单字查询会丢词；
+// 长汉字段不逐字索引（那只会在每个查询里加进高频单字，稀释 BM25）。
 function tokenCounts(text) {
   const value = String(text ?? '').toLowerCase()
   const counts = new Map()
   const add = token => counts.set(token, (counts.get(token) ?? 0) + 1)
   for (const word of value.match(/[a-z0-9_]{2,}/g) ?? []) add(word)
   for (const run of value.match(/[\u3400-\u9fff]+/g) ?? []) {
+    if (run.length === 1) {
+      add(run)
+      continue
+    }
     for (let index = 0; index + 1 < run.length; index += 1) add(run[index] + run[index + 1])
   }
   return counts
@@ -45,6 +51,10 @@ export function tokenize(text) {
 function entryTags(entry) {
   if (Array.isArray(entry?.tags)) return entry.tags
   return [...String(entry?.text ?? '').matchAll(/#([\w-]+)/g)].map(match => match[1])
+}
+
+function hasPinTag(entry, pinTag) {
+  return entryTags(entry).includes(pinTag) || String(entry?.text ?? '').includes(`#${pinTag}`)
 }
 
 export function dedupeEntries(entries) {
@@ -72,24 +82,31 @@ function ageDays(date, now) {
   return Math.max(0, (now - time) / DAY_MS)
 }
 
+// 单字 token 只在被查询时才需要在评分期检查正文，不进入文档索引；用于单字查询命中更长的汉字段。
+function isSingleCjkToken(token) {
+  return token.length === 1 && /[\u3400-\u9fff]/.test(token)
+}
+
 // 查询与条目的词重叠比例（0–1）。scoreEntry（legacy）与 recall 的"必须相关"过滤共用这一份实现。
 export function queryOverlap(entry, query = '', tokens = null) {
   const queryTokens = tokens ?? tokenize(query)
   if (queryTokens.size === 0) return 0
-  const entryTokens = tokenize(`${entry?.text ?? ''} ${entryTags(entry).join(' ')}`)
+  const entryText = `${entry?.text ?? ''} ${entryTags(entry).join(' ')}`.toLowerCase()
+  const entryTokens = tokenize(entryText)
   let overlap = 0
   for (const token of queryTokens) {
-    if (entryTokens.has(token)) overlap += 1
+    if (entryTokens.has(token) || (isSingleCjkToken(token) && entryText.includes(token))) overlap += 1
   }
   return overlap / queryTokens.size
 }
 
 export function buildBm25Index(entries = []) {
   const docs = entries.map(entry => {
-    const counts = tokenCounts(`${entry?.text ?? ''} ${entryTags(entry).join(' ')}`)
+    const text = `${entry?.text ?? ''} ${entryTags(entry).join(' ')}`.toLowerCase()
+    const counts = tokenCounts(text)
     let length = 0
     for (const value of counts.values()) length += value
-    return { counts, length }
+    return { counts, length, text }
   })
   const df = new Map()
   for (const doc of docs) {
@@ -143,13 +160,28 @@ function bm25IndexFor(entries, cache) {
   return cache.set(version, buildBm25Index(entries))
 }
 
+// 单字查询没有进文档索引：df 按需扫描已缓存的文档正文补算（结果写回 df，同一语料只算一次），
+// tf 按字符出现次数近似，避免为少量单字查询把整份索引扩充成单字索引。
+function tokenDf(index, token) {
+  const cached = index.df.get(token)
+  if (cached !== undefined) return cached
+  if (!isSingleCjkToken(token)) return 0
+  let df = 0
+  for (const doc of index.docs) if (doc.text.includes(token)) df += 1
+  index.df.set(token, df)
+  return df
+}
+
 function bm25DocScore(doc, queryTokens, index) {
   if (!doc || !index || index.N === 0 || doc.length === 0 || queryTokens.size === 0) return 0
   let raw = 0
   for (const token of queryTokens) {
-    const tf = doc.counts.get(token) ?? 0
+    let tf = doc.counts.get(token) ?? 0
+    if (!tf && isSingleCjkToken(token) && doc.text.includes(token)) {
+      tf = doc.text.split(token).length - 1
+    }
     if (!tf) continue
-    const df = index.df.get(token) ?? 0
+    const df = tokenDf(index, token)
     const idf = Math.log(1 + (index.N - df + 0.5) / (df + 0.5))
     const norm = BM25_K1 * (1 - BM25_B + BM25_B * doc.length / (index.avgdl || 1))
     raw += idf * (tf * (BM25_K1 + 1)) / (tf + norm)
@@ -179,6 +211,13 @@ function importanceScore(entry) {
   return (clamped - DEFAULT_IMPORTANCE) * 0.5
 }
 
+function relevanceForEntry(entry, { query = '', mode = 'bm25', index = null, docIndex = 0, queryTokens = null } = {}) {
+  const tokens = queryTokens ?? tokenize(query)
+  if (mode === 'legacy') return 3 * queryOverlap(entry, query, tokens)
+  const scoringIndex = index ?? buildBm25Index([entry])
+  return bm25DocScore(scoringIndex.docs[docIndex] ?? scoringIndex.docs[0], tokens, scoringIndex)
+}
+
 export function scoreEntry(
   entry,
   { query = '', now = 0, halfLifeDays = 90, pinTag = 'pin', mode = 'bm25', index = null, docIndex = 0, queryTokens = null } = {},
@@ -186,12 +225,7 @@ export function scoreEntry(
   const tags = entryTags(entry)
   const age = ageDays(entry?.date, now)
   const recency = age === null ? 0.5 : 0.5 ** (age / halfLifeDays)
-  if (mode === 'legacy') {
-    const overlapScore = queryOverlap(entry, query, queryTokens)
-    return round(3 * overlapScore + 0.8 * recency + (tags.includes('lesson') ? 1 : 0) + (tags.includes(pinTag) ? 1000 : 0), 6)
-  }
-  const scoringIndex = index ?? buildBm25Index([entry])
-  const relevance = bm25DocScore(scoringIndex.docs[docIndex] ?? scoringIndex.docs[0], queryTokens ?? tokenize(query), scoringIndex)
+  const relevance = relevanceForEntry(entry, { query, mode, index, docIndex, queryTokens })
   return round(
     relevance + 0.8 * recency + (tags.includes('lesson') ? 1 : 0) + importanceScore(entry) +
       (tags.includes(pinTag) ? 1000 : 0),
@@ -216,6 +250,10 @@ export function selectMemory(
     pinTag = 'pin',
     mode = 'bm25',
     indexCache = sharedBm25IndexCache,
+    // 召回场景用：先在全量有效去重池上算完 IDF/BM25，再把零相关条目滤掉（不能在算 IDF 前先过滤，
+    // 否则语料分布被截断，常见词会被误当稀有词）。keepPinned 让 pin 条目即使与查询无词重叠也留下。
+    requireRelevant = false,
+    keepPinned = false,
   } = {},
 ) {
   // 失效条目先出局（不能让一条已被取代的旧笔记挡住后来的有效重复条目），再做去重与打分。
@@ -242,9 +280,17 @@ export function selectMemory(
   const effectiveMode = mode === 'legacy' ? 'legacy' : 'bm25'
   const queryTokens = tokenize(query)
   const index = effectiveMode === 'bm25' ? bm25IndexFor(kept.map(item => item.entry), indexCache) : null
-  const scored = kept
-    .map((item, docIndex) => ({
+  const scored = []
+  for (let docIndex = 0; docIndex < kept.length; docIndex += 1) {
+    const item = kept[docIndex]
+    const relevance = relevanceForEntry(item.entry, { query, mode: effectiveMode, index, docIndex, queryTokens })
+    if (requireRelevant && queryTokens.size > 0 && relevance <= 0 && !(keepPinned && hasPinTag(item.entry, pinTag))) {
+      dropped.push({ index: item.index, reason: 'irrelevant' })
+      continue
+    }
+    scored.push({
       ...item,
+      relevance,
       score: scoreEntry(item.entry, {
         query,
         now,
@@ -255,13 +301,14 @@ export function selectMemory(
         docIndex,
         queryTokens,
       }),
-    }))
-    .sort(
-      (left, right) =>
-        right.score - left.score ||
-        String(right.entry?.date ?? '').localeCompare(String(left.entry?.date ?? '')) ||
-        left.index - right.index,
-    )
+    })
+  }
+  scored.sort(
+    (left, right) =>
+      right.score - left.score ||
+      String(right.entry?.date ?? '').localeCompare(String(left.entry?.date ?? '')) ||
+      left.index - right.index,
+  )
 
   const selected = []
   let chars = 0

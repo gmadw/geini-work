@@ -63,8 +63,14 @@ export function lastExitCode(text) {
 
 export function wrapExternalToolResult(name, text) {
   const value = String(text ?? '')
-  if (!isExternalContentTool(name) || !value || value.includes(EXTERNAL_CONTENT_BEGIN)) return value
-  return `${EXTERNAL_CONTENT_BEGIN}\n${value}\n${EXTERNAL_CONTENT_END}`
+  if (!isExternalContentTool(name) || !value) return value
+  // 已由宿主包裹过的结果原样返回，保证 sanitize 幂等（钩子后再调用不会层层套盒）。
+  if (value.startsWith(EXTERNAL_CONTENT_BEGIN) && value.endsWith(EXTERNAL_CONTENT_END)) return value
+  // 外部正文里伪造的起止标记必须转义：否则正文写一个 END 就能提前闭合边界，或写一个 BEGIN 让宿主误以为已包裹。
+  const safe = value
+    .replaceAll(EXTERNAL_CONTENT_BEGIN, '[escaped untrusted external content begin]')
+    .replaceAll(EXTERNAL_CONTENT_END, '[escaped untrusted external content end]')
+  return `${EXTERNAL_CONTENT_BEGIN}\n${safe}\n${EXTERNAL_CONTENT_END}`
 }
 
 // extraSecrets：宿主环境里真实存在的密钥字面量（按长度降序传入，先抹长串避免子串残留）。

@@ -165,7 +165,7 @@ async function spawnWorker(state, task, { project, agent: profile, model = '', t
   const memory = providedMemory ?? (await loadMemory(project.path).catch(() => []))
   // 执行 Agent 只拿"这个任务用得上的记忆"：全量记忆既稀释注意力又烧 token。
   // 任务级筛选结果作为提示补丁下发，Agent 自己的记忆块留空，避免同一份记忆出现两次。
-  const taskMemory = taskMemoryBlock(memory, task, { now: Date.now() })
+  const taskMemory = taskMemoryBlock(memory, task, { now: Date.now(), mode: router.config?.memoryRankingMode === 'legacy' ? 'legacy' : 'bm25' })
   // 执行 Agent 用自己的记忆与技能视图：别的项目的扩展状态不该渗进来。
   const runtime = { ...router.runtime, memory: [], extensions: undefined, skills: new Map() }
   const allowed = resolveWorkerTools(profile, router.registry)
