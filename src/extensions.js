@@ -3,7 +3,8 @@ import path from 'node:path'
 import { AGENTS_HOME, sharedSkillDir } from './shared-agents.js'
 import { geiniPath } from './config.js'
 import { parseFrontmatter, readSkillDescription, createSkillTool } from './skills.js'
-import { connectServers, enrichMcpServers, loadMcpCatalog, rememberMcpCatalog } from './mcp.js'
+import { enrichMcpServers, loadMcpCatalog } from './mcp.js'
+import { connectMcpServer, disableMcpServer, refreshMcpTools as refreshMcpToolsOn, scheduleMcpToolRefresh as scheduleMcpRefreshOn } from './mcp-extensions.js'
 import { registerTool, TOOL_BY_NAME } from './tools.js'
 import { mentionsSkill, mentionsMcp, extensionPromptBlock } from './extension-mentions.js'
 import { createExtensionTool } from './extension-tool.js'
@@ -21,9 +22,12 @@ export function extensionSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HO
 }
 
 export class ExtensionRegistry {
-  constructor({ cwd, extraSkillDirs = [], agentsHome = AGENTS_HOME, mcpServers = {}, mcpNotes = {}, registry = null } = {}) {
+  constructor({ cwd, extraSkillDirs = [], agentsHome = AGENTS_HOME, mcpServers = {}, mcpNotes = {}, mcpCatalogFile, mcpToolCacheFile, registry = null } = {}) {
     this.cwd = cwd
     this.registry = registry
+    this.mcpCatalogFile = mcpCatalogFile
+    this.mcpToolCacheFile = mcpToolCacheFile
+    this.onToolsChanged = null
     this.extraSkillDirs = extraSkillDirs
     this.agentsHome = agentsHome
     this.catalog = new Map()
@@ -233,64 +237,19 @@ export class ExtensionRegistry {
   }
 
   async connectMcp(name, config) {
-    const { clients, tools, errors } = await connectServers({ [name]: config }, { cwd: this.cwd })
-    if (errors.length > 0) {
-      this.recordMcpError(name, errors[0].error)
-      throw new Error(errors[0].error)
-    }
-    const clash = tools.find(tool => toolOf(this.registry, tool.name) != null)
-    if (clash) {
-      for (const client of clients) {
-        try {
-          await client.close()
-        } catch {
-          // 关闭失败不影响冲突报错本身
-        }
-      }
-      const message = `MCP 工具名冲突："${clash.name}" 已经被占用，服务器 ${name} 没有开启`
-      this.recordMcpError(name, message)
-      throw new Error(message)
-    }
+    return connectMcpServer(this, name, config)
+  }
 
-    for (const tool of tools) this.addTool(tool)
-    const client = clients[0]
-    this.mcp.clients.push(client)
-    this.mcp.tools.push(...tools)
-    this.enabledMcp.set(name, { client, tools })
-    this.version++
-    this.clearMcpError(name)
-    const note = {
-      description: String(client?.serverInfo?.title ?? client?.serverInfo?.name ?? ''),
-      tools: tools.map(tool => tool.name),
-    }
-    this.mcpNotes[name] = note
-    try {
-      await rememberMcpCatalog(name, note)
-    } catch {
-      // 画像缓存失败只是下次列表少一段描述，不能影响本次连接。
-    }
-    return { name, tools: tools.map(tool => tool.name) }
+  scheduleMcpToolRefresh(name) {
+    return scheduleMcpRefreshOn(this, name)
+  }
+
+  refreshMcpTools(name) {
+    return refreshMcpToolsOn(this, name)
   }
 
   async disableMcp(name) {
-    const entry = this.enabledMcp.get(name)
-    if (!entry) throw new Error(`MCP server "${name}" is not enabled`)
-    this.enabledMcp.delete(name)
-    this.clearSelected('mcp', name)
-    this.version++
-    for (const tool of entry.tools) this.removeTool(tool)
-    const toolSet = new Set(entry.tools)
-    for (let index = this.mcp.tools.length - 1; index >= 0; index--) {
-      if (toolSet.has(this.mcp.tools[index])) this.mcp.tools.splice(index, 1)
-    }
-    const clientIndex = this.mcp.clients.indexOf(entry.client)
-    if (clientIndex !== -1) this.mcp.clients.splice(clientIndex, 1)
-    try {
-      await entry.client.close()
-    } catch {
-      // 进程可能已经退出，关闭失败无需上报
-    }
-    return { name }
+    return disableMcpServer(this, name)
   }
 
   recordMcpError(name, error) {

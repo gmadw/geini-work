@@ -138,7 +138,7 @@ import {
 import { budgetLedgerRemaining, budgetPressure, budgetWarningText, chargeBudgetLedger, createBudgetLedger, DEFAULT_WRAP_UP_RESERVE, usableBudget } from '../core/budget.js'
 import { GoalRunner, runGoalLoop } from '../src/goal-loop.js'
 import { sendTurn } from '../src/assistant.js'
-import { saveSubagent, subagentDir } from '../src/subagent-store.js'
+import { saveSubagent, subagentDir, loadSubagent } from '../src/subagent-store.js'
 import {
   MAX_RECOVERY_MS,
   quotaRecoveryAt,
@@ -341,6 +341,8 @@ import {
   inputTotalOf,
 } from '../core/ledger.js'
 import { renderWhy, renderReplay, renderMarkdown, renderPatch } from '../core/ledger-render.js'
+import { repairInterruptedToolUses } from '../core/session/repair.js'
+import { planToolBatches } from '../core/tool-batch.js'
 import { buildReport, readSessionFile } from '../src/ledger.js'
 import {
   STALL_MS,
@@ -7401,10 +7403,11 @@ await check('session: sidecar WAL recovers unfinished batches and clears after c
   const pending = await Session.load(root, session.id)
   assert.equal(pending.events.some(event => event.type === 'checkpoint'), false, 'WAL 不进入主会话事件流')
   assert.equal(pending.walEvents.length, 1)
+  const interruptedText = '执行中断（工具未开始执行：会话在工具启动前中断，未产生副作用，可安全重试）。'
   const resumed = await Session.resumeMessages(root, session.id)
   assert.deepEqual(
     resumed[1].content.map(block => [block.tool_use_id, block.content, block.is_error]),
-    [['wal-done', '已完成的工具结果', false], ['wal-pending', '执行中断', true]],
+    [['wal-done', '已完成的工具结果', false], ['wal-pending', interruptedText, true]],
   )
 
   await session.appendMessage({ role: 'user', content: [done] })
@@ -7500,6 +7503,7 @@ await check('session: tool checkpoints preserve completed results across a mid-b
     result: { type: 'tool_result', tool_use_id: 'done-1', content: '第一项完整结果', is_error: false },
     messagesVersion: 2,
   })
+  const interruptedText = '执行中断（工具未开始执行：会话在工具启动前中断，未产生副作用，可安全重试）。'
   const view = await Session.resumeWithProduced(root, mid.id)
   assert.equal(view.messages.length, 3)
   const blocks = view.messages[2].content
@@ -7508,7 +7512,7 @@ await check('session: tool checkpoints preserve completed results across a mid-b
   assert.equal(blocks[0].content, '第一项完整结果', 'completed tool result comes from checkpoint, not interrupted text')
   assert.equal(blocks[0].is_error, false)
   assert.equal(blocks[1].tool_use_id, 'slow-2')
-  assert.equal(blocks[1].content, '执行中断')
+  assert.equal(blocks[1].content, interruptedText)
   assert.equal(blocks[1].is_error, true)
 
   const partial = new Session(root, { id: 'checkpoint-partial' })
@@ -7539,7 +7543,7 @@ await check('session: tool checkpoints preserve completed results across a mid-b
     [
       ['have-result', '已有结果', false],
       ['from-checkpoint', '恢复的结果', false],
-      ['never-finished', '执行中断', true],
+      ['never-finished', interruptedText, true],
     ],
     'existing results win, checkpoint fills completed ones, unfinished tools are marked interrupted',
   )
@@ -28029,6 +28033,318 @@ await check('version: built-in MCP servers report the package version', async ()
     const line = out.split(/\r?\n/).find(item => item.trim().startsWith('{'))
     const parsed = JSON.parse(line)
     assert.equal(parsed.result?.serverInfo?.version, pkg.version, `mcp/${name}.mjs 报告 package.json 版本`)
+  }
+})
+
+const waitUntilPhase3 = async (predicate, timeoutMs = 4000) => {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (await predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+  throw new Error('waitUntilPhase3 timed out')
+}
+
+await check('mcp stdio: structuredContent 透传、ping 服务端请求响应、外部取消与超时均发 cancelled 且忽略迟到响应', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-p3-mcp-stdio-'))
+  const marker = path.join(dir, 'marker.log')
+  let client = null
+  try {
+    const { clients, tools, errors } = await connectServers({
+      p3s: {
+        command: process.execPath,
+        args: [path.join(process.cwd(), 'test/fixtures/mcp-phase3-server.mjs')],
+        env: { P3_MARKER_FILE: marker },
+      },
+    }, { cwd: dir, cache: false })
+    assert.deepEqual(errors, [])
+    client = clients[0]
+    const readMarker = async () => readFile(marker, 'utf8').catch(() => '')
+
+    const structuredDef = tools.find(tool => tool.name === 'mcp__p3s__structured')
+    assert.equal(structuredDef.mcpServer, 'p3s')
+    const structuredOut = await structuredDef.run({}, {})
+    assert.match(structuredOut, /summary text/)
+    assert.match(structuredOut, /"port": 8765/, 'structuredContent 随文本一起透传给模型')
+
+    const onlyDef = tools.find(tool => tool.name === 'mcp__p3s__structured_only')
+    const onlyOut = await onlyDef.run({}, {})
+    assert.match(onlyOut, /"cursor": "page-2"/)
+    assert.doesNotMatch(onlyOut, /\(empty result\)/, '仅有 structuredContent 时不应退化为 (empty result)')
+
+    const pingOut = await tools.find(tool => tool.name === 'mcp__p3s__ping_client').run({}, {})
+    assert.equal(pingOut, 'ping-client-ok', '客户端应答服务端 ping 请求，工具流程继续')
+    assert.match(await readMarker(), /ping-reply:ok/)
+
+    // 工具定义必须把 ctx.signal 透传给 callTool：预取消的 signal 直接 AbortError，不发出请求。
+    const preAborted = tools.find(tool => tool.name === 'mcp__p3s__slow')
+    await assert.rejects(() => preAborted.run({}, { signal: AbortSignal.abort(new Error('ctx signal test')) }), error => error?.name === 'AbortError')
+    assert.equal(client.pending.size, 0)
+
+    // 外部 signal 取消（等价 agent.abort() 透传 ctx.signal）
+    const abortController = new AbortController()
+    const cancelId = client.nextId
+    const slowPromise = client.callTool('slow', {}, { signal: abortController.signal })
+    setTimeout(() => abortController.abort(new Error('user cancelled test')), 40)
+    await assert.rejects(() => slowPromise, error => error?.name === 'AbortError')
+    await waitUntilPhase3(async () => (await readMarker()).includes(`cancel:${cancelId}:user cancelled test`))
+    assert.equal(client.pending.size, 0, '取消后 pending 立即清理')
+
+    // 超时路径同样发出 notifications/cancelled
+    const timeoutId = client.nextId
+    await assert.rejects(() => client.callTool('slow', {}, { timeout: 70 }), /timed out/)
+    await waitUntilPhase3(async () => {
+      const text = await readMarker()
+      return text.includes(`cancel:${timeoutId}:`) && text.includes('timeout')
+    })
+
+    // 夹具随后发出的迟到响应到达后客户端仍保持健康，可继续正常调用工具
+    await new Promise(resolve => setTimeout(resolve, 80))
+    assert.equal(client.pending.size, 0)
+    assert.deepEqual((await client.listTools()).map(item => item.name).includes('echo'), true)
+  } finally {
+    try { client?.close() } catch { /* 测试收尾清理尽力关闭子进程 */ }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('mcp http: structuredContent、GET SSE 与流内 list_changed 通知、取消通知与连接中止同时生效', async () => {
+  const { startMcpHttpPhase3Server } = await import('./fixtures/mcp-http-phase3.mjs')
+  const server = await startMcpHttpPhase3Server()
+  const client = new McpHttpClient({ name: 'p3h', url: server.url })
+  try {
+    await client.start()
+    await waitUntilPhase3(() => server.state.sseClients.size >= 1, 4_000)
+
+    const structuredOut = await client.callTool('structured', {})
+    assert.match(structuredOut, /http summary/)
+    assert.match(structuredOut, /"value": 42/)
+
+    let changedCount = 0
+    client.on('list_changed', () => {
+      changedCount += 1
+    })
+    await client.callTool('bump', {})
+    await waitUntilPhase3(() => changedCount >= 1, 4_000)
+    assert.ok((await client.listTools()).some(item => item.name === 'fresh'))
+
+    const abortController = new AbortController()
+    const abortReqId = client.nextId
+    const pending = client.callTool('slow', {}, { signal: abortController.signal })
+    setTimeout(() => abortController.abort(), 60)
+    await assert.rejects(() => pending, error => error?.name === 'AbortError')
+    await waitUntilPhase3(() => server.state.cancellations.some(item => item.requestId === abortReqId))
+    await waitUntilPhase3(() => server.state.closedAborts >= 1, 4_000)
+
+    const timeoutReqId = client.nextId
+    await assert.rejects(() => client.callTool('slow', {}, { timeout: 70 }), /timed out/)
+    await waitUntilPhase3(() => server.state.cancellations.some(item => item.requestId === timeoutReqId))
+  } finally {
+    client.close()
+    await server.close()
+  }
+})
+
+await check('mcp list_changed: ExtensionRegistry 自动重刷工具定义、移除下线工具、递增版本并同步缓存（操作注入的 runtime registry）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-p3-registry-'))
+  const serverName = 'p3dynreg'
+  const catalogFile = path.join(dir, 'mcp-catalog.json')
+  const toolCacheFile = path.join(dir, 'mcp-tools-cache.json')
+  const runtimeRegistry = createToolRegistry()
+  const registry = new ExtensionRegistry({
+    cwd: dir,
+    registry: runtimeRegistry,
+    mcpCatalogFile: catalogFile,
+    mcpToolCacheFile: toolCacheFile,
+    mcpServers: {
+      [serverName]: {
+        command: process.execPath,
+        args: [path.join(process.cwd(), 'test/fixtures/mcp-phase3-server.mjs')],
+      },
+    },
+  })
+  const fullPrefix = `mcp__${serverName}__`
+  try {
+    await registry.enableMcp(serverName)
+    assert.equal(runtimeRegistry.get(`${fullPrefix}echo`)?.description, '[MCP p3dynreg] v1 echo')
+    assert.equal(runtimeRegistry.has(`${fullPrefix}obsolete`), true)
+    assert.equal(TOOL_BY_NAME.has(`${fullPrefix}echo`), false, '注入 registry 时不得写全局工具表')
+    const versionBefore = registry.version
+
+    await registry.enabledMcp.get(serverName).client.callTool('bump', {})
+    // 监听回调先排入一次刷新；再显式 await 同一串行链确保两次都已完成（确定性等待，不靠 sleep 猜）。
+    await registry.scheduleMcpToolRefresh(serverName)
+
+    assert.ok(registry.version >= versionBefore + 1, '工具表变化递增扩展版本号，驱动 Agent.syncSystem')
+    assert.equal(runtimeRegistry.get(`${fullPrefix}obsolete`), undefined, '下线工具已从 runtime registry 移除')
+    assert.equal(runtimeRegistry.get(`${fullPrefix}echo`)?.description, '[MCP p3dynreg] v2 echo updated', '同名工具定义已原位更新')
+    assert.equal(runtimeRegistry.get(`${fullPrefix}fresh`)?.name, `${fullPrefix}fresh`, '新增工具已注册到 runtime registry')
+    assert.equal(TOOL_BY_NAME.has(`${fullPrefix}fresh`), false, '刷新新增工具也不泄漏到全局表')
+    assert.ok(registry.mcp.tools.some(tool => tool.name === `${fullPrefix}fresh`))
+    assert.ok(!registry.mcp.tools.some(tool => tool.name === `${fullPrefix}obsolete`))
+
+    const cache = await loadMcpToolCache(toolCacheFile)
+    assert.ok(cache[serverName]?.tools?.some(tool => tool.name === 'fresh'), 'list_changed 同步刷新落盘工具缓存到注入路径')
+    assert.ok(cache[serverName]?.tools?.every(tool => tool.name !== 'obsolete'), '下线工具不再留在缓存')
+
+    await registry.disableMcp(serverName)
+    assert.equal(runtimeRegistry.has(`${fullPrefix}fresh`), false, 'disableMcp 清理刷新后的全部工具')
+  } finally {
+    if (registry.enabledMcp.has(serverName)) {
+      await registry.disableMcp(serverName).catch(() => {})
+    }
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('tools: planToolBatches 按模型原顺序分组，Task 不再越过 Write 提前执行且批次结果仍写 WAL', async () => {
+  const groups = planToolBatches(
+    [
+      { id: '1', name: 'Read' },
+      { id: '2', name: 'Grep' },
+      { id: '3', name: 'Task' },
+      { id: '4', name: 'Task' },
+      { id: '5', name: 'Write' },
+      { id: '6', name: 'Bash' },
+      { id: '7', name: 'Task' },
+    ],
+    { isParallelRead: name => name === 'Read' || name === 'Grep', readLimit: 4, taskLimit: 2 },
+  )
+  assert.deepEqual(groups.map(group => [group.kind, group.limit, group.items.length]), [
+    ['read', 4, 2], ['task', 2, 2], ['serial', 1, 1], ['serial', 1, 1], ['task', 2, 1],
+  ])
+
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', subagentMaxParallel: 2 },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  assert.equal(agent.ctx.signal, agent.signal, '工具 ctx 必须透传 agent.signal 供 MCP 取消使用')
+  const timeline = []
+  const checkpoints = []
+  agent.runToolWithPreview = async use => {
+    timeline.push(`start:${use.id}`)
+    await new Promise(resolve => setTimeout(resolve, 5))
+    timeline.push(`end:${use.id}`)
+    return { type: 'tool_result', tool_use_id: use.id, content: use.id }
+  }
+  agent.recordToolCheckpoint = async (use, result) => {
+    checkpoints.push([use.id, result.content])
+  }
+  const uses = [
+    { id: 'w1', name: 'Write', input: {} },
+    { id: 't1', name: 'Task', input: {} },
+    { id: 't2', name: 'Task', input: {} },
+    { id: 'w2', name: 'Write', input: {} },
+  ]
+  const results = await agent.runToolBatch(uses)
+  assert.deepEqual(results.map(result => result.content), ['w1', 't1', 't2', 'w2'], '结果仍按调用顺序返回')
+  assert.ok(timeline.indexOf('start:t1') > timeline.indexOf('end:w1'), '前面的 Write 完成后才启动 Task')
+  assert.ok(timeline.indexOf('start:w2') > Math.max(timeline.indexOf('end:t1'), timeline.indexOf('end:t2')), 'Task 组全部完成后才执行后面的 Write')
+  assert.equal(checkpoints.length, uses.length, '批次内每个工具都必须经 runToolAndCheckpoint 写 WAL 检查点')
+})
+
+await check('repair: 未闭合 tool_use 按 WAL 结果/已开始/未开始三级修复，真实 runTool 落 tool_started，rewind 清理残留 .wal', async () => {
+  const messages = [
+    {
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'never-ran', name: 'Write', input: { file_path: 'a.txt', content: 'x' } },
+        { type: 'tool_use', id: 'did-start', name: 'Bash', input: { command: 'echo hi > b.txt' } },
+        { type: 'tool_use', id: 'with-wal', name: 'Read', input: { file_path: 'a.txt' } },
+      ],
+    },
+  ]
+  const legacy = repairInterruptedToolUses(messages)
+  assert.equal(legacy[1].content.length, 3)
+  assert.equal(legacy[1].content[0].content, '执行中断', '未传 startedToolUseIds 时保持旧文案兼容')
+
+  const graded = repairInterruptedToolUses(messages, {
+    checkpoints: [{ result: { type: 'tool_result', tool_use_id: 'with-wal', content: 'WAL 真实结果', is_error: false } }],
+    startedToolUseIds: ['did-start'],
+  })
+  const blocks = graded[1].content
+  assert.equal(blocks.find(b => b.tool_use_id === 'with-wal').content, 'WAL 真实结果', 'WAL 已完成结果优先于分级文案')
+  assert.equal(blocks.find(b => b.tool_use_id === 'with-wal').is_error, false)
+  assert.equal(blocks.find(b => b.tool_use_id === 'never-ran').is_error, true)
+  assert.match(blocks.find(b => b.tool_use_id === 'never-ran').content, /未开始执行/)
+  assert.match(blocks.find(b => b.tool_use_id === 'never-ran').content, /可安全重试/)
+  assert.match(blocks.find(b => b.tool_use_id === 'did-start').content, /uncertain/)
+  assert.match(blocks.find(b => b.tool_use_id === 'did-start').content, /副作用可能已发生/)
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tool-started-'))
+  try {
+    const session = new Session(dir, { id: 'started-e2e' })
+    await session.appendMessage(messages[0])
+    await session.append({ type: 'tool_started', id: 'did-start', name: 'Bash' })
+    await session.appendCheckpoint({
+      type: 'checkpoint',
+      turn: 1,
+      round: 1,
+      completedToolUseIds: ['with-wal'],
+      result: { type: 'tool_result', tool_use_id: 'with-wal', content: 'WAL 真实结果', is_error: false },
+      messagesVersion: 1,
+    })
+    const resumed = await Session.resumeMessages(dir, session.id)
+    const resumedBlocks = resumed[1].content
+    assert.equal(resumedBlocks.find(b => b.tool_use_id === 'with-wal').content, 'WAL 真实结果', '恢复时合并 WAL 结果')
+    assert.match(resumedBlocks.find(b => b.tool_use_id === 'never-ran').content, /可安全重试/)
+    assert.match(resumedBlocks.find(b => b.tool_use_id === 'did-start').content, /副作用可能已发生/)
+
+    // 真实 Agent.runTool 在执行前会写 tool_started 事件。
+    const realSession = new Session(dir, { id: 'started-agent' })
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: realSession,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map(), memory: [] },
+    })
+    await agent.init()
+    await agent.runTool({ id: 'real-tool-started', name: 'Read', input: { file_path: 'missing-file.txt' } })
+    const { events } = await Session.load(dir, realSession.id)
+    assert.ok(events.some(event => event.type === 'tool_started' && event.id === 'real-tool-started'), 'runTool 必须落 tool_started 会话事件')
+
+    // 子代理 meta 持久化 startedToolIds 并在 loadSubagent 时用于修复分级。
+    await saveSubagent(session.file, {
+      description: 'started subagent',
+      cwd: dir,
+      messages,
+      startedToolIds: ['did-start'],
+    })
+    const loadedSub = await loadSubagent(session.file, 'started subagent')
+    const subBlocks = loadedSub.messages[1].content
+    assert.match(subBlocks.find(b => b.tool_use_id === 'never-ran').content, /可安全重试/)
+    assert.match(subBlocks.find(b => b.tool_use_id === 'did-start').content, /副作用可能已发生/)
+
+    // rewind 后残留 WAL 必须清理，不能把已截断轮次的结果拼回去。
+    const rw = new Session(dir, { id: 'rw-wal' })
+    await rw.ready
+    for (const promptText of ['第一轮', '第二轮']) {
+      await rw.append({ type: 'ledger', event: 'turn_start', prompt: promptText })
+      await rw.appendMessage({ role: 'user', content: promptText })
+    }
+    await rw.appendCheckpoint({
+      type: 'checkpoint',
+      turn: 2,
+      round: 1,
+      completedToolUseIds: ['old'],
+      result: { type: 'tool_result', tool_use_id: 'old', content: '旧轮结果', is_error: false },
+      messagesVersion: 2,
+    })
+    assert.ok((await Session.load(dir, 'rw-wal')).walEvents.length > 0, 'rewind 前 WAL 存在')
+    await Session.rewind(dir, 'rw-wal', { turn: 1 })
+    assert.equal((await Session.load(dir, 'rw-wal')).walEvents.length, 0, 'rewind 必须清理残留 .wal')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
   }
 })
 

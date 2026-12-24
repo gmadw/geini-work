@@ -14,6 +14,8 @@ import {
   createBreakerState,
 } from '../core/breaker.js'
 import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.js'
+import { planToolBatches } from '../core/tool-batch.js'
+import { isParallelReadTool } from '../core/tool-policy.js'
 import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.js'
 import { classifyTurn } from '../core/assistant/silence.js'
 import { mapWithLimit } from '../core/parallel.js'
@@ -112,7 +114,6 @@ const MAX_SUBAGENT_RUNS = 50
 const SUBAGENT_EXCLUDED_TOOLS = new Set(['Task', 'TaskManage', 'Verify', 'Digest', 'Goal'])
 // 连续的无副作用只读工具可以并行：并行读多个文件/搜索不该串行等。
 const MAX_PARALLEL_READ_TOOLS = 4
-const PARALLEL_READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'ViewMedia', 'Recall', 'ToolSearch', 'PortCheck', 'ProjectProfile'])
 // 子代理的系统提示补丁：它只知道自己的任务，不知道主对话，也不该向用户提问。
 const SUBAGENT_SYSTEM_BLOCK = [
   '# 子代理任务',
@@ -312,6 +313,8 @@ export class Agent {
     this.contextRefresh = Promise.resolve()
     this.ctx = {
       cwd,
+      // MCP 等支持取消的工具拿它响应 agent.abort()；传给子代理时由其自身 signal 接管。
+      signal: this.signal,
       // 工具执行时要知道"这次运行有没有沙箱、要不要包进去"；两者是同一份事实。
       sandbox: this.sandbox,
       config,
@@ -348,6 +351,7 @@ export class Agent {
     }
     // 工具结果脱敏用的宿主密钥字面量；每次取结果前 refreshToolSecrets() 重新采集，识别运行期新写入的环境变量。
     this.toolSecretValues = collectEnvSecretValues(process.env)
+    this.startedToolIds = new Set()
     this.messages = []
     this.system = null
     // 本 Agent 在 init / /cd 时加载的记忆快照（不跟共享 runtime 混用）。
@@ -2147,6 +2151,7 @@ export class Agent {
         mode: meta.mode ?? child.mode,
         cwd: this.cwd,
         messages: child.messages ?? [],
+        startedToolIds: [...(child.startedToolIds ?? [])],
       })
     } catch {
       // 持久化是旁路：写不进去只影响跨进程续跑，不影响这一次的返回。
@@ -3147,6 +3152,14 @@ export class Agent {
 
       try {
         if (!this.toolAvailable(name)) throw new Error(this.missingToolMessage(name))
+        this.startedToolIds.add(id)
+        try {
+          // 真正跨过授权准备执行前先落 tool_started（不是被权限/守卫拒绝的 tool_call），
+          // 恢复时据此区分“从未启动可安全重试”与“已启动但副作用不确定”。
+          await this.session?.append({ type: 'tool_started', id, name })
+        } catch (error) {
+          this.print(`\n\x1b[33m[tool_started 落盘失败：${error.message}]\x1b[0m`)
+        }
         // 联网放行只对这一次调用生效：换一份 ctx，别把 host 网络永久写到 agent 上。
         const toolCtx = networkWanted ? { ...this.ctx, sandbox: { ...this.sandbox, network: 'host' } } : this.ctx
         const output = await executeTool(name, input, toolCtx)
@@ -3650,36 +3663,20 @@ export class Agent {
   async runToolBatch(toolUses) {
     this.throwIfAborted()
     const byId = new Map()
-    const tasks = toolUses.filter(use => use.name === 'Task')
-    const limit = Math.max(1, Math.floor(Number(this.config?.subagentMaxParallel) || DEFAULT_SUBAGENT_MAX_PARALLEL))
-    await mapWithLimit(tasks, limit, async use => {
-      byId.set(use.id, await this.runToolAndCheckpoint(use))
+    const taskLimit = Math.max(1, Math.floor(Number(this.config?.subagentMaxParallel) || DEFAULT_SUBAGENT_MAX_PARALLEL))
+    // 严格按模型给出的顺序分段：连续只读、连续 Task 各自成组并发，
+    // 写工具与未知工具各自独占串行屏障，绝不把后面的 Task 提前到前面的 Write 之前执行。
+    // 只读判断走 per-runtime 注册表，MCP readOnlyHint 工具也能参与并行。
+    const groups = planToolBatches(toolUses, {
+      isParallelRead: name => isParallelReadTool(name, this.toolByName(name)),
+      readLimit: MAX_PARALLEL_READ_TOOLS,
+      taskLimit,
     })
-
-    this.throwIfAborted()
-    // 其余工具按原顺序执行；连续的内置只读工具或 MCP readOnlyHint 工具可以限量并行，
-    // 写操作与未知工具仍是串行屏障，避免后一个调用看到前一个调用的半成品状态。
-    const rest = toolUses.filter(use => use.name !== 'Task')
-    const canParallelRead = use => PARALLEL_READ_TOOLS.has(use.name)
-      || (use.name.startsWith('mcp__') && this.toolByName(use.name)?.readOnly === true)
-    let index = 0
-    while (index < rest.length) {
-      const use = rest[index]
-      if (!canParallelRead(use)) {
-        byId.set(use.id, await this.runToolAndCheckpoint(use))
-        index += 1
-        continue
-      }
-      let end = index
-      while (end < rest.length && canParallelRead(rest[end])) end += 1
-      const group = rest.slice(index, end)
-      if (group.length === 1) byId.set(group[0].id, await this.runToolAndCheckpoint(group[0]))
-      else {
-        await mapWithLimit(group, MAX_PARALLEL_READ_TOOLS, async item => {
-          byId.set(item.id, await this.runToolAndCheckpoint(item))
-        })
-      }
-      index = end
+    for (const group of groups) {
+      this.throwIfAborted()
+      await mapWithLimit(group.items, group.limit, async item => {
+        byId.set(item.id, await this.runToolAndCheckpoint(item))
+      })
     }
 
     return toolUses.map(use => byId.get(use.id))

@@ -1,5 +1,5 @@
 // AI生成
-import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { repairInterruptedToolUses } from '../core/session/repair.js'
@@ -194,6 +194,8 @@ export class Session {
     }
     const next = [...kept, stampSessionEvent(audit)]
     await writeFileAtomic(path.join(dir, `${id}.jsonl`), `${next.map(event => JSON.stringify(event)).join('\n')}\n`)
+    // 回滚后旧时间线可能残留已完成工具的 sidecar WAL；不清理会在下次恢复时把已截断轮次的结果又拼回去。
+    await rm(sessionWalFile(path.join(dir, `${id}.jsonl`)), { force: true }).catch(() => {})
     return { id, turn: cut, kept: kept.length, removed: events.length - kept.length, backup }
   }
 
@@ -218,6 +220,10 @@ export class Session {
       }
     }
     const { events, walEvents = [] } = await Session.load(cwd, id)
+    const startedToolUseIds = new Set()
+    for (const event of events) {
+      if (event?.type === 'tool_started' && event.id) startedToolUseIds.add(event.id)
+    }
     const raw = []
     const turns = []
     let checkpoint = null
@@ -316,6 +322,7 @@ export class Session {
     }
     const messages = repairInterruptedToolUses(raw, {
       checkpoints: [...checkpointsFromEvents(events), ...checkpointsFromEvents(walEvents)],
+      startedToolUseIds,
     })
     // 不改变数组的 JSON 形状：把 checkpoint 作为不可枚举属性挂在消息数组上，
     // 既能让 restoreMessages 恢复压缩基线，又不会把元数据混进聊天消息。

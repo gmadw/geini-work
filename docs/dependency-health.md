@@ -1,16 +1,16 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-24T13:01:13.939Z
-扫描范围：318 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
+生成时间：2026-12-24T13:12:13.758Z
+扫描范围：324 个 JS 文件（bin / src / core / scripts / web / mcp / start.js）
 
 ## 结论
 
 - 运行时依赖：0（零依赖）
 - optionalDependencies：0
 - devDependencies：0
-- Node 内置模块：17 个，共 281 处 import
-- core/ 文件：121 个，其中直接依赖 node: 的 0 个
-- 无直接 node: 导入的文件：208 个；Node 耦合文件：110 个
+- Node 内置模块：18 个，共 283 处 import
+- core/ 文件：123 个，其中直接依赖 node: 的 0 个
+- 无直接 node: 导入的文件：212 个；Node 耦合文件：112 个
 
 > 零依赖策略不变：加速用的 Rust/napi 产物属于可选构建物，不写进 `dependencies`；
 > 缺失时 CLI / Web 自动回退到纯 JS 实现。
@@ -44,6 +44,7 @@
 | `node:net` | 5 | **node-only** | server-only | `isIP`, `net` |
 | `node:util` | 4 | **node-only** | — | `promisify` |
 | `node:dns/promises` | 2 | **node-only** | server RPC (DNS lookup) | `lookup`, `resolve` |
+| `node:events` | 2 | **node-only** | — | `EventEmitter` |
 | `node:http` | 2 | **node-only** | server-only | `http` |
 | `node:zlib` | 2 | **node-only** | — | `inflateRawSync`, `zlib` |
 | `node:assert/strict` | 1 | **node-only** | — | `assert` |
@@ -75,7 +76,7 @@
 - `src/acp-stdio.js` — node:readline:1
 - `src/acp.js` — node:net:2, node:http:1
 - `src/advisor-evidence.js` — node:path:4, node:fs/promises:3, node:child_process:2, node:util:5
-- `src/agent.js` — node:path:43, node:crypto:44
+- `src/agent.js` — node:path:45, node:crypto:46
 - `src/artifacts.js` — node:path:3, node:fs/promises:1, node:crypto:2
 - `src/assistant-cli.js` — node:readline:4
 - `src/assistant-config.js` — node:path:5, node:fs/promises:4
@@ -100,7 +101,9 @@
 - `src/install.js` — node:path:3, node:fs/promises:1, node:os:2
 - `src/ledger.js` — node:path:3, node:fs/promises:2
 - `src/llm.js` — node:fs:2
-- `src/mcp.js` — node:path:5, node:fs/promises:3, node:child_process:1, node:crypto:2, node:readline:4
+- `src/mcp-client.js` — node:child_process:2, node:readline:3, node:events:1
+- `src/mcp-http-client.js` — node:events:1
+- `src/mcp.js` — node:path:3, node:fs/promises:2, node:crypto:1
 - `src/media.js` — node:path:2, node:fs/promises:1, node:child_process:3
 - `src/memory-candidates.js` — node:path:6, node:fs/promises:4, node:crypto:5
 - `src/memory-evidence.js` — node:path:7, node:fs/promises:5, node:crypto:6
@@ -168,7 +171,7 @@
 
 | 全局 | 出现次数 | 说明 | 文件 |
 | --- | ---: | --- | --- |
-| `process` | 587 | process env/argv/stdout — replace with injected host object | `bin/geini.js`, `mcp/_lib/server.mjs`, `mcp/_lib/sessions.mjs`, `mcp/fs-map.mjs`, `mcp/git.mjs`, `mcp/index.mjs`, `mcp/sysinfo.mjs`, `mcp/text.mjs`, `scripts/arch-check.mjs`, `scripts/build-cli.mjs`, `scripts/dep-health.mjs`, `scripts/insights-report.mjs`, `scripts/long-task-quality.mjs`, `scripts/memory-eval.mjs`, `scripts/prompt-shadow.mjs`, `scripts/version.mjs`, `src/acp-runners.js`, `src/acp-stdio-client.js`, `src/acp-stdio.js`, `src/advisor.js`, `src/agent.js`, `src/assistant-cli.js`, `src/browser.js`, `src/cli.js`, `src/clipboard.js`, `src/config-command.js`, `src/config.js`, `src/cron-runner.js`, `src/cron-scheduler.js`, `src/cron.js`, `src/db-tools.js`, `src/digest.js`, `src/extension-add.js`, `src/forgotten.js`, `src/fs-atomic.js`, `src/history.js`, `src/hooks.js`, `src/host-tty.js`, `src/insights.js`, `src/install.js`, `src/ledger.js`, `src/llm.js`, `src/mcp.js`, `src/media.js`, `src/memory-candidates.js`, `src/memory-evidence.js`, `src/memory.js`, `src/model-registry.js`, `src/path-guard.js`, `src/plugin-command.js`, `src/plugin-manager.js`, `src/plugin-source.js`, `src/ports.js`, `src/process-utils.js`, `src/produced-files.js`, `src/recall-source.js`, `src/repl.js`, `src/ripgrep.js`, `src/runtime.js`, `src/sandbox.js`, `src/shared-agents.js`, `src/shell-command.js`, `src/shell-runtime.js`, `src/spaces.js`, `src/system-prompt.js`, `src/tail-stdin.js`, `src/task-record.js`, `src/tools.js`, `src/tui.js`, `src/user-profile-facts.js`, `src/user-profile.js`, `src/version.js`, `src/versions.js`, `src/voice-player.js`, `src/voice-proc.js`, `src/voice-recorder.js`, `src/web-routes/config.js`, `src/web-server.js`, `src/workspace-state.js`, `src/worktree.js`, `start.js` |
+| `process` | 587 | process env/argv/stdout — replace with injected host object | `bin/geini.js`, `mcp/_lib/server.mjs`, `mcp/_lib/sessions.mjs`, `mcp/fs-map.mjs`, `mcp/git.mjs`, `mcp/index.mjs`, `mcp/sysinfo.mjs`, `mcp/text.mjs`, `scripts/arch-check.mjs`, `scripts/build-cli.mjs`, `scripts/dep-health.mjs`, `scripts/insights-report.mjs`, `scripts/long-task-quality.mjs`, `scripts/memory-eval.mjs`, `scripts/prompt-shadow.mjs`, `scripts/version.mjs`, `src/acp-runners.js`, `src/acp-stdio-client.js`, `src/acp-stdio.js`, `src/advisor.js`, `src/agent.js`, `src/assistant-cli.js`, `src/browser.js`, `src/cli.js`, `src/clipboard.js`, `src/config-command.js`, `src/config.js`, `src/cron-runner.js`, `src/cron-scheduler.js`, `src/cron.js`, `src/db-tools.js`, `src/digest.js`, `src/extension-add.js`, `src/forgotten.js`, `src/fs-atomic.js`, `src/history.js`, `src/hooks.js`, `src/host-tty.js`, `src/insights.js`, `src/install.js`, `src/ledger.js`, `src/llm.js`, `src/mcp-client.js`, `src/mcp-http-client.js`, `src/mcp.js`, `src/media.js`, `src/memory-candidates.js`, `src/memory-evidence.js`, `src/memory.js`, `src/model-registry.js`, `src/path-guard.js`, `src/plugin-command.js`, `src/plugin-manager.js`, `src/plugin-source.js`, `src/ports.js`, `src/process-utils.js`, `src/produced-files.js`, `src/recall-source.js`, `src/repl.js`, `src/ripgrep.js`, `src/runtime.js`, `src/sandbox.js`, `src/shared-agents.js`, `src/shell-command.js`, `src/shell-runtime.js`, `src/spaces.js`, `src/system-prompt.js`, `src/tail-stdin.js`, `src/task-record.js`, `src/tools.js`, `src/tui.js`, `src/user-profile-facts.js`, `src/user-profile.js`, `src/version.js`, `src/versions.js`, `src/voice-player.js`, `src/voice-proc.js`, `src/voice-recorder.js`, `src/web-routes/config.js`, `src/web-server.js`, `src/workspace-state.js`, `src/worktree.js`, `start.js` |
 | `Buffer` | 45 | Uint8Array / TextEncoder | `mcp/_lib/sessions.mjs`, `mcp/text.mjs`, `scripts/dep-health.mjs`, `src/acp.js`, `src/agent.js`, `src/cron.js`, `src/fs-atomic.js`, `src/http-utils.js`, `src/mcp.js`, `src/media.js`, `src/plugin-source.js`, `src/plugin-zip.js`, `src/process-utils.js`, `src/skill-stage.js`, `src/skills.js`, `src/voice.js`, `src/web-routes/workspace.js`, `src/web-server.js`, `src/web.js`, `start.js` |
 | `__dirname` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.mjs` |
 | `__filename` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.mjs` |
@@ -229,6 +232,7 @@
 - `core/ledger-render.js`
 - `core/ledger.js`
 - `core/mcp-env.js`
+- `core/mcp-tool.js`
 - `core/memory.js`
 - `core/mermaid/canvas-ascii.js`
 - `core/mermaid/canvas-svg.js`
@@ -274,6 +278,7 @@
 - `core/shadow.js`
 - `core/sse.js`
 - `core/text/width.js`
+- `core/tool-batch.js`
 - `core/tool-output.js`
 - `core/tool-pipeline.js`
 - `core/tool-policy.js`
@@ -325,6 +330,8 @@
 - `src/goal-loop.js`
 - `src/goal-tool.js`
 - `src/host-tty.js`
+- `src/mcp-client-shared.js`
+- `src/mcp-extensions.js`
 - `src/memory-tool.js`
 - `src/model-commands.js`
 - `src/model-probe.js`
@@ -438,6 +445,8 @@
 - `src/install.js`
 - `src/ledger.js`
 - `src/llm.js`
+- `src/mcp-client.js`
+- `src/mcp-http-client.js`
 - `src/mcp.js`
 - `src/media.js`
 - `src/memory-candidates.js`

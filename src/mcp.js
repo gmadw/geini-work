@@ -1,343 +1,18 @@
-import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, open, readFile, readdir, rename, writeFile } from 'node:fs/promises'
-import readline from 'node:readline'
 import path from 'node:path'
-import { createBoundedOutput, terminateProcessTree } from './process-utils.js'
-import { sseMessages } from './sse.js'
 import { geiniPath } from './config.js'
-import { buildMcpChildEnv, mcpEnvConfig } from '../core/mcp-env.js'
+import { McpClient } from './mcp-client.js'
+import { McpHttpClient } from './mcp-http-client.js'
+import { mcpToolDefinition } from '../core/mcp-tool.js'
+import { mcpEnvConfig } from '../core/mcp-env.js'
 
-const PROTOCOL_VERSION = '2025-06-18'
+export { McpClient } from './mcp-client.js'
+export { McpHttpClient } from './mcp-http-client.js'
+export { mcpToolDefinition, formatMcpToolResult } from '../core/mcp-tool.js'
 
-export class McpClient {
-  constructor({ name, command, args = [], env = {}, cwd, inheritEnv = false, envAllowlist = [] }) {
-    this.name = name
-    this.command = command
-    this.args = args
-    this.envConfig = { env, inheritEnv: inheritEnv === true, envAllowlist: Array.isArray(envAllowlist) ? envAllowlist : [] }
-    this.cwd = cwd
-    this.child = null
-    this.pending = new Map()
-    this.nextId = 1
-    this.rl = null
-    this.stderr = createBoundedOutput()
-    this.tools = []
-    this.serverInfo = null
-    this.transport = 'stdio'
-  }
-
-  async start() {
-    this.child = spawn(this.command, this.args, {
-      cwd: this.cwd,
-      env: buildMcpChildEnv(process.env, this.envConfig, process.platform),
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32',
-    })
-
-    const stopped = error => {
-      for (const [, entry] of this.pending) entry.reject(error)
-      this.pending.clear()
-    }
-    this.child.on('error', error => stopped(error))
-    this.child.on('exit', (code, signal) => stopped(new Error(`${this.name}: server exited (${code ?? signal})`)))
-    this.child.on('close', (code, signal) => stopped(new Error(`${this.name}: server closed (${code ?? signal})`)))
-    this.child.stdin.on('error', error => stopped(error))
-    this.child.stderr.on('data', d => this.stderr.add(d))
-
-    this.rl = readline.createInterface({ input: this.child.stdout })
-    this.rl.on('line', line => this.handleLine(line))
-
-    const init = await this.request('initialize', {
-      protocolVersion: PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: 'geini', version: '0.1.0' },
-    })
-    this.serverInfo = init?.serverInfo ?? null
-    this.protocolVersion = init?.protocolVersion ?? PROTOCOL_VERSION
-
-    this.notify('notifications/initialized', {})
-    return this
-  }
-
-  handleLine(line) {
-    const text = line.trim()
-    if (!text) return
-    let message
-    try {
-      message = JSON.parse(text)
-    } catch {
-      return
-    }
-    if (message.id === undefined) return
-    if (message.jsonrpc !== '2.0' || message.method !== undefined ||
-        !['string', 'number'].includes(typeof message.id) ||
-        (typeof message.id === 'number' && !Number.isInteger(message.id)) ||
-        (message.result === undefined) === (message.error === undefined)) return
-    const entry = this.pending.get(message.id)
-    if (!entry) return
-    this.pending.delete(message.id)
-    if (message.error) {
-      entry.reject(new Error(`${this.name}: ${message.error.message ?? 'RPC error'}`))
-    } else {
-      entry.resolve(message.result)
-    }
-  }
-
-  send(message) {
-    if (!this.child || this.child.killed || this.child.exitCode !== null || this.child.signalCode !== null) {
-      throw new Error(`${this.name}: server not running`)
-    }
-    const stdin = this.child.stdin
-    if (!stdin || stdin.destroyed || stdin.writableEnded || !stdin.writable) {
-      throw new Error(`${this.name}: server stdin is not writable`)
-    }
-    stdin.write(JSON.stringify(message) + '\n')
-  }
-
-  notify(method, params) {
-    this.send({ jsonrpc: '2.0', method, params })
-  }
-
-  request(method, params, timeout = 30_000) {
-    const id = this.nextId++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pending.delete(id)
-        reject(new Error(`${this.name}: ${method} timed out after ${timeout}ms`))
-      }, timeout)
-      this.pending.set(id, {
-        resolve: value => {
-          clearTimeout(timer)
-          resolve(value)
-        },
-        reject: error => {
-          clearTimeout(timer)
-          reject(error)
-        },
-      })
-      try {
-        this.send({ jsonrpc: '2.0', id, method, params })
-      } catch (error) {
-        clearTimeout(timer)
-        this.pending.delete(id)
-        reject(error)
-      }
-    })
-  }
-
-  async listTools() {
-    this.tools = await listAllTools(this)
-    return this.tools
-  }
-
-  async callTool(toolName, args) {
-    const result = await this.request('tools/call', { name: toolName, arguments: args ?? {} })
-    if (result?.isError) {
-      const text = (result.content ?? [])
-        .filter(b => b.type === 'text')
-        .map(b => b.text)
-        .join('\n')
-      throw new Error(text || 'MCP tool returned an error')
-    }
-    const text = (result?.content ?? [])
-      .map(block => {
-        if (block.type === 'text') return block.text
-        return `[${block.type}]`
-      })
-      .join('\n')
-    return text || '(empty result)'
-  }
-
-  close() {
-    try {
-      this.rl?.close()
-    } catch {
-    }
-    try {
-      terminateProcessTree(this.child)
-    } catch {
-    }
-    for (const [, entry] of this.pending) entry.reject(new Error(`${this.name}: client closed`))
-    this.pending.clear()
-  }
-}
-
-async function readJsonRpcFromSse(body, signal, id) {
-  for await (const { data } of sseMessages(body, { signal })) {
-    try {
-      const parsed = JSON.parse(data)
-      if (validResponse(parsed, id)) return parsed
-    } catch {
-    }
-  }
-  return null
-}
-
-function validResponse(payload, id) {
-  return payload?.jsonrpc === '2.0' && payload.method === undefined && payload.id === id &&
-    (payload.result !== undefined) !== (payload.error !== undefined)
-}
-
-export class McpHttpClient {
-  constructor({ name, url, headers = {} }) {
-    this.name = name
-    this.url = url
-    this.headers = headers
-    this.sessionId = null
-    this.nextId = 1
-    this.tools = []
-    this.serverInfo = null
-    this.transport = 'http'
-  }
-
-  buildHeaders() {
-    const headers = {
-      'content-type': 'application/json',
-      accept: 'application/json, text/event-stream',
-      ...this.expandEnv(this.headers),
-    }
-    if (this.sessionId) headers['mcp-session-id'] = this.sessionId
-    if (this.protocolVersion) headers['mcp-protocol-version'] = this.protocolVersion
-    return headers
-  }
-
-  expandEnv(obj) {
-    if (typeof obj !== 'object' || obj === null) return obj
-    const out = {}
-    for (const [k, v] of Object.entries(obj)) {
-      if (typeof v === 'string' && v.startsWith('{env:') && v.endsWith('}')) {
-        const varName = v.slice(5, -1)
-        const envValue = process.env[varName]
-        if (envValue !== undefined) out[k] = envValue
-      } else if (typeof v === 'object' && v !== null) {
-        out[k] = this.expandEnv(v)
-      } else {
-        out[k] = v
-      }
-    }
-    return out
-  }
-
-  async post(body, signal) {
-    const response = await fetch(this.url, {
-      method: 'POST',
-      headers: this.buildHeaders(),
-      body: JSON.stringify(body),
-      signal,
-    })
-    const sessionId = response.headers.get('mcp-session-id')
-    if (sessionId) this.sessionId = sessionId
-
-    if (!response.ok) {
-      const text = await response.text()
-      throw new Error(`${this.name}: HTTP ${response.status} ${text.slice(0, 200)}`)
-    }
-    return response
-  }
-
-  async request(method, params, timeout = 30_000) {
-    const id = this.nextId++
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(new Error(`${this.name}: ${method} timed out after ${timeout}ms`)), timeout)
-    try {
-      const response = await this.post({ jsonrpc: '2.0', id, method, params }, controller.signal)
-      const contentType = response.headers.get('content-type') ?? ''
-      const payload = contentType.includes('text/event-stream')
-        ? await readJsonRpcFromSse(response.body, controller.signal, id)
-        : await response.json()
-      if (!validResponse(payload, id)) throw new Error(`${this.name}: invalid JSON-RPC response to ${method}`)
-      if (payload.error) throw new Error(`${this.name}: ${payload.error.message ?? 'RPC error'}`)
-      return payload.result
-    } catch (error) {
-      if (controller.signal.aborted) throw controller.signal.reason
-      throw error
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
-  async notify(method, params) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(new Error(`${this.name}: ${method} timed out`)), 30_000)
-    try {
-      const response = await this.post({ jsonrpc: '2.0', method, params }, controller.signal)
-      await response.body?.cancel()
-    } catch (error) {
-      if (controller.signal.aborted) throw controller.signal.reason
-      throw error
-    } finally {
-      clearTimeout(timer)
-    }
-  }
-
-  async start() {
-    const init = await this.request('initialize', {
-      protocolVersion: PROTOCOL_VERSION,
-      capabilities: {},
-      clientInfo: { name: 'geini', version: '0.1.0' },
-    })
-    this.serverInfo = init?.serverInfo ?? null
-    this.protocolVersion = init?.protocolVersion ?? PROTOCOL_VERSION
-    await this.notify('notifications/initialized', {})
-    return this
-  }
-
-  async listTools() {
-    this.tools = await listAllTools(this)
-    return this.tools
-  }
-
-  async callTool(toolName, args) {
-    const result = await this.request('tools/call', { name: toolName, arguments: args ?? {} })
-    if (result?.isError) {
-      const text = (result.content ?? [])
-        .filter(b => b.type === 'text')
-        .map(b => b.text)
-        .join('\n')
-      throw new Error(text || 'MCP tool returned an error')
-    }
-    return (result?.content ?? [])
-      .map(block => (block.type === 'text' ? block.text : `[${block.type}]`))
-      .join('\n') || '(empty result)'
-  }
-
-  close() {
-    this.sessionId = null
-  }
-}
-
-async function listAllTools(client) {
-  const tools = []
-  const names = new Set()
-  let cursor
-  do {
-    const result = await client.request('tools/list', cursor ? { cursor } : {})
-    if (!Array.isArray(result?.tools)) throw new Error(`${client.name}: invalid tools/list response`)
-    for (const tool of result.tools) {
-      if (!tool || typeof tool.name !== 'string' || !tool.name) {
-        throw new Error(`${client.name}: invalid tool definition`)
-      }
-      if (names.has(tool.name)) throw new Error(`${client.name}: duplicate tool "${tool.name}"`)
-      names.add(tool.name)
-      tools.push(tool)
-    }
-    cursor = result.nextCursor ?? undefined
-    if (cursor !== undefined && typeof cursor !== 'string') throw new Error(`${client.name}: invalid tools/list cursor`)
-  } while (cursor)
-  return tools
-}
-
-export function mcpToolDefinition(client, tool) {
-  return {
-    name: `mcp__${client.name}__${tool.name}`,
-    description: `[MCP ${client.name}] ${tool.description ?? ''}`.trim(),
-    input_schema: tool.inputSchema ?? { type: 'object', properties: {} },
-    readOnly: tool.annotations?.readOnlyHint === true,
-    run: async input => client.callTool(tool.name, input),
-  }
-}
+const DEFAULT_MCP_CONNECT_TIMEOUT_MS = 15_000
+const DEFAULT_MCP_TOOLS_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 
 export async function loadMcpConfig() {
   const file = geiniPath('mcp.json')
@@ -399,8 +74,6 @@ export async function rememberMcpCatalog(name, entry, { file = geiniPath(MCP_CAT
 // 工具清单缓存：同一份服务器配置（命令/参数/URL/headers/env 的哈希）在 TTL 内命中时，
 // 连接仍拉起进程/会话，但跳过 tools/list 往返。写入失败只当没有缓存，不影响开启。
 const MCP_TOOLS_CACHE_FILE = 'mcp-tools-cache.json'
-const DEFAULT_MCP_CONNECT_TIMEOUT_MS = 15_000
-const DEFAULT_MCP_TOOLS_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 const MAX_MCP_CACHE_ENTRIES = 50
 const MAX_CACHED_TOOLS = 100
 
@@ -453,6 +126,11 @@ export async function loadMcpToolCache(file = geiniPath(MCP_TOOLS_CACHE_FILE)) {
     }
   }
   return cache
+}
+
+// list_changed 后同步更新工具缓存，避免 TTL 内下次开启仍命中旧清单。
+export async function refreshMcpToolCache(name, config, tools, { file = geiniPath(MCP_TOOLS_CACHE_FILE), now = Date.now() } = {}) {
+  return rememberMcpToolsCache(name, { signature: mcpServerSignature(config), tools }, { file, now })
 }
 
 export async function rememberMcpToolsCache(name, { signature, tools }, { file = geiniPath(MCP_TOOLS_CACHE_FILE), now = Date.now() } = {}) {

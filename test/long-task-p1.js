@@ -134,6 +134,7 @@ await session.appendMessage({ role: 'assistant', content: [
   { type: 'tool_use', id: 'crash-pending', name: 'Bash', input: { command: 'sleep 10' } },
 ] })
 await session.appendCheckpoint({ type: 'checkpoint', turn: 1, round: 1, completedToolUseIds: ['crash-done'], result: ${JSON.stringify(done)}, messagesVersion: 1 })
+await session.append({ type: 'tool_started', id: 'crash-pending', name: 'Bash' })
 process.exit(23)
 `)
   try {
@@ -150,9 +151,11 @@ process.exit(23)
     assert.equal(pending.walEvents.length, 1)
     const resumed = await Session.resumeMessages(dir, 'real-crash-wal')
     assert.deepEqual(
-      resumed[1].content.map(block => [block.tool_use_id, block.content, block.is_error]),
-      [['crash-done', '崩溃前已完成', false], ['crash-pending', '执行中断', true]],
+      resumed[1].content.map(block => [block.tool_use_id, block.is_error]),
+      [['crash-done', false], ['crash-pending', true]],
     )
+    assert.equal(resumed[1].content[0].content, '崩溃前已完成', 'WAL 结果优先于中断文案')
+    assert.match(resumed[1].content[1].content, /uncertain/, '崩溃前已记录 tool_started 的未完工具必须提示副作用不确定')
 
     const session = new Session(dir, { id: 'real-crash-wal' })
     await session.appendMessage({ role: 'user', content: [done] })

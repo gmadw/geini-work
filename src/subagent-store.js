@@ -22,13 +22,15 @@ function slugOf(description) {
   return `${clipped}-${hash}`
 }
 
-export async function saveSubagent(sessionFile, { description, role = 'worker', mode = 'default', cwd = null, messages = [] } = {}) {
+export async function saveSubagent(sessionFile, { description, role = 'worker', mode = 'default', cwd = null, messages = [], startedToolIds = null } = {}) {
   const dir = subagentDir(sessionFile)
   if (!dir) return null
   await mkdir(dir, { recursive: true })
   const file = path.join(dir, `${slugOf(description)}.jsonl`)
+  const meta = { type: 'meta', description, role, mode, cwd, updatedAt: new Date().toISOString() }
+  if (Array.isArray(startedToolIds)) meta.startedToolIds = startedToolIds
   const lines = [
-    JSON.stringify({ type: 'meta', description, role, mode, cwd, updatedAt: new Date().toISOString() }),
+    JSON.stringify(meta),
     ...messages.map(message => JSON.stringify({ type: 'message', message })),
   ]
   await writeFile(file, `${lines.join('\n')}\n`, 'utf8')
@@ -59,7 +61,9 @@ export async function loadSubagent(sessionFile, description) {
   }
   if (messages.length === 0) return null
   // 中断的子代理和中断的会话一样会留下孤儿 tool_result：读取时统一修一遍。
-  return { meta: meta ?? {}, messages: repairInterruptedToolUses(messages) }
+  // 旧文件 meta 没有 startedToolIds 时传 null，避免把已在运行的工具误标成“未开始”。
+  const startedToolUseIds = Array.isArray(meta?.startedToolIds) ? meta.startedToolIds : null
+  return { meta: meta ?? {}, messages: repairInterruptedToolUses(messages, { startedToolUseIds }) }
 }
 
 export async function removeSubagents(sessionFile) {
