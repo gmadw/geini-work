@@ -1,6 +1,6 @@
 // AI生成
 
-import { mkdtemp, rm, readFile, readdir, readlink, symlink, unlink, writeFile, mkdir, truncate, utimes } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, readdir, readlink, symlink, unlink, writeFile, mkdir, truncate, utimes, appendFile } from 'node:fs/promises'
 import { deflateRawSync } from 'node:zlib'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
@@ -59,6 +59,7 @@ import { startWebServer } from './fixtures/web-server.mjs'
 import { createWebRouter } from '../src/web-router.js'
 import { splitRow, parseTable, fenceTokens, renderProse, formatCost, formatRate, stampTime } from '../web/format.js'
 import { createAssistantTurn, setSpeakButton } from '../web/view.js'
+import { createViewportSync, viewportBox } from '../web/viewport.js'
 import { isMindmapSource, layoutMindmap, mindmapFileName, mindmapSvg, parseMindmap } from '../core/mermaid/mindmap.js'
 import { MERMAID_TYPES, mermaidAscii, mermaidSvg, parseMermaid } from '../core/mermaid/index.js'
 import { installDom } from './fixtures/dom-stub.mjs'
@@ -117,7 +118,9 @@ import {
   fingerprintText,
   nextBreakerState,
 } from '../core/breaker.js'
-import { COMPLETION_GATE_NUDGE, gateCompletion } from '../core/completion-gate.js'
+import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.js'
+import { headTailPreview } from '../core/tool-output.js'
+import { buildMcpChildEnv } from '../core/mcp-env.js'
 import {
   chargeGoalTurn,
   continuationPrompt,
@@ -1002,6 +1005,91 @@ await check('mcp: connect, list and call stdio server', async () => {
     assert.match(out, /echo:hi/)
   } finally {
     for (const client of clients) client.close()
+  }
+})
+
+await check('mcp: stdio 默认环境白名单隔离密钥，支持显式 env、envAllowlist 与 inheritEnv 开关', async () => {
+  const pure = buildMcpChildEnv(
+    { PATH: '/usr/bin', HOME: '/home/u', MY_SECRET: 'top-secret', EXTRA_CFG: '/cfg' },
+    { env: { EXTRA_CFG: '/override', REF_SECRET: '{env:MY_SECRET}', MISSING_REF: '{env:NOT_EXIST}' } },
+    'linux',
+  )
+  assert.equal(pure.PATH, '/usr/bin')
+  assert.equal(pure.MY_SECRET, undefined, '默认白名单不透传未声明密钥')
+  assert.equal(pure.REF_SECRET, 'top-secret', '显式 {env:VAR} 只映射指定密钥到新键名')
+  assert.equal('MISSING_REF' in pure, false, '引用不存在的环境变量时不注入该项')
+  assert.equal(pure.EXTRA_CFG, '/override', '显式 env 字面量优先')
+  assert.equal('REF_SECRET' in pure, true)
+
+  const winEnv = buildMcpChildEnv(
+    { Path: 'C:\\Windows', SECRET_TOKEN: 's' },
+    { env: { path: 'D:\\custom' }, envAllowlist: ['SECRET_TOKEN'] },
+    'win32',
+  )
+  assert.equal(winEnv.SECRET_TOKEN, 's', 'envAllowlist 放行指定变量名')
+  assert.equal(Object.keys(winEnv).filter(key => key.toLowerCase() === 'path').length, 1, 'Windows 大小写归并时不产生重复 Path 键')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-env-'))
+  const serverFile = path.join(dir, 'env-server.mjs')
+  await writeFile(serverFile, `import readline from 'node:readline'
+const send = message => process.stdout.write(JSON.stringify(message) + '\\n')
+const rl = readline.createInterface({ input: process.stdin })
+rl.on('line', line => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'env-probe', version: '1' } } })
+  } else if (message.method === 'tools/list') {
+    send({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'env', inputSchema: { type: 'object' } }] } })
+  } else if (message.method === 'tools/call') {
+    const snapshot = {
+      secret: process.env.GEINI_TEST_MCP_SECRET ?? null,
+      allow: process.env.GEINI_TEST_MCP_ALLOW ?? null,
+      renamed: process.env.RENAMED_KEY ?? null,
+      explicit: process.env.EXPLICIT_VAL ?? null,
+      pathOk: Boolean(process.env.PATH || process.env.Path),
+    }
+    send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: JSON.stringify(snapshot) }] } })
+  }
+})
+`)
+
+  const beforeSecret = process.env.GEINI_TEST_MCP_SECRET
+  const beforeAllow = process.env.GEINI_TEST_MCP_ALLOW
+  process.env.GEINI_TEST_MCP_SECRET = 'mcp-secret-probe-98765'
+  process.env.GEINI_TEST_MCP_ALLOW = 'allow-probe-123'
+  const allClients = []
+  try {
+    const runProbe = async extraConfig => {
+      const { clients, tools, errors } = await connectServers(
+        { probe: { command: process.execPath, args: [serverFile], ...extraConfig } },
+        { cwd: dir, cache: false },
+      )
+      allClients.push(...clients)
+      assert.deepEqual(errors, [])
+      return JSON.parse(await tools[0].run({}))
+    }
+
+    const byDefault = await runProbe({ env: { EXPLICIT_VAL: 'literal-ok' } })
+    assert.equal(byDefault.secret, null, '默认不向 MCP 子进程泄露宿主密钥')
+    assert.equal(byDefault.allow, null, '未列入 envAllowlist 的自定义变量默认不透传')
+    assert.equal(byDefault.explicit, 'literal-ok')
+    assert.equal(byDefault.pathOk, true, '基础运行变量 PATH 保留')
+
+    const scoped = await runProbe({ env: { RENAMED_KEY: '{env:GEINI_TEST_MCP_SECRET}' }, envAllowlist: ['GEINI_TEST_MCP_ALLOW'] })
+    assert.equal(scoped.secret, null)
+    assert.equal(scoped.renamed, 'mcp-secret-probe-98765', '通过 {env:...} 引用显式授权单个密钥')
+    assert.equal(scoped.allow, 'allow-probe-123')
+
+    const inherited = await runProbe({ inheritEnv: true })
+    assert.equal(inherited.secret, 'mcp-secret-probe-98765', 'inheritEnv: true 显式 opt-in 时恢复全量继承')
+  } finally {
+    for (const client of allClients) client.close()
+    if (beforeSecret === undefined) delete process.env.GEINI_TEST_MCP_SECRET
+    else process.env.GEINI_TEST_MCP_SECRET = beforeSecret
+    if (beforeAllow === undefined) delete process.env.GEINI_TEST_MCP_ALLOW
+    else process.env.GEINI_TEST_MCP_ALLOW = beforeAllow
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
   }
 })
 
@@ -2920,6 +3008,36 @@ await check('grep: default head_limit is the same with or without ripgrep', asyn
   }
 })
 
+await check('grep: 单文件 path 同时支持 rg 与内置回退，输出始终带文件名前缀', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-grep-file-'))
+  try {
+    await mkdir(path.join(dir, 'sub'), { recursive: true })
+    await writeFile(path.join(dir, 'sub', 'single.txt'), 'needle one\nplain\nneedle two\n')
+    await writeFile(path.join(dir, 'sub', 'other.md'), 'needle in md\n')
+    const local = { cwd: dir }
+
+    // path 同时给文件与 glob 会强制走内置纯 JS 回退（不依赖本机是否安装 rg）。
+    const forcedBuiltin = await executeTool('Grep', { pattern: 'needle', path: 'sub/single.txt', glob: '*.txt' }, local)
+    assert.equal(forcedBuiltin, 'sub/single.txt:1:needle one\nsub/single.txt:3:needle two')
+
+    const mismatch = await executeTool('Grep', { pattern: 'needle', path: 'sub/single.txt', glob: '*.md' }, local)
+    assert.match(mismatch, /No matches/)
+
+    // 只给文件 path 时无论走 rg 还是内置实现都必须支持。
+    const fileOnly = await executeTool('Grep', { pattern: 'needle', path: 'sub/single.txt' }, local)
+    assert.match(fileOnly, /single\.txt:1:needle one/)
+    assert.doesNotMatch(fileOnly, /other\.md/)
+
+    const filesMode = await executeTool('Grep', { pattern: 'needle', path: 'sub/single.txt', glob: '*.txt', output_mode: 'files_with_matches' }, local)
+    assert.equal(filesMode, 'sub/single.txt')
+
+    const globOnFile = await executeTool('Glob', { pattern: '*.txt', path: 'sub/single.txt' }, local)
+    assert.match(globOnFile, /sub\/single\.txt/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
 await check('stream: SSE text and tool_use deltas assembled', async () => {
   const server = await startSseServer()
   try {
@@ -3290,6 +3408,7 @@ await check('gate: running tests after the write satisfies the gate without a re
   const events = []
   try {
     const target = path.join(dir, 'gated.txt')
+    await writeFile(path.join(dir, 'smoke.test.mjs'), 'import test from "node:test"\ntest("ok", () => {})\n')
     const agent = new Agent({
       config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
       cwd: dir,
@@ -3304,7 +3423,7 @@ await check('gate: running tests after the write satisfies the gate without a re
     await agent.init()
     agent.client.setScenario([
       { role: 'assistant', content: [{ type: 'tool_use', id: 'gate-write-2', name: 'Write', input: { file_path: target, content: 'ok' } }] },
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'gate-test', name: 'Bash', input: { command: 'echo test' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'gate-test', name: 'Bash', input: { command: 'node --test smoke.test.mjs' } }] },
       { role: 'assistant', content: [{ type: 'text', text: '验证通过，任务完成' }] },
     ])
     await agent.send('写文件并跑测试')
@@ -3315,6 +3434,138 @@ await check('gate: running tests after the write satisfies the gate without a re
     )
     const gate = events.filter(event => event.event === 'completion_gate').map(event => event.action)
     assert.deepEqual(gate, ['accept'])
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('gate: 验证命令与 Verify 结论分类器拒绝伪验证并识别真实运行器', () => {
+  for (const good of [
+    'npm test', 'npm.cmd run verify', 'npm run lint', 'pnpm test', 'yarn run build',
+    'node test/verify.js', 'node --test test/a.test.mjs', 'node --test', 'npx vitest run', 'npx tsc --noEmit',
+    'pytest -q', 'python -m pytest tests', 'go test ./...', 'cargo check', 'cd sub && npm test', 'CI=1 npm test 2>&1',
+    'env CI=1 npm test', 'npm test && echo done',
+  ]) {
+    assert.equal(isVerificationCommand(good), true, `应识别为验证命令：${good}`)
+  }
+  for (const bad of [
+    'echo test', 'cat test.txt', 'type test-plan.md', 'ls test', 'git log --grep=test', 'grep test README.md',
+    'echo "a | npm test"', "echo 'x && npm test'", 'npm install test', 'node -e "console.log(1)"', 'check-status', '',
+    'npm test || true', 'npm test; exit 0', 'npm test || exit 0', 'npm test | tee log.txt', 'npm test &',
+  ]) {
+    assert.equal(isVerificationCommand(bad), false, `不应识别为验证命令：${bad}`)
+  }
+
+  assert.equal(verifyReportOverall('Verify：pass（1 项）\nDETAIL {"overall":"pass","backend":"task","checks":[]}'), 'pass')
+  assert.equal(verifyReportOverall('Verify：fail（1 项）\nDETAIL {"overall":"fail","backend":"task","checks":[]}'), 'fail')
+  assert.equal(verifyReportOverall('Verify：unknown（1 项）'), 'unknown')
+  assert.equal(verifyReportOverall('Verify：fail（1 项）\nDETAIL {broken'), 'fail', 'DETAIL 损坏时回退报告标题')
+  assert.equal(verifyReportOverall('Wrote 10 bytes'), 'unknown')
+})
+
+await check('gate: Verify fail/unknown 与 Bash echo test 不计为已验证，后续通过验证才放行', async () => {
+  async function runScenario(steps, { overrideBatch = null } = {}) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-gate-strict-'))
+    const events = []
+    try {
+      const agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+        cwd: dir,
+        session: null,
+        mode: 'bypassPermissions',
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime: { hooks: {}, skills: new Map() },
+        ledgerSink: (event, data) => events.push({ event, ...data }),
+      })
+      await agent.init()
+      agent.client.setScenario(steps.map((step, index) => step.tool_use
+        ? { role: 'assistant', content: [{ type: 'tool_use', id: `gate-strict-${index}`, ...step.tool_use }] }
+        : { role: 'assistant', content: [{ type: 'text', text: step.text }] }))
+      if (overrideBatch) agent.runToolBatch = overrideBatch
+      await agent.send('改文件并验证')
+      return events.filter(event => event.event === 'completion_gate')
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+    }
+  }
+
+  const failReport = 'Verify：fail（1 项：0 pass / 1 fail）\nDETAIL {"overall":"fail","backend":"task","checks":[]}'
+  const writeUse = { name: 'Write', input: { file_path: 'dummy-gate.txt', content: 'ok' } }
+
+  // 1) Verify fail -> 文本收尾被 nudge；随后 echo test 假验证仍不被接受，最终记为 unverified。
+  const failEvents = await runScenario([
+    { tool_use: writeUse },
+    { tool_use: { name: 'Verify', input: { checks: [{ claim: 'x' }] } } },
+    { text: '改完了，准备收尾' },
+    { tool_use: { name: 'Bash', input: { command: 'echo test' } } },
+    { text: '再次宣布完成' },
+  ], {
+    overrideBatch: async toolUses => toolUses.map(use => ({
+      type: 'tool_result',
+      tool_use_id: use.id,
+      ...(use.name === 'Verify' ? { content: failReport, is_error: false } : { content: 'ok', is_error: false }),
+    })),
+  })
+  assert.deepEqual(failEvents.map(event => event.action), ['nudge', 'unverified'], 'Verify fail 与 echo test 都不能满足完成闸门')
+  assert.equal(failEvents[1].lastVerifySeq, 0)
+
+  // 2) 假验证之后再跑真实通过的 Bash 测试（mock 结果 is_error=false + 真实测试命令）则验证通过。
+  const passEvents = await runScenario([
+    { tool_use: writeUse },
+    { tool_use: { name: 'Verify', input: { checks: [{ claim: 'x' }] } } },
+    { tool_use: { name: 'Bash', input: { command: 'node --test smoke.test.mjs' } } },
+    { text: '验证已通过' },
+  ], {
+    overrideBatch: async toolUses => toolUses.map(use => ({
+      type: 'tool_result',
+      tool_use_id: use.id,
+      content: use.name === 'Verify' ? failReport : 'tests 1 pass 1',
+      is_error: false,
+    })),
+  })
+  assert.deepEqual(passEvents.map(event => event.action), ['accept'], '失败后补跑通过的测试即可消除闸门提醒')
+})
+
+await check('tool output: Bash 超长输出保留头尾摘要并把全文归档到会话产物文件', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-bash-headtail-'))
+  try {
+    await writeFile(
+      path.join(dir, 'emit-big.mjs'),
+      "process.stdout.write('A'.repeat(36000)); process.stderr.write('TAIL_FAILURE_SUMMARY_42\\n')\n",
+    )
+    const session = new Session(dir, { id: 'bash-headtail' })
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    const result = await agent.runTool({ id: 'big-bash', name: 'Bash', input: { command: 'node emit-big.mjs' } })
+    assert.ok(result.content.length <= 30_000, `预览长度应不超过 30k，收到 ${result.content.length}`)
+    assert.ok(result.content.includes('TAIL_FAILURE_SUMMARY_42'), '尾部失败摘要必须保留在上下文预览里')
+    assert.ok(result.content.includes('AAAA'), '头部输出也必须保留')
+    assert.match(result.content, /middle omitted/)
+    const archivedFile = result.content.match(/archived to (.+?);/)?.[1]
+    assert.ok(archivedFile, `预览里必须给出归档文件路径：${result.content.slice(-300)}`)
+    const archivedText = await readFile(archivedFile, 'utf8')
+    assert.ok(archivedText.length > 36_000, '归档文件保存未截断的完整输出')
+    assert.ok(archivedText.includes('TAIL_FAILURE_SUMMARY_42'))
+
+    // 纯函数 truncate（Grep 等无 saveArtifact 的回退路径）同样头尾兼顾。
+    const purePreview = headTailPreview(`${'x'.repeat(40_000)}TAIL_END`, 30_000)
+    assert.ok(purePreview.omittedChars > 0 && purePreview.text.endsWith('TAIL_END') && purePreview.text.length <= 30_000)
+
+    // Bash 非零退出必须映射为 is_error=true，否则失败测试会被完成闸门当成通过。
+    const failResult = await agent.runTool({ id: 'fail-bash', name: 'Bash', input: { command: 'exit 7' } })
+    assert.equal(failResult.is_error, true, 'Bash 非零退出码必须标记 is_error')
+    assert.match(failResult.content, /exit code: 7/)
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 20 })
   }
@@ -3444,6 +3695,7 @@ await check('goal: a verified turn lets the host settle a completion proposal fr
   const events = []
   try {
     const target = path.join(dir, 'goal.txt')
+    await writeFile(path.join(dir, 'smoke.test.mjs'), 'import test from "node:test"\ntest("ok", () => {})\n')
     const agent = new Agent({
       config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
       cwd: dir,
@@ -3459,7 +3711,7 @@ await check('goal: a verified turn lets the host settle a completion proposal fr
     agent.client.setScenario([
       { role: 'assistant', content: [{ type: 'tool_use', id: 'goal-create', name: 'Goal', input: { action: 'create', objective: '写一个文件并验证' } }] },
       { role: 'assistant', content: [{ type: 'tool_use', id: 'goal-write', name: 'Write', input: { file_path: target, content: 'ok' } }] },
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'goal-test', name: 'Bash', input: { command: 'echo test' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'goal-test', name: 'Bash', input: { command: 'node --test smoke.test.mjs' } }] },
       { role: 'assistant', content: [{ type: 'tool_use', id: 'goal-update', name: 'Goal', input: { action: 'update', status: 'complete', revision: 1 } }] },
       { role: 'assistant', content: [{ type: 'text', text: '目标完成' }] },
     ])
@@ -3477,6 +3729,7 @@ await check('goal: a verified completion on the last budgeted turn wins over bud
   const events = []
   try {
     const target = path.join(dir, 'final.txt')
+    await writeFile(path.join(dir, 'smoke.test.mjs'), 'import test from "node:test"\ntest("ok", () => {})\n')
     const agent = new Agent({
       config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
       cwd: dir,
@@ -3492,7 +3745,7 @@ await check('goal: a verified completion on the last budgeted turn wins over bud
     await agent.setGoal({ objective: '最后一轮内写完并验证', maxTurns: 1 })
     agent.client.setScenario([
       { role: 'assistant', content: [{ type: 'tool_use', id: 'final-write', name: 'Write', input: { file_path: target, content: 'ok' } }] },
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'final-test', name: 'Bash', input: { command: 'echo test' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'final-test', name: 'Bash', input: { command: 'node --test smoke.test.mjs' } }] },
       { role: 'assistant', content: [{ type: 'tool_use', id: 'final-goal', name: 'Goal', input: { action: 'update', status: 'complete', revision: 1 } }] },
       { role: 'assistant', content: [{ type: 'text', text: '已在最后一轮完成并验证' }] },
     ])
@@ -4191,6 +4444,7 @@ await check('goal continue: a settled completion stops the loop before another r
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-goal-loop-complete-'))
   try {
     const target = path.join(dir, 'loop-goal.txt')
+    await writeFile(path.join(dir, 'smoke.test.mjs'), 'import test from "node:test"\ntest("ok", () => {})\n')
     const agent = new Agent({
       config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
       cwd: dir,
@@ -4205,7 +4459,7 @@ await check('goal continue: a settled completion stops the loop before another r
     agent.client.setScenario([
       { role: 'assistant', content: [{ type: 'tool_use', id: 'lc-create', name: 'Goal', input: { action: 'create', objective: '一次就做完' } }] },
       { role: 'assistant', content: [{ type: 'tool_use', id: 'lc-write', name: 'Write', input: { file_path: target, content: 'ok' } }] },
-      { role: 'assistant', content: [{ type: 'tool_use', id: 'lc-test', name: 'Bash', input: { command: 'echo test' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'lc-test', name: 'Bash', input: { command: 'node --test smoke.test.mjs' } }] },
       { role: 'assistant', content: [{ type: 'tool_use', id: 'lc-update', name: 'Goal', input: { action: 'update', status: 'complete', revision: 1 } }] },
       { role: 'assistant', content: [{ type: 'text', text: '目标完成' }] },
       { role: 'assistant', content: [{ type: 'text', text: '不该跑到的续跑轮' }] },
@@ -7005,6 +7259,74 @@ await check('session: sidecar WAL recovers unfinished batches and clears after c
   await assert.rejects(() => readFile(session.walFile, 'utf8'), /ENOENT/, '正常提交后 sidecar 文件本身也要删除')
 })
 
+await check('session: 追加前修复无换行残缺尾行且不丢新旧事件，原子写不留临时文件并报告损坏行计数', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-session-tail-'))
+  try {
+    const id = 'partial-line-p2'
+    const first = new Session(dir, { id })
+    await first.appendMessage({ role: 'user', content: 'before-crash' })
+
+    // 模拟上次进程崩溃：留下半行未闭合 JSON 且无换行。
+    await appendFile(first.file, '{"type":"message","message":{"role":"user","content":"CRASH_PARTIAL', 'utf8')
+    // 用全新实例（重启后新 writeQueue）追加恢复后的第一条事件。
+    const reopened = new Session(dir, { id })
+    await reopened.appendMessage({ role: 'user', content: 'after-crash' })
+
+    const loaded = await Session.load(dir, id)
+    assert.equal(loaded.droppedLines, 0, '半行已在追加前截断并留修复记录，后续行全部可解析')
+    const texts = loaded.events.filter(event => event.type === 'message').map(event => event.message.content)
+    assert.deepEqual(texts, ['before-crash', 'after-crash'], '崩溃前事件与恢复后新事件都必须保住，不能被拼在半行里一起丢掉')
+    assert.ok(loaded.events.some(event => event.type === 'session_repair' && event.droppedBytes > 0), '截断半行必须写审计记录')
+
+    // 尾行是完整 JSON 只是缺换行：补换行保留，不能截掉这条已写全的事件。
+    const completeTailId = 'complete-tail-p2'
+    const completeSession = new Session(dir, { id: completeTailId })
+    await completeSession.appendMessage({ role: 'user', content: 'first' })
+    const lineObj = { ts: new Date().toISOString(), type: 'message', message: { role: 'user', content: 'complete-no-newline' } }
+    await appendFile(completeSession.file, JSON.stringify(lineObj), 'utf8')
+    const nextSession = new Session(dir, { id: completeTailId })
+    await nextSession.appendMessage({ role: 'user', content: 'third' })
+    const loadedComplete = await Session.load(dir, completeTailId)
+    assert.deepEqual(
+      loadedComplete.events.filter(event => event.type === 'message').map(event => event.message.content),
+      ['first', 'complete-no-newline', 'third'],
+      '完整但缺结尾换行的事件补换行后应被保留',
+    )
+
+    // 中部损坏行由 load 显式计数返回。
+    await appendFile(completeSession.file, 'not-json-line\n', 'utf8')
+    const afterBad = await Session.load(dir, completeTailId)
+    assert.equal(afterBad.droppedLines, 1)
+
+    // rewind / fork 原子写后目录不残留 .atomic-*.tmp，内容可正常加载。
+    const rewindable = new Session(dir, { id: 'atomic-rewind-p2' })
+    for (let turn = 1; turn <= 2; turn += 1) {
+      await rewindable.append({ type: 'ledger', event: 'turn_start', turn })
+      await rewindable.appendMessage({ role: 'user', content: `turn-${turn}` })
+    }
+    await Session.rewind(dir, rewindable.id, { turn: 1 })
+    const forked = await Session.fork(dir, rewindable.id, { turn: 1 })
+    assert.ok(forked.events > 0)
+    const dirFiles = await readdir(sessionsDir(dir))
+    assert.ok(!dirFiles.some(name => name.startsWith('.atomic-') && name.endsWith('.tmp')), '原子写完成后不残留临时文件')
+
+    // 同一实例内 WAL 追加、主会话追加与 WAL 清理共用写队列：并发发起也不丢事件、不残留 WAL。
+    const queued = new Session(dir, { id: 'queued-wal-p2' })
+    const toolMessage = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'q-done', content: 'ok', is_error: false }] }
+    await Promise.all([
+      queued.appendMessage({ role: 'assistant', content: [{ type: 'tool_use', id: 'q-done', name: 'Read', input: {} }] }),
+      queued.appendCheckpoint({ type: 'checkpoint', turn: 1, round: 1, completedToolUseIds: ['q-done'], result: { type: 'tool_result', tool_use_id: 'q-done', content: 'cached', is_error: false }, messagesVersion: 1 }),
+      queued.appendMessage(toolMessage),
+    ])
+    const queuedLoaded = await Session.load(dir, 'queued-wal-p2')
+    assert.equal(queuedLoaded.walEvents.length, 0, '配对消息入队后 WAL 应被清理')
+    assert.equal(queuedLoaded.events.filter(event => event.type === 'message').length, 2)
+    await assert.rejects(() => readFile(queued.walFile, 'utf8'), /ENOENT/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
 await check('session: tool checkpoints preserve completed results across a mid-batch crash', async () => {
   const mid = new Session(root, { id: 'checkpoint-mid-batch' })
   await mid.appendMessage({ role: 'user', content: '开始' })
@@ -9635,6 +9957,155 @@ await check('tui: Ctrl+G hands the mouse back to the terminal', async () => {
   }
 })
 
+await check('tui: Termux fullscreen uses mouse mode by default and Alt+← enters touch mode', async () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const termuxKeys = ['TERMUX_VERSION', 'PREFIX']
+  const savedTermux = termuxKeys.map(key => [key, process.env[key]])
+  Object.defineProperty(process, 'platform', { value: 'android', configurable: true })
+  process.env.TERMUX_VERSION = '0.119.0'
+  process.env.PREFIX = '/data/data/com.termux/files/usr'
+  try {
+    await withFakeTui(
+      async ({ stdin, writes, textFrom, waitFor }) => {
+        await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+        const bytes = textFrom(0)
+        assert.ok(bytes.includes('\x1b[?1049h'), 'fullscreen still uses the alt screen')
+        assert.ok(bytes.includes('\x1b[?1000h'), 'mouse mode reports taps by default')
+        assert.ok(bytes.includes('\x1b[?1002h'), 'mouse mode reports drags by default')
+        assert.ok(bytes.includes('\x1b[?1006h'), 'mouse mode uses SGR encoding by default')
+
+        const toggled = writes.length
+        stdin.emit('data', Buffer.from('\x1b[1;3D'))
+        await waitFor(() => textFrom(toggled).includes('\x1b[?1006l'), 'touch mode turns mouse reporting off')
+        assert.match(textFrom(toggled), /TOUCH: swipe scroll · tap for keyboard · Alt\+← mouse mode/)
+
+        const resumed = writes.length
+        stdin.emit('data', Buffer.from('\x1b[1;3D'))
+        await waitFor(() => textFrom(resumed).includes('\x1b[?1006h'), 'Alt+← returns to mouse mode')
+        assert.match(textFrom(resumed), /Enter send · .*Alt\+← select/)
+      },
+      { fullscreen: true },
+    )
+  } finally {
+    Object.defineProperty(process, 'platform', realPlatform)
+    for (const [key, value] of savedTermux) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
+await check('tui: touch mode maps arrow swipes to scrolling instead of input history', () => {
+  const state = createTuiState()
+  state.width = 40
+  state.height = 14
+  appendTuiTranscript(state, Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'))
+  state.history = ['previous command']
+  state.historyIndex = state.history.length
+  const first = renderTuiFrame(state, { model: 'm', provider: 'p', mode: 'default', cwd: '/w' })
+  state.scroll = Math.floor(first.scroll / 2)
+  state.bottom = false
+  state.touchMode = true
+  state.selectMode = true
+
+  reduceTuiKey(state, '\x1b[A')
+  assert.equal(state.scroll, Math.max(0, Math.floor(first.scroll / 2) - 1), 'swipe up scrolls up one row')
+  reduceTuiKey(state, '\x1b[B')
+  assert.equal(state.scroll, Math.floor(first.scroll / 2), 'swipe down scrolls down one row')
+  assert.equal(state.input, '', 'swipe does not walk input history')
+  assert.match(stripAnsi(renderStatusBar(state, { model: 'm' })), /TOUCH: swipe scroll/)
+})
+
+await check('tui: Termux touch mode keeps swipes, typing and permission prompts in touch mode', async () => {
+  const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const termuxKeys = ['TERMUX_VERSION', 'PREFIX']
+  const savedTermux = termuxKeys.map(key => [key, process.env[key]])
+  Object.defineProperty(process, 'platform', { value: 'android', configurable: true })
+  process.env.TERMUX_VERSION = '0.119.0'
+  process.env.PREFIX = '/data/data/com.termux/files/usr'
+  const scriptDir = await mkdtemp(path.join(tmpdir(), 'geini-tui-touch-'))
+  const scenarioFile = path.join(scriptDir, 'scenario.json')
+  await writeFile(
+    scenarioFile,
+    JSON.stringify([
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: Array.from({ length: 80 }, (_, i) => `line-${i}`).join('\n') }],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'tu_touch_write', name: 'Write', input: { file_path: 'touch-made.txt', content: 'ok' } }],
+      },
+      {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 'tu_touch_verify', name: 'Bash', input: { command: 'node --test' } }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '文件已写入完成' }] },
+    ]),
+  )
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = scenarioFile
+  try {
+    await withFakeTui(
+      async ({ stdin, writes, textFrom, waitFor, dir }) => {
+        await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+        stdin.emit('data', Buffer.from('unique-prompt\r'))
+        await waitFor(() => textFrom(0).includes('line-79'), 'the long answer')
+        await waitFor(() => stripAnsi(textFrom(0)).slice(-2500).includes('Enter send'), 'the idle status bar')
+
+        stdin.emit('data', Buffer.from('\x1b[1;3D'))
+        await waitFor(() => textFrom(0).includes('\x1b[?1006l'), 'touch mode turns mouse reporting off')
+        assert.match(stripAnsi(textFrom(0)), /TOUCH: swipe scroll/)
+
+        const swiped = writes.length
+        stdin.emit('data', Buffer.from('\x1b[A'.repeat(90)))
+        await waitFor(() => textFrom(swiped).includes('line-0'), 'swipe scroll redraws the transcript')
+        assert.ok(!textFrom(swiped).includes('\x1b[?1006h'), 'swipe must keep mouse reporting off')
+        assert.doesNotMatch(stripAnsi(textFrom(swiped)), /› unique-prompt/, 'swipe must not recall history into the input')
+
+        const typed = writes.length
+        stdin.emit('data', Buffer.from('draft'))
+        await waitFor(() => stripAnsi(textFrom(typed)).includes('› draft'), 'typing echoes in touch mode')
+        assert.ok(!textFrom(typed).includes('\x1b[?1006h'), 'typing must keep touch mode')
+
+        const back = writes.length
+        stdin.emit('data', Buffer.from('\x1b[B'.repeat(200)))
+        await waitFor(() => textFrom(back).includes('line-79'), 'swipe down scrolls back to the bottom')
+        assert.ok(!textFrom(back).includes('\x1b[?1006h'), 'swipe down must keep touch mode')
+
+        const submitted = writes.length
+        stdin.emit('data', Buffer.from('\r'))
+        await waitFor(() => stripAnsi(textFrom(submitted)).includes('Allow Write'), 'the permission prompt')
+        assert.ok(!textFrom(submitted).includes('\x1b[?1006h'), 'the permission prompt must keep mouse reporting off')
+        const approved = writes.length
+        stdin.emit('data', Buffer.from('y\r'))
+        await waitFor(() => stripAnsi(textFrom(approved)).includes('Allow Bash'), 'the verification Bash permission prompt')
+        const approvedBash = writes.length
+        stdin.emit('data', Buffer.from('y\r'))
+        await waitFor(() => textFrom(approvedBash).includes('文件已写入完成'), 'the turn to finish after approval and verification')
+        await waitFor(() => stripAnsi(textFrom(approvedBash)).includes('TOUCH:'), 'touch idle status bar after turn settles')
+        assert.equal(await readFile(path.join(dir, 'touch-made.txt'), 'utf8'), 'ok', 'the approved write lands')
+        assert.ok(!textFrom(approved).includes('\x1b[?1006h'), 'answering in touch mode must not flip to mouse mode')
+
+        const exited = writes.length
+        stdin.emit('data', Buffer.from('\x1b[1;3D'))
+        await waitFor(() => textFrom(exited).includes('\x1b[?1006h'), 'Alt+← returns to mouse mode')
+        assert.match(stripAnsi(textFrom(exited)), /Enter send · .*Alt\+← select/)
+      },
+      { fullscreen: true },
+    )
+  } finally {
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await rm(scriptDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    Object.defineProperty(process, 'platform', realPlatform)
+    for (const [key, value] of savedTermux) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
 await check('tui: mouse reporting is offered on every host, selection happens in-app', async () => {
   if (process.platform !== 'win32') return
   const keys = ['WT_SESSION', 'TERM_PROGRAM', 'ConEmuPID']
@@ -11485,6 +11956,101 @@ await check('core: src shims re-export the exact same implementations', async ()
       assert.equal(fromSrc[name], fromCore[name], `src/${shim}.js should reuse core/${target}.js:${name}`)
     }
   }
+})
+
+await check('web ui: 手机软键盘弹出时页面按可视视口缩到键盘上方', async () => {
+  const [html, css, app] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+  ])
+  assert.match(html, /<meta name="viewport" content="[^"]*interactive-widget=resizes-content/, '让 Android 浏览器把布局视口缩到键盘上方')
+  const shell = css.slice(css.indexOf('.shell {'), css.indexOf('.shell.no-sidebar'))
+  assert.match(shell, /height: var\(--app-height, 100dvh\);/, '壳高度跟可视视口变量走，没有变量时退回 100dvh')
+  assert.match(shell, /margin-top: var\(--app-top, 0px\);/, '可视视口上移时壳跟着上移')
+  assert.match(app, /from '\.\/viewport\.js'/)
+  assert.match(app, /createViewportSync\(\{ onChange: onViewportChange \}\)/)
+  assert.match(app, /visualViewport\?\.height/, '输入框最大高度按可视视口算，不按整屏算')
+  assert.match(app, /if \(wasNearBottom\) scrollToBottom\(true\)/, '缩高前原本贴底的话继续贴底')
+
+  assert.deepEqual(viewportBox({ innerHeight: 800 }), { height: 800, top: 0 }, '没有 visualViewport 时退回 innerHeight')
+  assert.deepEqual(
+    viewportBox({ innerHeight: 800, visualViewport: { height: 420, offsetTop: 0, scale: 1 } }),
+    { height: 420, top: 0 },
+    '键盘弹出后取可视视口高度',
+  )
+  assert.deepEqual(
+    viewportBox({ innerHeight: 800, visualViewport: { height: 420, offsetTop: 96.4, scale: 1 } }),
+    { height: 420, top: 96 },
+    '页面被顶起时保留偏移',
+  )
+  assert.deepEqual(
+    viewportBox({ innerHeight: 800, visualViewport: { height: 400, offsetTop: 120, scale: 1.6 } }),
+    { height: 800, top: 0 },
+    '双指缩放时不能把放大后的局部窗口当成整页高度',
+  )
+
+  const makeTarget = () => {
+    const listeners = new Map()
+    return {
+      listeners,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type).add(fn)
+      },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn) },
+      emit(type) { for (const fn of listeners.get(type) ?? []) fn() },
+    }
+  }
+  const frames = []
+  const viewport = makeTarget()
+  viewport.height = 800
+  viewport.offsetTop = 0
+  viewport.scale = 1
+  const win = {
+    ...makeTarget(),
+    innerHeight: 800,
+    visualViewport: viewport,
+    requestAnimationFrame: fn => frames.push(fn),
+    cancelAnimationFrame: () => {},
+  }
+  const props = new Map()
+  const root = {
+    style: {
+      setProperty: (key, value) => props.set(key, value),
+      removeProperty: key => props.delete(key),
+    },
+  }
+  const changes = []
+  const stop = createViewportSync({ win, doc: { documentElement: root }, onChange: box => changes.push(box) })
+  assert.equal(props.get('--app-height'), '800px', '初始化就写入当前可视高度')
+  assert.equal(props.has('--app-top'), false)
+
+  viewport.height = 420
+  viewport.emit('resize')
+  viewport.emit('resize')
+  assert.equal(frames.length, 1, '连续 resize 合并到同一帧')
+  frames.shift()()
+  assert.equal(props.get('--app-height'), '420px', '键盘弹出后壳高度跟着缩')
+  assert.deepEqual(changes.map(box => box.height), [800, 420], '初始一次，键盘弹出后再通知一次')
+
+  viewport.offsetTop = 60
+  viewport.emit('scroll')
+  frames.shift()()
+  assert.equal(props.get('--app-top'), '60px', '可视视口下移时壳跟着上移')
+
+  viewport.height = 800
+  viewport.offsetTop = 0
+  viewport.emit('resize')
+  frames.shift()()
+  assert.equal(props.get('--app-height'), '800px')
+  assert.equal(props.has('--app-top'), false, '偏移归零时清掉变量')
+
+  stop()
+  viewport.emit('resize')
+  assert.equal(frames.length, 0, '清理后不再监听')
+  assert.equal([...win.listeners.values()].every(set => set.size === 0), true)
+  assert.equal([...viewport.listeners.values()].every(set => set.size === 0), true)
 })
 
 await check('web ui: serves static assets and streams the agent turn', async () => {
@@ -26314,6 +26880,432 @@ await check('voice: TTS 流式 WAV 的哨兵长度字段会被修正为实际字
   assert.equal(broken.readUInt32LE(4), 0xffffffa6, '不修改输入缓冲区')
   const mp3 = Buffer.from([0x49, 0x44, 0x33, 1, 2, 3, 4, 5, 6, 7, 8, 9])
   assert.deepEqual(repairWavHeader(mp3), mp3, '非 RIFF 数据原样返回')
+})
+
+await check('voice: 安卓 Termux 录音选择 termux-microphone-record 并使用 m4a 格式', async () => {
+  const { recorderSpec, recorderMissingMessage, transcribeAudio } = await import('../src/voice.js')
+  const findOf = available => name => available[name] ?? null
+  const android = recorderSpec({
+    platform: 'android',
+    seconds: 12,
+    env: {},
+    find: findOf({ 'termux-microphone-record': '/data/data/com.termux/files/usr/bin/termux-microphone-record', ffmpeg: '/usr/bin/ffmpeg' }),
+  })
+  assert.equal(android.kind, 'termux')
+  assert.equal(android.format, 'm4a')
+  assert.equal(android.cmd, '/data/data/com.termux/files/usr/bin/termux-microphone-record')
+  assert.deepEqual(android.args('/tmp/mic.m4a'), ['-f', '/tmp/mic.m4a', '-l', '12', '-e', 'aac', '-r', '16000', '-c', '1'])
+  assert.equal(android.stop, 'termux')
+
+  // 安卓上没有桌面 Linux 的音频设备：缺 Termux:API 时不能误选 ffmpeg -f pulse。
+  const androidMissing = recorderSpec({ platform: 'android', seconds: 5, env: {}, find: findOf({ ffmpeg: '/usr/bin/ffmpeg' }) })
+  assert.equal(androidMissing, null)
+  assert.match(recorderMissingMessage('android'), /Termux:API/)
+  assert.match(recorderMissingMessage('android'), /pkg install termux-api/)
+  assert.match(recorderMissingMessage('android'), /GEINI_MIC_CMD/)
+  assert.match(recorderMissingMessage('linux'), /arecord 或 ffmpeg/)
+
+  // 老版本 Node 在 Termux 里可能把 platform 报成 linux：只要 PATH 里有该命令也走安卓分支。
+  const legacyAndroid = recorderSpec({
+    platform: 'linux',
+    seconds: 8,
+    env: {},
+    find: findOf({ 'termux-microphone-record': '/bin/termux-microphone-record', arecord: '/bin/arecord' }),
+  })
+  assert.equal(legacyAndroid.kind, 'termux')
+
+  const linux = recorderSpec({ platform: 'linux', seconds: 8, env: {}, find: findOf({ arecord: '/usr/bin/arecord' }) })
+  assert.equal(linux.cmd, '/usr/bin/arecord')
+  assert.equal(linux.format, 'wav')
+  const ffmpegLinux = recorderSpec({ platform: 'linux', seconds: 8, env: {}, find: findOf({ ffmpeg: '/usr/bin/ffmpeg' }) })
+  assert.match(ffmpegLinux.args('/tmp/x.wav').join(' '), /-f pulse/)
+  const darwin = recorderSpec({ platform: 'darwin', seconds: 8, env: {}, find: findOf({ ffmpeg: '/opt/homebrew/bin/ffmpeg' }) })
+  assert.match(darwin.args('/tmp/x.wav').join(' '), /-f avfoundation/)
+
+  const override = recorderSpec({
+    platform: 'android',
+    seconds: 7,
+    env: { GEINI_MIC_CMD: 'myrec --out {file} --secs {seconds}' },
+    find: findOf({ 'termux-microphone-record': '/bin/termux-microphone-record' }),
+  })
+  assert.equal(override.kind, 'command')
+  assert.equal(override.cmd, 'myrec')
+  assert.deepEqual(override.args('/tmp/mic.wav'), ['--out', '/tmp/mic.wav', '--secs', '7'])
+
+  // m4a 要按实际格式提交：OpenAI 兼容看 multipart 文件名与 MIME，百炼看 parameters.format。
+  const seen = []
+  const upstream = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', chunk => chunks.push(chunk))
+    req.on('end', () => {
+      seen.push({ url: req.url, raw: Buffer.concat(chunks) })
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (req.url.endsWith('/audio/transcriptions')) res.end(JSON.stringify({ text: '安卓语音' }))
+      else res.end(JSON.stringify({ output: { text: '安卓语音' } }))
+    })
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  try {
+    const port = upstream.address().port
+    const audio = Buffer.alloc(256, 1)
+    const openai = await transcribeAudio(audio, {
+      format: 'm4a',
+      config: { voice: { provider: 'custom', baseUrl: `http://127.0.0.1:${port}/v1`, apiKey: 'k', asrModel: 'whisper-1', protocol: 'openai' } },
+    })
+    assert.equal(openai.text, '安卓语音')
+    const multipart = seen[0].raw.toString('latin1')
+    assert.match(multipart, /filename="audio\.m4a"/)
+    assert.match(multipart, /Content-Type: audio\/mp4/i)
+    const dash = await transcribeAudio(audio, {
+      format: 'm4a',
+      config: { voice: { provider: 'custom', baseUrl: `http://127.0.0.1:${port}/compatible-mode/v1`, apiKey: 'k', asrModel: 'qwen-audio-3.1-asr-flash', protocol: 'dashscope' } },
+    })
+    assert.equal(dash.text, '安卓语音')
+    const dashBody = JSON.parse(seen[1].raw.toString('utf8'))
+    assert.equal(dashBody.parameters.format, 'm4a')
+    assert.equal(dashBody.parameters.sample_rate, undefined)
+    assert.match(dashBody.input.messages[0].content[0].input_audio.data, /^data:audio\/mp4;base64,/)
+  } finally {
+    await new Promise(resolve => upstream.close(resolve))
+  }
+})
+
+await check('voice: 安卓 Termux 录音异步启动、-q 收尾并返回 m4a 文件', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { startMicRecording } = await import('../src/voice.js')
+  const root = await mkdtemp(path.join(tmpdir(), 'geini-mic-test-'))
+  const find = name => (name === 'termux-microphone-record' ? '/bin/termux-microphone-record' : null)
+  const makeChild = () => {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.exitCode = null
+    child.signalCode = null
+    child.kill = () => {
+      child.exitCode = 143
+    }
+    return child
+  }
+  try {
+    // 启动命令立即返回、录音在 Termux:API 侧继续；stop() 后才发 -q，文件在 -q 时落盘。
+    const calls = []
+    let outFile = null
+    const spawnImpl = (cmd, args) => {
+      calls.push({ cmd, args })
+      const child = makeChild()
+      setImmediate(async () => {
+        if (args[0] === '-q') {
+          if (outFile) await writeFile(outFile, Buffer.alloc(1024, 7))
+          child.exitCode = 0
+          child.emit('close', 0, null)
+          return
+        }
+        outFile = args[args.indexOf('-f') + 1]
+        child.exitCode = 0
+        child.emit('close', 0, null)
+      })
+      return child
+    }
+    const recorder = startMicRecording({
+      seconds: 30,
+      dir: root,
+      platform: 'android',
+      env: {},
+      find,
+      spawnImpl,
+    })
+    await new Promise(resolve => setTimeout(resolve, 60))
+    recorder.stop()
+    const audio = await recorder.done
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].cmd, '/bin/termux-microphone-record')
+    assert.match(calls[0].args[1], /mic\.m4a$/)
+    assert.equal(calls[0].args[3], '30')
+    assert.deepEqual(calls[1].args, ['-q'])
+    assert.equal(audio.format, 'm4a')
+    assert.equal(audio.bytes, 1024)
+    assert.match(audio.file, /mic\.m4a$/)
+    assert.equal(await readFile(audio.file).then(() => true, () => false), true)
+    await audio.cleanup()
+    assert.equal(await readFile(audio.file).then(() => true, () => false), false, 'cleanup 删掉临时录音')
+
+    // 取消也要先发 -q 停掉系统录音，不能把麦克风留在录制状态。
+    const cancelCalls = []
+    let cancelFile = null
+    const cancelSpawn = (cmd, args) => {
+      cancelCalls.push({ cmd, args })
+      const child = makeChild()
+      setImmediate(async () => {
+        if (args[0] === '-q') {
+          if (cancelFile) await writeFile(cancelFile, Buffer.alloc(512, 3))
+          child.exitCode = 0
+          child.emit('close', 0, null)
+          return
+        }
+        cancelFile = args[args.indexOf('-f') + 1]
+        child.exitCode = 0
+        child.emit('close', 0, null)
+      })
+      return child
+    }
+    const cancelled = startMicRecording({ seconds: 30, dir: root, platform: 'android', env: {}, find, spawnImpl: cancelSpawn })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    cancelled.cancel()
+    await assert.rejects(cancelled.done, /已取消录音/)
+    assert.deepEqual(cancelCalls.at(-1).args, ['-q'])
+
+    // 启动失败（例如只装了 termux-api 包却没装 Termux:API 应用）要点名怎么补。
+    const failSpawn = () => {
+      const child = makeChild()
+      setImmediate(() => {
+        child.stderr.emit('data', Buffer.from('Termux:API app not installed\n'))
+        child.exitCode = 1
+        child.emit('close', 1, null)
+      })
+      return child
+    }
+    const failed = startMicRecording({ seconds: 5, dir: root, platform: 'android', env: {}, find, spawnImpl: failSpawn })
+    await assert.rejects(failed.done, /安卓录音失败：Termux:API app not installed[\s\S]*pkg install termux-api/)
+
+    const missing = startMicRecording({ seconds: 5, dir: root, platform: 'android', env: {}, find: () => null, spawnImpl: failSpawn })
+    await assert.rejects(missing.done, /找不到安卓录音工具：[\s\S]*Termux:API[\s\S]*pkg install termux-api/)
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('voice: 安卓 Termux 播放优先 play-audio，termux-media-player 作为回退', async () => {
+  const { playerSpec, playerMissingMessage, parseMediaPlayerInfo } = await import('../src/voice.js')
+  const findOf = available => name => available[name] ?? null
+  const both = playerSpec({
+    file: '/tmp/speech.wav',
+    format: 'wav',
+    platform: 'android',
+    env: {},
+    find: findOf({ 'play-audio': '/bin/play-audio', 'termux-media-player': '/bin/termux-media-player' }),
+  })
+  assert.equal(both.cmd, '/bin/play-audio', '两者都在时先选 play-audio：Termux:API 应用没装时 termux-media-player 会挂起')
+  assert.equal(both.args[0], '/tmp/speech.wav')
+  const termux = playerSpec({
+    file: '/tmp/speech.wav',
+    format: 'wav',
+    platform: 'android',
+    env: {},
+    find: findOf({ 'termux-media-player': '/bin/termux-media-player' }),
+  })
+  assert.equal(termux.kind, 'termux')
+  assert.equal(termux.cmd, '/bin/termux-media-player')
+  assert.deepEqual(termux.args, ['play', '/tmp/speech.wav'])
+  const legacyAndroid = playerSpec({
+    file: '/tmp/speech.wav',
+    format: 'wav',
+    platform: 'linux',
+    env: {},
+    find: findOf({ 'termux-media-player': '/bin/termux-media-player', paplay: '/usr/bin/paplay' }),
+  })
+  assert.equal(legacyAndroid.kind, 'termux', '老版本 Node 在 Termux 里报 linux：没装 play-audio 时仍走 termux-media-player')
+  const fallback = playerSpec({
+    file: '/tmp/speech.wav',
+    format: 'wav',
+    platform: 'android',
+    env: {},
+    find: findOf({ 'play-audio': '/bin/play-audio' }),
+  })
+  assert.equal(fallback.cmd, '/bin/play-audio')
+  assert.deepEqual(fallback.args, ['/tmp/speech.wav'])
+  assert.equal(playerSpec({ file: '/tmp/speech.wav', format: 'wav', platform: 'android', env: {}, find: findOf({ aplay: '/usr/bin/aplay' }) }), null)
+  assert.match(playerMissingMessage('android'), /termux-media-player/)
+  assert.match(playerMissingMessage('android'), /pkg install termux-api/)
+  assert.match(playerMissingMessage('android'), /play-audio/)
+  const linux = playerSpec({ file: '/tmp/speech.wav', format: 'wav', platform: 'linux', env: {}, find: findOf({ paplay: '/usr/bin/paplay' }) })
+  assert.equal(linux.cmd, '/usr/bin/paplay')
+  assert.equal(parseMediaPlayerInfo('Status: Playing\nTrack: speech.wav\nCurrent Position: 00:01 / 00:03'), 'playing')
+  assert.equal(parseMediaPlayerInfo('Status: Paused'), 'paused')
+  assert.equal(parseMediaPlayerInfo('No track currently!'), 'stopped')
+  assert.equal(parseMediaPlayerInfo('{"status":"Stopped"}'), 'stopped')
+})
+
+await check('voice: 安卓播放 play-audio 启动失败时回退到 termux-media-player', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { playAudioFile } = await import('../src/voice.js')
+  const root = await mkdtemp(path.join(tmpdir(), 'geini-play-fallback-'))
+  const file = path.join(root, 'speech.wav')
+  await writeFile(file, Buffer.alloc(1024, 0))
+  const find = name => ({ 'play-audio': '/bin/play-audio', 'termux-media-player': '/bin/termux-media-player' })[name] ?? null
+  const calls = []
+  let infoCount = 0
+  const makeChild = () => {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.exitCode = null
+    child.signalCode = null
+    child.kill = () => {
+      child.exitCode = 143
+    }
+    return child
+  }
+  const spawnImpl = (cmd, args) => {
+    calls.push({ cmd, args })
+    const child = makeChild()
+    if (cmd === '/bin/play-audio') {
+      // play-audio 立即失败（比如缺依赖或格式不支持），应回退到 termux-media-player。
+      setImmediate(() => {
+        child.stderr.emit('data', Buffer.from('play-audio: unsupported format\n'))
+        child.exitCode = 1
+        child.emit('close', 1, null)
+      })
+      return child
+    }
+    setImmediate(() => {
+      if (args[0] === 'info') {
+        infoCount += 1
+        child.stdout.emit('data', Buffer.from(infoCount < 2 ? 'Status: Playing\n' : 'No track currently!\n'))
+      }
+      child.exitCode = 0
+      child.emit('close', 0, null)
+    })
+    return child
+  }
+  let cleaned = 0
+  try {
+    const playback = await playAudioFile(file, {
+      format: 'wav',
+      cleanup: () => {
+        cleaned += 1
+      },
+      platform: 'android',
+      env: {},
+      find,
+      spawnImpl,
+    })
+    assert.equal(calls[0].cmd, '/bin/play-audio')
+    assert.equal(calls[1].cmd, '/bin/termux-media-player')
+    assert.deepEqual(calls[1].args, ['play', file])
+    assert.equal(await playback.finished, true)
+    assert.equal(cleaned, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 50 })
+  }
+})
+
+await check('voice: 安卓 Termux 播放异步开始、info 轮询到结束并支持 stop', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { playAudioFile } = await import('../src/voice.js')
+  const root = await mkdtemp(path.join(tmpdir(), 'geini-play-test-'))
+  const file = path.join(root, 'speech.wav')
+  await writeFile(file, Buffer.alloc(1024, 0))
+  const find = name => (name === 'termux-media-player' ? '/bin/termux-media-player' : null)
+  const makeChild = () => {
+    const child = new EventEmitter()
+    child.stdout = new EventEmitter()
+    child.stderr = new EventEmitter()
+    child.exitCode = null
+    child.signalCode = null
+    child.kill = () => {
+      child.exitCode = 143
+    }
+    return child
+  }
+  try {
+    const calls = []
+    let infoCount = 0
+    const spawnImpl = (cmd, args) => {
+      calls.push({ cmd, args })
+      const child = makeChild()
+      setImmediate(() => {
+        if (args[0] === 'play') {
+          child.stdout.emit('data', Buffer.from('Now Playing: speech.wav\n'))
+        } else if (args[0] === 'info') {
+          infoCount += 1
+          const text = infoCount < 2
+            ? 'Status: Playing\nTrack: speech.wav\nCurrent Position: 00:00 / 00:01\n'
+            : 'No track currently!\n'
+          child.stdout.emit('data', Buffer.from(text))
+        }
+        child.exitCode = 0
+        child.emit('close', 0, null)
+      })
+      return child
+    }
+    let cleaned = 0
+    const playback = await playAudioFile(file, {
+      format: 'wav',
+      cleanup: () => {
+        cleaned += 1
+      },
+      platform: 'android',
+      env: {},
+      find,
+      spawnImpl,
+    })
+    assert.equal(calls[0].args[0], 'play')
+    assert.equal(calls[0].args[1], file)
+    assert.equal(await playback.finished, true)
+    assert.ok(calls.filter(call => call.args[0] === 'info').length >= 2)
+    assert.equal(cleaned, 1)
+
+    // 中途 stop：发 termux-media-player stop，清掉临时文件，finished 以 false 结束。
+    const stopCalls = []
+    const stopSpawn = (cmd, args) => {
+      stopCalls.push({ cmd, args })
+      const child = makeChild()
+      setImmediate(() => {
+        if (args[0] === 'info') child.stdout.emit('data', Buffer.from('Status: Playing\n'))
+        child.exitCode = 0
+        child.emit('close', 0, null)
+      })
+      return child
+    }
+    let stopCleaned = 0
+    const second = await playAudioFile(file, {
+      format: 'wav',
+      cleanup: () => {
+        stopCleaned += 1
+      },
+      platform: 'android',
+      env: {},
+      find,
+      spawnImpl: stopSpawn,
+    })
+    second.stop()
+    assert.equal(await second.finished, false)
+    assert.ok(stopCalls.some(call => call.args[0] === 'stop'))
+    assert.equal(stopCleaned, 1)
+
+    // 启动失败把 Termux:API 的原因带出来，并清理临时文件。
+    const failSpawn = () => {
+      const child = makeChild()
+      setImmediate(() => {
+        child.stderr.emit('data', Buffer.from('Prepare failed.: status=0x1\n'))
+        child.exitCode = 1
+        child.emit('close', 1, null)
+      })
+      return child
+    }
+    let failedCleaned = 0
+    await assert.rejects(
+      playAudioFile(file, {
+        format: 'wav',
+        cleanup: () => {
+          failedCleaned += 1
+        },
+        platform: 'android',
+        env: {},
+        find,
+        spawnImpl: failSpawn,
+      }),
+      /安卓播放失败：Prepare failed\.[\s\S]*pkg install termux-api/,
+    )
+    assert.equal(failedCleaned, 1)
+
+    await assert.rejects(
+      playAudioFile(file, { format: 'wav', platform: 'android', env: {}, find: () => null, spawnImpl: failSpawn }),
+      /找不到安卓音频播放器：[\s\S]*termux-api[\s\S]*play-audio/,
+    )
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 50 })
+  }
 })
 
 await check('voice: Web 语音端点保存配置，并走 OpenAI 与百炼两套协议', async () => {

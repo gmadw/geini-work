@@ -291,7 +291,7 @@ function securityHeaders(file) {
 }
 
 async function staticStamp() {
-  const names = ['app.js', 'provider.js', 'provider-tuning.js', 'model-registry.js', 'dock-switch.js', 'acp.js', 'panel.js', 'cron-format.js', 'cron-pane.js', 'cron-modal.js', 'view.js', 'format.js', 'style.css']
+  const names = ['app.js', 'provider.js', 'provider-tuning.js', 'model-registry.js', 'dock-switch.js', 'acp.js', 'panel.js', 'cron-format.js', 'cron-pane.js', 'cron-modal.js', 'view.js', 'format.js', 'viewport.js', 'theme.js', 'style.css']
   const parts = []
   for (const name of names) {
     try {

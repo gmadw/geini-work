@@ -6,15 +6,16 @@ import path from 'node:path'
 import { createBoundedOutput, terminateProcessTree } from './process-utils.js'
 import { sseMessages } from './sse.js'
 import { geiniPath } from './config.js'
+import { buildMcpChildEnv, mcpEnvConfig } from '../core/mcp-env.js'
 
 const PROTOCOL_VERSION = '2025-06-18'
 
 export class McpClient {
-  constructor({ name, command, args = [], env = {}, cwd }) {
+  constructor({ name, command, args = [], env = {}, cwd, inheritEnv = false, envAllowlist = [] }) {
     this.name = name
     this.command = command
     this.args = args
-    this.env = env
+    this.envConfig = { env, inheritEnv: inheritEnv === true, envAllowlist: Array.isArray(envAllowlist) ? envAllowlist : [] }
     this.cwd = cwd
     this.child = null
     this.pending = new Map()
@@ -29,7 +30,7 @@ export class McpClient {
   async start() {
     this.child = spawn(this.command, this.args, {
       cwd: this.cwd,
-      env: { ...process.env, ...this.env },
+      env: buildMcpChildEnv(process.env, this.envConfig, process.platform),
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: process.platform !== 'win32',
@@ -410,7 +411,7 @@ function mcpServerSignature(config = {}) {
     command: String(config.command ?? ''),
     args: Array.isArray(config.args) ? config.args.map(item => String(item ?? '')) : [],
     headers: config.headers && typeof config.headers === 'object' ? config.headers : {},
-    env: config.env && typeof config.env === 'object' ? config.env : {},
+    ...mcpEnvConfig(config),
   })
   return createHash('sha256').update(payload).digest('hex')
 }
@@ -671,13 +672,7 @@ export async function connectServers(servers, { cwd, timeoutMs = DEFAULT_MCP_CON
 
       const client = isHttpServer(config)
         ? new McpHttpClient({ name, url: config.url, headers: config.headers ?? {} })
-        : new McpClient({
-            name,
-            command: config.command,
-            args: config.args ?? [],
-            env: config.env ?? {},
-            cwd,
-          })
+        : new McpClient({ name, command: config.command, args: config.args ?? [], cwd, ...mcpEnvConfig(config) })
 
       const signature = mcpServerSignature(config)
       const cached = cache ? cachedToolsFor(toolCache[name], { signature, ttlMs: cacheTtlMs, now }) : null

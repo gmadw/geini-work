@@ -12,6 +12,12 @@ export function homeDir(env = process.env) {
   return env.USERPROFILE || env.HOME || os.homedir()
 }
 
+export function isTermuxEnv(platform = process.platform, env = process.env) {
+  return platform === 'android'
+    || Boolean(env?.TERMUX_VERSION)
+    || String(env?.PREFIX ?? '').includes('com.termux')
+}
+
 export function binDirCandidates({ platform = process.platform, env = process.env, home = homeDir(env) } = {}) {
   if (platform === 'win32') {
     const local = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local')

@@ -13,7 +13,8 @@ import {
   breakerReminder,
   createBreakerState,
 } from '../core/breaker.js'
-import { COMPLETION_GATE_NUDGE, gateCompletion } from '../core/completion-gate.js'
+import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.js'
+import { lastExitCode } from '../core/tool-output.js'
 import { classifyTurn } from '../core/assistant/silence.js'
 import { mapWithLimit } from '../core/parallel.js'
 import {
@@ -94,8 +95,6 @@ const MAX_SAME_TOOL_FAILURES = 2
 const WORKSPACE_STALL_ROUNDS = 3
 // 工件轨迹只认确定会改文件的工具：Bash 与 MCP 工具是否落盘无法从调用本身判断。
 const WRITE_TOOL_NAMES = new Set(['Write', 'Edit'])
-// 完成闸门认这两种证据：Verify 工具，或模型自己跑测试 / lint / 构建的 Bash。
-const VERIFY_COMMAND = /\b(?:test|tests|lint|build|check|verify|tsc|pytest|vitest|jest)\b/i
 // 超大工具结果：全文落会话产物，上下文只留头部 + 指针，细节按路径重读。
 const TOOL_RESULT_ARCHIVE_CHARS = 20_000
 const TOOL_RESULT_HEAD_CHARS = 4_000
@@ -2947,6 +2946,7 @@ export class Agent {
     let result
     // 失败归因：账本只记"失败了"没法沉淀经验，这里记清是被谁挡住的。
     let blockedBy = null
+    let bashExitCode = null
     const startedAt = Date.now()
     const round = this.round
     this.print(`\n\x1b[36m· ${name}${summarizeInput(name, input)}\x1b[0m`)
@@ -3143,6 +3143,7 @@ export class Agent {
         // 联网放行只对这一次调用生效：换一份 ctx，别把 host 网络永久写到 agent 上。
         const toolCtx = networkWanted ? { ...this.ctx, sandbox: { ...this.sandbox, network: 'host' } } : this.ctx
         const output = await executeTool(name, input, toolCtx)
+        if (name === 'Bash' && typeof output === 'string') bashExitCode = lastExitCode(output)
         await this.contextRefresh
         // Extensions 工具可能在本轮中间开启技能/MCP：下一轮工具调用前必须同步状态提示。
         await this.syncSystem()
@@ -3174,6 +3175,10 @@ export class Agent {
         }
       }
 
+      // Bash 非零退出通过末尾 [exit code: N] 表达，必须转成 is_error：否则失败的 npm test
+      // 会被完成闸门当成验证通过、也不会触发同参数失败拦截。
+      if (bashExitCode !== null && bashExitCode !== 0) result.is_error = true
+
       if (!this.signal.aborted) {
         const post = await this.fireHooks('PostToolUse', {
           event: 'PostToolUse',
@@ -3190,6 +3195,7 @@ export class Agent {
           reason: post.reason,
           replace: post.replaceOutput,
         })
+        if (bashExitCode !== null && bashExitCode !== 0) result.is_error = true
       }
       return result
     } catch (error) {
@@ -3800,6 +3806,8 @@ export class Agent {
     let evidenceSeq = 0
     let lastWriteSeq = 0
     let lastVerifySeq = 0
+    // 记录最后一次“尝试验证”的序号：后一次失败的验证必须让更早的通过失效。
+    let lastVerifyAttemptSeq = 0
     let gateNudged = false
     let unfinishedCompletionNudges = 0
     // 完成闸门的结论会交给目标结算：goal complete 必须有验证证据，否则保持 active。
@@ -4059,11 +4067,13 @@ export class Agent {
             continue
           }
           unfinishedCompletionNudges = 0
-          // 完成闸门：改过文件却没跑过任何验证就收尾，宿主先要一次证据，再接受并记账。
+          // 完成闸门：改过文件却没拿到通过的验证证据就收尾，宿主先要一次证据，再接受并记账。
+          // 最后一次验证尝试若晚于通过的验证且未通过，不能用更早的 pass 冒充当前已验证。
+          const effectiveLastVerifySeq = lastVerifySeq >= lastVerifyAttemptSeq ? lastVerifySeq : 0
           const gate = gateCompletion({
             writes: turnWrites,
             lastWriteSeq,
-            lastVerifySeq,
+            lastVerifySeq: effectiveLastVerifySeq,
             nudged: gateNudged,
           })
           if (gate.action === 'nudge') {
@@ -4073,7 +4083,8 @@ export class Agent {
               round: rounds,
               writes: turnWrites,
               lastWriteSeq,
-              lastVerifySeq,
+              lastVerifySeq: effectiveLastVerifySeq,
+              lastVerifyAttemptSeq,
             })
             const reminder = { role: 'user', content: COMPLETION_GATE_NUDGE }
             this.messages.push(reminder)
@@ -4083,11 +4094,21 @@ export class Agent {
           }
           if (gate.action === 'unverified') {
             gateOutcome = 'unverified'
-            await this.logLedger('completion_gate', { action: 'unverified', round: rounds, writes: turnWrites })
+            await this.logLedger('completion_gate', {
+              action: 'unverified',
+              round: rounds,
+              writes: turnWrites,
+              lastVerifySeq: effectiveLastVerifySeq,
+            })
             this.print('\n\x1b[33m[completion gate: accepted an unverified completion claim (ledger records verified=false)]\x1b[0m')
           } else if (gate.verified === true) {
             gateOutcome = 'verified'
-            await this.logLedger('completion_gate', { action: 'accept', round: rounds, writes: turnWrites })
+            await this.logLedger('completion_gate', {
+              action: 'accept',
+              round: rounds,
+              writes: turnWrites,
+              lastVerifySeq: effectiveLastVerifySeq,
+            })
           }
           completed = true
           status = 'completed'
@@ -4122,16 +4143,29 @@ export class Agent {
             calls: toolUses.map(use => use.name),
           })
         }
-        // 写入与验证都按执行顺序记序号：验证必须晚于最后一次写入才算证据。
+        // 写入与验证都按执行顺序记序号：验证必须晚于最后一次写入才算证据，
+        // 且 Verify 必须 overall=pass、Bash 必须是真实测试/lint/构建命令且成功退出。
         for (let index = 0; index < results.length; index += 1) {
           const call = toolUses[index]
-          if (!call || results[index]?.is_error) continue
+          if (!call) continue
           if (WRITE_TOOL_NAMES.has(call.name)) {
-            turnWrites += 1
-            evidenceSeq += 1
-            lastWriteSeq = evidenceSeq
-          } else if (call.name === 'Verify' || (call.name === 'Bash' && VERIFY_COMMAND.test(String(call.input?.command ?? '')))) {
-            evidenceSeq += 1
+            if (!results[index]?.is_error) {
+              turnWrites += 1
+              evidenceSeq += 1
+              lastWriteSeq = evidenceSeq
+            }
+            continue
+          }
+          const verifyKind = call.name === 'Verify'
+            ? 'verify'
+            : call.name === 'Bash' && isVerificationCommand(String(call.input?.command ?? ''))
+              ? 'bash'
+              : null
+          if (!verifyKind) continue
+          evidenceSeq += 1
+          lastVerifyAttemptSeq = evidenceSeq
+          if (results[index]?.is_error) continue
+          if (verifyKind === 'bash' || verifyReportOverall(results[index].content) === 'pass') {
             lastVerifySeq = evidenceSeq
           }
         }

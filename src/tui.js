@@ -15,6 +15,7 @@ import { lastAssistantText, transcriptText } from './transcript.js'
 import { commandList } from './commands.js'
 import { closeSuggestions } from './tui-suggest.js'
 import { reduceTuiKey, parseKeys } from './tui-keys.js'
+import { createTouchController, NATIVE_SCROLL_KEYS } from './tui-touch.js'
 import { copyToClipboard } from './clipboard.js'
 import { clearTuiSelection, isTuiSelectionClick, tuiSelectionBounds } from './tui-select.js'
 import { addTab, canStartTask, closeTab, cycleTab, MAX_PARALLEL_TASKS, tabTitle } from './tui-tabs.js'
@@ -41,12 +42,6 @@ import { APP_VERSION as VERSION } from './version.js'
 export * from './tui-render.js'
 export * from './tui-keys.js'
 export * from './tui-tabs.js'
-
-const NATIVE_SCROLL_KEYS = new Set([
-  '\x1b[1;5A', '\x1b[1;5B',
-  '\x1b[5~', '\x1b[6~',
-  '\x1b[H', '\x1b[1~', '\x1b[F', '\x1b[4~',
-])
 
 const DRAW_INTERVAL_MS = 16
 const RESIZE_SETTLE_MS = 150
@@ -90,12 +85,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     host: 'geini TUI',
     allow: [],
   })
-  const mouseAvailable = !(
-    process.platform === 'win32' &&
-    !process.env.WT_SESSION &&
-    !process.env.TERM_PROGRAM &&
-    !process.env.ConEmuPID
-  )
+  const mouseAvailable = !(process.platform === 'win32' && !process.env.WT_SESSION && !process.env.TERM_PROGRAM && !process.env.ConEmuPID)
+  const touch = createTouchController()
 
   // 标签页就是并行的会话：每个标签独立 Agent / 队列 / 授权提问 / 进度。
   // document 模式恒为 1 个标签，行为与改造前一致。
@@ -181,7 +172,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
   function drawFullscreen(lane, options = {}) {
     if (closed || lane.closed) return
     const state = lane.state
-    if (state.selectMode && !options.force) return
+    if (touch.freezeSelect(state, options)) return
     state.width = Math.max(1, process.stdout.columns || 80)
     state.height = Math.max(4, process.stdout.rows || 24)
     // 标签栏的渲染数据只在活动标签上挂载；非活动标签的 state.tabs 保持空。
@@ -313,6 +304,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     state.startedAt = Date.now()
     state.nativeScroll = !fullscreen
     state.mouseAvailable = mouseAvailable
+    state.touchHost = touch.touchHost
     if (!fullscreen) state.tabs = null
 
     const lane = {
@@ -378,7 +370,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
               return
             }
             lane.resolveAnswer = resolve
-            if (state.selectMode) lane.setSelectMode(false)
+            // 触屏模式下保持鼠标上报关闭：手机上要能点输入区弹输入法来回答 y/N。
+            if (touch.restorePromptMouse(state)) lane.setSelectMode(false)
             state.permission = sanitizeTuiText(question)
             state.input = ''
             state.cursor = 0
@@ -395,7 +388,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
               return
             }
             lane.resolveChoice = resolve
-            if (state.selectMode) lane.setSelectMode(false)
+            // 触屏模式同样保留：面板要能用屏幕键盘输入，退回鼠标模式反而点不出输入法。
+            if (touch.restorePromptMouse(state)) lane.setSelectMode(false)
             state.question = createTuiQuestion(question)
             state.input = ''
             state.cursor = 0
@@ -495,7 +489,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     lane.setSelectMode = enabled => {
       if (!fullscreen) return
       if (state.selectMode === enabled) return
-      state.selectMode = enabled
+      touch.applySelect(state, enabled)
       state.scrollDrag = null
       clearTuiSelection(state.selection)
       applyMouseReporting(!enabled)
@@ -789,7 +783,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
 
     lane.handleKey = key => {
       const wasSelect = state.selectMode
-      if (state.selectMode && key !== '\x07') lane.setSelectMode(false)
+      if (touch.shouldLeave(state, key)) lane.setSelectMode(false)
       if (!fullscreen && NATIVE_SCROLL_KEYS.has(key)) return
       // 全屏下 Esc 只取消当前标签正在跑的这一轮；文档模式保持原样（只收起补全）。
       if (
@@ -924,6 +918,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     const previous = activeLane()
     if (previous?.state.selectMode) {
       previous.state.selectMode = false
+      previous.state.touchMode = false
       applyMouseReporting(true)
     }
     active = next
@@ -1037,6 +1032,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     lane.state.readText = null
     lane.state.scrollDrag = null
     lane.state.selectMode = false
+    lane.state.touchMode = false
     clearTuiSelection(lane.state.selection)
     if (lane.flashTimer) {
       clearTimeout(lane.flashTimer)
@@ -1205,7 +1201,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     spinnerTimer = setInterval(() => {
       if (closed) return
       const lane = activeLane()
-      if (!lane || lane.state.selectMode) return
+      if (!lane || touch.restorePromptMouse(lane.state)) return
       // 任一标签在跑都重画活动标签：标签栏的耗时/忙标记才能走动。
       if (lanes.some(item => item.state.busy)) requestDraw(lane)
     }, 120)

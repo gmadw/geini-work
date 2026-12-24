@@ -1,5 +1,5 @@
 // AI生成
-import { mkdir, appendFile, readdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { repairInterruptedToolUses } from '../core/session/repair.js'
@@ -11,6 +11,8 @@ import { CONFIG_DIR, projectStateDir, sessionArtifactsDir, sessionsDir } from '.
 import { readState, readWorkspace } from './workspace-state.js'
 import { producedFromEvents, pruneProducedFiles } from './produced-files.js'
 import { addCost, addUsage, buildTurnMeta } from '../core/ledger.js'
+import { writeFileAtomic } from './fs-atomic.js'
+import { appendSessionEvent, createWriteQueue } from './session-append.js'
 
 const SAFE_ID = /^[A-Za-z0-9._-]+$/
 
@@ -101,30 +103,28 @@ export class Session {
     this.walFile = sessionWalFile(this.file)
     this.artifactsDir = sessionArtifactsDir(cwd, this.id)
     this.ready = mkdir(this.dir, { recursive: true }).then(() => ensureWorkspaceFile(this.cwd))
+    this.enqueue = createWriteQueue(() => this.ready)
   }
 
-  async append(event) {
-    await this.ready
-    await appendFile(
-      this.file,
-      JSON.stringify(stampSessionEvent({ ts: new Date().toISOString(), ...event })) + '\n',
-      'utf8',
-    )
+  append(event) {
+    return this.enqueue(() => appendSessionEvent(this.file, event))
   }
 
-  async appendMessage(message) {
-    await this.append({ type: 'message', message })
-    await commitSessionWal(this.walFile, message)
+  appendMessage(message) {
+    return this.enqueue(async () => {
+      await appendSessionEvent(this.file, { type: 'message', message })
+      await commitSessionWal(this.walFile, message)
+    })
   }
 
-  async appendCheckpoint(event) {
-    await this.ready
-    await appendSessionWal(this.walFile, event)
+  appendCheckpoint(event) {
+    return this.enqueue(() => appendSessionWal(this.walFile, event))
   }
 
   static async load(cwd, id) {
     const file = path.join(sessionsDir(cwd), `${id}.jsonl`)
     const raw = await readFile(file, 'utf8')
+    let droppedLines = 0
     const events = raw
       .split('\n')
       .filter(Boolean)
@@ -132,6 +132,8 @@ export class Session {
         try {
           return JSON.parse(line)
         } catch {
+          // 无法解析的行计入 droppedLines 并跳过，交由调用方决定是否需要告警。
+          droppedLines += 1
           return null
         }
       })
@@ -141,7 +143,7 @@ export class Session {
     // 版本先判后读：未来版本必须当场拒绝，不能按旧含义解释新文件。
     const migrated = migrateSession(events, { id, file })
     const wal = migrateSession(await readSessionWal(session.walFile), { id, file: session.walFile })
-    return { session, events: migrated.events, walEvents: wal.events, format: migrated.from }
+    return { session, events: migrated.events, walEvents: wal.events, format: migrated.from, droppedLines }
   }
 
   // 会话分叉：从某一段历史另起一个会话，原会话一个字节都不动。
@@ -157,7 +159,7 @@ export class Session {
     const next = new Session(cwd)
     await next.ready
     const body = kept.map(event => JSON.stringify(event)).join('\n')
-    await writeFile(next.file, kept.length ? `${body}\n` : '', 'utf8')
+    await writeFileAtomic(next.file, kept.length ? `${body}\n` : '')
     return { id: next.id, events: kept.length, total: events.length, turn: cut }
   }
 
@@ -181,7 +183,7 @@ export class Session {
     // 备份放进 rewinds/ 子目录：直接放 sessions/ 里会被会话列表当成一个新会话（id 里允许点号）。
     const backupName = `${id}.${stamp}.jsonl`
     const backup = path.join(backupDir, backupName)
-    await writeFile(backup, `${events.map(event => JSON.stringify(event)).join('\n')}\n`, 'utf8')
+    await writeFileAtomic(backup, `${events.map(event => JSON.stringify(event)).join('\n')}\n`)
     const audit = {
       ts: new Date().toISOString(),
       type: 'rewind',
@@ -191,7 +193,7 @@ export class Session {
       backup: `rewinds/${backupName}`,
     }
     const next = [...kept, stampSessionEvent(audit)]
-    await writeFile(path.join(dir, `${id}.jsonl`), `${next.map(event => JSON.stringify(event)).join('\n')}\n`, 'utf8')
+    await writeFileAtomic(path.join(dir, `${id}.jsonl`), `${next.map(event => JSON.stringify(event)).join('\n')}\n`)
     return { id, turn: cut, kept: kept.length, removed: events.length - kept.length, backup }
   }
 

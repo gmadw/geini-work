@@ -286,7 +286,9 @@ kbd {
   position: relative;
   display: grid;
   grid-template-columns: var(--sidebar-w) minmax(0, 1fr) var(--panel-w);
-  height: 100dvh;
+  /* 软键盘弹出时由 app.js/viewport.js 把可视视口高度与偏移写进这两个变量，壳跟着缩到键盘上沿。 */
+  height: var(--app-height, 100dvh);
+  margin-top: var(--app-top, 0px);
   background: var(--paper);
   transition: grid-template-columns .26s var(--ease);
   padding:

@@ -1,7 +1,7 @@
 // AI生成
-import { appendFile, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { appendFile, readFile, unlink } from 'node:fs/promises'
 import { stampSessionEvent } from '../core/session/format.js'
+import { repairPartialLineTail, writeFileAtomic } from './fs-atomic.js'
 
 export function sessionWalFile(sessionFile) {
   return `${sessionFile.replace(/\.jsonl$/, '')}.wal`
@@ -30,6 +30,8 @@ export async function readSessionWal(file) {
 }
 
 export async function appendSessionWal(file, event) {
+  // WAL 与主会话一样是 JSONL 追加：崩溃留下的残缺尾行必须先修掉，否则新检查点会拼在半行后面。
+  await repairPartialLineTail(file)
   await appendFile(
     file,
     JSON.stringify(stampSessionEvent({ ts: new Date().toISOString(), ...event })) + '\n',
@@ -70,7 +72,5 @@ export async function commitSessionWal(file, message) {
     }
     return
   }
-  const temp = `${file}.${process.pid}-${randomUUID()}.tmp`
-  await writeFile(temp, `${remaining.map(event => JSON.stringify(event)).join('\n')}\n`, 'utf8')
-  await rename(temp, file)
+  await writeFileAtomic(file, `${remaining.map(event => JSON.stringify(event)).join('\n')}\n`)
 }

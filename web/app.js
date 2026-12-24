@@ -27,6 +27,8 @@ import { createDockSwitch } from './dock-switch.js'
 import { createHeadClusters } from './head-clusters.js'
 import { createStatusBar } from './status-bar.js'
 import { isLongPaste, normalizePastedDocument, pasteDocumentName } from './paste-doc.js'
+import { createViewportSync } from './viewport.js'
+import { initTheme, flipTheme } from './theme.js'
 
 const $ = selector => document.querySelector(selector)
 
@@ -885,30 +887,6 @@ function togglePanel(force) {
   }
   syncOverlay()
   if (open) sidePanel.repaint()
-}
-
-function applyTheme(theme) {
-  if (theme) document.documentElement.dataset.theme = theme
-  else delete document.documentElement.dataset.theme
-  const effective = theme || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-  els.themeToggle.setAttribute('aria-label', effective === 'dark' ? '切换到浅色' : '切换到深色')
-  els.themeToggle.title = els.themeToggle.getAttribute('aria-label')
-}
-
-function initTheme() {
-  const preset = document.documentElement.dataset.theme
-  if (preset === 'light' || preset === 'dark') return
-  const stored = localStorage.getItem('geini.theme')
-  applyTheme(stored === 'light' || stored === 'dark' ? stored : '')
-}
-
-function flipTheme() {
-  const dark = document.documentElement.dataset.theme
-    ? document.documentElement.dataset.theme === 'dark'
-    : window.matchMedia('(prefers-color-scheme: dark)').matches
-  const next = dark ? 'light' : 'dark'
-  localStorage.setItem('geini.theme', next)
-  applyTheme(next)
 }
 
 const LAYOUT_KEY = 'geini.layout'
@@ -4441,7 +4419,9 @@ async function handleHistoryAction(dataset) {
 
 function resizeInput() {
   els.input.style.height = 'auto'
-  els.input.style.height = `${Math.min(els.input.scrollHeight, Math.round(window.innerHeight * 0.34))}px`
+  // 键盘弹出后 innerHeight 可能还是整屏高度，用 visualViewport 的高度算上限，输入框才不会顶出屏幕。
+  const viewHeight = window.visualViewport?.height > 0 ? window.visualViewport.height : window.innerHeight
+  els.input.style.height = `${Math.min(els.input.scrollHeight, Math.round(viewHeight * 0.34))}px`
 }
 
 els.send.addEventListener('click', send)
@@ -4484,7 +4464,7 @@ els.assistantAutonomy?.addEventListener('click', () => toggleAssistantAutonomy()
 // 点开 ACP 或模型设置会弹出一张全屏面板，组里的列表顺手收起。
 els.acp?.addEventListener('click', () => headClusters.closeAll())
 els.model?.addEventListener('click', () => headClusters.closeAll())
-els.themeToggle.addEventListener('click', flipTheme)
+els.themeToggle.addEventListener('click', () => flipTheme(els.themeToggle))
 els.panelToggle.addEventListener('click', () => togglePanel())
 els.panelClose.addEventListener('click', () => togglePanel(false))
 els.timelineOpen.addEventListener('click', () => {
@@ -4876,10 +4856,26 @@ setInterval(async () => {
   }
 }, 15_000)
 
-initTheme()
+let viewportLogHeight = 0
+function onViewportChange() {
+  // 键盘弹出前消息区贴在底部的话，缩高后继续贴底；用户翻历史时不抢滚动位置。
+  const wasNearBottom = viewportLogHeight > 0 && els.log.scrollHeight - els.log.scrollTop - viewportLogHeight < JUMP_THRESHOLD
+  resizeInput()
+  viewportLogHeight = els.log.clientHeight
+  if (wasNearBottom) scrollToBottom(true)
+  else syncJumpLatest()
+  scheduleQnavPaint()
+}
+
+initTheme(els.themeToggle)
 repaintRails()
 sidePanel.paintSplit()
 syncOverlay()
+viewportLogHeight = els.log.clientHeight
+if (typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => { viewportLogHeight = els.log.clientHeight }).observe(els.log)
+}
+createViewportSync({ onChange: onViewportChange })
 resizeInput()
 els.introCwd.textContent = '—'
 refreshCommands()

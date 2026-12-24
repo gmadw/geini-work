@@ -77,7 +77,7 @@ export function resetRgCache() {
 function buildArgs(input, searchPath) {
   const mode = input.output_mode ?? 'content'
   const multilineJson = Boolean(input.multiline) && mode === 'content'
-  const args = ['--color', 'never', '--no-messages']
+  const args = ['--color', 'never', '--no-messages', '--with-filename']
   if (input['-i']) args.push('-i')
   if (input.glob) args.push('--glob', input.glob)
 

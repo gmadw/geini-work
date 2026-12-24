@@ -1,8 +1,7 @@
 
 import { spawn } from 'node:child_process'
 import { createReadStream } from 'node:fs'
-import { readFile, writeFile, mkdir } from 'node:fs/promises'
-import { readdir } from 'node:fs/promises'
+import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import readline from 'node:readline'
 import { resolveRgPath, runRipgrep } from './ripgrep.js'
@@ -21,20 +20,19 @@ import { createAdvisorTool } from './advisor.js'
 import { normalizeShellCommand } from './shell-command.js'
 import { selectShell } from './shell-runtime.js'
 import { mediaReferencesFromPaths } from './media.js'
+import { headTailPreview } from '../core/tool-output.js'
+import { formatLongBashOutput } from './bash-output.js'
 import { initToolRegistry, TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions } from './tool-registry.js'
 
 export { TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions }
 
 const MAX_OUTPUT = 30_000
+const BASH_CAPTURE_BYTES = 4 * 1024 * 1024
 const READ_LINE_LIMIT = 2000
 const SKIP_DIRS = new Set(['node_modules', '.git', '.geini', '.backup', 'dist', 'build', '.next', '__pycache__'])
 
 function truncate(text, limit = MAX_OUTPUT) {
-  if (text.length <= limit) return text
-  return (
-    text.slice(0, limit) +
-    `\n\n[... truncated ${text.length - limit} of ${text.length} chars ...]`
-  )
+  return headTailPreview(text, limit).text
 }
 
 function resolvePath(cwd, p) {
@@ -69,6 +67,12 @@ function globToRegExp(pattern) {
 }
 
 async function walk(root, onFile) {
+  // 先 stat 判断类型：path 指向单个文件时直接访问该文件，不能对文件 readdir 触发 ENOTDIR。
+  const info = await stat(root)
+  if (info.isFile()) {
+    await onFile(root)
+    return
+  }
   const entries = await readdir(root, { withFileTypes: true })
   for (const entry of entries) {
     if (entry.isDirectory()) {
@@ -134,11 +138,12 @@ async function editTool(input, ctx) {
 
 async function globTool(input, ctx) {
   const root = resolvePath(ctx.cwd, input.path ?? '.')
+  const rootIsFile = (await stat(root)).isFile()
   const re = globToRegExp(input.pattern)
   const matches = []
   await walk(root, async file => {
     const rel = path.relative(ctx.cwd, file).split(path.sep).join('/')
-    const rootRel = path.relative(root, file).split(path.sep).join('/')
+    const rootRel = rootIsFile ? path.basename(file) : path.relative(root, file).split(path.sep).join('/')
     if (re.test(rel) || re.test(rootRel)) matches.push(rel)
   })
   matches.sort()
@@ -148,6 +153,7 @@ async function globTool(input, ctx) {
 
 async function grepBuiltin(input, ctx) {
   const root = resolvePath(ctx.cwd, input.path ?? '.')
+  const rootIsFile = (await stat(root)).isFile()
   const flags = input['-i'] ? 'i' : ''
   const re = new RegExp(input.pattern, flags)
   const globRe = input.glob ? globToRegExp(input.glob) : null
@@ -157,7 +163,8 @@ async function grepBuiltin(input, ctx) {
 
   await walk(root, async file => {
     const rel = path.relative(ctx.cwd, file).split(path.sep).join('/')
-    const rootRel = path.relative(root, file).split(path.sep).join('/')
+    // 文件作为 root 时 path.relative(root, file) 是空串，glob 过滤必须退回文件名本身。
+    const rootRel = rootIsFile ? path.basename(file) : path.relative(root, file).split(path.sep).join('/')
     if (globRe && !globRe.test(rel) && !globRe.test(rootRel)) return
     let text
     try {
@@ -232,8 +239,10 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
 
     // 按字节收集，等子进程结束后再逐行判断 UTF-8 / GBK：cmd 与 javac 的中文
     // 报错是 GBK，而多数现代 CLI 是 UTF-8，只在开头猜编码会把其中一种弄成乱码。
-    const stdout = createBoundedBytes(MAX_OUTPUT * 4)
-    const stderr = createBoundedBytes(MAX_OUTPUT * 4)
+    // 采集缓冲放宽到单流 4 MiB，把完整输出交给 bashTool 归档到文件后再做头尾预览；
+    // 不能在子进程结束前先截到 30k，否则归档文件拿到的也是丢掉中段的残文。
+    const stdout = createBoundedBytes(BASH_CAPTURE_BYTES)
+    const stderr = createBoundedBytes(BASH_CAPTURE_BYTES)
     child.stdout?.on('data', chunk => stdout.add(chunk))
     child.stderr?.on('data', chunk => stderr.add(chunk))
     const timeoutMs = timeout ?? 120_000
@@ -244,10 +253,7 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
     let settleBackground = null
     let forcedFinish = null
 
-    const decoded = buffer => {
-      const text = decodeProcessOutput(buffer.buffer)
-      return buffer.truncated ? `${text}\n[... output truncated ...]` : text
-    }
+    const decoded = buffer => decodeProcessOutput(buffer.buffer)
 
     const collect = code => {
       const parts = []
@@ -255,6 +261,9 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
       const errText = decoded(stderr)
       if (outText.trim()) parts.push(outText.trimEnd())
       if (errText.trim()) parts.push(`[stderr]\n${errText.trimEnd()}`)
+      if (stdout.truncated || stderr.truncated) {
+        parts.push('[capture limit] 输出超过单流 4 MiB 采集缓冲，超出部分未保留；长日志请重定向到文件后用 Read 分页读取')
+      }
       return { parts, code }
     }
 
@@ -274,7 +283,7 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
         parts.push(`[sandbox] 该命令在 bwrap 内执行：根只读，只有工作区与 /tmp 可写${sandbox?.network !== 'host' ? '，且无网络' : ''}`)
       }
       parts.push(`[exit code: ${code}]`)
-      resolve({ text: truncate(parts.join('\n')), background: null })
+      resolve({ text: parts.join('\n'), background: null })
     }
 
     const timer = setTimeout(() => {
@@ -318,7 +327,7 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
       if (backgrounded) {
         const { parts } = collect(code)
         parts.push(`[exit code: ${code}]`)
-        settleBackground?.({ code, output: truncate(parts.join('\n')), durationMs: Date.now() - startedAt })
+        settleBackground?.({ code, output: parts.join('\n'), durationMs: Date.now() - startedAt })
         return
       }
       finish(code)
@@ -354,7 +363,8 @@ async function bashTool(input, ctx) {
     const handle = ctx.startBackground({ command: input.command, ...result.background })
     if (handle) return backgroundToolResult(handle, result.text)
   }
-  return result.text
+  const text = result.text
+  return text.length <= MAX_OUTPUT ? text : formatLongBashOutput(text, ctx, MAX_OUTPUT)
 }
 
 // 媒体工具不能把几 MB 的 base64 塞进 tool_result 文本里：那会烧掉上下文，模型也读不懂。

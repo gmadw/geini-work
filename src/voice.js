@@ -1,8 +1,6 @@
 // 语音模型运行时：ASR（语音转文字）、TTS（文字转语音）、本机录音与播放。
 // 配置与协议判定在 core/voice.js；这里只负责网络调用与操作系统交互。
 
-import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -339,218 +337,11 @@ export async function synthesizeSpeech(text, { config, maxChars = 4000, format }
   }
 }
 
-// ——— 本机录音 ———
+import { startMicRecording } from './voice-recorder.js'
+import { playAudioFile } from './voice-player.js'
 
-function findOnPath(name) {
-  const pathEnv = process.env.PATH ?? process.env.Path ?? ''
-  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue
-    for (const ext of exts) {
-      const full = path.join(dir, name + ext)
-      try {
-        if (statSync(full).isFile()) return full
-      } catch {
-        // 继续找
-      }
-    }
-  }
-  return null
-}
-
-const WINDOWS_RECORD_SCRIPT = `param([string]$OutFile, [string]$StopFile, [int]$MaxMs = 10000)
-$ErrorActionPreference = 'Stop'
-Add-Type -Namespace GeiniNative -Name Mci -MemberDefinition @"
-[DllImport("winmm.dll", CharSet = CharSet.Unicode)]
-public static extern int mciSendString(string command, System.Text.StringBuilder returnValue, int returnLength, System.IntPtr hwndCallback);
-"@
-function Invoke-Mci([string]$cmd) {
-  $sb = New-Object System.Text.StringBuilder 256
-  $r = [GeiniNative.Mci]::mciSendString($cmd, $sb, 256, [IntPtr]::Zero)
-  if ($r -ne 0) { throw "mciSendString '$cmd' failed with code $r" }
-  return $sb.ToString()
-}
-$opened = $false
-try {
-  Invoke-Mci "open new type waveaudio alias geini_mic" | Out-Null
-  $opened = $true
-  Invoke-Mci "set geini_mic time format ms bitspersample 16 channels 1 samplespersec 16000 bytespersec 32000 alignment 2" | Out-Null
-  Invoke-Mci "record geini_mic" | Out-Null
-  $deadline = [DateTime]::UtcNow.AddMilliseconds($MaxMs)
-  while ([DateTime]::UtcNow -lt $deadline) {
-    if (Test-Path -LiteralPath $StopFile) { break }
-    Start-Sleep -Milliseconds 50
-  }
-  Invoke-Mci "stop geini_mic" | Out-Null
-  if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
-  $safe = $OutFile.Replace('"', '')
-  Invoke-Mci ('save geini_mic "' + $safe + '"') | Out-Null
-  Invoke-Mci "close geini_mic" | Out-Null
-  $opened = $false
-} catch {
-  if ($opened) { try { [GeiniNative.Mci]::mciSendString("close geini_mic", $null, 0, [IntPtr]::Zero) | Out-Null } catch {} }
-  [Console]::Error.WriteLine($_.Exception.Message)
-  exit 1
-}
-`
-
-function recorderSpec({ platform, outFile, stopFile, seconds }) {
-  const override = String(process.env.GEINI_MIC_CMD ?? '').trim()
-  if (override) {
-    const args = override.split(/\s+/).filter(Boolean).map(part => part.replaceAll('{file}', outFile).replaceAll('{seconds}', String(seconds)))
-    return { cmd: args[0], args: args.slice(1), shell: false, stop: 'signal', graceMs: 1500 }
-  }
-  if (platform === 'win32') {
-    // 脚本文件单独落盘，避免 -Command 引号转义问题。
-    return { script: WINDOWS_RECORD_SCRIPT, shell: 'powershell', stop: 'file', graceMs: 2500 }
-  }
-  if (platform === 'darwin') {
-    const ffmpeg = findOnPath('ffmpeg')
-    if (ffmpeg) {
-      return {
-        cmd: ffmpeg,
-        args: ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'avfoundation', '-i', ':0', '-t', String(seconds), '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', outFile],
-        stop: 'signal',
-        graceMs: 1500,
-      }
-    }
-    return null
-  }
-  const arecord = findOnPath('arecord')
-  if (arecord) {
-    return {
-      cmd: arecord,
-      args: ['-q', '-f', 'S16_LE', '-r', '16000', '-c', '1', '-t', 'wav', '-d', String(seconds), outFile],
-      stop: 'signal',
-      graceMs: 1500,
-    }
-  }
-  const ffmpeg = findOnPath('ffmpeg')
-  if (ffmpeg) {
-    return {
-      cmd: ffmpeg,
-      args: ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'pulse', '-i', 'default', '-t', String(seconds), '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', outFile],
-      stop: 'signal',
-      graceMs: 1500,
-    }
-  }
-  return null
-}
-
-/**
- * 开始录音（16 kHz 单声道 16-bit WAV），到秒数或调用 stop() 结束。
- * 返回 { done, stop, cancel }；done 解析为 { file, bytes, format, cleanup }。
- */
-export function startMicRecording({ seconds, dir } = {}) {
-  const limitSeconds = Math.min(60, Math.max(1, Math.round(Number(seconds) || 10)))
-  let stopRequested = false
-  let cancelRequested = false
-  let stopHandler = null
-  const requestStop = () => {
-    stopRequested = true
-    stopHandler?.()
-  }
-  const done = (async () => {
-    const work = await mkdtemp(path.join(dir ?? tmpdir(), 'geini-mic-'))
-    const cleanup = () => rm(work, { recursive: true, force: true }).catch(() => {})
-    const outFile = path.join(work, 'mic.wav')
-    const stopFile = path.join(work, 'stop')
-    const spec = recorderSpec({ platform: process.platform, outFile, stopFile, seconds: limitSeconds })
-    if (!spec) {
-      await cleanup()
-      throw new Error('找不到录音工具：Windows 用系统自带录音，Linux 需要 arecord 或 ffmpeg，macOS 需要 ffmpeg；也可用 GEINI_MIC_CMD 指定录音命令（{file}、{seconds} 占位）。')
-    }
-    let cmd = spec.cmd
-    let args = spec.args
-    if (spec.script) {
-      const scriptFile = path.join(work, 'record.ps1')
-      await writeFile(scriptFile, spec.script, 'utf8')
-      cmd = findOnPath('powershell') ?? findOnPath('pwsh') ?? 'powershell.exe'
-      args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptFile, '-OutFile', outFile, '-StopFile', stopFile, '-MaxMs', String(limitSeconds * 1000)]
-    }
-    const child = spawn(cmd, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
-    let stderr = ''
-    child.stderr?.on('data', chunk => {
-      if (stderr.length < 4000) stderr += String(chunk)
-    })
-    const writeStop = () => {
-      if (spec.stop === 'file') writeFile(stopFile, '1').catch(() => {})
-      else {
-        try {
-          child.kill(process.platform === 'win32' ? undefined : 'SIGINT')
-        } catch {
-          // 进程可能已经退出
-        }
-        setTimeout(() => {
-          if (child.exitCode === null && child.signalCode === null) {
-            try {
-              child.kill()
-            } catch {
-              // 忽略
-            }
-          }
-        }, spec.graceMs ?? 1500).unref?.()
-      }
-    }
-    stopHandler = writeStop
-    if (stopRequested) writeStop()
-    const outcome = await new Promise(resolve => {
-      let settled = false
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        try {
-          child.kill()
-        } catch {
-          // 忽略
-        }
-        resolve({ error: new Error(`录音超时（${limitSeconds + 8} 秒仍未结束）`) })
-      }, limitSeconds * 1000 + 8000)
-      timer.unref?.()
-      child.once('error', error => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        resolve({ error: new Error(`启动录音工具失败：${error.message}`) })
-      })
-      child.once('close', (code, signal) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        resolve({ code, signal })
-      })
-    })
-    if (cancelRequested) {
-      await cleanup()
-      throw new Error('已取消录音')
-    }
-    if (outcome.error) {
-      await cleanup()
-      throw outcome.error
-    }
-    let bytes = 0
-    try {
-      const info = await readFile(outFile)
-      bytes = info.length
-    } catch {
-      bytes = 0
-    }
-    if (bytes <= 128) {
-      const reason = stderr.trim().split(/\r?\n/).pop() || (outcome.code ? `退出码 ${outcome.code}` : '没有录到声音')
-      await cleanup()
-      throw new Error(`录音失败：${reason}`)
-    }
-    return { file: outFile, bytes, format: 'wav', cleanup }
-  })()
-  return {
-    done,
-    stop: requestStop,
-    cancel: () => {
-      cancelRequested = true
-      requestStop()
-    },
-  }
-}
+export { recorderSpec, recorderMissingMessage, startMicRecording } from './voice-recorder.js'
+export { stopPlayback, playerSpec, playerMissingMessage, parseMediaPlayerInfo, playAudioFile } from './voice-player.js'
 
 // 录音并识别：TUI / REPL 的 /mic 共用。
 export async function recordAndTranscribe({ config, seconds, onStart } = {}) {
@@ -564,7 +355,7 @@ export async function recordAndTranscribe({ config, seconds, onStart } = {}) {
     const audio = await recorder.done
     try {
       const buffer = await readFile(audio.file)
-      const result = await transcribeAudio(buffer, { config, format: 'wav' })
+      const result = await transcribeAudio(buffer, { config, format: audio.format ?? 'wav' })
       return { ...result, bytes: buffer.length }
     } finally {
       await audio.cleanup?.()
@@ -572,85 +363,6 @@ export async function recordAndTranscribe({ config, seconds, onStart } = {}) {
   } catch (error) {
     // 录音本身失败时 done 已经 reject；这里只透传
     throw error
-  }
-}
-
-// ——— 本机播放 ———
-
-let currentPlayback = null
-
-export function stopPlayback() {
-  const active = currentPlayback
-  if (!active) return
-  currentPlayback = null
-  try {
-    active.child.kill()
-  } catch {
-    // 已退出
-  }
-  active.cleanup?.()
-}
-
-function playerSpec({ file, format, platform }) {
-  const ext = String(format || path.extname(file).replace(/^\./, '') || 'wav').toLowerCase()
-  if (platform === 'win32') {
-    if (ext === 'wav') {
-      const safe = file.replace(/'/g, "''")
-      const script = `$p = New-Object System.Media.SoundPlayer -ArgumentList '${safe}'; $p.PlaySync()`
-      return { cmd: findOnPath('powershell') ?? 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', script] }
-    }
-    const ffplay = findOnPath('ffplay')
-    if (ffplay) return { cmd: ffplay, args: ['-nodisp', '-autoexit', '-loglevel', 'quiet', file] }
-    // 没装 ffplay 时退到 WPF MediaPlayer（Windows PowerShell 5.1 默认 STA，能播 mp3）。
-    const safe = file.replace(/'/g, "''")
-    const script = [
-      'Add-Type -AssemblyName PresentationCore',
-      `$p = New-Object System.Windows.Media.MediaPlayer`,
-      `$p.Open([Uri]'${safe}')`,
-      '$p.Play()',
-      '$deadline = (Get-Date).AddSeconds(10)',
-      'while (-not $p.NaturalDuration.HasTimeSpan -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 50 }',
-      'if ($p.NaturalDuration.HasTimeSpan) {',
-      '  $ms = $p.NaturalDuration.TimeSpan.TotalMilliseconds + 400',
-      '  Start-Sleep -Milliseconds ([int]$ms)',
-      '} else { Start-Sleep -Seconds 3 }',
-    ].join('; ')
-    return { cmd: findOnPath('powershell') ?? 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', script] }
-  }
-  if (platform === 'darwin') return { cmd: 'afplay', args: [file] }
-  if (ext === 'wav') {
-    const player = findOnPath('paplay') ?? findOnPath('pw-play') ?? findOnPath('aplay')
-    if (player) return { cmd: player, args: [file] }
-  }
-  const ffplay = findOnPath('ffplay')
-  if (ffplay) return { cmd: ffplay, args: ['-nodisp', '-autoexit', '-loglevel', 'quiet', file] }
-  return null
-}
-
-export function playAudioFile(file, { format, cleanup } = {}) {
-  stopPlayback()
-  const spec = playerSpec({ file, format: format ?? path.extname(file).replace(/^\./, ''), platform: process.platform })
-  if (!spec) {
-    cleanup?.()
-    throw new Error('当前系统找不到可用的音频播放器（Linux 需要 paplay / aplay / ffplay；非 WAV 格式建议把 voice.format 设为 wav）。')
-  }
-  const child = spawn(spec.cmd, spec.args, { stdio: 'ignore', windowsHide: true })
-  const entry = { child, cleanup }
-  currentPlayback = entry
-  const finished = new Promise(resolve => {
-    const done = ok => {
-      if (currentPlayback === entry) currentPlayback = null
-      cleanup?.()
-      resolve(ok)
-    }
-    child.once('error', () => done(false))
-    child.once('close', code => done(code === 0))
-  })
-  return {
-    finished,
-    stop: () => {
-      if (currentPlayback === entry) stopPlayback()
-    },
   }
 }
 
@@ -664,6 +376,6 @@ export async function speakTextAloud(text, { config } = {}) {
   const file = path.join(dir, `speech.${result.format}`)
   await writeFile(file, result.audio)
   const cleanup = () => rm(dir, { recursive: true, force: true }).catch(() => {})
-  const playback = playAudioFile(file, { format: result.format, cleanup })
+  const playback = await playAudioFile(file, { format: result.format, cleanup })
   return { ...playback, text: result.text, format: result.format, model: result.model }
 }

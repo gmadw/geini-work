@@ -107,7 +107,10 @@ export function renderStatusBar(state, info = {}, now = Date.now(), scroll = sta
     const queued = state.queued?.length ?? 0
     parts.push(`Enter 排队${queued ? `(${queued})` : ''} · Ctrl+O 插队`)
   } else if (state.selectMode) {
-    parts.push(`${COLORS.accent}SELECT: drag to select and copy · Ctrl+G to exit${COLORS.reset}`)
+    const exit = state.touchHost ? 'Alt+←' : 'Ctrl+G'
+    parts.push(state.touchMode
+      ? `${COLORS.accent}TOUCH: swipe scroll · tap for keyboard · Alt+← mouse mode${COLORS.reset}`
+      : `${COLORS.accent}SELECT: drag to select and copy · ${exit} to exit${COLORS.reset}`)
   } else {
     if (state.nativeScroll) {
       const full = 'Enter send · wheel/scrollbar scroll · Ctrl+Shift+C copy'
@@ -120,9 +123,10 @@ export function renderStatusBar(state, info = {}, now = Date.now(), scroll = sta
       parts.push(state.status || pick)
     } else {
       const scrollHint = state.mouseAvailable === false ? 'Ctrl+↑↓/PgUp/PgDn' : 'wheel/PgUp/PgDn'
-      const selectHint = state.mouseAvailable === false ? 'Ctrl+G select' : 'drag select · Ctrl+G select'
+      const toggleName = state.touchHost ? 'Alt+←' : 'Ctrl+G'
+      const selectHint = state.mouseAvailable === false ? `${toggleName} select` : `drag select · ${toggleName} select`
       const full = `Enter send · ${selectHint} · ${scrollHint} scroll`
-      const compact = `Enter send · Ctrl+G select · ${scrollHint} scroll`
+      const compact = `Enter send · ${toggleName} select · ${scrollHint} scroll`
       const fits = !maxWidth || displayWidth(full) <= maxWidth
       parts.push(state.status || (fits ? full : compact))
     }
