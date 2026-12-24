@@ -17944,9 +17944,31 @@ await check('trace export: ledger JSONL maps to deterministic OTLP spans', async
   assert.equal(attr(spans[1], 'gen_ai.usage.input_tokens').intValue, '100')
   assert.equal(attr(spans[2], 'gen_ai.tool.name').stringValue, 'Read')
   assert.equal(attr(spans[2], 'geini.tool.ok').boolValue, true)
+  assert.equal(attr(spans[0], 'geini.prompt'), undefined, '默认只导出元数据，不带提示词原文')
+  assert.equal(attr(spans[1], 'geini.response'), undefined, '默认不带模型回复原文')
+  assert.equal(attr(spans[2], 'geini.tool.input'), undefined, '默认不带工具入参')
+  assert.equal(attr(spans[2], 'geini.tool.result'), undefined, '默认不带工具结果预览')
   assert.equal(spans[0].status.code, 1)
   assert.equal(spans[1].status.code, 1)
   assert.equal(spans[2].status.code, 1)
+
+  const withContent = buildTraceExport(entries, { session: 's-trace', workspace: '/w', includeContent: true })
+  const contentSpans = withContent.resourceSpans[0].scopeSpans[0].spans
+  const contentAttr = (span, key) => span.attributes.find(item => item.key === key)?.value
+  assert.match(contentAttr(contentSpans[0], 'geini.prompt').stringValue, /hello trace/)
+  assert.match(contentAttr(contentSpans[1], 'geini.response').stringValue, /use tool/)
+  assert.match(contentAttr(contentSpans[2], 'geini.tool.input').stringValue, /a\.txt/)
+  assert.match(contentAttr(contentSpans[2], 'geini.tool.result').stringValue, /file content/)
+
+  for (const endStatus of ['aborted', 'stopped']) {
+    const stoppedEntries = entries.map(entry =>
+      entry.event === 'turn_end' ? { ...entry, status: endStatus, endReason: endStatus } : entry,
+    )
+    const stopped = buildTraceExport(stoppedEntries, { session: 's-trace', workspace: '/w' })
+    const stoppedTurn = stopped.resourceSpans[0].scopeSpans[0].spans[0]
+    assert.equal(stoppedTurn.status.code, 2, `${endStatus} 不能误标为 OK`)
+    assert.match(stoppedTurn.status.message, new RegExp(endStatus))
+  }
 
   const again = buildTraceExport(entries, { session: 's-trace', workspace: '/w' })
   assert.deepEqual(again, trace, 'export is deterministic for the same ledger')
@@ -17967,6 +17989,9 @@ await check('trace export: ledger JSONL maps to deterministic OTLP spans', async
     assert.equal(parsed.resourceSpans[0].scopeSpans[0].spans.length, 3)
     assert.equal(parsed.resourceSpans[0].resource.attributes.some(item => item.key === 'geini.session'), true)
     assert.deepEqual(report.trace, parsed)
+    assert.ok(!report.text.includes('hello trace'), 'buildReport 默认不导出 prompt 原文')
+    const withContentReport = await buildReport({ cwd: dir, id: session.id, file: session.file, format: 'otlp', includeContent: true })
+    assert.ok(withContentReport.text.includes('hello trace'), 'includeContent 显式打开后才带 prompt 预览')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -28345,6 +28370,192 @@ await check('repair: 未闭合 tool_use 按 WAL 结果/已开始/未开始三级
     assert.equal((await Session.load(dir, 'rw-wal')).walEvents.length, 0, 'rewind 必须清理残留 .wal')
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('otel: 默认关闭不静默外发、不导出 prompt/input 原文，跨批次配对并经 OTLP HTTP 与 JSONL 导出', async () => {
+  const { resolveOtelOptions, createOtelExporter } = await import('../src/otel-exporter.js')
+  const { ledgerEventsToSpans } = await import('../core/otel.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-p3-otel-'))
+  try {
+    assert.equal(resolveOtelOptions({}, dir, { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:9' }).enabled, false, '仅存在端点环境变量不自动开启外发')
+    assert.equal(resolveOtelOptions({ otel: { enabled: false } }, dir, { GEINI_OTEL_ENABLED: '' }).enabled, false)
+    assert.equal(createOtelExporter({ enabled: false }), null)
+
+    let seq = 0
+    const events = [
+      { event: 'turn_start', data: { turn: 1, model: 'm', provider: 'p', prompt: 'SECRET_PROMPT_TEXT' }, tsMs: 1000 },
+      { event: 'model_request', data: { turn: 1, round: 1, toolCount: 1 }, tsMs: 1010 },
+      {
+        event: 'model_response',
+        data: { turn: 1, round: 1, durationMs: 20, stopReason: 'tool_use', toolCalls: 1, said: 'SECRET_SAID_TEXT', usage: { inputTotal: 120, output: 15 }, cost: { total: 0.01 } },
+        tsMs: 1030,
+      },
+      { event: 'tool_call', data: { turn: 1, round: 1, id: 't1', name: 'Read', input: { command: 'SECRET_COMMAND_TEXT' } }, tsMs: 1031 },
+      { event: 'tool_result', data: { turn: 1, round: 1, id: 't1', name: 'Read', ok: true, durationMs: 9 }, tsMs: 1040 },
+      { event: 'subagent_start', data: { turn: 1, id: 's1', kind: 'task', role: 'worker' }, tsMs: 1041 },
+      { event: 'subagent_end', data: { turn: 1, id: 's1', kind: 'task', ok: true, durationMs: 30, usage: { inputTotal: 50, output: 5 }, cost: { total: 0.005 } }, tsMs: 1071 },
+      { event: 'turn_end', data: { turn: 1, status: 'completed', endReason: 'completed', durationMs: 100, rounds: 1, usage: { inputTotal: 120, output: 15 }, cost: { total: 0.02 } }, tsMs: 1100 },
+    ]
+    const spans = ledgerEventsToSpans(events, {
+      newTraceId: () => 'a'.repeat(32),
+      newSpanId: () => (++seq).toString(16).padStart(16, '0'),
+      nowMs: 2000,
+    })
+    const names = spans.map(span => span.name)
+    assert.ok(names.includes('agent.turn') && names.includes('chat') && names.includes('subagent task') && names.includes('execute_tool Read'), `span 需覆盖 turn/chat/子代理/工具：${names}`)
+    const spanOf = name => spans.find(span => span.name === name)
+    const turnSpan = spanOf('agent.turn')
+    const chatSpan = spanOf('chat')
+    const subSpan = spanOf('subagent task')
+    assert.equal(chatSpan.parentSpanId, turnSpan.spanId, 'chat span 挂在 turn 下')
+    assert.equal(subSpan.parentSpanId, turnSpan.spanId, '子代理 span 挂在 turn 下')
+    assert.equal(turnSpan.traceId, chatSpan.traceId)
+    const attrValue = (span, key) => span.attributes.find(item => item.key === key)?.value
+    assert.equal(attrValue(turnSpan, 'geini.cost.total').doubleValue, 0.02)
+    assert.equal(attrValue(chatSpan, 'geini.cost.total').doubleValue, 0.01)
+    assert.equal(attrValue(chatSpan, 'gen_ai.usage.input_tokens').intValue, '120')
+    assert.equal(attrValue(subSpan, 'geini.cost.total').doubleValue, 0.005)
+    assert.equal(turnSpan.status.code, 1)
+    const json = JSON.stringify(spans)
+    assert.ok(!json.includes('SECRET_PROMPT_TEXT') && !json.includes('SECRET_COMMAND_TEXT') && !json.includes('SECRET_SAID_TEXT'), 'OTel 属性绝不携带 prompt、回复或命令原文')
+    for (const span of spans) {
+      assert.deepEqual(Object.keys(span).filter(key => !['traceId', 'spanId', 'parentSpanId', 'name', 'kind', 'startTimeUnixNano', 'endTimeUnixNano', 'attributes', 'status'].includes(key)), [], `span 不得带内部跟踪字段：${span.name}`)
+    }
+
+    const stopped = ledgerEventsToSpans(
+      events.map(entry => entry.event === 'turn_end' ? { ...entry, data: { ...entry.data, status: 'stopped', endReason: 'stopped' } } : entry),
+      { newTraceId: () => 'b'.repeat(32), newSpanId: () => (++seq).toString(16).padStart(16, '0'), nowMs: 2000 },
+    ).find(span => span.name === 'agent.turn')
+    assert.equal(stopped.status.code, 2, 'stopped 轮次不能误标 OK')
+    assert.match(stopped.status.message, /stopped/)
+
+    // 默认 flush 不强关未闭合 span；close() 收口并 await 到导出完成。
+    const file1 = path.join(dir, 'default-flush.jsonl')
+    const exp1 = createOtelExporter({ enabled: true, file: file1 })
+    exp1.record('turn_start', { turn: 1, model: 'm' })
+    assert.equal((await exp1.flush()).spans, 0, '默认 flush 不 finalize 打开的 turn span')
+    exp1.record('turn_end', { turn: 1, status: 'completed', endReason: 'completed', durationMs: 10 })
+    assert.equal((await exp1.flush()).spans, 1)
+    assert.equal((await readFile(file1, 'utf8')).trim().split('\n').length, 1)
+
+    const file2 = path.join(dir, 'close-finalize.jsonl')
+    const exp2 = createOtelExporter({ enabled: true, file: file2 })
+    exp2.record('turn_start', { turn: 2, model: 'm' })
+    await exp2.close()
+    const closedLines = (await readFile(file2, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    assert.equal(closedLines.length, 1, 'close() 必须收口未闭合 span 并等待写入完成')
+    assert.equal(closedLines[0].name, 'agent.turn')
+    await exp2.close()
+    assert.equal((await readFile(file2, 'utf8')).trim().split('\n').length, 1, '重复 close 幂等，不重复导出')
+
+    // 真实 OTLP/HTTP JSON 端点：带会话 Agent 跑一个回合，自动 flush + 显式 await close 幂等串联
+    const requests = []
+    const httpServer = http.createServer((req, res) => {
+      let body = ''
+      req.on('data', chunk => { body += chunk })
+      req.on('end', () => {
+        requests.push({ url: req.url, header: req.headers['x-otel-test'], body })
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{}')
+      })
+    })
+    await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve))
+    const endpointBase = `http://127.0.0.1:${httpServer.address().port}`
+    await writeFile(path.join(dir, 'note.txt'), 'file body FILE_SECRET_4455')
+    const agent = new Agent({
+      config: {
+        model: 'mock',
+        mock: true,
+        permissionMode: 'bypassPermissions',
+        maxRounds: 5,
+        otel: { enabled: true, endpoint: endpointBase, headers: { 'x-otel-test': 'yes-1' } },
+      },
+      cwd: dir,
+      session: new Session(dir, { id: 'otel-session' }),
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map(), memory: [] },
+    })
+    try {
+      await agent.init()
+      agent.client.setScenario([
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: path.join(dir, 'note.txt') } }] },
+        { role: 'assistant', content: [{ type: 'text', text: '已读完' }] },
+      ])
+      await agent.send('TOP_SECRET_USER_PROMPT_123 读取 note.txt')
+      await agent.close()
+      assert.ok(requests.length >= 1, `OTLP 端点应收到 POST，实际收到 ${requests.length} 次`)
+      assert.equal(requests[0].url, '/v1/traces')
+      assert.equal(requests[0].header, 'yes-1')
+      const allBody = requests.map(item => item.body).join('\n')
+      assert.ok(!allBody.includes('TOP_SECRET_USER_PROMPT_123') && !allBody.includes('FILE_SECRET_4455'), '导出的 trace 不含用户提问或文件内容')
+      const exportedNames = [...allBody.matchAll(/"name":\s*"([^"]+)"/g)].map(match => match[1])
+      assert.ok(exportedNames.includes('agent.turn') && exportedNames.includes('chat') && exportedNames.includes('execute_tool Read'), '包含 turn 根 span、chat 模型 span 与工具子 span')
+    } finally {
+      await agent.close().catch(() => {})
+      httpServer.closeAllConnections?.()
+      await new Promise(resolve => httpServer.close(resolve))
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻译', async () => {
+  const i18n = await import('../core/i18n.js')
+  const webI18n = await import('../web/i18n.js')
+  assert.equal(i18n.parseLanguage('zh-CN'), 'zh')
+  assert.equal(i18n.parseLanguage('en-US'), 'en')
+  assert.equal(i18n.parseLanguage('xx'), null)
+  assert.throws(() => i18n.setLanguage('xx'), /language must be one of/)
+  i18n.setLanguage('zh')
+  assert.equal(i18n.t('需要你决定'), '需要你决定')
+  i18n.setLanguage('en')
+  assert.equal(i18n.t('需要你决定'), 'Your decision')
+  assert.equal(i18n.t('输入 1-{count} 选择选项，直接写文字就是自定义答案，直接回车取消 > ', { count: 3 }), 'Type 1-3 to choose, type any text as a custom answer, or press Enter to cancel > ')
+  assert.equal(webI18n.translateWebText('模型设置'), 'Model settings')
+  assert.equal(webI18n.translateWebText('第 3 项'), 'Option 3')
+  assert.equal(webI18n.translateWebText('默认权限'), 'Default permissions')
+  i18n.setLanguage('zh')
+  assert.equal(webI18n.translateWebText('模型设置'), '模型设置')
+  const { DEFAULTS } = await import('../src/config.js')
+  assert.equal(DEFAULTS.language, 'zh')
+})
+
+await check('phase3: A/B 开关控制并行提示、旧调度名单、Recall 提示与记忆排序', async () => {
+  const { recallHintFor, RECALL_HINT, RECALL_HANDLE_HINT } = await import('../src/recall-hints.js')
+  assert.equal(recallHintFor({ recallPrompt: 'legacy' }), RECALL_HINT)
+  assert.equal(recallHintFor({}), RECALL_HANDLE_HINT)
+  assert.match(RECALL_HANDLE_HINT, /handle/)
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-p3-switch-'))
+  try {
+    const makeAgent = async config => {
+      const agent = new Agent({
+        config: { model: 'mock', mock: true, ...config },
+        cwd: dir,
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime: { hooks: {}, skills: new Map(), memory: [] },
+      })
+      await agent.init()
+      return agent
+    }
+    const normal = await makeAgent({})
+    assert.match(normal.system, /只读工具并行/, '默认注入只读并行指引')
+    await normal.close?.()
+    const promptOff = await makeAgent({ toolSchedulingPrompt: false })
+    assert.doesNotMatch(promptOff.system, /只读工具并行/, 'toolSchedulingPrompt=false 关闭并行指引')
+    await promptOff.close?.()
+    const legacy = await makeAgent({ toolSchedulingStrategy: 'legacy' })
+    assert.doesNotMatch(legacy.system, /只读工具并行/, 'legacy 策略包不注入并行指引')
+    await legacy.close?.()
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
   }
 })
 

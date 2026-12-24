@@ -82,9 +82,11 @@ function costAttributes(cost) {
 }
 
 // 账本是纯 JSONL 文本行（或已解析的 ledger 事件）→ OTLP/JSON。
+// 默认只导出元数据（模型、轮次、工具名、耗时、状态、用量与成本）；prompt、回复与工具入参/结果预览
+// 仅在显式 includeContent: true 时导出，避免离线分享 trace 时顺带泄露用户内容。
 export function buildTraceExport(
   entries = [],
-  { session = '', workspace = '', serviceName = 'geini', traceId = null, now = 0 } = {},
+  { session = '', workspace = '', serviceName = 'geini', traceId = null, now = 0, includeContent = false } = {},
 ) {
   const turns = groupTurns(entries)
   const resolvedTraceId = /^[0-9a-f]{32}$/i.test(String(traceId ?? ''))
@@ -100,14 +102,16 @@ export function buildTraceExport(
     const turnSpanId = hashHex(`${resolvedTraceId}|turn|${turn.turn}`, 16)
     const endStatus = turn.end?.status
     const endReason = turn.end?.endReason ?? null
-    const failed = endStatus === 'error' || endReason === 'error'
+    // aborted / stopped 也是非正常结束，不能按 OK 导出；只有 completed 才算成功。
+    const abnormalStatus = new Set(['error', 'aborted', 'stopped', 'budget_limited'])
+    const failed = abnormalStatus.has(endStatus) || abnormalStatus.has(endReason)
     const turnAttrs = {
       'gen_ai.operation.name': 'invoke_agent',
       'gen_ai.request.model': turn.start?.model ?? '',
       'geini.session': session,
       'geini.workspace': workspace,
       'geini.turn': turn.turn,
-      'geini.prompt': preview(turn.start?.prompt ?? '', 300),
+      ...(includeContent ? { 'geini.prompt': preview(turn.start?.prompt ?? '', 300) } : {}),
       'geini.status': endStatus ?? 'interrupted',
       'geini.end_reason': endReason ?? '',
       'geini.rounds': turn.roundList.length,
@@ -123,7 +127,11 @@ export function buildTraceExport(
       startTimeUnixNano: toUnixNano(startMs),
       endTimeUnixNano: toUnixNano(endMs),
       attributes: attributesOf(turnAttrs),
-      status: !turn.end ? statusOf(STATUS.unset) : failed ? statusOf(STATUS.error, String(endReason ?? endStatus ?? '')) : statusOf(STATUS.ok),
+      status: !turn.end
+        ? statusOf(STATUS.unset)
+        : failed
+          ? statusOf(STATUS.error, String(endReason ?? endStatus ?? ''))
+          : statusOf(STATUS.ok),
     })
 
     for (const round of turn.roundList) {
@@ -141,7 +149,7 @@ export function buildTraceExport(
         'geini.duration_ms': durationMs,
         'geini.stop_reason': response?.stopReason ?? '',
         'geini.tool_calls': response?.toolCalls ?? round.calls.length,
-        'geini.response': preview(response?.said ?? '', 300),
+        ...(includeContent ? { 'geini.response': preview(response?.said ?? '', 300) } : {}),
         ...usageAttributes(response?.usage ?? {}),
         ...costAttributes(response?.cost),
       }
@@ -174,8 +182,10 @@ export function buildTraceExport(
           'geini.tool.ok': ok,
           'geini.tool.duration_ms': toolDuration,
           'geini.tool.blocked_by': result?.blockedBy ?? '',
-          'geini.tool.input': preview(JSON.stringify(call.input ?? {}), 300),
-          'geini.tool.result': preview(result?.preview ?? '', 300),
+          ...(includeContent ? {
+            'geini.tool.input': preview(JSON.stringify(call.input ?? {}), 300),
+            'geini.tool.result': preview(result?.preview ?? '', 300),
+          } : {}),
         }
         spans.push({
           traceId: resolvedTraceId,

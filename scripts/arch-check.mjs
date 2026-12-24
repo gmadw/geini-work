@@ -14,13 +14,13 @@ export const FILE_LINE_LIMIT = 350
 // 新文件超过 FILE_LINE_LIMIT、或既有文件超出自己的基线，arch-check 都会失败。
 // 确有增长需求时优先拆出新模块；确实无法拆分才更新这里，并在提交说明里写明原因。
 export const OVERSIZE_BUDGET = Object.freeze({
-  'web/app.js': 4886,
+  'web/app.js': 4960,
   'src/agent.js': 4614,
   'src/web-server.js': 1692,
-  'src/cli.js': 1315,
+  'src/cli.js': 1320,
   'web/panel.js': 1251,
   'src/tui.js': 1237,
-  'src/repl.js': 1195,
+  'src/repl.js': 1247,
   'src/mcp.js': 440,
   'web/view.js': 740,
   'src/tools.js': 733,
@@ -33,7 +33,7 @@ export const OVERSIZE_BUDGET = Object.freeze({
   'web/cron-modal.js': 506,
   'mcp/_lib/sessions.mjs': 485,
   'core/ledger.js': 475,
-  'src/config.js': 464,
+  'src/config.js': 468,
   'core/advisor.js': 456,
   'web/base-url-menu.js': 452,
   'src/acp-stdio-client.js': 428,

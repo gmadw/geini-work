@@ -30,6 +30,7 @@ export const BUILTIN_COMMANDS = [
   { name: 'sessions', args: '', description: 'list saved sessions' },
   { name: 'session', args: '[路径|目录]', description: 'read another agent session .jsonl into context; bare /session picks from recent files' },
   { name: 'resume', args: '[id|index]', description: 'pick a saved session and continue it' },
+  { name: 'lang', args: '[zh|en]', description: 'switch interface language (zh/en)' },
   { name: 'exit', args: '', description: 'quit' },
 ]
 

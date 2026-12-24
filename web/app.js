@@ -29,6 +29,8 @@ import { createStatusBar } from './status-bar.js'
 import { isLongPaste, normalizePastedDocument, pasteDocumentName } from './paste-doc.js'
 import { createViewportSync } from './viewport.js'
 import { initTheme, flipTheme } from './theme.js'
+import { getLanguage, parseLanguage } from '/core/i18n.js'
+import { applyWebLanguage, initWebI18n, localizeDom, translateWebText } from './i18n.js'
 
 const $ = selector => document.querySelector(selector)
 
@@ -65,6 +67,8 @@ const els = {
   modeMenu: $('#mode-menu'),
   model: $('#model'),
   acp: $('#acp'),
+languageToggle: $('#language-toggle'),
+  languageLabel: $('#language-label'),
   headAssistantToggle: $('#head-assistant-toggle'),
   assistantToggle: $('#assistant-toggle'),
   assistantAutonomy: $('#assistant-autonomy'),
@@ -121,6 +125,7 @@ const state = {
   connected: false,
   ready: false,
   mock: false,
+  language: 'zh',
   mode: 'default',
   model: '',
   modelName: '',
@@ -2008,6 +2013,48 @@ function modeList() {
   return [...modes].sort((a, b) => rank(a) - rank(b))
 }
 
+function paintLanguage() {
+  const en = getLanguage() === 'en'
+  if (els.languageLabel) els.languageLabel.textContent = en ? 'Language: English' : '界面语言：中文'
+  if (els.languageToggle) {
+    const title = en ? 'Switch interface language (Chinese / English)' : '切换界面语言（中文 / English）'
+    els.languageToggle.title = title
+    els.languageToggle.setAttribute('aria-label', title)
+    els.languageToggle.dataset.lang = en ? 'en' : 'zh'
+  }
+  document.documentElement.lang = en ? 'en' : 'zh-CN'
+}
+
+function repaintLanguageDependents() {
+  paintLanguage()
+  paintAssistant()
+  paintModel()
+  paintMode()
+  sidePanel.repaint?.()
+  localizeDom(document.body)
+}
+
+async function setInterfaceLanguage(value) {
+  const next = parseLanguage(value)
+  if (!next) return false
+  state.language = next
+  applyWebLanguage(next)
+  repaintLanguageDependents()
+  try {
+    await api('/api/language', { method: 'POST', body: { language: next } })
+  } catch (error) {
+    const message = next === 'en'
+      ? `Applied on this page, but saving the setting failed: ${error.message}`
+      : `当前页面已切换，但保存设置失败：${error.message}`
+    showToast(message)
+  }
+  if (els.palette && !els.palette.classList.contains('hidden')) syncPalette()
+  return true
+}
+
+async function toggleLanguage() {
+  await setInterfaceLanguage(getLanguage() === 'en' ? 'zh' : 'en')
+}
 function paintMode() {
   const label = modeLabel(state.mode)
   els.modeLabel.textContent = label
@@ -2079,6 +2126,11 @@ async function refreshState() {
     state.connected = true
     state.ready = info.ready === true
     state.mock = info.mock === true
+    state.language = info.language ?? state.language
+    if (parseLanguage(info.language) && info.language !== getLanguage()) {
+      applyWebLanguage(info.language)
+      paintLanguage()
+    }
     state.mode = info.mode ?? 'default'
     state.modes = info.modes ?? state.modes
     state.assistant = info.assistant === true
@@ -2098,6 +2150,8 @@ async function refreshState() {
     syncTaskList(info.tasks)
     closeModeMenu()
     paintMode()
+    paintLanguage()
+    localizeDom(document.body)
     refreshIdleBadge()
     sidePanel.loadExtensions()
     if (!state.ready) {
@@ -2263,19 +2317,19 @@ async function startAssistantCron() {
   if (state.attachTarget === 'cron') closeAttach()
   if (!roomy()) closeOverlays()
   if (state.readOnlyRecord) {
-    showToast('归档记录是只读的：新建会话后再让助理排期')
+    showToast(translateWebText('归档记录是只读的：新建会话后再让助理排期'))
     return
   }
   if (state.busy) {
-    showToast('任务还在跑：等它收尾或先停下，再让助理创建定时任务')
+    showToast(translateWebText('任务还在跑：等它收尾或先停下，再让助理创建定时任务'))
     return
   }
-  els.input.value = '我想要创建一个自动化任务。\n任务内容是：\n执行时间是：'
+  els.input.value = translateWebText('我想要创建一个自动化任务。\n任务内容是：\n执行时间是：')
   resizeInput()
   els.input.focus()
   els.input.setSelectionRange(els.input.value.length, els.input.value.length)
   if (!state.assistant) await toggleAssistant(true)
-  showToast('助理模式已开启：补上任务内容与执行时间')
+  showToast(translateWebText('助理模式已开启：补上任务内容与执行时间'))
 }
 
 const COMMAND_LABELS = {
@@ -2295,6 +2349,7 @@ const COMMAND_LABELS = {
   assistant: '开关助理模式（Router 只做编排）',
   advisor: '开关只读顾问协作，或单独咨询一次',
   clear: '清空当前会话',
+  lang: '切换界面语言（中文 / English）',
   sessions: '列出全部工作区的历史会话',
   session: '读取别的智能体的会话文件（.jsonl / .md / .jsonl.zstd，路径或目录）',
   resume: '恢复某个历史会话',
@@ -3902,6 +3957,21 @@ async function runCommand(raw) {
       }
       await resume(arg)
       return
+    case 'lang': {
+      const wanted = String(arg ?? '').trim()
+      if (!wanted) {
+        await toggleLanguage()
+        return
+      }
+      const next = parseLanguage(wanted)
+      if (!next) {
+        showToast(getLanguage() === 'en' ? 'Usage: /lang zh|en' : '用法：/lang zh|en')
+        return
+      }
+      await setInterfaceLanguage(next)
+      return
+    }
+
     case 'copy': {
       if (!state.lastAnswer) {
         addNote({ title: '复制', lines: [{ key: '—', value: '还没有可复制的回答' }] })
@@ -4846,6 +4916,11 @@ setInterval(async () => {
       const wasReady = state.ready
       state.ready = info.ready === true
       state.mock = info.mock === true
+      if (parseLanguage(info.language) && info.language !== getLanguage()) {
+        state.language = info.language
+        applyWebLanguage(info.language)
+        repaintLanguageDependents()
+      }
       syncTaskList(info.tasks)
       if (state.ready && !wasReady) sidePanel.loadExtensions({ silent: true })
     }
@@ -4867,6 +4942,9 @@ function onViewportChange() {
   scheduleQnavPaint()
 }
 
+initWebI18n()
+paintLanguage()
+if (els.languageToggle) els.languageToggle.addEventListener('click', () => { toggleLanguage() })
 initTheme(els.themeToggle)
 repaintRails()
 sidePanel.paintSplit()

@@ -1,5 +1,6 @@
 
 import { inputTotalOf } from '../core/ledger.js'
+import { translateWebText } from './i18n.js'
 import { CURRENCY_SIGNS, DEFAULT_CURRENCY } from './format.js'
 
 export function el(tag, className, text) {
@@ -124,12 +125,12 @@ function toolBlock(item) {
   const body = el('div', 'tool-body')
   if (call.reason) {
     const why = el('p', 'why')
-    why.append(el('b', '', '为什么：'), document.createTextNode(call.reason))
+    why.append(el('b', '', translateWebText('为什么：')), document.createTextNode(call.reason))
     body.append(why)
   }
   body.append(el('pre', 'json', JSON.stringify(call.input ?? {}, null, 2)))
   if (result) {
-    body.append(el('pre', `result${ok ? '' : ' err'}`.trim(), result.error || result.preview || '（空结果：没有匹配或没有输出）'))
+    body.append(el('pre', `result${ok ? '' : ' err'}`.trim(), result.error || result.preview || translateWebText('（空结果：没有匹配或没有输出）')))
   }
   details.append(body)
   return details
@@ -205,7 +206,7 @@ export function turnCard(turn, ctx) {
   head.append(line)
   if (String(turn.prompt ?? '').length > 110) {
     const details = el('details')
-    details.append(el('summary', 'turn-sub', '完整请求'), el('p', 'turn-sub', turn.prompt))
+    details.append(el('summary', 'turn-sub', '完整请求'), el('p', 'turn-sub turn-prompt', turn.prompt))
     head.append(details)
   }
   card.append(head)

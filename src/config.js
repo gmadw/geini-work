@@ -87,6 +87,8 @@ export const DEFAULTS = {
   streamUsage: true,
   tui: true,
   mock: false,
+  // 界面语言：zh（中文，默认）或 en（English）。TUI 与 Web 共用，由 /lang 或顶栏语言按钮写入。
+  language: 'zh',
   searchProvider: 'bing',
   searchBaseUrl: '',
   webAllowPrivateNetwork: false,
@@ -255,6 +257,7 @@ function validate(config) {
   }
   if (typeof config.tui !== 'boolean') throw new Error('tui 必须是布尔值')
   if (typeof config.mock !== 'boolean') throw new Error('mock 必须是布尔值')
+  if (!['zh', 'en'].includes(config.language)) throw new Error('language 必须是 zh 或 en')
   if (typeof config.webAllowPrivateNetwork !== 'boolean') {
     throw new Error('webAllowPrivateNetwork 必须是布尔值')
   }
@@ -388,6 +391,7 @@ export async function loadConfig(overrides = {}) {
     permissionMode: overrides.permissionMode ?? file.permissionMode ?? DEFAULTS.permissionMode,
     tui: overrides.tui ?? file.tui ?? DEFAULTS.tui,
     mock: overrides.mock ?? file.mock ?? DEFAULTS.mock,
+    language: overrides.language ?? file.language ?? DEFAULTS.language,
     searchProvider:
       overrides.searchProvider ?? process.env.GEINI_SEARCH_PROVIDER ?? file.searchProvider ?? DEFAULTS.searchProvider,
     searchBaseUrl:

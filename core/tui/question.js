@@ -4,17 +4,19 @@
 // ok 绿的「推荐」标签、dim 的描述行——两件事一眼就能分清。
 
 import { OTHER_OPTION, QUESTION_LIMITS } from '../question.js'
+import { t } from '../i18n.js'
 import { displayWidth, fitTuiText, sanitizeTuiText, wrapTuiLines } from '../text/width.js'
 import { COLORS } from './palette.js'
 
-const DEFAULT_HEADER = '需要你决定'
-const RECOMMENDED_TAG = ' 推荐'
 const CARET = '▏'
 const DESCRIPTION_INDENT = '     '
+const defaultHeader = () => t('需要你决定')
+const recommendedTag = () => ` ${t('推荐')}`
 
 // 面板底部与状态栏共用同一份提示：两处说法不一致时用户会以为是两套按键。
-export const QUESTION_LIST_HINT = '↑↓ 选择 · 1-4 直选 · Enter 确认 · Esc 取消'
-export const QUESTION_TYPING_HINT = 'Enter 提交 · Esc 返回选项'
+// 用函数按当前语言现取，切到英文后下一帧就会跟着变。
+export const questionListHint = () => t('↑↓ 选择 · 1-4 直选 · Enter 确认 · Esc 取消')
+export const questionTypingHint = () => t('Enter 提交 · Esc 返回选项')
 
 // 调用方既可能传整个 TUI 状态（keys.js / frame.js / document.js 走这条路），
 // 也可能直接传面板状态（纯函数测试），两种形态都认。
@@ -127,14 +129,14 @@ export function renderTuiQuestionRows(state, width, maxRows = 0) {
   const build = withDescriptions => {
     const rows = []
     if (boxed) rows.push(borderRow('┌', '┐', inner))
-    rows.push(boxRow([{ text: panel.header || DEFAULT_HEADER, color: COLORS.accent }], inner, boxed))
+    rows.push(boxRow([{ text: panel.header || defaultHeader(), color: COLORS.accent }], inner, boxed))
     for (const piece of wrapTuiLines(panel.text, inner)) {
       rows.push(boxRow([{ text: piece, color: COLORS.assistant }], inner, boxed))
     }
     for (const [position, option] of panel.options.entries()) {
       const selected = position === panel.cursor
       const head = `${selected ? '› ' : '  '}${option.index}. `
-      const tag = option.recommended ? RECOMMENDED_TAG : ''
+      const tag = option.recommended ? recommendedTag() : ''
       const room = inner - displayWidth(head) - displayWidth(tag)
       // 有余量时先给「推荐」标签留位置：标签比 label 末尾的半个字更重要；
       // 连一个字都放不下时（极窄终端）先把 label 画全，标签由行尾裁剪自然丢掉。
@@ -152,12 +154,12 @@ export function renderTuiQuestionRows(state, width, maxRows = 0) {
     const typed = panel.typing ? `：${panel.other}${CARET}` : ''
     rows.push(
       boxRow(
-        [{ text: `${otherSelected ? '› ' : '  '}${OTHER_OPTION.label}${typed}`, color: otherSelected ? COLORS.accent : COLORS.assistant }],
+        [{ text: `${otherSelected ? '› ' : '  '}${t(OTHER_OPTION.label)}${typed}`, color: otherSelected ? COLORS.accent : COLORS.assistant }],
         inner,
         boxed,
       ),
     )
-    rows.push(boxRow([{ text: panel.typing ? QUESTION_TYPING_HINT : QUESTION_LIST_HINT, color: COLORS.dim }], inner, boxed))
+    rows.push(boxRow([{ text: panel.typing ? questionTypingHint() : questionListHint(), color: COLORS.dim }], inner, boxed))
     if (boxed) rows.push(borderRow('└', '┘', inner))
     return rows
   }

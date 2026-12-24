@@ -105,7 +105,7 @@ Usage:
 Ledger options:
   --turn <n>               limit to one turn (1-based)
   --json                   print the ledger as JSON
-  --full                   include full tool input and evicted message text
+  --full                   include full tool input and evicted message text (otlp: --include-content adds prompt/response/tool previews; default metadata only)
   --format <why|md|patch|otlp> output format (default: why)
   --out <file>             write the export to a file instead of stdout
 
@@ -217,6 +217,7 @@ export function parseArgs(argv) {
     else if (arg === '--yes') opts.yes = true
     else if (arg === '--json') opts.json = true
     else if (arg === '--full') opts.full = true
+    else if (arg === '--include-content') opts.includeContent = true // OTLP 显式开启内容预览
     else if (arg === '--all') opts.all = true
     else if (arg === '--global') opts.global = true
     else if (arg === '--no-cache') opts.noCache = true
@@ -297,22 +298,26 @@ function printAsk(question) {
 // 权限仍由入口闸门把关（-p 是无人值守宿主，高权限模式必须显式 --allow-unattended），
 // 这里不会新增授权面，loop 里每一次续跑都会写 goal_continue 账本事件。
 async function runWithGoal(agent, opts, prompt, { media = [] } = {}) {
-  if (!opts.goalContinue) return agent.send(prompt, { media })
-  const [{ runGoalLoop }, { DEFAULT_GOAL_CONTINUES }] = await Promise.all([
-    import('./goal-loop.js'),
-    import('../core/goal.js'),
-  ])
-  const parsed = Number(opts.maxContinues)
-  const maxContinues = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_GOAL_CONTINUES
-  if (!agent.goalObject) {
-    throw new Error('--goal-continue 需要目标：加 --goal "<objective>"，或续跑一个有目标的会话')
+  try {
+    if (!opts.goalContinue) return await agent.send(prompt, { media })
+    const [{ runGoalLoop }, { DEFAULT_GOAL_CONTINUES }] = await Promise.all([
+      import('./goal-loop.js'),
+      import('../core/goal.js'),
+    ])
+    const parsed = Number(opts.maxContinues)
+    const maxContinues = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_GOAL_CONTINUES
+    if (!agent.goalObject) {
+      throw new Error('--goal-continue 需要目标：加 --goal "<objective>"，或续跑一个有目标的会话')
+    }
+    process.stderr.write(`[goal] auto-continue enabled (max ${maxContinues} rounds, unattended=${agent.unattended})\n`)
+    return await runGoalLoop(agent, prompt, {
+      maxContinues,
+      media,
+      onContinue: ({ index, max }) => process.stderr.write(`[goal] continuing ${index}/${max}\n`),
+    })
+  } finally {
+    await agent.close().catch(error => process.stderr.write(`[otel] ${error.message}\n`))
   }
-  process.stderr.write(`[goal] auto-continue enabled (max ${maxContinues} rounds, unattended=${agent.unattended})\n`)
-  return runGoalLoop(agent, prompt, {
-    maxContinues,
-    media,
-    onContinue: ({ index, max }) => process.stderr.write(`[goal] continuing ${index}/${max}\n`),
-  })
 }
 
 // 无人值守授权只来自显式开关，不读配置文件：配置里的 permissionMode 是全局的，

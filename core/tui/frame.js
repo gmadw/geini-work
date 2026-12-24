@@ -11,8 +11,9 @@ import { SELECT_OFF, SELECT_ON, renderTuiSegments } from './segments.js'
 import { GUTTER, screenRows } from './rows.js'
 import { renderTuiProgressLine, renderTuiHeaderWithProgress, renderTuiQueueRows } from './progress.js'
 import { formatDuration } from './duration.js'
+import { t } from '../i18n.js'
 import { renderTuiPendingDocRows } from './paste.js'
-import { QUESTION_LIST_HINT, QUESTION_TYPING_HINT, renderTuiQuestionRows } from './question.js'
+import { questionListHint, questionTypingHint, renderTuiQuestionRows } from './question.js'
 import { renderTuiTabBar, tuiTabBarRows, tuiTabSpans } from './tabs.js'
 
 export const SCROLL_GUTTER = 2
@@ -85,13 +86,13 @@ export function renderStatusBar(state, info = {}, now = Date.now(), scroll = sta
   const parts = []
   if (state.readText) {
     const secret = state.readText.secret === true
-    parts.push(`${COLORS.accent}${secret ? '输入不回显' : '输入'} · Enter 确认 · Esc 取消${COLORS.reset}`)
+    parts.push(`${COLORS.accent}${t(secret ? '输入不回显 · Enter 确认 · Esc 取消' : '输入 · Enter 确认 · Esc 取消')}${COLORS.reset}`)
   } else if (state.picker) {
     const title = state.picker.title ? `${state.picker.title} · ` : ''
     parts.push(`${COLORS.accent}${title}↑↓ move · Enter confirm · Esc cancel${COLORS.reset}`)
   } else if (state.question) {
     // 提问面板用 accent 而不是 permission 琥珀：状态栏不能和权限确认长得一样。
-    parts.push(`${COLORS.accent}${state.question.typing ? QUESTION_TYPING_HINT : QUESTION_LIST_HINT}${COLORS.reset}`)
+    parts.push(`${COLORS.accent}${state.question.typing ? questionTypingHint() : questionListHint()}${COLORS.reset}`)
   } else if (state.permission) {
     parts.push(`${COLORS.permission}${state.permission}${COLORS.reset}`)
   } else if (state.busy) {
@@ -102,10 +103,10 @@ export function renderStatusBar(state, info = {}, now = Date.now(), scroll = sta
     if (state.advisor) {
       const elapsed = formatDuration(now - (state.advisor.startedAt || now))
       const minutes = Math.max(1, Math.round((state.advisor.timeoutMs || 120000) / 60000))
-      parts.push(`${COLORS.accent}顾问咨询中 · ${elapsed} · 最长 ${minutes}m，插话可中断${COLORS.reset}`)
+      parts.push(`${COLORS.accent}${t('顾问咨询中 · {elapsed} · 最长 {minutes}m，插话可中断', { elapsed, minutes })}${COLORS.reset}`)
     }
     const queued = state.queued?.length ?? 0
-    parts.push(`Enter 排队${queued ? `(${queued})` : ''} · Ctrl+O 插队`)
+    parts.push(t('Enter 排队{n} · Ctrl+O 插队', { n: queued ? `(${queued})` : '' }))
   } else if (state.selectMode) {
     const exit = state.touchHost ? 'Alt+←' : 'Ctrl+G'
     parts.push(state.touchMode

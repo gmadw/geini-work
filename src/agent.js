@@ -15,8 +15,10 @@ import {
 } from '../core/breaker.js'
 import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.js'
 import { planToolBatches } from '../core/tool-batch.js'
-import { isParallelReadTool } from '../core/tool-policy.js'
+import { isParallelReadTool, LEGACY_PARALLEL_READ_NAMES, PARALLEL_READ_SCHEDULE_BLOCK } from '../core/tool-policy.js'
+import { recallHintFor, isRecallHintLine } from './recall-hints.js'
 import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.js'
+import { createOtelExporter, resolveOtelOptions } from './otel-exporter.js'
 import { classifyTurn } from '../core/assistant/silence.js'
 import { mapWithLimit } from '../core/parallel.js'
 import {
@@ -139,7 +141,7 @@ const SUMMARY_SYSTEM_PROMPT = [
   '## 需保留的约束',
   '不要编造未出现的事实；把「已证实」与「未证实」分开写。',
 ].join('\n')
-const RECALL_HINT = '被压缩驱逐的原文仍留在会话记录里：需要细节时用 Recall 工具按关键词回取（scope="evicted"）。'
+// Recall 提示词变体由 recall-hints.js 统一维护（legacy 关键词 vs 默认句柄两步）。
 const MODEL_SUMMARY_SECTIONS = ['会话意图', '关键决策与发现', '未解决的问题', '下一步', '需保留的约束']
 const HOST_SUMMARY_HEADING = /^## (?:会话目标|改过的文件|失败与被拦截的调用|当前待办)/
 const HOST_STATE_BEGIN = '<<<HOST_STATE>>>'
@@ -156,7 +158,7 @@ function stripHostSummary(anchor) {
   let host = false
   for (const line of String(anchor ?? '').split('\n')) {
     if (/^##\s+/.test(line)) host = HOST_SUMMARY_HEADING.test(line)
-    if (line.trim() === RECALL_HINT) continue
+    if (isRecallHintLine(line)) continue
     if (!host) kept.push(line)
   }
   return kept.join('\n').trim()
@@ -237,7 +239,7 @@ function clipGoal(text, max = 800) {
 }
 
 export class Agent {
-  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot }) {
+  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null }) {
     this.config = config
     this.cwd = cwd
     this.snapshotWorkspace = snapshotWorkspace
@@ -352,6 +354,8 @@ export class Agent {
     // 工具结果脱敏用的宿主密钥字面量；每次取结果前 refreshToolSecrets() 重新采集，识别运行期新写入的环境变量。
     this.toolSecretValues = collectEnvSecretValues(process.env)
     this.startedToolIds = new Set()
+    // OTel 只在有会话的根 Agent 上默认开启实例（子代理 session 为 null，避免多写者争用同一 JSONL）。
+    this.otelExporter = otelExporter ?? (session ? createOtelExporter(resolveOtelOptions(config ?? {}, cwd)) : null)
     this.messages = []
     this.system = null
     // 本 Agent 在 init / /cd 时加载的记忆快照（不跟共享 runtime 混用）。
@@ -570,6 +574,10 @@ export class Agent {
       this.memorySelectionInitialized = true
     }
     const extraBlocks = [...(this.promptOverrides?.extraBlocks ?? [])]
+    // 工具调度提示变体：legacy 或显式 toolSchedulingPrompt=false 时不注入，供真实模型 A/B 消融。
+    if (this.config.toolSchedulingPrompt !== false && this.config.toolSchedulingStrategy !== 'legacy') {
+      extraBlocks.push({ name: 'Parallel read scheduling', content: PARALLEL_READ_SCHEDULE_BLOCK })
+    }
     // 顾问提示与 Advisor 工具同生共死：没开启时模型连“有顾问可用”都不该看到。
     // 它进入稳定 system 前缀；开关是用户显式动作，切换时重建一次前缀可以接受。
     if (this.advisorEnabled && this.role !== 'router') {
@@ -608,6 +616,15 @@ export class Agent {
 
   // 账本写入失败不能拖垮任务本身：审计是旁路，不是主链路。
   async logLedger(event, data = {}) {
+    // OTel 旁路先吃账本事件（属性白名单不碰 prompt/input 原文），失败只打印提示不影响主账本。
+    if (this.otelExporter) {
+      this.otelExporter.record(event, { turn: this.turn, ...data })
+      if (event === 'turn_end') {
+        void this.otelExporter.flush().catch(error => {
+          this.print(`\x1b[33m[otel export failed: ${error.message}]\x1b[0m`)
+        })
+      }
+    }
     if (!this.session?.append) {
       this.ledgerSink?.(event, data)
       return
@@ -617,6 +634,17 @@ export class Agent {
     } catch (error) {
       this.print(`\x1b[33m[ledger ${event} failed: ${error.message}]\x1b[0m`)
     }
+  }
+
+  async flushTelemetry(options = {}) {
+    if (!this.otelExporter) return { spans: 0 }
+    return this.otelExporter.flush(options)
+  }
+
+  // 收尾必须 await：关闭后把未闭合 span 收口并等导出完成，不能静默丢遥测。
+  async close() {
+    if (!this.otelExporter) return { spans: 0 }
+    return this.otelExporter.close()
   }
 
   enabledMcpNames() {
@@ -2407,7 +2435,7 @@ export class Agent {
       MODEL_SUMMARY_BEGIN,
       summary,
       MODEL_SUMMARY_END,
-      RECALL_HINT,
+      recallHintFor(this.config),
     ].filter(Boolean).join('\n\n')
   }
 
@@ -3667,8 +3695,11 @@ export class Agent {
     // 严格按模型给出的顺序分段：连续只读、连续 Task 各自成组并发，
     // 写工具与未知工具各自独占串行屏障，绝不把后面的 Task 提前到前面的 Write 之前执行。
     // 只读判断走 per-runtime 注册表，MCP readOnlyHint 工具也能参与并行。
+    const legacyScheduling = this.config?.toolSchedulingStrategy === 'legacy'
     const groups = planToolBatches(toolUses, {
-      isParallelRead: name => isParallelReadTool(name, this.toolByName(name)),
+      isParallelRead: legacyScheduling
+        ? name => LEGACY_PARALLEL_READ_NAMES.includes(name)
+        : name => isParallelReadTool(name, this.toolByName(name)),
       readLimit: MAX_PARALLEL_READ_TOOLS,
       taskLimit,
     })

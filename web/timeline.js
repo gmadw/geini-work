@@ -1,5 +1,11 @@
 
+import { getLanguage } from '/core/i18n.js'
+import { initWebI18n, translateWebText } from './i18n.js'
 import { bytes, chip, count, duration, el, money, renderTurns, short, usageText } from './timeline-view.js'
+
+initWebI18n()
+document.documentElement.lang = getLanguage() === 'en' ? 'en' : 'zh-CN'
+document.title = translateWebText('geini · 决策账本')
 
 const params = new URLSearchParams(location.search)
 const sessionId = params.get('id') ?? ''

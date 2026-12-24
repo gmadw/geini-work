@@ -1,6 +1,7 @@
 // Web 宿主 config 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
 import { THINKING_LEVELS, modelLabel, thinkingLevel } from '../../core/model-registry.js'
+import { parseLanguage, setLanguage } from '../../core/i18n.js'
 import { MODES } from '../../core/permissions.js'
 import { CONFIG_FILE, DEFAULTS, DEFAULT_BASE_URLS, PROVIDERS, REASONING_EFFORTS, THINKING_MODES, saveConfig } from '../config.js'
 import { HttpError, readJson, sendJson } from '../http-utils.js'
@@ -15,6 +16,7 @@ export function createConfigRoutes(api) {
     advisorPayload, anyRunning, applyThinking, config, contextLimit, cwd, mergePricing, modelPricing,
     readTokenCount, ready, registrySnapshot, runningTasks, sessionTodos, state, usageMeter, viewTask,
   } = api
+  setLanguage(api.liveConfig?.language ?? 'zh')
   return [
     {
       method: 'GET',
@@ -65,6 +67,7 @@ export function createConfigRoutes(api) {
             missing: Boolean(api.liveConfig.advisorModel),
           })),
           mock: api.liveConfig.mock === true,
+          language: api.liveConfig.language ?? 'zh',
           busy: Boolean(viewTask()),
           tasks: runningTasks().map(task => ({
             id: task.id,
@@ -215,6 +218,26 @@ export function createConfigRoutes(api) {
           pricing: modelPricing(api.liveConfig),
           applied: anyRunning() ? 'next-turn' : 'now',
         })
+        return
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/language',
+      handler: async (req, res, url, method) => {
+        const body = await readJson(req)
+        const parsed = parseLanguage(body.language ?? body.lang)
+        if (!parsed) throw new HttpError(400, 'language must be zh or en')
+        let saved
+        try {
+          saved = await saveConfig({ language: parsed })
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        const next = { ...api.liveConfig, language: saved.language ?? parsed }
+        api.liveConfig = next
+        setLanguage(next.language)
+        sendJson(res, 200, { ok: true, language: next.language })
         return
       },
     },

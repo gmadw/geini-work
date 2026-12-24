@@ -1,5 +1,6 @@
 // TUI 的待办与进度渲染。全屏模式放在顶行右侧，文档模式放在输入框上方。
 // 纯函数：只依赖 state 与 core/progress.js 的快照，不碰终端写入。
+import { t } from '../i18n.js'
 import { clipTuiLine, displayWidth, fitTuiText } from '../text/width.js'
 import { COLORS } from './palette.js'
 import { formatDuration } from './duration.js'
@@ -26,7 +27,7 @@ export function renderTuiProgressLine(snapshot, width, now = Date.now()) {
   const busy = snapshot.running?.name
     ? ` ${snapshot.running.name}`
     : counts.in_progress > 0
-      ? ' 思考下一步'
+      ? ` ${t('思考下一步')}`
       : ''
   const text = counts.total ? `${counts.completed}/${counts.total} · ${snapshot.percent}% · ${elapsed}${busy}` : `${elapsed}${busy}`
   return fitTuiText(text, Math.max(0, width))
@@ -70,8 +71,9 @@ export function renderTuiQueueRows(state, width) {
   const shown = items.slice(0, MAX_QUEUE_ROWS)
   const rows = shown.map((item, index) => {
     const text = String(item?.text ?? '').replace(/\s+/g, ' ').trim()
-    const hint = index === 0 ? '  Ctrl+O 插队' : ''
-    return `${COLORS.dim}${clipTuiLine(`排队 ${index + 1}. ${text}${hint}`, limit)}${COLORS.reset}`
+    const hint = index === 0 ? `  ${t('Ctrl+O 插队')}` : ''
+    const line = t('排队 {n}. {text}{hint}', { n: index + 1, text, hint })
+    return `${COLORS.dim}${clipTuiLine(line, limit)}${COLORS.reset}`
   })
   return rows
 }
@@ -84,12 +86,12 @@ export function renderTuiProgressBlock(snapshot, width, now = Date.now()) {
   const counts = snapshot.counts ?? { total: 0, completed: 0, in_progress: 0, pending: 0 }
   const running = snapshot.running?.name
   const status = snapshot.awaiting
-    ? COLORS.permission + '等你确认' + COLORS.reset
+    ? COLORS.permission + t('等你确认') + COLORS.reset
     : running
-      ? COLORS.accent + `正在执行 ${running}` + COLORS.reset
+      ? COLORS.accent + t('正在执行 {running}', { running }) + COLORS.reset
       : counts.total
         ? `${COLORS.ok}${counts.completed}/${counts.total}${COLORS.reset}`
-        : COLORS.dim + '运行中' + COLORS.reset
+        : COLORS.dim + t('运行中') + COLORS.reset
   const elapsed = formatDuration(Math.max(0, now - snapshot.startedAt))
   const title = `${status} · ${elapsed}`
   lines.push(`${COLORS.border}┌${'─'.repeat(inner)}┐${COLORS.reset}`)

@@ -143,7 +143,7 @@ export function plainTurns(turns, { full = false } = {}) {
   }))
 }
 
-export async function buildReport({ cwd = process.cwd(), id = null, file = null, turn = null, format = 'why', full = false } = {}) {
+export async function buildReport({ cwd = process.cwd(), id = null, file = null, turn = null, format = 'why', full = false, includeContent = false } = {}) {
   const resolved = file
     ? { id: id ?? path.basename(file).replace(/\.jsonl$/, ''), workspace: cwd, file }
     : await resolveSession(cwd, id)
@@ -182,7 +182,7 @@ export async function buildReport({ cwd = process.cwd(), id = null, file = null,
     return { resolved, entries, turns, json, text: renderReplay(entries, { turn: turn === null ? null : Number(turn), full }) }
   }
   if (format === 'otlp') {
-    const trace = buildTraceExport(entries, { session: resolved.id, workspace: resolved.workspace })
+    const trace = buildTraceExport(entries, { session: resolved.id, workspace: resolved.workspace, includeContent: includeContent === true })
     return { resolved, entries, turns, json, trace, text: `${JSON.stringify(trace, null, 2)}\n` }
   }
   if (entries.length === 0) {
@@ -205,7 +205,7 @@ export async function runLedgerCommand(action, opts = {}) {
     throw new Error('--turn 需要从 1 开始的正整数')
   }
 
-  const report = await buildReport({ cwd, id: opts._[1] ?? null, turn, format, full: Boolean(opts.full) })
+  const report = await buildReport({ cwd, id: opts._[1] ?? null, turn, format, full: Boolean(opts.full), includeContent: Boolean(opts.includeContent) })
   const text = report.text
   if (opts.out) {
     const target = path.resolve(cwd, String(opts.out))

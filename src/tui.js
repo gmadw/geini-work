@@ -38,6 +38,7 @@ import {
 import { applyAwaiting, applyToolEnd, applyToolStart, applyTodos, applyTurnStart, createProgressState, progressSnapshot } from '../core/progress.js'
 import { usageBadge } from '../core/ledger.js'
 import { APP_VERSION as VERSION } from './version.js'
+import { setLanguage, t } from '../core/i18n.js'
 
 export * from './tui-render.js'
 export * from './tui-keys.js'
@@ -47,8 +48,9 @@ const DRAW_INTERVAL_MS = 16
 const RESIZE_SETTLE_MS = 150
 
 export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen = false, role, advisor }) {
+  setLanguage(config.language ?? 'zh')
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
-    throw new Error('runTui 需要交互式 TTY；管道或 CI 请用 --no-tui 走 runRepl。')
+    throw new Error(t('runTui 需要交互式 TTY；管道或 CI 请用 --no-tui 走 runRepl。'))
   }
 
   // 恢复会话时以会话记录里的目录为准：找到它所属的工作区，再按那个工作区恢复模型。
@@ -111,7 +113,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       const { rememberWorkspaceModel } = await import('./workspace-model.js')
       await rememberWorkspaceModel(lane.cwd, next)
     } catch (error) {
-      lane.output(`模型已切换，但记录工作区默认模型失败：${error.message}`)
+      lane.output(t('模型已切换，但记录工作区默认模型失败：{error}', { error: error.message }))
     }
   }
   const tabDescriptors = () => lanes.map(lane => ({
@@ -402,7 +404,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
           onUsage: ({ turnUsage, advisorUsage } = {}) => {
             // 状态栏右侧的 token / 缓存命中率摘要；本轮累计，下一轮开始时清空。
             const badge = usageBadge(turnUsage ?? {})
-            state.usage = advisorUsage ? `${badge} · 含顾问` : badge
+            state.usage = advisorUsage ? `${badge} · ${t('含顾问')}` : badge
             requestDraw(lane)
           },
           onAdvisor: event => {
@@ -564,7 +566,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       const resolve = lane.resolveChoice
       lane.resolveChoice = null
       if (answer.kind === 'option') {
-        const label = panel?.options.find(option => option.index === answer.index)?.label ?? `第 ${answer.index} 项`
+        const label = panel?.options.find(option => option.index === answer.index)?.label ?? t('第 {n} 项', { n: answer.index })
         lane.append(`\n> ${label}\n`)
       } else if (answer.kind === 'other') {
         lane.append(`\n> ${answer.text}\n`)
@@ -623,14 +625,14 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     let queueSeq = 0
     lane.queueMessage = value => {
       state.queued.push({ id: `q${(queueSeq += 1)}`, text: value })
-      state.status = `已排队 ${state.queued.length} 条 · Ctrl+O 插队`
+      state.status = t('已排队 {n} 条 · Ctrl+O 插队', { n: state.queued.length })
       requestDraw(lane)
     }
     lane.submitInterject = value => {
       const text = String(value ?? '').trim()
       if (!text || !lane.agent?.interject(text)) return false
       lane.append(`\n> ${text}\n`)
-      state.status = '已插队 · 将在下一轮模型请求前送达'
+      state.status = t('已插队 · 将在下一轮模型请求前送达')
       requestDraw(lane)
       return true
     }
@@ -643,7 +645,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       }
       state.input = value
       state.cursor = Array.from(value).length
-      state.status = `最多 ${MAX_PARALLEL_TASKS} 个任务同时运行，先等其中一个结束`
+      state.status = t('最多 {n} 个任务同时运行，先等其中一个结束', { n: MAX_PARALLEL_TASKS })
       closeSuggestions(state)
       requestDraw(lane)
       return false
@@ -677,7 +679,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
                 void import('./voice.js')
                   .then(({ speakTextAloud }) => speakTextAloud(spoken, { config: lane.config }))
                   .catch(error => {
-                    if (!closed && !lane.closed) lane.output(`朗读失败：${error.message}`)
+                    if (!closed && !lane.closed) lane.output(t('朗读失败：{error}', { error: error.message }))
                   })
               }
             }
@@ -740,7 +742,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     lane.startNewSession = async () => {
       if (fullscreen) {
         const tab = openNewTab(lane)
-        tab.append(`\n· 新会话 ${tab.session.id} · cwd ${tab.cwd}\n`)
+        tab.append(`\n· ${t('新会话 {id} · cwd {cwd}', { id: tab.session.id, cwd: tab.cwd })}\n`)
         return false
       }
       const fresh = new Session(lane.cwd)
@@ -751,7 +753,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       lane.dead = false
       lane.replaceTranscript([])
       lane.append(
-        `\n· document 模式没有标签：/new 只在 --fullscreen 下新开标签；已按 /clear 语义新建会话 ${fresh.id}（cwd ${lane.cwd}）\n`,
+        `\n· ${t('document 模式没有标签：/new 只在 --fullscreen 下新开标签；已按 /clear 语义新建会话 {id}（cwd {cwd}）', { id: fresh.id, cwd: lane.cwd })}\n`,
       )
       return true
     }
@@ -775,8 +777,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       state.advisor = null
       if (lane.advisorTimer) clearInterval(lane.advisorTimer)
       lane.advisorTimer = null
-      state.status = '已取消当前标签这一轮 · 下一次发送会重建 Agent'
-      lane.append('\n· 已取消（仅影响当前标签）\n')
+      state.status = t('已取消当前标签这一轮 · 下一次发送会重建 Agent')
+      lane.append(`\n· ${t('已取消（仅影响当前标签）')}\n`)
       requestDraw(lane, { force: true })
       return true
     }
@@ -964,7 +966,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     const lane = activeLane()
     if (!lane) return
     if (lanes.length === 1) {
-      lane.state.status = '只剩一个标签，不能关闭'
+      lane.state.status = t('只剩一个标签，不能关闭')
       requestDraw(lane)
       return
     }
@@ -1092,7 +1094,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
   await first.ensureAgent()
   if (role === 'router') {
     await enterAssistant(first.agent)
-    first.append('\n[assistant] 助理模式：只做编排，任务派发给项目与子 Agent。\n')
+    first.append(`\n[assistant] ${t('助理模式：只做编排，任务派发给项目与子 Agent。')}\n`)
   }
   if (resumeSessionId) first.agent.restoreMessages(await Session.resumeMessages(startCwd, resumeSessionId))
   first.capture(first.agent)
