@@ -2,9 +2,9 @@
 // 只读白名单目录（默认 ~/.geini/projects、workbuddy，SESSION_RECALL_ROOTS 可追加），
 // 不写入、不碰长期记忆，也不给模型任意读本地文件的能力。
 
-import { startServer, defineTool, text } from './_lib/server.mjs'
+import { startServer, defineTool, text } from './_lib/server.mts'
 import { APP_VERSION } from '../src/version.ts'
-import { optionalBool, optionalInt, optionalString, requireString } from './_lib/args.mjs'
+import { optionalBool, optionalInt, optionalString, requireString } from './_lib/args.mts'
 import {
   MAX_MESSAGE_CHARS,
   clip,
@@ -16,7 +16,7 @@ import {
   readSessionText,
   roots,
   walkSessions,
-} from './_lib/sessions.mjs'
+} from './_lib/sessions.mts'
 
 const MAX_SNIPPET = 400
 

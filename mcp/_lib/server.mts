@@ -28,11 +28,11 @@ export function truncate(value, max = MAX_TEXT) {
   return `${raw.slice(0, max)}\n… [truncated ${raw.length - max} chars]`
 }
 
-export function defineTool({ name, title, description, inputSchema, outputSchema, readOnly = true, annotations, run }) {
+export function defineTool({ name, title, description, inputSchema, outputSchema, readOnly = true, annotations, run }: any) {
   return { name, title, description, inputSchema, outputSchema, readOnly, annotations, run }
 }
 
-export function defineResource({ uri, name, title, description, mimeType = 'text/plain', subscribable = false, read }) {
+export function defineResource({ uri, name, title, description, mimeType = 'text/plain', subscribable = false, read }: any) {
   return { uri, name: name ?? uri, title, description, mimeType, subscribable: subscribable === true, read }
 }
 
@@ -59,7 +59,7 @@ export function listResources(resources) {
 }
 
 function capabilitiesFor(resources, supportsSubscribe) {
-  const capabilities = { tools: {} }
+  const capabilities: any = { tools: {} }
   if (resources.length > 0) {
     capabilities.resources = supportsSubscribe ? { subscribe: true } : {}
   }

@@ -3,7 +3,7 @@
 
 import { readdir, stat, lstat } from 'node:fs/promises'
 import path from 'node:path'
-import { startServer, defineTool, text } from './_lib/server.mjs'
+import { startServer, defineTool, text } from './_lib/server.mts'
 import { APP_VERSION } from '../src/version.ts'
 import {
   requireString,
@@ -12,7 +12,7 @@ import {
   optionalStringArray,
   resolveInside,
   formatBytes,
-} from './_lib/args.mjs'
+} from './_lib/args.mts'
 
 const DEFAULT_IGNORE = [
   'node_modules', '.git', '.worktrees', 'dist', 'build', 'out', 'coverage',

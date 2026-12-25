@@ -1,5 +1,5 @@
 #!/bin/sh
-# macOS / Linux 启动器：用本机 node (>=22) 跑仓库里的 ESM 入口。
+# macOS / Linux 启动器：用本机 node (>=22.18；22.6–22.17 自动加 --experimental-strip-types) 跑仓库里的 TypeScript 入口。
 # dist/ 里有对应平台的原生单文件时优先用原生二进制，没有再回落到这里。
 #
 # 安装成命令：ln -s "$PWD/dist/geini" /usr/local/bin/geini
@@ -17,8 +17,18 @@ done
 root=$(cd "$(dirname "$self")/" && pwd)
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "geini work: 需要 Node.js >= 22（或用对应平台的原生单文件 dist/geini-*）" >&2
+  echo "geini work: 需要 Node.js >= 22.18（22.6–22.17 自动补 --experimental-strip-types；或用对应平台的原生单文件 dist/geini-*）" >&2
   exit 1
 fi
 
-exec node "$root/bin/geini.js" "$@"
+node_version=$(node -p "Number(process.versions.node.split('.')[0]) * 1000 + Number(process.versions.node.split('.')[1])")
+if [ "$node_version" -lt 22006 ]; then
+  echo "geini work: 需要 Node.js >= 22.18，当前 $(node --version)" >&2
+  exit 1
+fi
+strip_flag=
+if [ "$node_version" -lt 22018 ]; then
+  strip_flag=--experimental-strip-types
+fi
+
+exec node $strip_flag "$root/bin/geini.ts" "$@"

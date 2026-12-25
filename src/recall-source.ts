@@ -19,7 +19,7 @@ import {
   roots,
   storedRecallRoots,
   walkSessions,
-} from '../mcp/_lib/sessions.mjs'
+} from '../mcp/_lib/sessions.mts'
 
 const MAX_LIST_FILES = 40
 const MAX_INJECT_ROWS = 14

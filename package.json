@@ -18,26 +18,29 @@
   ],
   "type": "module",
   "bin": {
-    "geini": "bin/geini.js"
+    "geini": "bin/geini.ts"
   },
-  "main": "src/cli.js",
+  "main": "src/cli.ts",
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.18.0"
   },
   "scripts": {
-    "start": "node start.js",
-    "web": "node bin/geini.js web",
+    "start": "node start.ts",
+    "web": "node bin/geini.ts web",
     "verify": "node test/verify.js && node test/context-overflow.js && node test/assistant-routing.js && node test/round-continuation.js && node test/long-task-p0.js && node test/long-task-p1.js && node test/shell-compat.js && node test/model-provider-keys.js",
-    "arch": "node scripts/arch-check.mjs",
-    "memory:eval": "node scripts/memory-eval.mjs",
-    "memory:mirror": "node scripts/memory-mirror.mjs",
+    "arch": "node scripts/arch-check.ts",
+    "memory:eval": "node scripts/memory-eval.ts",
+    "memory:mirror": "node scripts/memory-mirror.ts",
     "bench": "node test/bench.mjs",
-    "bench:long-task": "node scripts/long-task-quality.mjs --out docs/long-task-quality.md",
-    "dep-health": "node scripts/dep-health.mjs",
-    "insights": "node scripts/insights-report.mjs",
-    "build:cli": "node scripts/build-cli.mjs",
-    "version:check": "node scripts/version.mjs --check",
-    "version:bump": "node scripts/version.mjs"
+    "bench:long-task": "node scripts/long-task-quality.ts --out docs/long-task-quality.md",
+    "dep-health": "node scripts/dep-health.ts",
+    "insights": "node scripts/insights-report.ts",
+    "build:cli": "node scripts/build-cli.ts",
+    "version:check": "node scripts/version.ts --check",
+    "version:bump": "node scripts/version.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:strict": "tsc -p tsconfig.json --noEmit --strict",
+    "specifiers:check": "node scripts/fix-specifiers.ts --check"
   },
   "files": [
     "bin",
@@ -45,7 +48,7 @@
     "core",
     "web",
     "mcp",
-    "start.js",
+    "start.ts",
     "start.cmd",
     "README.md",
     "CHANGELOG.md",

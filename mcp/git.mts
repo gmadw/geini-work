@@ -3,16 +3,16 @@
 // 全部走 execFile + 参数数组，不拼 shell 字符串，因此不存在命令注入面。
 
 import { execFile } from 'node:child_process'
-import { startServer, defineTool, text } from './_lib/server.mjs'
+import { startServer, defineTool, text } from './_lib/server.mts'
 import { APP_VERSION } from '../src/version.ts'
 import { gitArgs } from '../src/git-args.ts'
-import { requireString, optionalString, optionalInt, optionalBool } from './_lib/args.mjs'
+import { requireString, optionalString, optionalInt, optionalBool } from './_lib/args.mts'
 
 const MAX_BUFFER = 8 * 1024 * 1024
 const TIMEOUT_MS = 20_000
 
 function git(args, cwd) {
-  return new Promise((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     execFile(
       'git',
       gitArgs(cwd, args),

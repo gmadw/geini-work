@@ -30,7 +30,7 @@ export class McpClient extends EventEmitter {
   declare transport: any
   declare closed: any
 
-  constructor({ name, command, args = [], env = {}, cwd, inheritEnv = false, envAllowlist = [] }) {
+  constructor({ name, command, args = [], env = {}, cwd = undefined, inheritEnv = false, envAllowlist = [] }) {
     super()
     this.name = name
     this.command = command

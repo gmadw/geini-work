@@ -4,9 +4,9 @@
 
 import net from 'node:net'
 import { lookup, resolve } from 'node:dns/promises'
-import { startServer, defineTool, text } from './_lib/server.mjs'
+import { startServer, defineTool, text } from './_lib/server.mts'
 import { APP_VERSION } from '../src/version.ts'
-import { requireString, optionalString, optionalInt } from './_lib/args.mjs'
+import { requireString, optionalString, optionalInt } from './_lib/args.mts'
 
 const MAX_BYTES = 512 * 1024
 const MAX_TIMEOUT = 60_000
@@ -140,7 +140,7 @@ const tools = [
       const port = optionalInt(args, 'port', 0, { min: 1, max: 65535 })
       const timeoutMs = optionalInt(args, 'timeoutMs', 3000, { min: 100, max: 30_000 })
       const started = Date.now()
-      const outcome = await new Promise(resolveOnce => {
+      const outcome = await new Promise<any>(resolveOnce => {
         const socket = net.connect({ host, port })
         const done = (state, detail) => {
           socket.destroy()
@@ -149,7 +149,7 @@ const tools = [
         socket.setTimeout(timeoutMs)
         socket.once('connect', () => done('open', ''))
         socket.once('timeout', () => done('timeout', `${timeoutMs}ms 无响应`))
-        socket.once('error', error => done('closed', error.code ?? error.message))
+        socket.once('error', error => done('closed', (error as any).code ?? error.message))
       })
       const elapsed = Date.now() - started
       const verdict = outcome.state === 'open' ? 'OPEN' : 'CLOSED'
@@ -177,7 +177,7 @@ const tools = [
         })
         return text(rows.map(row => `${row.address}  (IPv${row.family})`).join('\n') || '(no records)')
       }
-      const rows = await resolve(host, type).catch(error => {
+      const rows: any = await resolve(host, type).catch(error => {
         throw new Error(`解析 ${host} ${type} 失败：${error.code ?? error.message}`)
       })
       return text(rows.map(row => (typeof row === 'string' ? row : JSON.stringify(row))).join('\n') || '(no records)')

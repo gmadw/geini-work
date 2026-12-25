@@ -175,7 +175,7 @@ export function mergeMcpServers(...layers) {
   return merged
 }
 
-// 项目级内置 MCP：<cwd>/mcp/*.mjs 一文件一服务器，用当前 node 进程拉起，零依赖、零配置。
+// 项目级内置 MCP：<cwd>/mcp/*.mjs（或 *.mts）一文件一服务器，用当前 node 进程拉起，零依赖、零配置。
 // 只做目录级发现（读文件名 + 可选 mcp/mcp.json），不 spawn 任何进程，启动成本与技能目录一致。
 const PROJECT_MCP_DIR = 'mcp'
 const PROJECT_MCP_MANIFEST = 'mcp.json'
@@ -293,7 +293,7 @@ export async function loadProjectMcpServers(cwd = process.cwd()) {
 
   const servers = {}
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.endsWith('.mjs')) continue
+    if (!entry.isFile() || !(entry.name.endsWith('.mjs') || entry.name.endsWith('.mts'))) continue
     // 下划线与点开头的文件是共享库或草稿，不当作服务器。
     if (entry.name.startsWith('_') || entry.name.startsWith('.')) continue
     const name = entry.name.slice(0, -4)

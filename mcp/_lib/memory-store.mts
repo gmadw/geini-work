@@ -7,9 +7,9 @@ import { constants } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { withFileLock } from './file-lock.mjs'
+import { withFileLock } from './file-lock.mts'
 
-export { withFileLock } from './file-lock.mjs'
+export { withFileLock } from './file-lock.mts'
 
 const relationKey = relation => `${relation.from}\u0000${relation.to}\u0000${relation.relationType}`
 
@@ -161,6 +161,10 @@ async function saveGraphState(file, graph, unreadable) {
 }
 
 export class MemoryGraphStore {
+  declare file: any
+  declare lockOptions: any
+  declare queue: any
+
   constructor(file, lockOptions = {}) {
     if (!file) throw new Error('记忆图谱路径不能为空')
     this.file = file

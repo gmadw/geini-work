@@ -5,9 +5,9 @@ import { readFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { unifiedPatch } from '../core/diff.ts'
 import { estimateTokens } from '../core/compact.ts'
-import { startServer, defineTool, text } from './_lib/server.mjs'
+import { startServer, defineTool, text } from './_lib/server.mts'
 import { APP_VERSION } from '../src/version.ts'
-import { requireString, optionalString, optionalInt, optionalBool, resolveInside } from './_lib/args.mjs'
+import { requireString, optionalString, optionalInt, optionalBool, resolveInside } from './_lib/args.mts'
 
 const MAX_INPUT = 1_000_000
 const ALGORITHMS = ['md5', 'sha1', 'sha256', 'sha512']

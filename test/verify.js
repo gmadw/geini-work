@@ -83,7 +83,7 @@ import {
   rememberMcpToolsCache,
   cachedToolsFor,
 } from '../src/mcp.ts'
-import { extractSymbols, familyOf, toPosix } from '../mcp/_lib/symbols.mjs'
+import { extractSymbols, familyOf, toPosix } from '../mcp/_lib/symbols.mts'
 import { loadPlugins } from '../src/plugins.ts'
 import {
   installPlugin,
@@ -104,7 +104,7 @@ import {
   ripgrepTarget,
   verifyChecksum,
   installDisabled,
-} from '../start.js'
+} from '../start.ts'
 import {
   binDirCandidates,
   chooseBinDir,
@@ -1170,7 +1170,7 @@ await check('mcp: 内置只读服务器握手，且工具真实可用', async ()
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
   const names = ['fs-map', 'git', 'http', 'json', 'sysinfo', 'text']
   const servers = Object.fromEntries(
-    names.map(name => [name, { command: process.execPath, args: [path.join(mcpDir, `${name}.mjs`)] }]),
+    names.map(name => [name, { command: process.execPath, args: [path.join(mcpDir, `${name}.mts`)] }]),
   )
   const { clients, tools, errors } = await connectServers(servers, { cwd: root })
   try {
@@ -1217,7 +1217,7 @@ await check('mcp: 内置只读服务器握手，且工具真实可用', async ()
   // git 服务器要在真仓库里跑：临时工作区不是 git 仓库，命令应当给出可读错误。
   const repo = path.join(import.meta.dirname, '..')
   const gitOnly = await connectServers(
-    { git: { command: process.execPath, args: [path.join(mcpDir, 'git.mjs')] } },
+    { git: { command: process.execPath, args: [path.join(mcpDir, 'git.mts')] } },
     { cwd: repo },
   )
   try {
@@ -1236,11 +1236,11 @@ await check('mcp: 内置 memory 服务器读写 memory-mcp.jsonl，兼容 server
   const file = path.join(dir, 'memory-mcp.jsonl')
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
   const discovered = await loadProjectMcpServers(path.join(import.meta.dirname, '..'))
-  assert.equal(discovered.memory?.args?.[0], path.join(mcpDir, 'memory.mjs'), 'memory.mjs 会被当作内置服务器发现')
+  assert.equal(discovered.memory?.args?.[0], path.join(mcpDir, 'memory.mts'), 'memory.mts 会被当作内置服务器发现')
   assert.match(discovered.memory?.description ?? '', /记忆图谱/)
   const server = {
     command: process.execPath,
-    args: [path.join(mcpDir, 'memory.mjs')],
+    args: [path.join(mcpDir, 'memory.mts')],
     env: { MEMORY_FILE_PATH: file },
   }
   const { clients, tools, errors } = await connectServers({ memory: server }, { cwd: dir, cache: false })
@@ -1366,7 +1366,7 @@ await check('mcp: 内置 memory 服务器读写 memory-mcp.jsonl，兼容 server
   const defaultClient = await connectServers({
     memory: {
       command: process.execPath,
-      args: [path.join(mcpDir, 'memory.mjs')],
+      args: [path.join(mcpDir, 'memory.mts')],
       env: { GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') },
     },
   }, { cwd: dir, cache: false })
@@ -1444,7 +1444,7 @@ await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回�
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-memory-resource-'))
   const file = path.join(dir, 'memory-mcp.jsonl')
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
-  const rpc = spawnMcpRpc(path.join(mcpDir, 'memory.mjs'), { MEMORY_FILE_PATH: file })
+  const rpc = spawnMcpRpc(path.join(mcpDir, 'memory.mts'), { MEMORY_FILE_PATH: file })
   const callTool = async (name, args = {}) => {
     const response = await rpc.request('tools/call', { name, arguments: args })
     assert.equal(response.error, undefined, `${name} 不应返回协议错误`)
@@ -1563,7 +1563,7 @@ await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回�
 await check('mcp: 资源能力按需声明，未声明订阅的资源与无资源服务器保持原行为', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-resource-capability-'))
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
-  const serverModule = pathToFileURL(path.join(mcpDir, '_lib', 'server.mjs')).href
+  const serverModule = pathToFileURL(path.join(mcpDir, '_lib', 'server.mts')).href
   const staticServer = path.join(dir, 'static-server.mjs')
   await writeFile(staticServer, [
     `import { startServer, defineTool, defineResource } from ${JSON.stringify(serverModule)}`,
@@ -1630,7 +1630,7 @@ await check('mcp: 资源能力按需声明，未声明订阅的资源与无资�
     await mixed.close()
   }
 
-  const plain = spawnMcpRpc(path.join(mcpDir, 'text.mjs'))
+  const plain = spawnMcpRpc(path.join(mcpDir, 'text.mts'))
   try {
     const init = await plain.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
     assert.deepEqual(init.result.capabilities, { tools: {} }, '没有资源的服务器不声明 resources 能力')
@@ -1646,7 +1646,7 @@ await check('mcp: memory 工具元数据与 structuredContent 对齐官方 serve
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-memory-metadata-'))
   const file = path.join(dir, 'memory-mcp.jsonl')
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
-  const rpc = spawnMcpRpc(path.join(mcpDir, 'memory.mjs'), { MEMORY_FILE_PATH: file })
+  const rpc = spawnMcpRpc(path.join(mcpDir, 'memory.mts'), { MEMORY_FILE_PATH: file })
   const callTool = async (name, args = {}) => {
     const response = await rpc.request('tools/call', { name, arguments: args })
     assert.equal(response.error, undefined, `${name} 不应返回协议错误`)
@@ -1797,7 +1797,7 @@ await check('mcp: 格式化工具结果时等价的文本与 structuredContent �
 
 await check('mcp: 记忆图谱文件锁检测死主、过期破锁、心跳续期且只删自己的锁', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-memory-lock-'))
-  const { withFileLock } = await import(pathToFileURL(path.join(import.meta.dirname, '..', 'mcp', '_lib', 'memory-store.mjs')).href)
+  const { withFileLock } = await import(pathToFileURL(path.join(import.meta.dirname, '..', 'mcp', '_lib', 'memory-store.mts')).href)
   try {
     const deadPid = spawnSync(process.execPath, ['-e', 'process.exit(0)']).pid
     const deadLock = path.join(dir, 'dead.jsonl.lock')
@@ -1868,7 +1868,7 @@ await check('mcp: index 符号索引可用、增量缓存生效、越界与不�
   await writeFile(path.join(dir, 'notes.md'), '# 标题\n\n正文\n\n## 小节\n')
   await writeFile(path.join(dir, 'data.json'), '{"a":1}\n')
 
-  const server = { command: process.execPath, args: [path.join(import.meta.dirname, '..', 'mcp', 'index.mjs')] }
+  const server = { command: process.execPath, args: [path.join(import.meta.dirname, '..', 'mcp', 'index.mts')] }
   const { clients, tools, errors } = await connectServers({ index: server }, { cwd: dir })
   try {
     assert.deepEqual(errors, [])
@@ -1989,7 +1989,7 @@ await check('mcp: session-recall 直接读各家 jsonl，白名单外的路径�
 
   const server = {
     command: process.execPath,
-    args: [path.join(import.meta.dirname, '..', 'mcp', 'session-recall.mjs')],
+    args: [path.join(import.meta.dirname, '..', 'mcp', 'session-recall.mts')],
     env: { SESSION_RECALL_ROOTS: sessions, GEINI_HOME: path.join(dir, 'geini') },
   }
   const { clients, tools, errors } = await connectServers({ 'session-recall': server }, { cwd: dir })
@@ -2688,7 +2688,7 @@ await check('mcp: 内置服务器只依赖 node: 内置模块与本仓库文件'
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) await walk(full)
-      else if (entry.name.endsWith('.mjs')) files.push(full)
+      else if (entry.name.endsWith('.mts')) files.push(full)
     }
   }
   await walk(mcpDir)
@@ -3130,7 +3130,7 @@ await check('cli: plugin install/list/update/remove runs end to end', async () =
   const base = await mkdtemp(path.join(tmpdir(), 'geini-plugin-cli-'))
   const home = path.join(base, 'home')
   const src = await writePluginDir(path.join(base, 'src'), { name: 'cli-plugin', version: '1.0.0', description: 'CLI' })
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') }
   const run = (...args) => execFileSync(process.execPath, [bin, ...args], { env, encoding: 'utf8', timeout: 60_000 })
   const runFails = (...args) => {
@@ -6723,7 +6723,7 @@ await check('cron: cli add 把 --mode 写进任务，授权才会生效', async 
   )
   const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: configFile }
   try {
-    const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+    const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
     const added = spawnSync(
       process.execPath,
       [
@@ -7737,7 +7737,7 @@ await check('startup: model configuration is required only for model commands', 
 })
 
 await check('startup: help works without configuration', () => {
-  const output = execFileSync(process.execPath, [path.join(import.meta.dirname, '..', 'start.js'), '--help'], {
+  const output = execFileSync(process.execPath, [path.join(import.meta.dirname, '..', 'start.ts'), '--help'], {
     encoding: 'utf8',
   })
   assert.match(output, /geini work(?: v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)? — a minimal CLI coding agent/)
@@ -7747,7 +7747,7 @@ await check('startup: config command saves model settings to config.json and mod
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-startup-config-'))
   const configFile = path.join(dir, 'config.json')
   const registryFile = path.join(dir, 'models.json')
-  const entry = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const entry = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const env = {
     ...process.env,
     GEINI_CONFIG_FILE: configFile,
@@ -7799,7 +7799,7 @@ await check('startup: config command saves model settings to config.json and mod
 
 await check('startup: Windows batch entry exists and forwards arguments', async () => {
   const batch = await readFile(path.join(import.meta.dirname, '..', 'start.cmd'), 'utf8')
-  assert.match(batch, /node "%~dp0start\.js" %\*/)
+  assert.match(batch, /node %STRIP% "%~dp0start\.ts" %\*/)
 })
 
 await check('api: 版本段只出现一次（/v1、/v2、/v4、/v1beta 都不重复插）', () => {
@@ -8415,7 +8415,7 @@ await check('startup: caller cwd is preserved and rg is only prepared when neede
   const env = { ...process.env }
   delete env.GEINI_START_CWD
   env.GEINI_NO_INSTALL = '1'
-  const output = execFileSync(process.execPath, [path.join(import.meta.dirname, '..', 'start.js'), 'sessions'], {
+  const output = execFileSync(process.execPath, [path.join(import.meta.dirname, '..', 'start.ts'), 'sessions'], {
     cwd: root,
     env,
     encoding: 'utf8',
@@ -8435,7 +8435,7 @@ await check('cli: --mock works without model credentials', async () => {
   }
   const output = execFileSync(
     process.execPath,
-    [path.join(import.meta.dirname, '..', 'bin', 'geini.js'), '--mock', '--no-mcp', '--no-plugins', '-p', 'hello'],
+    [path.join(import.meta.dirname, '..', 'bin', 'geini.ts'), '--mock', '--no-mcp', '--no-plugins', '-p', 'hello'],
     { cwd: dir, env, encoding: 'utf8', timeout: 30_000 },
   )
   assert.match(output, /Offline run complete/)
@@ -8675,7 +8675,7 @@ await check('acp runners: stdio client runs a prompt against a real ACP agent', 
     name: 'self',
     enabled: true,
     command: process.execPath,
-    args: [path.join(import.meta.dirname, '..', 'bin', 'geini.js'), 'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins'],
+    args: [path.join(import.meta.dirname, '..', 'bin', 'geini.ts'), 'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins'],
     env: {},
     cwd: root,
     timeoutMs: 120_000,
@@ -8706,7 +8706,7 @@ await check('acp runners: refusing permission stops the remote write', async () 
     enabled: true,
     command: process.execPath,
     args: [
-      path.join(import.meta.dirname, '..', 'bin', 'geini.js'),
+      path.join(import.meta.dirname, '..', 'bin', 'geini.ts'),
       'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins', '--mode', 'default',
     ],
     env: { GEINI_MOCK_SCRIPT: scenarioFile },
@@ -8740,7 +8740,7 @@ await check('acp runners: AcpCall dispatches a prompt by agent name', async () =
       name: 'self',
       enabled: true,
       command: process.execPath,
-      args: [path.join(import.meta.dirname, '..', 'bin', 'geini.js'), 'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins'],
+      args: [path.join(import.meta.dirname, '..', 'bin', 'geini.ts'), 'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins'],
       timeoutMs: 120_000,
       autoApprove: false,
     },
@@ -8761,7 +8761,7 @@ await check('acp runners: AcpCall dispatches a prompt by agent name', async () =
 function acpChild({ cwd, env = {}, args = [] }) {
   const child = spawn(
     process.execPath,
-    [path.join(import.meta.dirname, '..', 'bin', 'geini.js'), 'acp', 'stdio', '--mock', ...args],
+    [path.join(import.meta.dirname, '..', 'bin', 'geini.ts'), 'acp', 'stdio', '--mock', ...args],
     { cwd, env: { ...process.env, ...env } },
   )
 
@@ -12690,7 +12690,7 @@ await check('core: platform-neutral modules never import node built-ins', async 
 })
 
 await check('arch: repository graph is acyclic and respects layer boundaries', async () => {
-  const { analyzeArchitecture } = await import('../scripts/arch-check.mjs')
+  const { analyzeArchitecture } = await import('../scripts/arch-check.ts')
   const result = await analyzeArchitecture()
   assert.ok(result.files >= 200, `expected to scan source files, found ${result.files}`)
   assert.deepEqual(result.violations, [], result.violations.map(item => `${item.rule}: ${item.file} -> ${item.target ?? ''}`).join('; '))
@@ -12698,14 +12698,14 @@ await check('arch: repository graph is acyclic and respects layer boundaries', a
 })
 
 await check('arch: repository file-size ratchet holds', async () => {
-  const { analyzeArchitecture, FILE_LINE_LIMIT } = await import('../scripts/arch-check.mjs')
+  const { analyzeArchitecture, FILE_LINE_LIMIT } = await import('../scripts/arch-check.ts')
   const result = await analyzeArchitecture()
   assert.equal(FILE_LINE_LIMIT, 350)
   assert.deepEqual(result.sizeViolations, [], result.sizeViolations.map(item => `${item.rule}: ${item.file}`).join('; '))
 })
 
 await check('arch: guard detects cycles, layer breaks, new oversized files and growth', async () => {
-  const { analyzeArchitecture } = await import('../scripts/arch-check.mjs')
+  const { analyzeArchitecture } = await import('../scripts/arch-check.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-arch-'))
   await mkdir(path.join(dir, 'core'), { recursive: true })
   await mkdir(path.join(dir, 'src'), { recursive: true })
@@ -12737,11 +12737,11 @@ await check('arch: TUI formatDuration is a leaf shared by frame and progress', a
   assert.doesNotMatch(source, /from\s+['"]\.\/frame\.(?:js|ts)['"]/, 'progress must not import frame (would recreate the cycle)')
 })
 
-await check('entry: bin/geini.js has no shebang', async () => {
+await check('entry: bin/geini.ts has no shebang', async () => {
   // 运行环境会在首行注入合规注释，入口自己不能再占第一行。
-  const entry = fileURLToPath(new URL('../bin/geini.js', import.meta.url))
+  const entry = fileURLToPath(new URL('../bin/geini.ts', import.meta.url))
   const firstLine = (await readFile(entry, 'utf8')).split(/\r?\n/, 1)[0]
-  assert.ok(!firstLine.startsWith('#!'), `bin/geini.js 首行不能是 shebang：${firstLine}`)
+  assert.ok(!firstLine.startsWith('#!'), `bin/geini.ts 首行不能是 shebang：${firstLine}`)
 })
 
 await check('core: src shims re-export the exact same implementations', async () => {
@@ -17965,7 +17965,7 @@ await check('install: posix launcher is a symlink to the repo script', async () 
     const created = []
     const result = await installLauncher({
       repoRoot: repo,
-      entry: path.join(repo, 'bin', 'geini.js'),
+      entry: path.join(repo, 'bin', 'geini.ts'),
       platform: 'linux',
       dir: bin,
       link: async (target, dest) => { created.push({ target, dest }) },
@@ -17990,9 +17990,9 @@ await check('install: the symlink points back at the repo launcher (posix)', asy
   try {
     const launcher = path.join(repo, 'geini')
     await writeFile(launcher, '#!/bin/sh\nexec node "$0" "$@"\n')
-    const result = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.js'), platform: 'linux', dir: bin })
+    const result = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.ts'), platform: 'linux', dir: bin })
     assert.equal(await readlink(result.linkPath), launcher)
-    const again = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.js'), platform: 'linux', dir: bin })
+    const again = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.ts'), platform: 'linux', dir: bin })
     assert.equal(again.action, 'unchanged', 'installing twice must not rewrite the link')
   } finally {
     await rm(repo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -18004,7 +18004,7 @@ await check('install: current-platform launcher is written once and stays idempo
   const repo = await mkdtemp(path.join(tmpdir(), 'geini-install-'))
   const bin = await mkdtemp(path.join(tmpdir(), 'geini-bin-'))
   try {
-    const entry = path.join(repo, 'bin', 'geini.js')
+    const entry = path.join(repo, 'bin', 'geini.ts')
     const platform = process.platform
     const node = process.execPath
     const result = await installLauncher({ repoRoot: repo, entry, platform, dir: bin, node })
@@ -18032,7 +18032,7 @@ await check('install: posix without a launcher script falls back to a sh shim', 
   const repo = await mkdtemp(path.join(tmpdir(), 'geini-install-'))
   const bin = await mkdtemp(path.join(tmpdir(), 'geini-bin-'))
   try {
-    const entry = path.join(repo, 'bin', 'geini.js')
+    const entry = path.join(repo, 'bin', 'geini.ts')
     const result = await installLauncher({ repoRoot: repo, entry, platform: 'linux', dir: bin, node: '/usr/bin/node' })
     assert.equal(result.kind, 'sh')
     const text = await readFile(result.linkPath, 'utf8')
@@ -18049,7 +18049,7 @@ await check('install: a foreign file at the target is left alone', async () => {
   try {
     const linkPath = path.join(bin, 'geini.cmd')
     await writeFile(linkPath, 'not ours\n')
-    const result = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.js'), platform: 'win32', dir: bin })
+    const result = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.ts'), platform: 'win32', dir: bin })
     assert.equal(result.ok, false)
     assert.equal(result.reason, 'occupied')
     assert.equal(await readFile(linkPath, 'utf8'), 'not ours\n', 'we never clobber someone else\'s file')
@@ -22861,7 +22861,7 @@ await check('shadow: 影子评测按可观察行为评分，拼错的期望项�
 
 await check('shadow: prompt-shadow 用两版提示跑完全部 case', async () => {
   const repo = path.join(import.meta.dirname, '..')
-  const result = spawnSync(process.execPath, ['scripts/prompt-shadow.mjs', '--json'], {
+  const result = spawnSync(process.execPath, ['scripts/prompt-shadow.ts', '--json'], {
     cwd: repo,
     encoding: 'utf8',
     timeout: 180_000,
@@ -23892,7 +23892,7 @@ await check('assistant: geini assistant -p 走一次性 Router，不挂起等待
       const child = spawn(
         process.execPath,
         [
-          path.join(import.meta.dirname, '..', 'bin', 'geini.js'),
+          path.join(import.meta.dirname, '..', 'bin', 'geini.ts'),
           'assistant',
           '-p',
           '打个招呼',
@@ -24100,7 +24100,7 @@ await check('permissions: every Agent host gates elevated modes or is explicitly
 await check('permissions: cron passes the job grant to the agent and refuses without one', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-grant-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const configFile = path.join(home, 'config.json')
   await mkdir(home, { recursive: true })
   await writeFile(
@@ -24207,7 +24207,7 @@ await check('acp: server refuses to start with an elevated mode', async () => {
 await check('cli: non-interactive -p refuses elevated modes from flag and config', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-unattended-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') }
   // stdin 是管道 → 无人值守；闸门在 agent 构造前触发，不会发起任何模型请求。
   const runFails = (...args) => {
@@ -24372,7 +24372,7 @@ await check('permissions: unattended approval is recorded in the ledger', async 
 await check('permissions: grant travels host → agent → subagent', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-grant-chain-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const script = path.join(base, 'script.json')
   await writeFile(
     script,
@@ -24438,7 +24438,7 @@ await check('permissions: grant travels host → agent → subagent', async () =
 await check('permissions: non-TTY REPL refuses an elevated mode from config', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-repl-gate-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const configFile = path.join(home, 'config.json')
   await mkdir(home, { recursive: true })
   const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: configFile }
@@ -24538,7 +24538,7 @@ await check('permissions: delegation leaves subagent_start / subagent_end in the
 await check('permissions: acp stdio refuses elevated modes at startup, on session/new and on set_mode', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-acp-stdio-gate-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const configFile = path.join(home, 'config.json')
   await mkdir(home, { recursive: true })
   const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: configFile }
@@ -24638,7 +24638,7 @@ await check('permissions: acp never accepts an unattended grant', async () => {
 await check('cli: --allow-unattended opts in per invocation and announces itself', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-allow-unattended-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') }
   const run = (...args) => {
     // 告知写在 stderr，execFileSync 只回 stdout，所以这里要同时拿到两路。
@@ -25014,7 +25014,7 @@ await check('verify: a real ACP runner returns a parsed verdict', async () => {
     name: 'self-verify',
     enabled: true,
     command: process.execPath,
-    args: [path.join(import.meta.dirname, '..', 'bin', 'geini.js'), 'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins'],
+    args: [path.join(import.meta.dirname, '..', 'bin', 'geini.ts'), 'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins'],
     env: { GEINI_MOCK_SCRIPT: scenarioFile },
     cwd: verifyWorkspace,
     timeoutMs: 120_000,
@@ -26374,7 +26374,7 @@ await check('session: fork 复制历史到新会话，原会话不动，--turn �
 await check('cron: 内置记忆整固任务不跑模型、不建会话、不写 memory.md', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-builtin-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const configFile = path.join(home, 'config.json')
   await mkdir(home, { recursive: true })
   await writeFile(
@@ -26428,8 +26428,8 @@ await check('memory-mirror: scripts 同步命令导出记忆与会话并支持 -
   const base = await mkdtemp(path.join(tmpdir(), 'geini-memory-mirror-'))
   const home = path.join(base, 'home')
   const proj = path.join(base, 'proj')
-  const script = path.join(import.meta.dirname, '..', 'scripts', 'memory-mirror.mjs')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const script = path.join(import.meta.dirname, '..', 'scripts', 'memory-mirror.ts')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   await mkdir(home, { recursive: true })
   await mkdir(proj, { recursive: true })
   const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json'), HOME: home, USERPROFILE: home }
@@ -26513,7 +26513,7 @@ await check('cron: 内置记忆镜像任务不跑模型并写出 memory-mcp.json
   const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-mirror-'))
   const home = path.join(base, 'home')
   const proj = path.join(base, 'proj')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const configFile = path.join(home, 'config.json')
   await mkdir(home, { recursive: true })
   await mkdir(proj, { recursive: true })
@@ -26574,7 +26574,7 @@ await check('cron: 内置记忆镜像任务不跑模型并写出 memory-mcp.json
 await check('cron: 绑定会话的任务续跑历史，助理模式接上未完成的闭环', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-resume-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const configFile = path.join(home, 'config.json')
   await mkdir(home, { recursive: true })
   await writeFile(
@@ -26633,7 +26633,7 @@ await check('cron: 任务按自己记录的工作区执行，宿主换目录也�
   const home = path.join(base, 'home')
   const workspace = path.join(base, 'workspace')
   const other = path.join(base, 'other')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const configFile = path.join(home, 'config.json')
   await Promise.all([home, workspace, other].map(dir => mkdir(dir, { recursive: true })))
   await writeFile(
@@ -26906,7 +26906,7 @@ await check('digest: 工具只读、不递归，超出上限只给清单，子�
 await check('digest: CLI 导出清单不调模型，mock 下失败块如实列出', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-digest-cli-'))
   const home = path.join(base, 'home')
-  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
   const configFile = path.join(home, 'config.json')
   await mkdir(home, { recursive: true })
   await writeFile(
@@ -28990,7 +28990,7 @@ await check('version: app version comes from package.json and matches CHANGELOG'
 await check('version: cli --version, version and version check print the package version', async () => {
   const rootDir = path.resolve(import.meta.dirname, '..')
   const pkg = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'))
-  const bin = path.join(rootDir, 'bin', 'geini.js')
+  const bin = path.join(rootDir, 'bin', 'geini.ts')
   const home = await mkdtemp(path.join(tmpdir(), 'geini-version-cli-'))
   const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') }
   const run = (...args) => execFileSync(process.execPath, [bin, ...args], { env, cwd: home, encoding: 'utf8', timeout: 60_000 })
@@ -29018,7 +29018,7 @@ await check('version: cli --version, version and version check print the package
 
 await check('version: bump script updates package.json and CHANGELOG.md, dry-run touches nothing', async () => {
   const rootDir = path.resolve(import.meta.dirname, '..')
-  const script = path.join(rootDir, 'scripts', 'version.mjs')
+  const script = path.join(rootDir, 'scripts', 'version.ts')
   const pkgBefore = await readFile(path.join(rootDir, 'package.json'), 'utf8')
   const logBefore = await readFile(path.join(rootDir, 'CHANGELOG.md'), 'utf8')
   const dry = execFileSync(process.execPath, [script, 'patch', '--dry-run'], { cwd: rootDir, encoding: 'utf8', timeout: 60_000 })
@@ -29085,14 +29085,14 @@ await check('version: built-in MCP servers report the package version', async ()
   const pkg = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'))
   const input = `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`
   for (const name of ['json', 'git', 'text', 'fs-map']) {
-    const out = execFileSync(process.execPath, [path.join(rootDir, 'mcp', `${name}.mjs`)], {
+    const out = execFileSync(process.execPath, [path.join(rootDir, 'mcp', `${name}.mts`)], {
       input,
       encoding: 'utf8',
       timeout: 30_000,
     })
     const line = out.split(/\r?\n/).find(item => item.trim().startsWith('{'))
     const parsed = JSON.parse(line)
-    assert.equal(parsed.result?.serverInfo?.version, pkg.version, `mcp/${name}.mjs 报告 package.json 版本`)
+    assert.equal(parsed.result?.serverInfo?.version, pkg.version, `mcp/${name}.mts 报告 package.json 版本`)
   }
 })
 

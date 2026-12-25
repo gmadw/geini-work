@@ -4,7 +4,7 @@ import path from 'node:path'
 import { homedir } from 'node:os'
 import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { stripTypeScriptTypes } from 'node:module'
+import { stripTypescriptSource } from './ts-strip.ts'
 import { Agent } from './agent.ts'
 import { runGoalLoop } from './goal-loop.ts'
 import { Session } from './session.ts'
@@ -273,34 +273,14 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
-  '.ts': 'text/javascript; charset=utf-8',
   '.mts': 'text/javascript; charset=utf-8',
+  '.ts': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
-}
-
-// 浏览器只能执行 JS：web/ 与 /core/ 的 TypeScript 源在静态服务时剥掉类型后下发（零构建）。
-// stripTypeScriptTypes 在 Node 22 属于实验 API，首次调用会向 stderr 打一条 ExperimentalWarning；
-// 只在触发点临时拦掉这特定一条，其余 warning 原样放行，避免污染 geini web 与测试的 stderr。
-let stripWarningHandled = false
-function stripTypescriptSource(code) {
-  if (stripWarningHandled) return stripTypeScriptTypes(code, { mode: 'strip' })
-  stripWarningHandled = true
-  const originalEmitWarning = process.emitWarning
-  process.emitWarning = function filtered(warning, ...rest) {
-    const message = typeof warning === 'string' ? warning : warning?.message ?? ''
-    if (message.includes('stripTypeScriptTypes')) return
-    return originalEmitWarning.call(process, warning, ...rest)
-  }
-  try {
-    return stripTypeScriptTypes(code, { mode: 'strip' })
-  } finally {
-    process.emitWarning = originalEmitWarning
-  }
 }
 
 function isTypeScriptPath(file) {

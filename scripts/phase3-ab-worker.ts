@@ -39,7 +39,7 @@ const cwd = path.join(runRoot, 'ws')
 await mkdir(cwd, { recursive: true })
 
 const hex = (label, len = 16) => createHash('sha256').update(`p3ab:${seed}:${label}`).digest('hex').slice(0, len).toUpperCase()
-const extraConfig = { thinkingMode: 'off', maxTokens: 8192, maxRounds: 14, permissionMode: 'bypassPermissions' }
+const extraConfig: any = { thinkingMode: 'off', maxTokens: 8192, maxRounds: 14, permissionMode: 'bypassPermissions' }
 if (scenario === 'recall') extraConfig.recallPrompt = strategy === 'legacy' ? 'legacy' : 'handle'
 if (scenario === 'parallel-prompt') {
   extraConfig.toolSchedulingPrompt = strategy !== 'legacy'
@@ -52,9 +52,9 @@ Object.assign(extraConfig, extraFromEnv)
 delete process.env.AB_EXTRA_CONFIG_JSON
 
 let taskPrompt = ''
-let expected = null
+let expected: any = null
 let mcpClient = null
-let setupInfo = {}
+let setupInfo: any = {}
 const GATE_CODES = Array.from({ length: 8 }, (_, i) => ({ name: `GATE_CODE_0${i + 1}`, value: `GV_${hex(`gate${i + 1}`, 14)}` }))
 const rollbackLine = 23 + ((seed * 13) % 67)
 
@@ -267,7 +267,7 @@ try {
     const d = JSON.parse(await readFile(path.join(cwd, 'regions.json'), 'utf8'))
     const regions = Array.isArray(d) ? d : d.regions
     taskSuccess = Array.isArray(regions) && regions.length === 4
-      && Object.entries(expected).every(([k, exp]) => {
+      && (Object.entries(expected) as [string, any][]).every(([k, exp]) => {
         const found = regions.find(r => String(r.region).toLowerCase() === k)
         return found && Number(found.port) === exp.port && found.code === exp.code
       })

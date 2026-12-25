@@ -1,9 +1,9 @@
 // 记忆图谱：读写 ~/.geini/memory-mcp.jsonl（与 MCP server-memory 同格式），增删查实体、关系与 observation。
 // 默认路径跟随 memory-mirror；可用 MEMORY_FILE_PATH 覆盖。读工具只读放行，写工具按写操作确认。
 
-import { startServer, defineTool, defineResource } from './_lib/server.mjs'
+import { startServer, defineTool, defineResource } from './_lib/server.mts'
 import { APP_VERSION } from '../src/version.ts'
-import { MemoryGraphStore, resolveMemoryFile } from './_lib/memory-store.mjs'
+import { MemoryGraphStore, resolveMemoryFile } from './_lib/memory-store.mts'
 
 const MAX_QUERY = 2048
 const KNOWLEDGE_GRAPH_URI = 'memory://knowledge-graph'

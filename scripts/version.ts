@@ -43,7 +43,7 @@ release 类型：${RELEASE_TYPES.join(' | ')}
 `
 
 function parseArgs(argv) {
-  const opts = { _: [] }
+  const opts: any = { _: [] }
   const takesValue = new Set(['--set', '--prerelease-id', '--notes', '--notes-file', '--date', '--root'])
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]

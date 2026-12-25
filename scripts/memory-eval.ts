@@ -99,7 +99,7 @@ function aggregate(mode) {
   }
 }
 
-const summary = {
+const summary: any = {
   fixture: path.relative(root, fixturePath) || fixturePath,
   entries,
   legacy: aggregate('legacy'),

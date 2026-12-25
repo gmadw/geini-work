@@ -47,9 +47,9 @@ for (const scenario of scenarios) {
 function runWorker(job) {
   const baseName = `${job.scenario}-${job.strategy}-s${job.seed}`
   const outFile = path.join(outDir, `${baseName}.json`)
-  const attemptOnce = attempt => new Promise((resolve, reject) => {
+  const attemptOnce = attempt => new Promise<any>((resolve, reject) => {
     const child = spawn(process.execPath, [
-      path.join(rootDir, 'scripts/phase3-ab-worker.mjs'),
+      path.join(rootDir, 'scripts/phase3-ab-worker.ts'),
       '--scenario', job.scenario, '--strategy', job.strategy, '--seed', String(job.seed), '--out', path.relative(rootDir, outFile),
     ], {
       cwd: rootDir,

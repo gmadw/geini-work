@@ -5,7 +5,7 @@ import { executeTool } from '../src/tools.ts'
 
 // 基准必须跑当前这份源码：仓库被移动或改名后，钉死绝对路径测到的是"不存在的目录"。
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const ENTRY = path.join(ROOT, 'bin', 'geini.js')
+const ENTRY = path.join(ROOT, 'bin', 'geini.ts')
 
 spawnSync(process.execPath, [ENTRY, '--help'])
 const times = []

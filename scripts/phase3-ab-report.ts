@@ -88,7 +88,7 @@ const lines = []
 const summaryRows = []
 for (const sc of scenarios) {
   const m = meta[sc]
-  const arms = {}
+  const arms: any = {}
   for (const st of ['legacy', 'next']) {
     arms[st] = clean.filter(r => r.scenario === sc && r.strategy === st).sort((a, b) => a.seed - b.seed)
   }

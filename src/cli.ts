@@ -152,7 +152,7 @@ Options:
 
 Extensions (all optional, shared across every workspace):
   skills/<name>/SKILL.md   progressive-disclosure skills (workspace-local)
-  ./mcp/*.mjs              built-in MCP servers shipped with the workspace
+  ./mcp/*.mts, *.mjs       built-in MCP servers shipped with the workspace
   ~/.geini/hooks.json      lifecycle hooks
   ~/.geini/mcp.json        MCP servers (stdio) — overrides ./mcp and plugins
   ~/.geini/plugins/<name>/ plugins contributing skills/hooks/mcp/commands (manage with
@@ -1003,7 +1003,7 @@ async function runWebCommand(opts) {
 }
 
 // 版本子命令：show 只读展示，check 校验 package.json 与 CHANGELOG 一致，
-// bump 与 scripts/version.mjs 共用同一套递增逻辑，避免两处规则漂移。
+// bump 与 scripts/version.ts 共用同一套递增逻辑，避免两处规则漂移。
 async function runVersionCommand(opts) {
   const first = opts._[1]
   const shorthandRelease = first && RELEASE_TYPES.includes(first) ? first : null
@@ -1100,7 +1100,7 @@ export async function main(argv) {
     const repoRoot = fileURLToPath(new URL('..', import.meta.url))
     const result = await installGeiniCommand({
       repoRoot,
-      entry: fileURLToPath(new URL('../bin/geini.js', import.meta.url)),
+      entry: fileURLToPath(new URL('../bin/geini.ts', import.meta.url)),
       log: text => process.stdout.write(text + '\n'),
       force: true,
     })

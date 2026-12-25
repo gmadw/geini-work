@@ -6,9 +6,9 @@ import { readdir, readFile, writeFile, rename, lstat, mkdir } from 'node:fs/prom
 import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { startServer, defineTool, text } from './_lib/server.mjs'
+import { startServer, defineTool, text } from './_lib/server.mts'
 import { APP_VERSION } from '../src/version.ts'
-import { SUPPORTED_EXTENSIONS, extractSymbols, familyOf, toPosix } from './_lib/symbols.mjs'
+import { SUPPORTED_EXTENSIONS, extractSymbols, familyOf, toPosix } from './_lib/symbols.mts'
 import {
   requireString,
   optionalString,
@@ -16,7 +16,7 @@ import {
   optionalBool,
   optionalStringArray,
   resolveInside,
-} from './_lib/args.mjs'
+} from './_lib/args.mts'
 
 // 缓存目录自己算，不 import ../src/config.js：单文件可执行程序与独立拷贝的 mcp/ 里没有 src/，
 // 那时服务器应当照常可用。目录规则与 src/config.js 的 projectStateDir 保持一致。
@@ -147,7 +147,7 @@ async function loadIndex(root, { rebuild = false } = {}) {
 
 function allSymbols(index) {
   const rows = []
-  for (const [file, entry] of Object.entries(index.files)) {
+  for (const [file, entry] of Object.entries(index.files) as [string, any][]) {
     for (const symbol of entry.symbols) rows.push({ file, ...symbol })
   }
   return rows
@@ -301,7 +301,7 @@ const tools = [
       const perFile = optionalInt(args, 'perFile', 8, { min: 1, max: 50 })
       const prefix = optionalString(args, 'path').trim().replace(/\\/g, '/').replace(/^\.\//, '')
       const extra = new Set(optionalStringArray(args, 'ignore'))
-      const rows = Object.entries(index.files)
+      const rows = (Object.entries(index.files) as [string, any][])
         .filter(([file]) => !prefix || file.startsWith(`${prefix}/`) || file === prefix)
         .filter(([file]) => !extra.has(file.split('/')[0]))
         .sort((a, b) => a[0].localeCompare(b[0]))

@@ -127,7 +127,7 @@ async function inspect(target) {
 
 export async function installLauncher({
   repoRoot,
-  entry = path.join(repoRoot, 'bin', 'geini.js'),
+  entry = path.join(repoRoot, 'bin', 'geini.ts'),
   platform = process.platform,
   env = process.env,
   home = homeDir(env),
@@ -198,7 +198,7 @@ export function manualHint(result, platform = process.platform) {
 
 export async function installGeiniCommand({
   repoRoot,
-  entry = path.join(repoRoot, 'bin', 'geini.js'),
+  entry = path.join(repoRoot, 'bin', 'geini.ts'),
   log = console.log,
   force = false,
   platform = process.platform,

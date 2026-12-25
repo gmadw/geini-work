@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCAN_DIRS = ['bin', 'src', 'core', 'scripts', 'web', 'mcp']
-const SCAN_FILES = ['start.js', 'start.ts']
+const SCAN_FILES = ['start.ts', 'start.ts']
 const EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts'])
 
 const PORTABILITY = {
@@ -295,7 +295,7 @@ function markdown(report) {
 
 async function main() {
   const args = process.argv.slice(2)
-  const report = await collect()
+  const report: any = await collect()
   report.details = []
   for (const file of report.coupled) {
     const text = await readFile(path.join(ROOT, file), 'utf8')

@@ -11,7 +11,7 @@ import { installGeiniCommand } from './src/install.ts'
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url))
 const VENDOR_DIR = path.join(ROOT, 'vendor', 'rg')
-const ENTRY = path.join(ROOT, 'bin', 'geini.js')
+const ENTRY = path.join(ROOT, 'bin', 'geini.ts')
 const RG_VERSION = '14.1.1'
 const RG_RELEASE_BASE = `https://github.com/BurntSushi/ripgrep/releases/download/${RG_VERSION}`
 
@@ -254,12 +254,12 @@ export async function main(argv = process.argv.slice(2), { log = console.log } =
   if (!isModelConfigured(config)) {
     log('未检测到模型配置，正在打开模型配置页面 ...')
     if (!process.stdin.isTTY || !process.stdout.isTTY) {
-      throw new Error('当前不是交互式终端；请先运行 `node start.js config` 完成模型配置。')
+      throw new Error('当前不是交互式终端；请先运行 `node start.ts config` 完成模型配置。')
     }
     const code = await runNode(['config'])
     if (code !== 0) return code
     config = await loadConfig(overrides)
-    if (!isModelConfigured(config)) throw new Error('模型配置未完成，请重新运行 `node start.js config`。')
+    if (!isModelConfigured(config)) throw new Error('模型配置未完成，请重新运行 `node start.ts config`。')
   }
 
   return runNode(args)

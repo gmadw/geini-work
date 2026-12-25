@@ -43,7 +43,7 @@ async function walk(dir, out = []) {
 async function walkRoots() {
   const files = []
   for (const dir of SCAN_DIRS) await walk(path.join(ROOT, dir), files)
-  for (const name of ['start.js', 'start.ts']) {
+  for (const name of ['start.ts', 'start.ts']) {
     const full = path.join(ROOT, name)
     if (await exists(full)) files.push(full)
   }

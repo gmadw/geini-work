@@ -6,9 +6,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { statfs } from 'node:fs/promises'
-import { startServer, defineTool, text } from './_lib/server.mjs'
+import { startServer, defineTool, text } from './_lib/server.mts'
 import { APP_VERSION } from '../src/version.ts'
-import { optionalString, optionalBool, optionalInt, resolveInside, formatBytes } from './_lib/args.mjs'
+import { optionalString, optionalBool, optionalInt, resolveInside, formatBytes } from './_lib/args.mts'
 
 // 进程列表只能问系统：Windows 用 tasklist，POSIX 用 ps。两者都只读、都不需要额外依赖。
 function runCommand(command, args, timeout = 8000) {
@@ -132,7 +132,7 @@ const tools = [
       const sort = optionalString(args, 'sort', 'mem') === 'cpu' ? 'cpu' : 'mem'
       const limit = optionalInt(args, 'limit', 10, { min: 1, max: 50 })
       const isWindows = process.platform === 'win32'
-      const result = isWindows
+      const result: any = isWindows
         ? await runCommand('tasklist', ['/FO', 'CSV', '/NH'])
         : await runCommand('ps', ['-axo', 'pid,pcpu,pmem,rss,comm'])
       if (result.error) {
