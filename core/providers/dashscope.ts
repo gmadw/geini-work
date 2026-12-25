@@ -56,6 +56,24 @@ function toContent(blocks) {
   return parts
 }
 
+function assistantReasoning(blocks) {
+  const parts = []
+  const encrypted = []
+  for (const block of blocks ?? []) {
+    if (block?.type === 'thinking') parts.push(String(block.thinking ?? ''))
+    if (typeof block?.encrypted === 'string') encrypted.push(block.encrypted)
+  }
+  return { reasoning: parts.join(''), encrypted: encrypted.join('') }
+}
+
+// DashScope 的 preserve_thinking 只在开启思考时发送；Kimi K3 系列不支持，不能把它当通用字段发给所有模型。
+function preservesThinking(config) {
+  if (config?.thinkingMode !== 'on') return false
+  const id = String(config?.model ?? '').trim().toLowerCase()
+  if (/kimi[-_.]?k3(?:[.-]|$)/.test(id)) return false
+  return /qwen(?:3|4)|qwq|qvq|kimi[-_.]?k2[.-]?[67]/.test(id)
+}
+
 export function hasMediaBlocks(messages) {
   return (messages ?? []).some(message => Array.isArray(message.content) &&
     message.content.some(block => block?.type === 'image' || block?.type === 'audio' || block?.type === 'video'))
@@ -75,6 +93,7 @@ export function toDashScopeMessages(messages, system) {
     }
     if (message.role === 'assistant') {
       const text = contentText(message.content)
+      const { reasoning, encrypted } = assistantReasoning(message.content)
       const toolCalls = (message.content ?? [])
         .filter(block => block?.type === 'tool_use')
         .map(block => ({
@@ -82,7 +101,13 @@ export function toDashScopeMessages(messages, system) {
           type: 'function',
           function: { name: block.name, arguments: JSON.stringify(block.input ?? {}) },
         }))
-      out.push({ role: 'assistant', content: text, ...(toolCalls.length ? { tool_calls: toolCalls } : {}) })
+      out.push({
+        role: 'assistant',
+        content: text,
+        ...(reasoning ? { reasoning_content: reasoning } : {}),
+        ...(encrypted ? { encrypted_content: encrypted } : {}),
+        ...(toolCalls.length ? { tool_calls: toolCalls } : {}),
+      })
       continue
     }
 
@@ -119,6 +144,7 @@ export function buildDashScopeBody(config, { system, messages, tools }, stream) 
   if (config.maxTokens) parameters.max_tokens = config.maxTokens
   if (stream) parameters.incremental_output = true
   Object.assign(parameters, dashScopeThinkingFields(config))
+  if (preservesThinking(config)) parameters.preserve_thinking = true
   if (tools?.length) {
     parameters.tools = toDashScopeTools(tools)
     parameters.tool_choice = 'auto'
@@ -145,6 +171,11 @@ export function fromDashScopeResponse(json) {
   const choice = output.choices?.[0] ?? {}
   const message = choice.message ?? {}
   const content = []
+  const reasoning = typeof message.reasoning_content === 'string' ? message.reasoning_content : ''
+  const encrypted = typeof message.encrypted_content === 'string' ? message.encrypted_content : ''
+  if (reasoning || encrypted) {
+    content.push({ type: 'thinking', thinking: reasoning, ...(encrypted ? { encrypted } : {}) })
+  }
   const text = contentText(message.content)
   if (text) content.push({ type: 'text', text })
   for (const call of message.tool_calls ?? []) {
@@ -204,6 +235,21 @@ function eventCalls(event) {
   return event?.output?.choices?.[0]?.message?.tool_calls ?? []
 }
 
+function eventReasoning(event) {
+  return event?.output?.choices?.[0]?.message?.reasoning_content ?? ''
+}
+
+function eventEncrypted(event) {
+  return event?.output?.choices?.[0]?.message?.encrypted_content ?? ''
+}
+
+// 兼容增量输出与忽略 incremental_output 的累计输出，避免连续帧重复拼接同一段思考。
+function appendReasoning(state, chunk) {
+  if (!chunk) return state
+  if (state && chunk.startsWith(state)) return chunk
+  return state + chunk
+}
+
 function eventFinish(event) {
   const reason = event?.output?.choices?.[0]?.finish_reason ?? event?.output?.finish_reason
   return reason && reason !== 'null' ? reason : null
@@ -241,6 +287,8 @@ export async function callDashScopeStream(config, payload, onDelta, { signal }: 
   const blocks = []
   const calls = new Map()
   let text = ''
+  let reasoning = ''
+  let encrypted = ''
   let usage = {}
   let stopReason = null
   let done = false
@@ -257,6 +305,8 @@ export async function callDashScopeStream(config, payload, onDelta, { signal }: 
       continue
     }
     text = appendText(text, eventText(event), emit)
+    reasoning = appendReasoning(reasoning, eventReasoning(event))
+    encrypted = appendReasoning(encrypted, eventEncrypted(event))
     for (const [index, call] of eventCalls(event).entries()) {
       const slot = calls.get(index) ?? { id: call.id, name: call.function?.name ?? '', _json: '' }
       if (call.id) slot.id = call.id
@@ -269,6 +319,9 @@ export async function callDashScopeStream(config, payload, onDelta, { signal }: 
     if (finish) stopReason = finish
   }
 
+  if (reasoning || encrypted) {
+    blocks.push({ type: 'thinking', thinking: reasoning, ...(encrypted ? { encrypted } : {}) })
+  }
   if (text) {
     const existing = blocks.find(block => block.type === 'text')
     if (existing) existing.text = text

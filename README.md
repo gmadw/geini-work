@@ -204,9 +204,10 @@ geini version bump patch --notes "- 修复退出时报错"
 思考强度分为 `auto` / `off` / `low` / `medium` / `high` / `max` 六档，Web 面板、输入坞与终端共用同一份设置，具体发送什么由模型族自动换算（例如 `reasoning_effort`、`thinking.type`、`enable_thinking` 或 Anthropic 的 `output_config.effort`），不会把「中 / 高 / 最高」统一写死成 8K / 16K / 32K tokens。
 
 - `auto`：不发送思考参数，沿用模型默认行为。
-- `off`：支持关闭的模型明确关闭思考；始终思考的模型降到最低档（如 GLM 5.3/5.4、Kimi K3、Grok 4.6/4.7、GPT-6.3-Astra），MiniMax 等不支持思考参数的模型不发送任何字段。
-- 其余档位：按模型实际支持的档位折算上限，例如 Qwen 的 `max` 对应 `xhigh`，GPT-5.2 的最高档为 `xhigh`，新版 Claude（4.7+）使用 adaptive thinking + `output_config.effort`，旧版 Claude 沿用 `budget_tokens`。
+- `off`：支持关闭的模型明确关闭思考；始终思考的模型降到最低档（如 GLM 5.3/5.4、Kimi K3/K2.7 Code、Grok 4.6/4.7、GPT-6.3-Astra、Gemini 3+）；不接收任何思考参数的模型（如 MiniMax M2.x、ERNIE 5.x）不发送字段。
+- 其余档位按各模型族官方能力折算：Qwen 的 `max→xhigh`，GPT-5.2 最高 `xhigh`，新版 Claude（4.7+）用 adaptive thinking + `output_config.effort`，旧版 Claude 用 `budget_tokens`；GLM 5.3/5.4 强制思考且只发 `low/high/max`（`clear_thinking=false` 开启 Preserved Thinking），GLM 4.x/5.1 只发 `thinking.type` 开关；Kimi K3 用 `reasoning_effort`，K2.6 用 `thinking.keep=all`，K2.5 只支持开关；豆包发 `thinking.type=enabled` + `reasoning_effort`（`seed-evolving` 与 2.x 的 `max` 折叠为 `high`）；MiniMax M3 用 `thinking.type=adaptive/disabled`，M3.1-Flash / M4 用 `reasoning_effort`；Gemini 3/4 与混元 Hy3/Hy4、Mistral 走各自的 `reasoning_effort` 档位。
 - DeepSeek：OpenAI 与 Anthropic 格式都按官方文档用 `thinking.type` 开关，并分别用 `reasoning_effort` 或 `output_config.effort` 控档（`low→low`、`medium→high`、`high→high`、`max→max`）；Responses 格式用 `reasoning.effort`（`none` 关闭）。DeepSeek 不接收 token 预算。
+- 历史思考回传：OpenAI 兼容会原样回传 assistant 的 `reasoning_content` 与 `encrypted_content`；Anthropic 保留 `thinking` / `signature` 块；DashScope 对 Qwen3/4、Kimi K2.6/K2.7 等支持的模型发送 `preserve_thinking: true` 并完整回传历史 `reasoning_content`。
 
 `thinkingBudgetTokens` 为可选的显式预算，`0` 或留空表示按模型/档位默认。目前只有 Qwen 系列（`thinking_budget`，1–262144，填写后不再发送 `reasoning_effort`）与旧版 Claude（`budget_tokens`，至少 1024 且必须小于 `maxTokens`）支持；其余模型在面板中会禁用该输入框，填写也不会发送。
 

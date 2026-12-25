@@ -16,7 +16,7 @@ function parseToolArguments(text) {
   }
 }
 
-export function toChatMessages(messages, system?) {
+export function toChatMessages(messages: any, system?: any, { includeReasoning = true }: any = {}) {
   const out = []
   if (system) out.push({ role: 'system', content: system })
 
@@ -29,9 +29,14 @@ export function toChatMessages(messages, system?) {
     if (message.role === 'assistant') {
       const texts = []
       const calls = []
+      const reasoning = []
+      const encrypted = []
       for (const block of message.content ?? []) {
         if (block.type === 'text') texts.push(block.text)
-        else if (block.type === 'tool_use') {
+        else if (block.type === 'thinking') {
+          reasoning.push(String(block.thinking ?? ''))
+          if (typeof block.encrypted === 'string' && block.encrypted) encrypted.push(block.encrypted)
+        } else if (block.type === 'tool_use') {
           calls.push({
             id: block.id,
             type: 'function',
@@ -40,6 +45,10 @@ export function toChatMessages(messages, system?) {
         }
       }
       const converted: any = { role: 'assistant', content: texts.join('') || null }
+      // 思考模式带 tools 时必须原样回传历史 reasoning_content；豆包等返回 encrypted_content 的模型也要一并回传。
+      const reasoningText = reasoning.join('')
+      if (includeReasoning && reasoningText) converted.reasoning_content = reasoningText
+      if (includeReasoning && encrypted.length) converted.encrypted_content = encrypted.join('')
       if (calls.length) converted.tool_calls = calls
       out.push(converted)
       continue
@@ -104,6 +113,11 @@ export function fromChatResponse(json) {
   const message = choice.message ?? {}
   const content = []
 
+  const reasoning = typeof message.reasoning_content === 'string' ? message.reasoning_content : ''
+  const encrypted = typeof message.encrypted_content === 'string' ? message.encrypted_content : ''
+  if (reasoning || encrypted) {
+    content.push({ type: 'thinking', thinking: reasoning, ...(encrypted ? { encrypted } : {}) })
+  }
   if (message.content) content.push({ type: 'text', text: message.content })
   for (const call of message.tool_calls ?? []) {
     content.push({
@@ -225,6 +239,19 @@ export async function callChatCompletionsStream(config, payload, onDelta, { sign
     if (!choice) continue
     const delta = choice.delta ?? {}
 
+    // 只收集思维链与加密思考，不通过 onDelta 当正文输出：它们是回传历史用的内部块。
+    if (delta.reasoning_content || delta.encrypted_content) {
+      let thinkingBlock = blocks.find(block => block.type === 'thinking')
+      if (!thinkingBlock) {
+        thinkingBlock = { type: 'thinking', thinking: '' }
+        blocks.push(thinkingBlock)
+      }
+      if (delta.reasoning_content) thinkingBlock.thinking += delta.reasoning_content
+      if (typeof delta.encrypted_content === 'string' && delta.encrypted_content) {
+        thinkingBlock.encrypted = (thinkingBlock.encrypted ?? '') + delta.encrypted_content
+      }
+    }
+
     if (delta.content) {
       let textBlock = blocks.find(block => block.type === 'text')
       if (!textBlock) {
@@ -251,11 +278,11 @@ export async function callChatCompletionsStream(config, payload, onDelta, { sign
   }
 
   if (!done) stopReason = 'stream_interrupted'
-  const content: any[] = blocks.map(block =>
-    block.type === 'tool_use'
-      ? { type: 'tool_use', id: block.id, name: block.name, ...parseToolArguments(block._json) }
-      : { type: 'text', text: block.text },
-  )
+  const content: any[] = blocks.map(block => {
+    if (block.type === 'tool_use') return { type: 'tool_use', id: block.id, name: block.name, ...parseToolArguments(block._json) }
+    if (block.type === 'thinking') return { type: 'thinking', thinking: block.thinking }
+    return { type: 'text', text: block.text }
+  })
   for (const block of content) {
     if (block.type === 'tool_use') emit({ type: 'tool_use', name: block.name, input: block.input })
   }

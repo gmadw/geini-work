@@ -48,8 +48,11 @@ export function transcriptText(messages, { limit = 0 }: any = {}) {
                   ? `· ${block.name}`
                   : block.type === 'media'
                     ? `[media] ${block.name ?? block.mediaType ?? 'attachment'}`
-                    : `[${block.type}]`,
+                    : block.type === 'thinking' || block.type === 'redacted_thinking'
+                      ? ''
+                      : `[${block.type}]`,
             )
+            .filter(Boolean)
             .join('\n')
     lines.push(`${message.role}: ${content}`)
   }

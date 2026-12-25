@@ -154,7 +154,7 @@ import { toChatMessages, fromChatResponse, callChatCompletions, callChatCompleti
 import { startOpenAiServer } from './fixtures/openai-server.mjs'
 import { startStrictOpenAiServer } from './fixtures/openai-strict-server.mjs'
 import { startNativeProtocolsServer } from './fixtures/native-protocols-server.mjs'
-import { buildDashScopeBody, dashScopeEndpoint, fromDashScopeResponse, hasMediaBlocks } from '../src/dashscope.ts'
+import { buildDashScopeBody, dashScopeEndpoint, fromDashScopeResponse, hasMediaBlocks, toDashScopeMessages } from '../src/dashscope.ts'
 import { buildZaiAgentBody, zaiAgentEndpoint, fromZaiAgentResponse, toZaiAgentMessages } from '../src/zai-agent.ts'
 import {
   toResponsesInput,
@@ -7043,6 +7043,7 @@ await check('dashscope: native endpoints, body and response normalization', () =
       choices: [{
         message: {
           content: [{ text: 'done' }],
+          reasoning_content: '先检查工具参数',
           tool_calls: [{ id: 'c1', function: { name: 'Bash', arguments: '{"command":"ls"}' } }],
         },
         finish_reason: 'tool_calls',
@@ -7051,8 +7052,38 @@ await check('dashscope: native endpoints, body and response normalization', () =
     usage: { input_tokens: 3, output_tokens: 4 },
   })
   assert.equal(message.stop_reason, 'tool_use')
-  assert.equal(message.content[0].text, 'done')
-  assert.deepEqual(message.content[1].input, { command: 'ls' })
+  assert.deepEqual(message.content[0], { type: 'thinking', thinking: '先检查工具参数' })
+  assert.equal(message.content[1].text, 'done')
+  assert.deepEqual(message.content[2].input, { command: 'ls' })
+
+  // DashScope 开启思考时对支持的模型发送 preserve_thinking，并完整回传历史 reasoning_content。
+  const thinkingConfig = { model: 'qwen3.5-27b', thinkingMode: 'on', reasoningEffort: 'medium' }
+  const thinkingBody = JSON.parse(buildDashScopeBody(
+    thinkingConfig,
+    {
+      system: '',
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: [{ type: 'thinking', thinking: '之前的思考' }, { type: 'text', text: '旧回答' }] },
+        { role: 'user', content: '继续' },
+      ],
+      tools: [],
+    },
+    false,
+  ))
+  assert.equal(thinkingBody.parameters.preserve_thinking, true)
+  assert.equal(thinkingBody.parameters.reasoning_effort, 'high')
+  assert.equal(thinkingBody.input.messages[1].reasoning_content, '之前的思考')
+  const noPreserve = JSON.parse(buildDashScopeBody(
+    { model: 'kimi-k3', thinkingMode: 'on', reasoningEffort: 'high' },
+    { system: '', messages: [{ role: 'user', content: 'hi' }], tools: [] },
+    false,
+  ))
+  assert.equal(Object.hasOwn(noPreserve.parameters, 'preserve_thinking'), false, 'Kimi K3 不支持 preserve_thinking')
+  const offHistory = toDashScopeMessages([
+    { role: 'assistant', content: [{ type: 'thinking', thinking: '旧思考' }, { type: 'text', text: '答' }] },
+  ], '')
+  assert.equal(offHistory[0].reasoning_content, '旧思考', '回传历史思考不依赖当前是否开启思考，由上层开关决定是否发送')
 })
 
 await check('dashscope: text, multimodal and streaming calls over local fixture', async () => {
@@ -7097,6 +7128,20 @@ await check('dashscope: text, multimodal and streaming calls over local fixture'
     assert.equal(deltas.filter(delta => delta.type === 'text').map(delta => delta.text).join(''), 'Hello from text')
     assert.equal(streamed.content[0].text, 'Hello from text')
     assert.equal(streamed.usage.input_tokens, 5)
+
+    const thinkingConfig = { ...config, model: 'qwen3.5-max', thinkingMode: 'on', reasoningEffort: 'medium' }
+    const thinkingClient = createClient(thinkingConfig)
+    const thinkingPlain = await thinkingClient.createMessage({ system: '', messages: [{ role: 'user', content: 'hi' }], tools: [] })
+    assert.deepEqual(thinkingPlain.content[0], { type: 'thinking', thinking: '先想再做' })
+    assert.equal(thinkingPlain.content[1].text, 'Hello from text generation')
+    const thinkingStream = await thinkingClient.createMessageStream({
+      system: '',
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      onDelta: () => {},
+    })
+    assert.deepEqual(thinkingStream.content[0], { type: 'thinking', thinking: '先思考再回答' })
+    assert.equal(thinkingStream.content[1].text, 'Hello from text')
   } finally {
     await server.close()
   }
@@ -7192,6 +7237,90 @@ await check('openai: streaming fixture assembles text and tool_calls', async () 
     assert.ok(deltas.some(d => d.type === 'text'))
   } finally {
     await server.close()
+  }
+})
+
+await check('openai: reasoning_content 随历史和流式响应保留并回传', async () => {
+  const message = fromChatResponse({
+    choices: [{
+      message: {
+        reasoning_content: '先看工具结果',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'Bash', arguments: '{"command":"ls"}' } }],
+      },
+      finish_reason: 'tool_calls',
+    }],
+  })
+  assert.deepEqual(message.content[0], { type: 'thinking', thinking: '先看工具结果' })
+  assert.equal(message.content.find(block => block.type === 'tool_use').name, 'Bash')
+  const sent = toChatMessages([
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: message.content },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok' }] },
+  ], 'sys')
+  assert.equal(sent[2].reasoning_content, '先看工具结果')
+  assert.equal(sent[2].tool_calls[0].id, 'c1')
+  assert.equal(sent[2].content, null)
+  assert.equal('reasoning_content' in toChatMessages([{ role: 'assistant', content: [{ type: 'text', text: 'hi' }] }], 's')[1], false)
+
+  // 豆包等模型默认给思考摘要 + encrypted_content；密文必须与 reasoning_content 一起原样回传。
+  const encrypted = fromChatResponse({
+    choices: [{
+      message: { reasoning_content: '摘要', encrypted_content: 'ENC-1', content: '答' },
+      finish_reason: 'stop',
+    }],
+  })
+  assert.deepEqual(encrypted.content[0], { type: 'thinking', thinking: '摘要', encrypted: 'ENC-1' })
+  const encryptedSent = toChatMessages([{ role: 'assistant', content: encrypted.content }], '')
+  assert.equal(encryptedSent[0].reasoning_content, '摘要')
+  assert.equal(encryptedSent[0].encrypted_content, 'ENC-1')
+
+  const seen = []
+  const server = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      seen.push(JSON.parse(raw))
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const emit = delta => res.write(`data: ${JSON.stringify({ id: 's', model: 'deepseek-flash', choices: [{ index: 0, delta }] })}\n\n`)
+      if (seen.length === 1) {
+        emit({ reasoning_content: '先思考' })
+        emit({ reasoning_content: '再调用' })
+        emit({ tool_calls: [{ index: 0, id: 'c2', type: 'function', function: { name: 'Bash', arguments: '{}' } }] })
+        res.write(`data: ${JSON.stringify({ id: 's', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`)
+      } else {
+        emit({ content: '完成' })
+        res.write(`data: ${JSON.stringify({ id: 's', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`)
+      }
+      res.write('data: [DONE]\n\n')
+      res.end()
+    })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const client = createClient({
+      provider: 'openai', apiKey: 'k', model: 'deepseek-flash',
+      baseUrl: `http://127.0.0.1:${(server.address() as any).port}`,
+    })
+    const deltas = []
+    const streamed = await client.createMessageStream({
+      system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [{ name: 'Bash', description: 'run', input_schema: { type: 'object', properties: {} } }],
+      onDelta: delta => deltas.push(delta),
+    })
+    assert.deepEqual(streamed.content[0], { type: 'thinking', thinking: '先思考再调用' })
+    assert.equal(deltas.some(delta => delta.type === 'thinking'), false, '思考内容不能当正文流式输出')
+    assert.equal(deltas.map(delta => delta.text ?? '').join(''), '')
+    const history = [
+      { role: 'user', content: 'hi' },
+      { role: 'assistant', content: streamed.content },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c2', content: 'ok' }] },
+    ]
+    const final = await client.createMessageStream({ system: 's', messages: history, tools: [], onDelta: () => {} })
+    assert.equal(final.content.find(block => block.type === 'text').text, '完成')
+    assert.equal(seen[1].messages[2].reasoning_content, '先思考再调用', '后续请求必须原样回传历史 reasoning_content')
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
   }
 })
 
@@ -7588,6 +7717,86 @@ await check('responses: function_call maps to tool_use', () => {
   })
   assert.equal(message.stop_reason, 'tool_use')
   assert.equal(message.content.find(b => b.type === 'tool_use').input.command, 'ls')
+})
+
+await check('responses: reasoning item 在流式响应与后续工具调用中保留并回传', async () => {
+  const message = fromResponsesResponse({
+    id: 'r',
+    model: 'deepseek-flash',
+    output: [
+      { type: 'reasoning', content: [{ type: 'reasoning_text', text: '先思考' }] },
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '开始查' }] },
+      { type: 'function_call', call_id: 'c1', name: 'Bash', arguments: '{"command":"ls"}' },
+    ],
+  })
+  assert.deepEqual(message.content[0], { type: 'thinking', thinking: '先思考' })
+  const { input } = toResponsesInput([
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: message.content },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok' }] },
+  ], 'sys', { includeReasoning: true })
+  assert.deepEqual(input[1], { type: 'reasoning', content: [{ type: 'reasoning_text', text: '先思考' }] })
+  assert.equal(input[2].role, 'assistant')
+  assert.equal(input[3].type, 'function_call')
+  const plain = toResponsesInput([{ role: 'assistant', content: message.content }], 's', { includeReasoning: false }).input
+  assert.equal(plain.some(item => item.type === 'reasoning'), false)
+
+  const seen = []
+  const server = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', chunk => { raw += chunk })
+    req.on('end', () => {
+      seen.push(JSON.parse(raw))
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      const emit = (type, payload) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`)
+      emit('response.created', { response: { id: 'r', model: 'deepseek-flash' } })
+      emit('response.output_item.added', { output_index: 0, item: { type: 'reasoning', content: [] } })
+      emit('response.reasoning_text.delta', { output_index: 0, delta: '先思考' })
+      emit('response.reasoning_text.delta', { output_index: 0, delta: '再调用' })
+      emit('response.output_item.done', { output_index: 0, item: { type: 'reasoning', content: [{ type: 'reasoning_text', text: '先思考再调用' }] } })
+      emit('response.output_item.added', { output_index: 1, item: { type: 'function_call', call_id: 'c2', name: 'Bash', arguments: '' } })
+      emit('response.function_call_arguments.delta', { output_index: 1, item_id: 'c2', delta: '{}' })
+      emit('response.output_item.done', { output_index: 1, item: { type: 'function_call', call_id: 'c2', name: 'Bash', arguments: '{}' } })
+      emit('response.completed', {
+        response: {
+          id: 'r', model: 'deepseek-flash', status: 'completed',
+          output: [
+            { type: 'reasoning', content: [{ type: 'reasoning_text', text: '先思考再调用' }] },
+            { type: 'function_call', call_id: 'c2', name: 'Bash', arguments: '{}' },
+          ],
+          usage: { input_tokens: 1, output_tokens: 1 },
+        },
+      })
+      res.end()
+    })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const client = createClient({
+      provider: 'responses', apiKey: 'k', model: 'deepseek-flash',
+      baseUrl: `http://127.0.0.1:${(server.address() as any).port}`,
+    })
+    const deltas = []
+    const streamed = await client.createMessageStream({
+      system: 's', messages: [{ role: 'user', content: 'hi' }], onDelta: delta => deltas.push(delta),
+    })
+    assert.deepEqual(streamed.content[0], { type: 'thinking', thinking: '先思考再调用' })
+    assert.equal(deltas.some(delta => delta.type === 'thinking'), false, '思考内容不能当正文流式输出')
+    const followUp = await client.createMessageStream({
+      system: 's',
+      messages: [
+        { role: 'user', content: 'hi' },
+        { role: 'assistant', content: streamed.content },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'c2', content: 'ok' }] },
+      ],
+      onDelta: () => {},
+    })
+    assert.equal(followUp.content[0].thinking, '先思考再调用')
+    assert.deepEqual(seen[1].input[1], { type: 'reasoning', content: [{ type: 'reasoning_text', text: '先思考再调用' }] })
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+  }
 })
 
 await check('responses: non-streaming call over fixture', async () => {
@@ -10416,6 +10625,11 @@ await check('/resume: transcript text keeps roles, tools and the omission marker
   assert.match(text, /^\[\.\.\. 2 earlier messages \.\.\.\]/)
   assert.match(text, /user: 看下附件\n\[media\] photo\.png/)
   assert.match(transcriptText(messages), /assistant: 好的\n· Read/)
+  assert.equal(
+    transcriptText([{ role: 'assistant', content: [{ type: 'thinking', thinking: '内部推理' }, { type: 'text', text: '好的' }] }]),
+    'assistant: 好的',
+    '思考块不进入会话回放文本',
+  )
   assert.equal(transcriptText([]), '')
 })
 
@@ -13621,15 +13835,80 @@ await check('core: 思考强度按模型族折算 effort 与预算，不再假�
 
   // 其余国内模型：档位折叠、关闭方式、无预算参数。
   assert.deepEqual(chatThinkingFields({ model: 'glm-5.4', thinkingMode: 'off' }), { reasoning_effort: 'low' }, 'GLM 5.3/5.4 始终思考，关闭降到 low')
-  assert.deepEqual(chatThinkingFields({ model: 'glm-5.4', thinkingMode: 'on', reasoningEffort: 'medium' }), { reasoning_effort: 'high' })
+  assert.deepEqual(
+    chatThinkingFields({ model: 'glm-5.4', thinkingMode: 'on', reasoningEffort: 'medium' }),
+    { thinking: { type: 'enabled', clear_thinking: false }, reasoning_effort: 'high' },
+    'GLM 5.3/5.4 强制思考、开启 Preserved Thinking，并按官方只发 low/high/max',
+  )
+  assert.deepEqual(
+    chatThinkingFields({ model: 'glm-5.4', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { thinking: { type: 'enabled', clear_thinking: false }, reasoning_effort: 'max' },
+  )
   assert.deepEqual(chatThinkingFields({ model: 'glm-5.2', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
-  assert.deepEqual(chatThinkingFields({ model: 'kimi-k3', thinkingMode: 'on', reasoningEffort: 'medium' }), { reasoning_effort: 'high' }, 'Kimi 不接收 thinking 字段')
+  assert.deepEqual(
+    chatThinkingFields({ model: 'glm-4.7-flash', thinkingMode: 'on', reasoningEffort: 'high' }),
+    { thinking: { type: 'enabled' } },
+    'GLM-4.7 只支持 thinking 开关，不能发送 reasoning_effort',
+  )
+  assert.deepEqual(chatThinkingFields({ model: 'kimi-k3', thinkingMode: 'on', reasoningEffort: 'medium' }), { reasoning_effort: 'high' }, 'Kimi K3 不接收 thinking 字段')
   assert.deepEqual(chatThinkingFields({ model: 'kimi-k3.2-flash', thinkingMode: 'on', reasoningEffort: 'medium' }), { reasoning_effort: 'medium' })
   assert.deepEqual(chatThinkingFields({ model: 'kimi-k3', thinkingMode: 'off' }), { reasoning_effort: 'low' })
-  assert.deepEqual(chatThinkingFields({ model: 'doubao-seed-2-1-pro', thinkingMode: 'on', reasoningEffort: 'max' }), { reasoning_effort: 'high' })
-  assert.deepEqual(chatThinkingFields({ model: 'doubao-seed-evolving', thinkingMode: 'on', reasoningEffort: 'max' }), { reasoning_effort: 'max' })
+  assert.deepEqual(
+    chatThinkingFields({ model: 'kimi-k2.6', thinkingMode: 'on', reasoningEffort: 'high' }),
+    { thinking: { type: 'enabled', keep: 'all' } },
+    'Kimi K2.6 开启思考时用 thinking.keep=all 保留历史思考',
+  )
+  assert.deepEqual(chatThinkingFields({ model: 'kimi-k2.6', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
+  assert.deepEqual(chatThinkingFields({ model: 'kimi-k2.5', thinkingMode: 'on', reasoningEffort: 'max' }), { thinking: { type: 'enabled' } })
+  assert.deepEqual(chatThinkingFields({ model: 'kimi-k2.7-code', thinkingMode: 'on', reasoningEffort: 'max' }), {}, 'Kimi K2.7 Code 始终思考且不接收开关/effort')
+  assert.deepEqual(
+    chatThinkingFields({ model: 'doubao-seed-2-1-pro', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { thinking: { type: 'enabled' }, reasoning_effort: 'high' },
+  )
+  assert.deepEqual(
+    chatThinkingFields({ model: 'doubao-seed-evolving', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { thinking: { type: 'enabled' }, reasoning_effort: 'high' },
+    'doubao-seed-evolving 与 2.1 相同，max 在官方映射里折叠为 high',
+  )
   assert.deepEqual(chatThinkingFields({ model: 'doubao-seed-2-1-pro', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
-  assert.deepEqual(chatThinkingFields({ model: 'MiniMax-M3', thinkingMode: 'on', reasoningEffort: 'max' }), {}, 'MiniMax 不接收思考参数')
+  assert.deepEqual(
+    chatThinkingFields({ model: 'MiniMax-M3', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { thinking: { type: 'adaptive' } },
+    'MiniMax M3 用 adaptive 开启思考，不支持 reasoning_effort',
+  )
+  assert.deepEqual(chatThinkingFields({ model: 'MiniMax-M3', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
+  assert.deepEqual(
+    chatThinkingFields({ model: 'MiniMax-M3.1-Flash', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { reasoning_effort: 'max' },
+    'MiniMax M3.1-Flash / M4 始终思考但支持 reasoning_effort',
+  )
+  assert.deepEqual(chatThinkingFields({ model: 'MiniMax-M4-Highspeed', thinkingMode: 'off' }), { reasoning_effort: 'low' })
+  assert.deepEqual(chatThinkingFields({ model: 'MiniMax-M2.5', thinkingMode: 'on', reasoningEffort: 'high' }), {}, 'MiniMax M2.x 不接收思考参数')
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'MiniMax-M3', thinkingMode: 'on', reasoningEffort: 'high' }),
+    { thinking: { type: 'adaptive' } },
+  )
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'MiniMax-M4', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { output_config: { effort: 'max' } },
+  )
+  assert.deepEqual(
+    chatThinkingFields({ model: 'gemini-3.1-pro-preview', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { reasoning_effort: 'high' },
+    'Gemini 3+ 的 OpenAI 兼容端点只接受到 high 的 thinking_level',
+  )
+  assert.deepEqual(chatThinkingFields({ model: 'gemini-3.1-flash-lite', thinkingMode: 'off' }), { reasoning_effort: 'low' })
+  assert.deepEqual(
+    chatThinkingFields({ model: 'hy4', thinkingMode: 'on', reasoningEffort: 'low' }),
+    { reasoning_effort: 'high' },
+    '混元 Hy4 只支持 high / no_think',
+  )
+  assert.deepEqual(chatThinkingFields({ model: 'hy3', thinkingMode: 'off' }), { reasoning_effort: 'no_think' })
+  assert.deepEqual(
+    chatThinkingFields({ model: 'ernie-5.5-flash-preview', thinkingMode: 'on', reasoningEffort: 'max' }),
+    {},
+    'ERNIE 5.5 在千帆上只能开启、不可关闭或调档',
+  )
 
   // 海外模型：按型号裁剪最高档与关闭方式，Responses 用 reasoning.effort。
   assert.deepEqual(chatThinkingFields({ model: 'gpt-6-sol', thinkingMode: 'on', reasoningEffort: 'max' }), { reasoning_effort: 'max' })
@@ -13678,6 +13957,15 @@ await check('core: 思考强度按模型族折算 effort 与预算，不再假�
     { enable_thinking: true, thinking_budget: 131072 },
   )
   assert.deepEqual(dashScopeThinkingFields({ model: 'qwen4-max', thinkingMode: 'off' }), { enable_thinking: false })
+  assert.deepEqual(
+    dashScopeThinkingFields({ model: 'glm-5.4', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { enable_thinking: true, reasoning_effort: 'max' },
+  )
+  assert.deepEqual(
+    dashScopeThinkingFields({ model: 'kimi-k2.6', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { enable_thinking: true },
+    'DashScope 上的 Kimi K2.6 只发 enable_thinking，历史保留靠 preserve_thinking',
+  )
 
   // 面板说明按实际发送参数生成，不再出现统一的假预算。
   assert.match(describeThinking({ provider: 'openai', model: 'deepseek-v4-pro', level: 'medium' }), /^中：该模型把中档映射为 high，按 high 发送 · thinking\.type=enabled · reasoning_effort=high/)
@@ -13693,7 +13981,13 @@ await check('core: 思考强度按模型族折算 effort 与预算，不再假�
   assert.match(describeThinking({ provider: 'openai', model: 'gpt-6-sol', level: 'max' }), /^最高：reasoning_effort=max/, '真正支持 max 的模型不折叠')
   assert.match(describeThinking({ provider: 'openai', model: 'qwen4-max', level: 'high', budgetTokens: 131072 }), /thinking_budget=131072 tokens/)
   assert.match(describeThinking({ provider: 'anthropic', model: 'claude-opus-5-6', level: 'high' }), /adaptive thinking · output_config\.effort=high/)
-  assert.match(describeThinking({ provider: 'openai', model: 'MiniMax-M3', level: 'high' }), /始终交错思考/)
+  assert.match(describeThinking({ provider: 'openai', model: 'MiniMax-M3', level: 'high' }), /^高：thinking\.type=adaptive（官方不公开 token 预算）。$/)
+  assert.match(describeThinking({ provider: 'openai', model: 'MiniMax-M2.5', level: 'high' }), /始终思考，不支持思考开关、档位或预算/)
+  assert.match(describeThinking({ provider: 'openai', model: 'glm-5.4', level: 'high' }), /^高：thinking\.type=enabled · clear_thinking=false · reasoning_effort=high（官方不公开 token 预算）。$/)
+  assert.match(describeThinking({ provider: 'openai', model: 'glm-4.7-flash', level: 'high' }), /^高：thinking\.type=enabled（官方不公开 token 预算）。$/)
+  assert.match(describeThinking({ provider: 'openai', model: 'kimi-k2.6', level: 'high' }), /^高：thinking\.type=enabled · keep=all（官方不公开 token 预算）。$/)
+  assert.match(describeThinking({ provider: 'openai', model: 'kimi-k2.7-code', level: 'high' }), /始终思考，不支持思考开关、档位或预算/)
+  assert.match(describeThinking({ provider: 'openai', model: 'ernie-5.5-flash-preview', level: 'max' }), /始终思考，不支持思考开关、档位或预算/)
   assert.ok(!/8,192|16,384|32,768/.test(describeThinking({ provider: 'openai', model: 'gpt-6-sol', level: 'high' })))
 })
 
@@ -18596,6 +18890,56 @@ await check('anthropic: 流式请求同样享受去断点降级', async () => {
     assert.deepEqual(seen, [true, false], '流式同样先带断点、被拒后去断点重试')
     assert.equal(result.content[0].text, 'hi')
     assert.equal(result.stop_reason, 'end_turn')
+  } finally {
+    server.closeAllConnections?.()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+await check('anthropic: streaming thinking 块与 signature 保留并在后续请求回传', async () => {
+  const { callAnthropicStream, buildAnthropicBody } = await import('../core/providers/anthropic.ts')
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const emit = (type, payload) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`)
+    emit('message_start', { message: { id: 'm1', model: 'deepseek-flash', usage: { input_tokens: 1 } } })
+    emit('content_block_start', { index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } })
+    emit('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: '先想' } })
+    emit('content_block_delta', { index: 0, delta: { type: 'thinking_delta', thinking: '一步' } })
+    emit('content_block_delta', { index: 0, delta: { type: 'signature_delta', signature: 'sig-1' } })
+    emit('content_block_stop', { index: 0 })
+    emit('content_block_start', { index: 1, content_block: { type: 'text', text: '' } })
+    emit('content_block_delta', { index: 1, delta: { type: 'text_delta', text: '回答' } })
+    emit('content_block_stop', { index: 1 })
+    emit('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 3 } })
+    emit('message_stop', {})
+    res.end()
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const config = {
+      provider: 'anthropic', apiKey: 'k', model: 'deepseek-flash', thinkingMode: 'on', reasoningEffort: 'high',
+      baseUrl: `http://127.0.0.1:${(server.address() as any).port}`,
+    }
+    const deltas = []
+    const streamed = await callAnthropicStream(config, { system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [] }, delta => deltas.push(delta))
+    assert.deepEqual(streamed.content[0], { type: 'thinking', thinking: '先想一步', signature: 'sig-1' })
+    assert.deepEqual(streamed.content[1], { type: 'text', text: '回答' })
+    assert.deepEqual(deltas, [{ type: 'text', text: '回答' }], '思维链不能当正文流式输出')
+
+    const body = JSON.parse(buildAnthropicBody(
+      { ...config, promptCaching: 'off' },
+      {
+        system: 's',
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'assistant', content: streamed.content },
+          { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] },
+        ],
+        tools: [],
+      },
+      true,
+    ))
+    assert.deepEqual(body.messages[1].content[0], { type: 'thinking', thinking: '先想一步', signature: 'sig-1' })
   } finally {
     server.closeAllConnections?.()
     await new Promise(resolve => server.close(resolve))
@@ -29582,7 +29926,11 @@ await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻�
     'Medium: this model folds the Medium level to high; sending high · thinking.type=enabled · output_config.effort=high (official token budgets are not published).',
   )
   assert.equal(webI18n.translateWebText('关闭：该模型始终思考，将按最低档 low 发送。'), 'Off: this model always thinks; sending the lowest effort low.')
-  assert.equal(webI18n.translateWebText('关闭：该模型始终交错思考，不支持思考开关、档位或预算。'), 'Off: this model always uses interleaved thinking and accepts no thinking toggle, effort, or budget.')
+  assert.equal(webI18n.translateWebText('关闭：该模型始终思考，不支持思考开关、档位或预算。'), 'Off: this model always thinks and accepts no thinking toggle, effort, or budget.')
+  assert.equal(webI18n.translateWebText('高：thinking.type=enabled · clear_thinking=false · reasoning_effort=high（官方不公开 token 预算）。'), 'High: thinking.type=enabled · clear_thinking=false · reasoning_effort=high (official token budgets are not published).')
+  assert.equal(webI18n.translateWebText('高：thinking.type=enabled · keep=all（官方不公开 token 预算）。'), 'High: thinking.type=enabled · keep=all (official token budgets are not published).')
+  assert.equal(webI18n.translateWebText('高：thinking.type=adaptive（官方不公开 token 预算）。'), 'High: thinking.type=adaptive (official token budgets are not published).')
+  assert.equal(webI18n.translateWebText('关闭：发送 reasoning_effort=no_think。'), 'Off: send reasoning_effort=no_think.')
   assert.equal(webI18n.translateWebText('高：adaptive thinking · output_config.effort=high（官方不公开 token 预算）。'), 'High: adaptive thinking · output_config.effort=high (official token budgets are not published).')
   assert.equal(webI18n.translateWebText('思考强度：关闭 · 点击切换'), 'Thinking effort: Off · Click to switch')
   assert.equal(i18n.hasPhrase('thinking:关闭'), true, '思考档位语境词条已注册')

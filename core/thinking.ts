@@ -69,12 +69,18 @@ function offChatFields(pr) {
   if (pr.off === 'effort_none') return { reasoning_effort: 'none' }
   if (pr.off === 'effort_minimal') return { reasoning_effort: 'minimal' }
   if (pr.off === 'effort_low') return { reasoning_effort: 'low' }
+  if (pr.off === 'effort_no_think') return { reasoning_effort: 'no_think' }
   return {}
+}
+
+function thinkingEnabled(pr: any, extra: any = {}) {
+  return { type: 'enabled', ...(pr.preserve ? { clear_thinking: false } : {}), ...extra }
 }
 
 export function chatThinkingFields(config: any = {}) {
   const pr = thinkingProfile('openai', config.model)
   if (!pr.controllable) return {}
+  if (pr.family === 'kimi' && pr.switch === 'none') return {}
   if (config.thinkingMode === 'off') return offChatFields(pr)
   if (config.thinkingMode !== 'on') return {}
   if (pr.family === 'qwen') {
@@ -87,14 +93,41 @@ export function chatThinkingFields(config: any = {}) {
   if (pr.family === 'deepseek') {
     return { thinking: { type: 'enabled' }, reasoning_effort: effortFor(pr, config.reasoningEffort) }
   }
+  // GLM：5.3/5.4 强制思考并带 clear_thinking=false；4.x/5.1 只发 thinking.type 开关。
+  if (pr.family === 'glm') {
+    const thinking = thinkingEnabled(pr)
+    return pr.effortControl
+      ? { thinking, reasoning_effort: effortFor(pr, config.reasoningEffort) }
+      : { thinking }
+  }
+  // Kimi：K3 用 reasoning_effort；K2.6/K2.5 用 thinking.type（K2.6 额外 keep=all）。
+  if (pr.family === 'kimi') {
+    if (pr.switch === 'thinking') {
+      return { thinking: thinkingEnabled(pr, pr.keep ? { keep: 'all' } : {}) }
+    }
+    return { reasoning_effort: effortFor(pr, config.reasoningEffort) }
+  }
+  // 豆包：显式开启 thinking.type，再按模型支持给 reasoning_effort。
+  if (pr.family === 'doubao') {
+    const thinking = { type: 'enabled' }
+    return pr.effortControl
+      ? { thinking, reasoning_effort: effortFor(pr, config.reasoningEffort) }
+      : { thinking }
+  }
+  // MiniMax M3 使用 thinking.type=adaptive/disabled，不接收 reasoning_effort。
+  if (pr.family === 'minimax') {
+    if (pr.switch === 'minimax_m3') return { thinking: { type: 'adaptive' } }
+    return pr.effortControl ? { reasoning_effort: effortFor(pr, config.reasoningEffort) } : {}
+  }
+  if (pr.effortControl === false) return {}
   return { reasoning_effort: effortFor(pr, config.reasoningEffort) }
 }
 
 export function responsesThinkingFields(config: any = {}) {
   const pr = thinkingProfile('responses', config.model)
-  if (!pr.controllable) return {}
+  if (!pr.controllable || pr.switch === 'none') return {}
   if (config.thinkingMode === 'off') {
-    if (pr.off === 'effort_none' || pr.off === 'thinking_disabled' || pr.off === 'enable_thinking_false') {
+    if (pr.off === 'effort_none' || pr.off === 'thinking_disabled' || pr.off === 'enable_thinking_false' || pr.off === 'effort_no_think') {
       return { reasoning: { effort: 'none' } }
     }
     if (pr.off === 'effort_minimal') return { reasoning: { effort: 'minimal' } }
@@ -102,13 +135,32 @@ export function responsesThinkingFields(config: any = {}) {
     return {}
   }
   if (config.thinkingMode !== 'on') return {}
+  if (pr.family === 'minimax' && pr.switch === 'minimax_m3') return { reasoning: { effort: 'medium' } }
   return { reasoning: { effort: effortFor(pr, config.reasoningEffort) } }
 }
 
 export function dashScopeThinkingFields(config: any = {}) {
-  if (config.thinkingMode === 'off') return { enable_thinking: false }
-  if (config.thinkingMode !== 'on') return {}
   const pr = thinkingProfile('dashscope', config.model)
+  if (!pr.controllable || pr.switch === 'none') return {}
+  if (config.thinkingMode === 'off') {
+    if (pr.off === 'thinking_disabled' || pr.off === 'enable_thinking_false' || pr.off === 'effort_none' || pr.off === 'effort_no_think') {
+      return { enable_thinking: false }
+    }
+    if (pr.off === 'effort_low') {
+      return pr.family === 'qwen'
+        ? { enable_thinking: false }
+        : { enable_thinking: true, reasoning_effort: 'low' }
+    }
+    if (pr.off === 'effort_minimal') return { enable_thinking: true, reasoning_effort: 'minimal' }
+    return {}
+  }
+  if (config.thinkingMode !== 'on') return {}
+  if (pr.family === 'qwen' || pr.family === 'generic') {
+    const budget = explicitBudget(config.thinkingBudgetTokens, pr.budget)
+    if (budget) return { enable_thinking: true, thinking_budget: budget }
+    return { enable_thinking: true, reasoning_effort: effortFor(pr, config.reasoningEffort) }
+  }
+  if (pr.effortControl === false) return pr.alwaysThinking ? {} : { enable_thinking: true }
   const budget = explicitBudget(config.thinkingBudgetTokens, pr.budget)
   if (budget) return { enable_thinking: true, thinking_budget: budget }
   return { enable_thinking: true, reasoning_effort: effortFor(pr, config.reasoningEffort) }
@@ -122,6 +174,17 @@ export function anthropicThinkingFields(config: any = {}) {
     if (config.thinkingMode === 'off') return { thinking: { type: 'disabled' } }
     if (config.thinkingMode !== 'on') return {}
     return { thinking: { type: 'enabled' }, output_config: { effort: effortFor(pr, config.reasoningEffort) } }
+  }
+  // MiniMax Anthropic 兼容端点：M3 用 adaptive/disabled；M3.1-Flash / M4 始终思考，用 output_config.effort。
+  if (pr.family === 'minimax') {
+    if (config.thinkingMode === 'auto') return {}
+    if (pr.switch === 'minimax_m3') {
+      return config.thinkingMode === 'off'
+        ? { thinking: { type: 'disabled' } }
+        : { thinking: { type: 'adaptive' } }
+    }
+    if (config.thinkingMode === 'off') return { output_config: { effort: 'low' } }
+    return { output_config: { effort: effortFor(pr, config.reasoningEffort) } }
   }
   if (pr.adaptive) {
     if (config.thinkingMode === 'auto') return {}
@@ -168,11 +231,15 @@ function foldPrefix(pr, level, fields, label) {
 }
 
 function describeFields(pr, fields, level) {
+  if (pr.alwaysThinking && Object.keys(fields).length === 0) {
+    return '该模型始终思考，不支持思考开关、档位或预算'
+  }
   if (level === 'off') {
     if (fields.thinking?.type === 'disabled') return '发送 thinking.type=disabled'
     if (fields.enable_thinking === false) return '发送 enable_thinking=false'
     if (fields.reasoning_effort === 'none') return '发送 reasoning_effort=none'
     if (fields.reasoning_effort === 'minimal') return '发送 reasoning_effort=minimal'
+    if (fields.reasoning_effort === 'no_think') return '发送 reasoning_effort=no_think'
     if (fields.reasoning_effort === 'low') return '该模型始终思考，将按最低档 low 发送'
     if (fields.reasoning?.effort === 'none') return '发送 reasoning.effort=none'
     if (fields.reasoning?.effort === 'minimal' || fields.reasoning?.effort === 'low') {
@@ -182,14 +249,21 @@ function describeFields(pr, fields, level) {
     return '不发送思考参数，模型默认不思考'
   }
   if (fields.thinking?.type === 'adaptive') {
-    return `adaptive thinking · output_config.effort=${fields.output_config?.effort}（官方不公开 token 预算）`
+    return fields.output_config?.effort
+      ? `adaptive thinking · output_config.effort=${fields.output_config.effort}（官方不公开 token 预算）`
+      : 'thinking.type=adaptive（官方不公开 token 预算）'
   }
   if (fields.thinking?.type === 'enabled' && fields.output_config?.effort) {
     return `thinking.type=enabled · output_config.effort=${fields.output_config.effort}（官方不公开 token 预算）`
   }
   if (fields.thinking?.type === 'enabled' && fields.reasoning_effort) {
-    return `thinking.type=enabled · reasoning_effort=${fields.reasoning_effort}（官方不公开 token 预算）`
+    const clear = fields.thinking.clear_thinking === false ? ' · clear_thinking=false' : ''
+    return `thinking.type=enabled${clear} · reasoning_effort=${fields.reasoning_effort}（官方不公开 token 预算）`
   }
+  if (fields.thinking?.type === 'enabled' && fields.thinking.keep === 'all') {
+    return 'thinking.type=enabled · keep=all（官方不公开 token 预算）'
+  }
+  if (fields.thinking?.type === 'enabled') return 'thinking.type=enabled（官方不公开 token 预算）'
   if (fields.thinking?.budget_tokens) return `thinking.budget_tokens=${fields.thinking.budget_tokens} tokens`
   if (fields.thinking_budget) {
     return `enable_thinking=true · thinking_budget=${fields.thinking_budget} tokens（填写预算时不发送 reasoning_effort）`
@@ -212,7 +286,6 @@ export function describeThinking({ provider = '', model = '', level = 'auto', bu
   const label = THINKING_LABELS[safeLevel]
   if (safeLevel === 'auto') return `${label}：不发思考参数，按模型默认。`
   const pr = thinkingProfile(provider, model)
-  if (pr.family === 'minimax') return `${label}：该模型始终交错思考，不支持思考开关、档位或预算。`
   const config: any = {
     model,
     maxTokens,

@@ -2,6 +2,11 @@
 import { apiUrl, providerHeaders } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
 import { responsesThinkingFields } from '../thinking.ts'
+import { thinkingProfile } from '../thinking-profiles.ts'
+
+function keepsReasoning(config: any) {
+  return thinkingProfile('responses', config?.model).family === 'deepseek'
+}
 
 function safeJson(text) {
   if (!text) return {}
@@ -16,7 +21,7 @@ function textBlockType(role) {
   return role === 'assistant' ? 'output_text' : 'input_text'
 }
 
-export function toResponsesInput(messages, system?) {
+export function toResponsesInput(messages: any, system?: any, { includeReasoning = true }: any = {}) {
   const input = []
 
   for (const message of messages) {
@@ -31,9 +36,12 @@ export function toResponsesInput(messages, system?) {
     if (message.role === 'assistant') {
       const texts = []
       const calls = []
+      const reasoning = []
       for (const block of message.content ?? []) {
         if (block.type === 'text') {
           texts.push(block.text)
+        } else if (block.type === 'thinking') {
+          reasoning.push(String(block.thinking ?? ''))
         } else if (block.type === 'tool_use') {
           calls.push({
             type: 'function_call',
@@ -42,6 +50,10 @@ export function toResponsesInput(messages, system?) {
             arguments: JSON.stringify(block.input ?? {}),
           })
         }
+      }
+      // DeepSeek Responses 思考模式下继续工具调用要回传明文 reasoning item；其他模型不支持这种纯文本格式。
+      if (includeReasoning && reasoning.length) {
+        input.push({ type: 'reasoning', content: [{ type: 'reasoning_text', text: reasoning.join('') }] })
       }
       if (texts.length) {
         input.push({ role: 'assistant', content: [{ type: 'output_text', text: texts.join('') }] })
@@ -90,10 +102,20 @@ export function toResponsesTools(tools) {
   }))
 }
 
-function fromOutputItems(output) {
+function fromOutputItems(output, { keepReasoning = true } = {}) {
   const content = []
   for (const item of output ?? []) {
-    if (item?.type === 'message') {
+    if (item?.type === 'reasoning') {
+      if (!keepReasoning) continue
+      const parts = Array.isArray(item.content)
+        ? item.content
+        : typeof item.content === 'string' ? [{ type: 'reasoning_text', text: item.content }] : []
+      const text = parts
+        .filter(part => part?.type === 'reasoning_text' || part?.type === 'text')
+        .map(part => String(part.text ?? ''))
+        .join('')
+      if (text) content.push({ type: 'thinking', thinking: text })
+    } else if (item?.type === 'message') {
       const text = (item.content ?? [])
         .filter(part => part.type === 'output_text' || part.type === 'text')
         .map(part => part.text)
@@ -111,8 +133,8 @@ function fromOutputItems(output) {
   return content
 }
 
-export function fromResponsesResponse(json) {
-  const content = fromOutputItems(json?.output)
+export function fromResponsesResponse(json, options = {}) {
+  const content = fromOutputItems(json?.output, options)
   const hasTool = content.some(block => block.type === 'tool_use')
   const incomplete = Boolean(json?.incomplete_details)
   return {
@@ -126,7 +148,8 @@ export function fromResponsesResponse(json) {
 }
 
 function buildBody(config, payload, stream) {
-  const { instructions, input } = toResponsesInput(payload.messages, payload.system)
+  const includeReasoning = keepsReasoning(config)
+  const { instructions, input } = toResponsesInput(payload.messages, payload.system, { includeReasoning })
   const body: any = { model: config.model, input, stream }
   if (instructions) body.instructions = instructions
   if (payload.tools?.length) body.tools = toResponsesTools(payload.tools)
@@ -157,7 +180,7 @@ export async function callResponses(config, payload, { signal }: any = {}) {
     signal,
   })
   if (!response.ok) throw await readError(response)
-  return fromResponsesResponse(await response.json())
+  return fromResponsesResponse(await response.json(), { keepReasoning: keepsReasoning(config) })
 }
 
 export async function callResponsesStream(config, payload, onDelta, { signal }: any = {}) {
@@ -203,6 +226,15 @@ export async function callResponsesStream(config, payload, onDelta, { signal }: 
         items[index] = { ...event.item }
         break
 
+      case 'response.reasoning_text.delta': {
+        if (!items[index]) items[index] = { type: 'reasoning', content: [] }
+        const item = items[index]
+        if (!Array.isArray(item.content)) item.content = []
+        if (!item.content[0]) item.content[0] = { type: 'reasoning_text', text: '' }
+        item.content[0].text = (item.content[0].text ?? '') + (event.delta ?? '')
+        break
+      }
+
       case 'response.output_text.delta': {
         if (!items[index]) items[index] = { type: 'message', content: [] }
         const item = items[index]
@@ -247,7 +279,7 @@ export async function callResponsesStream(config, payload, onDelta, { signal }: 
     output: finalOutput,
     usage: completed?.usage,
     incomplete_details: completed?.incomplete_details,
-  })
+  }, { keepReasoning: keepsReasoning(config) })
   if (!terminal) message.stop_reason = 'stream_interrupted'
   for (const block of message.content) {
     if (block.type === 'tool_use') emit({ type: 'tool_use', name: block.name, input: block.input })

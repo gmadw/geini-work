@@ -217,6 +217,13 @@ function createAssembler(onDelta) {
           const block = event.content_block
           if (block?.type === 'tool_use') {
             blocks[event.index] = { type: 'tool_use', id: block.id, name: block.name, input: {}, _json: '' }
+          } else if (block?.type === 'thinking') {
+            // DeepSeek / Claude 思考模式下继续工具调用时要原样回传 thinking 块与 signature。
+            const thinking: any = { type: 'thinking', thinking: typeof block.thinking === 'string' ? block.thinking : '' }
+            if (typeof block.signature === 'string') thinking.signature = block.signature
+            blocks[event.index] = thinking
+          } else if (block?.type === 'redacted_thinking') {
+            blocks[event.index] = { type: 'redacted_thinking', data: block.data ?? '' }
           } else {
             blocks[event.index] = { type: 'text', text: block?.text ?? '' }
           }
@@ -230,6 +237,10 @@ function createAssembler(onDelta) {
             emit({ type: 'text', text: event.delta.text ?? '' })
           } else if (event.delta?.type === 'input_json_delta') {
             block._json += event.delta.partial_json ?? ''
+          } else if (event.delta?.type === 'thinking_delta') {
+            block.thinking = (block.thinking ?? '') + (event.delta.thinking ?? '')
+          } else if (event.delta?.type === 'signature_delta') {
+            block.signature = (block.signature ?? '') + (event.delta.signature ?? '')
           }
           break
         }
@@ -260,11 +271,18 @@ function createAssembler(onDelta) {
       }
     },
     result() {
-      const content = blocks.filter(Boolean).map(block =>
-        block.type === 'tool_use'
-          ? { type: 'tool_use', id: block.id, name: block.name, input: block.input }
-          : { type: 'text', text: block.text },
-      )
+      const content = blocks.filter(Boolean).map(block => {
+        if (block.type === 'tool_use') {
+          return { type: 'tool_use', id: block.id, name: block.name, input: block.input }
+        }
+        if (block.type === 'thinking') {
+          const thinking: any = { type: 'thinking', thinking: block.thinking ?? '' }
+          if (typeof block.signature === 'string') thinking.signature = block.signature
+          return thinking
+        }
+        if (block.type === 'redacted_thinking') return { type: 'redacted_thinking', data: block.data ?? '' }
+        return { type: 'text', text: block.text }
+      })
       return {
         id,
         role: 'assistant',

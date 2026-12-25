@@ -60,6 +60,7 @@ async function handleDashScope(req, res, mode) {
   const usage = { input_tokens: 5, output_tokens: 7, total_tokens: 12 }
   if (!stream) {
     const message = { role: 'assistant', content: dashScopeText(parsed, mode) }
+    if (parsed.parameters?.enable_thinking === true) message.reasoning_content = '先想再做'
     if (parsed.parameters?.tools && !parsed.input?.messages?.some(item => item.role === 'tool')) {
       message.tool_calls = [{ id: 'call_ds1', type: 'function', function: { name: 'Bash', arguments: '{"command":"echo hi"}' } }]
     }
@@ -75,6 +76,15 @@ async function handleDashScope(req, res, mode) {
   }
 
   res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+  if (parsed.parameters?.enable_thinking === true) {
+    for (const part of ['先思考', '再回答']) {
+      sse(res, {
+        output: { choices: [{ message: { role: 'assistant', content: '', reasoning_content: part }, finish_reason: 'null' }] },
+        usage: {},
+        request_id: 'ds_stream',
+      })
+    }
+  }
   for (const part of ['Hello ', 'from ', mode]) {
     sse(res, {
       output: { choices: [{ message: { role: 'assistant', content: part }, finish_reason: 'null' }] },

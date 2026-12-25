@@ -1,7 +1,7 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-25T14:29:06.718Z
-扫描范围：375 个 JS 文件（bin / src / core / scripts / web / mcp / start.ts / start.ts）
+生成时间：2026-12-25T14:44:45.143Z
+扫描范围：377 个 JS 文件（bin / src / core / scripts / web / mcp / start.ts / start.ts）
 
 ## 结论
 
@@ -9,8 +9,8 @@
 - optionalDependencies：0
 - devDependencies：@types/node, typescript
 - Node 内置模块：20 个，共 339 处 import
-- core/ 文件：130 个，其中直接依赖 node: 的 0 个
-- 无直接 node: 导入的文件：245 个；Node 耦合文件：129 个
+- core/ 文件：132 个，其中直接依赖 node: 的 0 个
+- 无直接 node: 导入的文件：247 个；Node 耦合文件：129 个
 
 > 零依赖策略不变：加速用的 Rust/napi 产物属于可选构建物，不写进 `dependencies`；
 > 缺失时 CLI / Web 自动回退到纯 JS 实现。
@@ -302,6 +302,8 @@
 - `core/shadow.ts`
 - `core/sse.ts`
 - `core/text/width.ts`
+- `core/thinking-families.ts`
+- `core/thinking-profile-base.ts`
 - `core/thinking-profiles.ts`
 - `core/thinking.ts`
 - `core/tool-batch.ts`
