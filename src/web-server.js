@@ -4,6 +4,7 @@ import path from 'node:path'
 import { homedir } from 'node:os'
 import { open, readdir, readFile, stat } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
+import { stripTypeScriptTypes } from 'node:module'
 import { Agent } from './agent.js'
 import { runGoalLoop } from './goal-loop.js'
 import { Session } from './session.js'
@@ -272,12 +273,39 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
+  '.ts': 'text/javascript; charset=utf-8',
+  '.mts': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+}
+
+// 浏览器只能执行 JS：web/ 与 /core/ 的 TypeScript 源在静态服务时剥掉类型后下发（零构建）。
+// stripTypeScriptTypes 在 Node 22 属于实验 API，首次调用会向 stderr 打一条 ExperimentalWarning；
+// 只在触发点临时拦掉这特定一条，其余 warning 原样放行，避免污染 geini web 与测试的 stderr。
+let stripWarningHandled = false
+function stripTypescriptSource(code) {
+  if (stripWarningHandled) return stripTypeScriptTypes(code, { mode: 'strip' })
+  stripWarningHandled = true
+  const originalEmitWarning = process.emitWarning
+  process.emitWarning = function filtered(warning, ...rest) {
+    const message = typeof warning === 'string' ? warning : warning?.message ?? ''
+    if (message.includes('stripTypeScriptTypes')) return
+    return originalEmitWarning.call(process, warning, ...rest)
+  }
+  try {
+    return stripTypeScriptTypes(code, { mode: 'strip' })
+  } finally {
+    process.emitWarning = originalEmitWarning
+  }
+}
+
+function isTypeScriptPath(file) {
+  const ext = path.extname(file).toLowerCase()
+  return ext === '.ts' || ext === '.mts'
 }
 
 function securityHeaders(file) {
@@ -296,12 +324,21 @@ async function staticStamp() {
   const names = ['app.js', 'i18n.js', 'i18n-patterns.js', 'i18n-zh-en.js', 'i18n-zh-en-2.js', 'i18n-app.js', 'i18n-app-2.js', 'i18n-extra.js', 'i18n-extra-2.js', 'i18n-timeline.js', 'provider.js', 'provider-tuning.js', 'model-registry.js', 'dock-switch.js', 'acp.js', 'panel.js', 'cron-format.js', 'cron-pane.js', 'cron-modal.js', 'workspace-board.js', 'workspace-board-view.js', 'i18n-workspaces.js', 'view.js', 'format.js', 'viewport.js', 'theme.js', 'style.css']
   const parts = []
   for (const name of names) {
-    try {
-      const info = await stat(path.join(WEB_ROOT, name))
-      parts.push(`${info.size.toString(16)}x${Math.floor(info.mtimeMs).toString(16)}`)
-    } catch {
-      parts.push('0')
+    // 迁移期兼容：清单里沿用 .js 名字，磁盘上已改名 .ts/.mts 时按新扩展名取戳记。
+    const candidates = [name]
+    if (name.endsWith('.js')) candidates.push(`${name.slice(0, -3)}.ts`)
+    let stamped = false
+    for (const candidate of candidates) {
+      try {
+        const info = await stat(path.join(WEB_ROOT, candidate))
+        parts.push(`${info.size.toString(16)}x${Math.floor(info.mtimeMs).toString(16)}`)
+        stamped = true
+        break
+      } catch {
+        // 尝试下一个扩展名
+      }
     }
+    if (!stamped) parts.push('0')
   }
   return parts.join('-')
 }
@@ -311,7 +348,7 @@ async function serveIndex(req, res, method) {
   const html = await readFile(file, 'utf8')
   const stamp = await staticStamp()
   const stamped = html
-    .replace(/="(\/(?:app|view|format)\.js)"/g, `="$1?v=${stamp}"`)
+    .replace(/="(\/(?:app|view|format)\.(?:js|ts))"/g, `="$1?v=${stamp}"`)
     .replace(/"\/style\.css"/g, `"/style.css?v=${stamp}"`)
   const data = Buffer.from(stamped, 'utf8')
   const etag = `W/"${data.length.toString(16)}-${stamp}"`
@@ -327,20 +364,39 @@ async function serveIndex(req, res, method) {
 
 async function serveStatic(req, res, root, pathname, method) {
   const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '')
-  const file = path.normalize(path.join(root, relative))
+  const requested = path.normalize(path.join(root, relative))
   const prefix = root.endsWith(path.sep) ? root : root + path.sep
-  if (file !== root && !file.startsWith(prefix)) throw new HttpError(403, 'forbidden path')
+  if (requested !== root && !requested.startsWith(prefix)) throw new HttpError(403, 'forbidden path')
+
+  // 迁移期兼容：旧 .js 请求在磁盘上不存在时回落同名 .ts（.mjs → .mts），
+  // 这样 core/ 先改名、web/ 后改名时浏览器不用同步切换。
+  const candidates = [requested]
+  if (requested.endsWith('.js')) candidates.push(`${requested.slice(0, -3)}.ts`)
+  else if (requested.endsWith('.mjs')) candidates.push(`${requested.slice(0, -4)}.mts`)
+
+  let file = requested
+  let stats
+  let found = false
+  for (const candidate of candidates) {
+    try {
+      const info = await stat(candidate)
+      if (!info.isFile()) continue
+      file = candidate
+      stats = info
+      found = true
+      break
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'EISDIR') continue
+      throw error
+    }
+  }
+  if (!found) throw new HttpError(404, 'not found')
 
   let data
-  let stats
-  try {
-    stats = await stat(file)
-    if (!stats.isFile()) throw new HttpError(404, 'not found')
+  if (isTypeScriptPath(file)) {
+    data = Buffer.from(stripTypescriptSource(await readFile(file, 'utf8')), 'utf8')
+  } else {
     data = await readFile(file)
-  } catch (error) {
-    if (error instanceof HttpError) throw error
-    if (error.code === 'ENOENT' || error.code === 'EISDIR') throw new HttpError(404, 'not found')
-    throw error
   }
   const type = MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream'
   const etag = `W/"${data.length.toString(16)}-${Math.floor(stats.mtimeMs).toString(16)}"`

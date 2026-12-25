@@ -82,16 +82,15 @@ async function preferredBrowserCore(spec) {
   return spec
 }
 
-// 统一：仓库内路径字面量（'src/agent.js' / './bin/geini.js' 等）。
+// 统一：仓库内路径字面量（'src/agent.js' / '../core/ledger.js' / './bin/geini.js' 等）。
+// 前缀（../ 或 ./）原样保留：调用方按自己的相对基准解释路径，只改仓库根以下的 stem+扩展名。
 async function preferredLiteral(literal) {
-  const match = /^(\.\/)?((?:bin|core|src|web|mcp|scripts|test)\/[A-Za-z0-9_./-]+|start)\.(js|mjs)$/.exec(literal)
+  const match = /^((?:\.\.\/)?(?:\.\/)?)((?:bin|core|src|web|mcp|scripts|test|skills)\/[A-Za-z0-9_./-]+|start)\.(js|mjs)$/.exec(literal)
   if (!match) return literal
   const prefix = match[1] ?? ''
   const stem = match[2]
   const ext = match[3] === 'mjs' ? '.mts' : '.ts'
   if (await exists(path.join(ROOT, `${stem}${ext}`))) {
-    // 保留原本的前缀形态：测试里既有 'src/x.js' 也有 './src/x.js'。
-    // './' 前缀只在相对仓库根的语境出现（如 bin/geini.js 的引用），这里按 stem 判定。
     return `${prefix}${stem}${ext}`
   }
   return literal
@@ -99,7 +98,7 @@ async function preferredLiteral(literal) {
 
 const IMPORT_RE = /((?:from\s*|import\s*\(\s*|import\s+|export\s+\*\s+from\s+|export\s+\{[^}]*\}\s+from\s*)['"])(\.{1,2}\/[^'"]+)(['"])/g
 const BROWSER_CORE_RE = /((?:from\s*|import\s*\(\s*|import\s+)['"])(\/core\/[^'"]+)(['"])/g
-const LITERAL_RE = new RegExp(`(['"\`])((?:\\./)?(?:${['bin', 'core', 'src', 'web', 'mcp', 'scripts', 'test'].join('|')}\\/[A-Za-z0-9_./-]+|start)\\.(?:js|mjs))\\1`, 'g')
+const LITERAL_RE = new RegExp(`(['"\`])((?:\\.\\.\\/)?(?:\\.\\/)?(?:${['bin', 'core', 'src', 'web', 'mcp', 'scripts', 'test', 'skills'].join('|')}\\/[A-Za-z0-9_./-]+|start)\\.(?:js|mjs))\\1`, 'g')
 
 async function transform(file, text) {
   let next = text
