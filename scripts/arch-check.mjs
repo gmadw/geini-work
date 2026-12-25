@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCAN_DIRS = ['bin', 'src', 'core', 'web', 'mcp']
-const SCAN_EXTS = new Set(['.js', '.mjs'])
+const SCAN_EXTS = new Set(['.js', '.mjs', '.ts', '.mts'])
 export const FILE_LINE_LIMIT = 350
 
 // 既有超限文件的行数基线（2026-12-23 实测，物理行数）。只许变小：
@@ -121,7 +121,7 @@ export function extractSpecifiers(source) {
 
 function resolveLocal(fromDir, spec, fileSet) {
   const base = path.resolve(fromDir, spec)
-  for (const candidate of [base, `${base}.js`, `${base}.mjs`, path.join(base, 'index.js'), path.join(base, 'index.mjs')]) {
+  for (const candidate of [base, `${base}.js`, `${base}.mjs`, `${base}.ts`, `${base}.mts`, path.join(base, 'index.js'), path.join(base, 'index.mjs'), path.join(base, 'index.ts'), path.join(base, 'index.mts')]) {
     if (fileSet.has(path.resolve(candidate))) return path.resolve(candidate)
   }
   return null
@@ -147,6 +147,14 @@ function findCycles(graph) {
   return cycles
 }
 
+// 迁移期兼容：预算键与文档清单沿用 .js/.mjs 名字，按"去扩展名"归一化匹配，
+// 这样 .js 改名 .ts 的前后都能命中原基线。
+function stemOf(name) {
+  return name.replace(/\.(js|mjs|ts|mts)$/, '')
+}
+
+const BUDGET_BY_STEM = new Map(Object.entries(OVERSIZE_BUDGET).map(([name, lines]) => [stemOf(name), lines]))
+
 async function compareAgentsDoc(root, sizes) {
   let text = ''
   try {
@@ -156,15 +164,17 @@ async function compareAgentsDoc(root, sizes) {
   }
   const line = text.split(/\r?\n/).find(item => item.includes('既有超限文件'))
   if (!line) return { tableFound: false, mismatches: [], undocumented: [] }
+  const sizeByStem = new Map([...sizes.entries()].map(([name, lines]) => [stemOf(name), { name, lines }]))
   const documented = [...line.matchAll(/`([^`]+)`\s+(\d+)/g)].map(match => ({ file: match[1], lines: Number(match[2]) }))
   const mismatches = []
   for (const item of documented) {
-    const actual = sizes.get(item.file) ?? null
-    if (actual !== item.lines) mismatches.push({ file: item.file, documented: item.lines, actual })
+    const hit = sizeByStem.get(stemOf(item.file)) ?? null
+    if (hit === null) mismatches.push({ file: item.file, documented: item.lines, actual: null })
+    else if (hit.lines !== item.lines) mismatches.push({ file: item.file, documented: item.lines, actual: hit.lines })
   }
-  const documentedFiles = new Set(documented.map(item => item.file))
+  const documentedStems = new Set(documented.map(item => stemOf(item.file)))
   const undocumented = [...sizes.entries()]
-    .filter(([file, lines]) => lines > FILE_LINE_LIMIT && !documentedFiles.has(file))
+    .filter(([file, lines]) => lines > FILE_LINE_LIMIT && !documentedStems.has(stemOf(file)))
     .map(([file, lines]) => ({ file, lines }))
   return { tableFound: true, mismatches, undocumented }
 }
@@ -218,7 +228,7 @@ export async function analyzeArchitecture(root = ROOT) {
   const oversize = []
   const sizeViolations = []
   for (const [file, lines] of sizes) {
-    const budget = OVERSIZE_BUDGET[file]
+    const budget = BUDGET_BY_STEM.get(stemOf(file))
     if (lines <= FILE_LINE_LIMIT) {
       if (budget !== undefined) oversize.push({ file, lines, budget, recovered: true })
       continue

@@ -51,5 +51,8 @@
     "CHANGELOG.md",
     "LICENSE"
   ],
-  "dependencies": {}
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2"
+  }
 }

@@ -4,8 +4,8 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCAN_DIRS = ['bin', 'src', 'core', 'scripts', 'web', 'mcp']
-const SCAN_FILES = ['start.js']
-const EXTENSIONS = new Set(['.js', '.mjs', '.cjs'])
+const SCAN_FILES = ['start.js', 'start.ts']
+const EXTENSIONS = new Set(['.js', '.mjs', '.cjs', '.ts', '.mts'])
 
 const PORTABILITY = {
   'node:child_process': { kind: 'node-only', adapter: 'Web Worker / server RPC' },
@@ -141,7 +141,7 @@ export async function collect() {
   const pkg = await scanPackage()
   const files = [
     ...(await Promise.all(SCAN_DIRS.map(dir => walk(path.join(ROOT, dir))))).flat(),
-    ...SCAN_FILES.map(file => path.join(ROOT, file)).filter(Boolean),
+    ...SCAN_FILES.map(file => path.join(ROOT, file)),
   ].sort()
 
   const modules = new Map()
