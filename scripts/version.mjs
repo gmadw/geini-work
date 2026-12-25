@@ -11,7 +11,7 @@ import {
   checkVersionConsistency,
   getAppInfo,
   versionLine,
-} from '../src/version.js'
+} from '../src/version.ts'
 import { RELEASE_TYPES, formatDate } from '../core/version.ts'
 
 const HELP = `geini 版本号管理

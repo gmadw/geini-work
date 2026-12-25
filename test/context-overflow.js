@@ -6,8 +6,8 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { Agent } from '../src/agent.js'
-import { isContextOverflowError } from '../src/llm.js'
+import { Agent } from '../src/agent.ts'
+import { isContextOverflowError } from '../src/llm.ts'
 
 const root = await mkdtemp(path.join(tmpdir(), 'geini-context-overflow-'))
 let passed = 0

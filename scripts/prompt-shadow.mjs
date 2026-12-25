@@ -8,8 +8,8 @@
 import { mkdtemp, readFile, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { Agent } from '../src/agent.js'
-import { enterAssistant, runAssistantTurn, uninstallAssistantTools } from '../src/assistant.js'
+import { Agent } from '../src/agent.ts'
+import { enterAssistant, runAssistantTurn, uninstallAssistantTools } from '../src/assistant.ts'
 import { unverifiedIds } from '../core/assistant/loop.ts'
 import { gradeOutcome, renderShadowReport } from '../core/shadow.ts'
 

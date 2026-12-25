@@ -10,8 +10,8 @@ process.env.GEINI_CONFIG_FILE = path.join(root, 'config.json')
 process.env.GEINI_MODEL_REGISTRY = path.join(root, 'models.json')
 process.env.GEINI_AGENTS_HOME = path.join(root, 'agents')
 
-const { Agent } = await import('../src/agent.js')
-const { addJob, runDueJobs } = await import('../src/cron.js')
+const { Agent } = await import('../src/agent.ts')
+const { addJob, runDueJobs } = await import('../src/cron.ts')
 
 const results = []
 const usage = () => ({ input_tokens: 10, output_tokens: 1 })

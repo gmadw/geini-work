@@ -4,8 +4,8 @@
 
 import { execFile } from 'node:child_process'
 import { startServer, defineTool, text } from './_lib/server.mjs'
-import { APP_VERSION } from '../src/version.js'
-import { gitArgs } from '../src/git-args.js'
+import { APP_VERSION } from '../src/version.ts'
+import { gitArgs } from '../src/git-args.ts'
 import { requireString, optionalString, optionalInt, optionalBool } from './_lib/args.mjs'
 
 const MAX_BUFFER = 8 * 1024 * 1024

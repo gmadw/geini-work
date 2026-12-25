@@ -6,10 +6,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { Agent } from '../src/agent.js'
-import { executeTool } from '../src/tools.js'
-import { enterAssistant, runAssistantTurn, uninstallAssistantTools } from '../src/assistant.js'
-import { createRouteTool } from '../src/assistant-tools.js'
+import { Agent } from '../src/agent.ts'
+import { executeTool } from '../src/tools.ts'
+import { enterAssistant, runAssistantTurn, uninstallAssistantTools } from '../src/assistant.ts'
+import { createRouteTool } from '../src/assistant-tools.ts'
 import { buildTaskBrief } from '../core/assistant/context.ts'
 
 const root = await mkdtemp(path.join(tmpdir(), 'geini-assistant-routing-'))
@@ -240,7 +240,7 @@ await check('Route marks a worker that changed files without verification', asyn
 })
 
 await check('the injected state block is recorded in the session and the ledger', async () => {
-  const { Session } = await import('../src/session.js')
+  const { Session } = await import('../src/session.ts')
   const { readFile } = await import('node:fs/promises')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-state-block-'))
   const session = new Session(dir, { id: 'state-block' })

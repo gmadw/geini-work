@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { startServer, defineTool, text } from './_lib/server.mjs'
-import { APP_VERSION } from '../src/version.js'
+import { APP_VERSION } from '../src/version.ts'
 import { SUPPORTED_EXTENSIONS, extractSymbols, familyOf, toPosix } from './_lib/symbols.mjs'
 import {
   requireString,

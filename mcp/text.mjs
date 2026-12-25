@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { unifiedPatch } from '../core/diff.ts'
 import { estimateTokens } from '../core/compact.ts'
 import { startServer, defineTool, text } from './_lib/server.mjs'
-import { APP_VERSION } from '../src/version.js'
+import { APP_VERSION } from '../src/version.ts'
 import { requireString, optionalString, optionalInt, optionalBool, resolveInside } from './_lib/args.mjs'
 
 const MAX_INPUT = 1_000_000

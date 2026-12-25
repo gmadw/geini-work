@@ -12,7 +12,7 @@
 
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defaultMirrorOut, mirrorMemory } from '../src/memory-mirror.js'
+import { defaultMirrorOut, mirrorMemory } from '../src/memory-mirror.ts'
 
 export function parseMirrorArgs(argv) {
   const options = {

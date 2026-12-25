@@ -1,4 +1,4 @@
-import { main } from '../src/cli.js'
+import { main } from '../src/cli.ts'
 
 main(process.argv.slice(2)).catch(error => {
   const message = error instanceof Error ? error.message : String(error)

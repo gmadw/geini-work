@@ -9,11 +9,11 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { Agent } from '../src/agent.js'
-import { Session } from '../src/session.js'
-import { runAdvisor } from '../src/advisor.js'
-import { addJob, BUSY_QUEUE_TTL_MS, loadCron, runDueJobs, saveCron } from '../src/cron.js'
-import { workspaceSignature, workspaceSnapshot } from '../src/workspace-signature.js'
+import { Agent } from '../src/agent.ts'
+import { Session } from '../src/session.ts'
+import { runAdvisor } from '../src/advisor.ts'
+import { addJob, BUSY_QUEUE_TTL_MS, loadCron, runDueJobs, saveCron } from '../src/cron.ts'
+import { workspaceSignature, workspaceSnapshot } from '../src/workspace-signature.ts'
 
 const execFileAsync = promisify(execFile)
 let passed = 0

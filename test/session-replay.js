@@ -13,10 +13,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 
-import { Agent } from '../src/agent.js'
-import { Session } from '../src/session.js'
+import { Agent } from '../src/agent.ts'
+import { Session } from '../src/session.ts'
 import { transcriptText } from '../core/transcript.ts'
-import { projectStateDir } from '../src/config.js'
+import { projectStateDir } from '../src/config.ts'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CASE = 'inspect-workspace'

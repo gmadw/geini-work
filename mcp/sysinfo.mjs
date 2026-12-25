@@ -7,7 +7,7 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { statfs } from 'node:fs/promises'
 import { startServer, defineTool, text } from './_lib/server.mjs'
-import { APP_VERSION } from '../src/version.js'
+import { APP_VERSION } from '../src/version.ts'
 import { optionalString, optionalBool, optionalInt, resolveInside, formatBytes } from './_lib/args.mjs'
 
 // 进程列表只能问系统：Windows 用 tasklist，POSIX 用 ps。两者都只读、都不需要额外依赖。

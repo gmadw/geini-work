@@ -2,7 +2,7 @@
 // 纯计算、无 IO，模型改配置或看数据时不必自己拼 jq / python -c。
 
 import { startServer, defineTool, text } from './_lib/server.mjs'
-import { APP_VERSION } from '../src/version.js'
+import { APP_VERSION } from '../src/version.ts'
 import { requireString, optionalString, optionalInt, optionalBool } from './_lib/args.mjs'
 
 const MAX_INPUT = 2_000_000

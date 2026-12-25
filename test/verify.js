@@ -12,9 +12,9 @@ import assert from 'node:assert/strict'
 import { TEST_HOME } from './fixtures/temp-home.mjs'
 import { createChecker, matchesFilter, parseFilter } from './harness.mjs'
 
-import { executeTool, toolDefinitions, registerTool, TOOL_BY_NAME, createToolRegistry } from '../src/tools.js'
-import { decide, assertModeForHost, parseUnattendedGrant, allowsUnattendedMode, formatUnattendedNotice } from '../src/permissions.js'
-import { Agent } from '../src/agent.js'
+import { executeTool, toolDefinitions, registerTool, TOOL_BY_NAME, createToolRegistry } from '../src/tools.ts'
+import { decide, assertModeForHost, parseUnattendedGrant, allowsUnattendedMode, formatUnattendedNotice } from '../src/permissions.ts'
+import { Agent } from '../src/agent.ts'
 import { advisorIdentity } from '../core/advisor.ts'
 import { formatMcpToolResult } from '../core/mcp-tool.ts'
 
@@ -24,19 +24,19 @@ const ADVISOR_TEST_KEY = {
   baseUrl: 'http://advisor.example/v1',
   model: 'flagship-id',
 }
-import { createUsageMeter } from '../src/usage-meter.js'
-import { Session } from '../src/session.js'
-import { historySnapshot, sessionAction, workspaceAction } from '../src/history.js'
-import { readState, writeState } from '../src/workspace-state.js'
-import { geiniPath, projectStateDir, sessionsDir, loadConfig } from '../src/config.js'
-import { loadSkills, createSkillTool, skillsIndex, parseFrontmatter, deriveDescription } from '../src/skills.js'
-import { createExtensionRegistry, ExtensionRegistry } from '../src/extensions.js'
-import { addMcpServer, installSkill, normalizeMcpConfig } from '../src/extension-add.js'
-import { reviewSkillDir, SkillReviewBlocked } from '../src/skill-review.js'
-import { isStagedPath, removeStaged, stageSkillUpload } from '../src/skill-stage.js'
-import { runHooks, mergeHooks } from '../src/hooks.js'
-import { loadSharedHooks, normalizeSharedHooks } from '../src/shared-agents.js'
-import { commandList, filterCommands, formatCommandHelp, argumentChoices, parseCommand, resolveArgument } from '../src/commands.js'
+import { createUsageMeter } from '../src/usage-meter.ts'
+import { Session } from '../src/session.ts'
+import { historySnapshot, sessionAction, workspaceAction } from '../src/history.ts'
+import { readState, writeState } from '../src/workspace-state.ts'
+import { geiniPath, projectStateDir, sessionsDir, loadConfig } from '../src/config.ts'
+import { loadSkills, createSkillTool, skillsIndex, parseFrontmatter, deriveDescription } from '../src/skills.ts'
+import { createExtensionRegistry, ExtensionRegistry } from '../src/extensions.ts'
+import { addMcpServer, installSkill, normalizeMcpConfig } from '../src/extension-add.ts'
+import { reviewSkillDir, SkillReviewBlocked } from '../src/skill-review.ts'
+import { isStagedPath, removeStaged, stageSkillUpload } from '../src/skill-stage.ts'
+import { runHooks, mergeHooks } from '../src/hooks.ts'
+import { loadSharedHooks, normalizeSharedHooks } from '../src/shared-agents.ts'
+import { commandList, filterCommands, formatCommandHelp, argumentChoices, parseCommand, resolveArgument } from '../src/commands.ts'
 import {
   assertSafeUrl,
   decodeEntities,
@@ -47,7 +47,7 @@ import {
   parseBaiduResults,
   parseShenmaResults,
   parseSogouResults,
-} from '../src/web.js'
+} from '../src/web.ts'
 import {
   extractDateFromUrl,
   localDateContext,
@@ -56,9 +56,9 @@ import {
   parseTimestamp,
   resolveTimeWindow,
   withinWindow,
-} from '../src/web-dates.js'
+} from '../src/web-dates.ts'
 import { startWebServer } from './fixtures/web-server.mjs'
-import { createWebRouter } from '../src/web-router.js'
+import { createWebRouter } from '../src/web-router.ts'
 import { splitRow, parseTable, fenceTokens, renderProse, formatCost, formatRate, stampTime } from '../web/format.js'
 import { createAssistantTurn, setSpeakButton } from '../web/view.js'
 import { createViewportSync, viewportBox } from '../web/viewport.js'
@@ -82,21 +82,21 @@ import {
   loadMcpToolCache,
   rememberMcpToolsCache,
   cachedToolsFor,
-} from '../src/mcp.js'
+} from '../src/mcp.ts'
 import { extractSymbols, familyOf, toPosix } from '../mcp/_lib/symbols.mjs'
-import { loadPlugins } from '../src/plugins.js'
+import { loadPlugins } from '../src/plugins.ts'
 import {
   installPlugin,
   listPlugins,
   removePlugin,
   updateAllPlugins,
   updatePlugin,
-} from '../src/plugin-manager.js'
-import { classifyPluginSource, derivePluginName, isPluginName } from '../src/plugin-source.js'
-import { runPluginCommand } from '../src/plugin-command.js'
-import { createRuntime, shutdownRuntime } from '../src/runtime.js'
-import { createClient } from '../src/llm.js'
-import { resolveRgPath, bundledRgName } from '../src/ripgrep.js'
+} from '../src/plugin-manager.ts'
+import { classifyPluginSource, derivePluginName, isPluginName } from '../src/plugin-source.ts'
+import { runPluginCommand } from '../src/plugin-command.ts'
+import { createRuntime, shutdownRuntime } from '../src/runtime.ts'
+import { createClient } from '../src/llm.ts'
+import { resolveRgPath, bundledRgName } from '../src/ripgrep.ts'
 import {
   isModelConfigured,
   needsModelConfig,
@@ -110,9 +110,9 @@ import {
   chooseBinDir,
   cmdShim,
   installLauncher,
-} from '../src/install.js'
+} from '../src/install.ts'
 import { startSseServer } from './fixtures/sse-server.mjs'
-import { estimateTokens, messagesTokens, messageTokens, findSplitIndex, compactMessages, localSummary, degradeSummary, SUMMARY_STAGES, selectRetainedUserMessages, isUserIntentMessage } from '../src/compact.js'
+import { estimateTokens, messagesTokens, messageTokens, findSplitIndex, compactMessages, localSummary, degradeSummary, SUMMARY_STAGES, selectRetainedUserMessages, isUserIntentMessage } from '../src/compact.ts'
 import {
   BREAKER_PAUSE_AT,
   breakerAction,
@@ -138,30 +138,30 @@ import {
   shouldContinueGoal,
 } from '../core/goal.ts'
 import { budgetLedgerRemaining, budgetPressure, budgetWarningText, chargeBudgetLedger, createBudgetLedger, DEFAULT_WRAP_UP_RESERVE, usableBudget } from '../core/budget.ts'
-import { GoalRunner, runGoalLoop } from '../src/goal-loop.js'
-import { sendTurn } from '../src/assistant.js'
-import { saveSubagent, subagentDir, loadSubagent } from '../src/subagent-store.js'
+import { GoalRunner, runGoalLoop } from '../src/goal-loop.ts'
+import { sendTurn } from '../src/assistant.ts'
+import { saveSubagent, subagentDir, loadSubagent } from '../src/subagent-store.ts'
 import {
   MAX_RECOVERY_MS,
   quotaRecoveryAt,
   readUsageLimit,
   recordUsageLimit,
-} from '../src/usage-recovery.js'
-import { createWorktree, removeWorktree, isGitRepo, worktreeTarget } from '../src/worktree.js'
-import { normalizeSchedule, computeNextRun, addJob, runDueJobs, loadCron, saveCron, updateJob, removeJob, resolveJobCwd, enqueuePendingRun, takePendingRun, BUSY_QUEUE_TTL_MS } from '../src/cron.js'
-import { startInteractiveCron } from '../src/cron-host.js'
-import { toChatMessages, fromChatResponse, callChatCompletions, callChatCompletionsStream } from '../src/openai.js'
+} from '../src/usage-recovery.ts'
+import { createWorktree, removeWorktree, isGitRepo, worktreeTarget } from '../src/worktree.ts'
+import { normalizeSchedule, computeNextRun, addJob, runDueJobs, loadCron, saveCron, updateJob, removeJob, resolveJobCwd, enqueuePendingRun, takePendingRun, BUSY_QUEUE_TTL_MS } from '../src/cron.ts'
+import { startInteractiveCron } from '../src/cron-host.ts'
+import { toChatMessages, fromChatResponse, callChatCompletions, callChatCompletionsStream } from '../src/openai.ts'
 import { startOpenAiServer } from './fixtures/openai-server.mjs'
 import { startStrictOpenAiServer } from './fixtures/openai-strict-server.mjs'
 import { startNativeProtocolsServer } from './fixtures/native-protocols-server.mjs'
-import { buildDashScopeBody, dashScopeEndpoint, fromDashScopeResponse, hasMediaBlocks } from '../src/dashscope.js'
-import { buildZaiAgentBody, zaiAgentEndpoint, fromZaiAgentResponse, toZaiAgentMessages } from '../src/zai-agent.js'
+import { buildDashScopeBody, dashScopeEndpoint, fromDashScopeResponse, hasMediaBlocks } from '../src/dashscope.ts'
+import { buildZaiAgentBody, zaiAgentEndpoint, fromZaiAgentResponse, toZaiAgentMessages } from '../src/zai-agent.ts'
 import {
   toResponsesInput,
   toResponsesTools,
   fromResponsesResponse,
   callResponses,
-} from '../src/responses.js'
+} from '../src/responses.ts'
 import {
   MAX_MEDIA_ATTACHMENTS,
   MAX_MEDIA_BYTES,
@@ -169,11 +169,11 @@ import {
   mediaReferencesFromUploads,
   mediaTypeForPath,
   prepareMediaPayload,
-} from '../src/media.js'
+} from '../src/media.ts'
 import { startResponsesServer } from './fixtures/responses-server.mjs'
 import { startMcpHttpServer } from './fixtures/mcp-http-server.mjs'
-import { createAcpServer, AcpClient, createAcpTool, truncateAcpAnswer } from '../src/acp.js'
-import { saveSessionArtifact } from '../src/artifacts.js'
+import { createAcpServer, AcpClient, createAcpTool, truncateAcpAnswer } from '../src/acp.ts'
+import { saveSessionArtifact } from '../src/artifacts.ts'
 import {
   acpRunnersFile,
   importAcpRunners,
@@ -181,10 +181,10 @@ import {
   normalizeRunner,
   removeAcpRunner,
   saveAcpRunners,
-} from '../src/acp-runners.js'
-import { AcpRunnerClient, runAcpRunner } from '../src/acp-stdio-client.js'
-import { createVerifyTool } from '../src/verify.js'
-import { isInside as isPathInside, resolveInside } from '../src/path-guard.js'
+} from '../src/acp-runners.ts'
+import { AcpRunnerClient, runAcpRunner } from '../src/acp-stdio-client.ts'
+import { createVerifyTool } from '../src/verify.ts'
+import { isInside as isPathInside, resolveInside } from '../src/path-guard.ts'
 import {
   aggregateVerdicts,
   assignRunners,
@@ -194,9 +194,9 @@ import {
   parseVerdict,
   verifierPrompt,
 } from '../core/verify.ts'
-import { apiUrl } from '../src/api-url.js'
-import { createBoundedBytes, createBoundedOutput, decodeProcessOutput } from '../src/process-utils.js'
-import { sseMessages } from '../src/sse.js'
+import { apiUrl } from '../src/api-url.ts'
+import { createBoundedBytes, createBoundedOutput, decodeProcessOutput } from '../src/process-utils.ts'
+import { sseMessages } from '../src/sse.ts'
 import {
   loadMemory,
   addMemory,
@@ -211,7 +211,7 @@ import {
   globalMemoryFile,
   projectColdMemoryFile,
   loadProjectColdMemory,
-} from '../src/memory.js'
+} from '../src/memory.ts'
 import {
   parseMemoryText,
   serializeMemoryEntries,
@@ -223,7 +223,7 @@ import {
   normalizeScope,
   tagsOf,
 } from '../core/memory.ts'
-import { buildSystemPrompt } from '../src/system-prompt.js'
+import { buildSystemPrompt } from '../src/system-prompt.ts'
 import {
   applyProfileBlock,
   collectProfileFacts,
@@ -233,9 +233,9 @@ import {
   userProfilePath,
   BLOCK_BEGIN,
   BLOCK_END,
-} from '../src/user-profile.js'
-import { startWebServer as startGeiniWebServer, openWorkspaceFolder } from '../src/web-server.js'
-import { FolderLimitError, copyFolder, inspectFolder } from '../src/folder-import.js'
+} from '../src/user-profile.ts'
+import { startWebServer as startGeiniWebServer, openWorkspaceFolder } from '../src/web-server.ts'
+import { FolderLimitError, copyFolder, inspectFolder } from '../src/folder-import.ts'
 import {
   extractImagePaths,
   isArtifactFile,
@@ -243,7 +243,7 @@ import {
   pruneProducedFiles,
   recentImageFiles,
   recentProducedFiles,
-} from '../src/produced-files.js'
+} from '../src/produced-files.ts'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import http from 'node:http'
 import { existsSync } from 'node:fs'
@@ -275,7 +275,7 @@ import {
   tuiScrollbarLayout,
   tuiSelectionTextFor,
   MAX_POPUP_ROWS,
-} from '../src/tui-render.js'
+} from '../src/tui-render.ts'
 import {
   createTuiSelection,
   clearTuiSelection,
@@ -283,8 +283,8 @@ import {
   isTuiSelectionClick,
   startTuiSelection,
   tuiSelectionBounds,
-} from '../src/tui-select.js'
-import { reduceTuiKey, reduceTuiPickerKey, parseKeys, runTui, tuiPopupHit, tuiTabHit } from '../src/tui.js'
+} from '../src/tui-select.ts'
+import { reduceTuiKey, reduceTuiPickerKey, parseKeys, runTui, tuiPopupHit, tuiTabHit } from '../src/tui.ts'
 import {
   MAX_PARALLEL_TASKS,
   addTab,
@@ -296,9 +296,9 @@ import {
   tabTitle,
   tuiTabBarRows,
   tuiTabSpans,
-} from '../src/tui-tabs.js'
-import { clipboardCandidates, copyToClipboard } from '../src/clipboard.js'
-import { handleReplCommand, formatSessionTime, clipTitle, clipText } from '../src/repl.js'
+} from '../src/tui-tabs.ts'
+import { clipboardCandidates, copyToClipboard } from '../src/clipboard.ts'
+import { handleReplCommand, formatSessionTime, clipTitle, clipText } from '../src/repl.ts'
 import {
   addRecallRoot,
   browseRecall,
@@ -309,22 +309,22 @@ import {
   recentRecall,
   removeRecallRoot,
   storedRecallRoots,
-} from '../src/recall-source.js'
-import { parseArgs, runMemoryCommand } from '../src/cli.js'
-import { runBuiltinHooks } from '../src/builtin-hooks.js'
+} from '../src/recall-source.ts'
+import { parseArgs, runMemoryCommand } from '../src/cli.ts'
+import { runBuiltinHooks } from '../src/builtin-hooks.ts'
 import { evaluateCommand, guardToolUse, isTerminalGuardAction, resolveGuardVerdict } from '../core/guard.ts'
 import { normalizeSandbox, formatSandboxNotice, formatSeatbeltProfile, matchNetworkCommand } from '../core/sandbox.ts'
-import { bwrapArgv, wrapWithSandbox, detectSandbox, seatbeltTmpDirs } from '../src/sandbox.js'
+import { bwrapArgv, wrapWithSandbox, detectSandbox, seatbeltTmpDirs } from '../src/sandbox.ts'
 import { decide as coreDecide, authorize as coreAuthorize, PermissionError } from '../core/permissions.ts'
 import { auditRequestProvenance } from '../core/provenance.ts'
 import { mergePreDecisions, applyPostDecision } from '../core/tool-pipeline.ts'
 import { commandPrompt } from '../core/commands.ts'
-import { projectProfile } from '../src/project-profile.js'
-import { checkPort, findFreePort, listListeningPorts } from '../src/ports.js'
-import { expandHome, resolveDirectory, checkDirectory, isInside } from '../src/workdir.js'
-import { conversationText, lastAssistantText, transcriptText } from '../src/transcript.js'
-import { browserCommand, fileCommand, hyperlink, openBrowser, openFile } from '../src/browser.js'
-import { buildSystemPromptParts, basePromptFor } from '../src/system-prompt.js'
+import { projectProfile } from '../src/project-profile.ts'
+import { checkPort, findFreePort, listListeningPorts } from '../src/ports.ts'
+import { expandHome, resolveDirectory, checkDirectory, isInside } from '../src/workdir.ts'
+import { conversationText, lastAssistantText, transcriptText } from '../src/transcript.ts'
+import { browserCommand, fileCommand, hyperlink, openBrowser, openFile } from '../src/browser.ts'
+import { buildSystemPromptParts, basePromptFor } from '../src/system-prompt.ts'
 import { unifiedPatch, patchFromToolCall } from '../core/diff.ts'
 import {
   groupTurns,
@@ -345,7 +345,7 @@ import {
 import { renderWhy, renderReplay, renderMarkdown, renderPatch } from '../core/ledger-render.ts'
 import { repairInterruptedToolUses } from '../core/session/repair.ts'
 import { planToolBatches } from '../core/tool-batch.ts'
-import { buildReport, readSessionFile } from '../src/ledger.js'
+import { buildReport, readSessionFile } from '../src/ledger.ts'
 import {
   STALL_MS,
   applyAwaiting,
@@ -378,7 +378,7 @@ import {
   getAppInfo,
   getAppVersion,
   versionLine,
-} from '../src/version.js'
+} from '../src/version.ts'
 
 const checker = createChecker()
 const { check } = checker
@@ -9872,8 +9872,8 @@ await check('/cd: remembers a model per workspace and restores it when switching
   const previousRegistry = process.env.GEINI_MODEL_REGISTRY
   process.env.GEINI_MODEL_REGISTRY = registryFile
   try {
-    const { upsertModelEntry } = await import('../src/model-registry.js')
-    const { setWorkspaceModel } = await import('../src/workspace-model.js')
+    const { upsertModelEntry } = await import('../src/model-registry.ts')
+    const { setWorkspaceModel } = await import('../src/workspace-model.ts')
     await upsertModelEntry({
       name: 'model-a',
       provider: 'openai',
@@ -9940,7 +9940,7 @@ await check('/cd: remembers a model per workspace and restores it when switching
     assert.match(lines.join('\n'), /model: model-a \(openai · model-a\)/)
 
     // 下一次启动（甚至换了全局默认）也要按工作区记录恢复，而不是用最近一次全局模型。
-    const { configForWorkspace } = await import('../src/workspace-model.js')
+    const { configForWorkspace } = await import('../src/workspace-model.ts')
     const cold = { provider: 'openai', baseUrl: 'https://global.example/v1', apiKey: 'sk-global', model: 'global-model' }
     assert.equal((await configForWorkspace(cold, start)).model, 'model-a')
     assert.equal((await configForWorkspace(cold, target)).model, 'model-b')
@@ -11253,8 +11253,8 @@ await check('tui: /cd restores the target workspace model and the new tab inheri
         const nested = path.join(dir, 'nested-model')
         touched.push(nested)
         await mkdir(nested, { recursive: true })
-        const { upsertModelEntry } = await import('../src/model-registry.js')
-        const { setWorkspaceModel } = await import('../src/workspace-model.js')
+        const { upsertModelEntry } = await import('../src/model-registry.ts')
+        const { setWorkspaceModel } = await import('../src/workspace-model.ts')
         await upsertModelEntry({
           name: 'model-b',
           provider: 'openai',
@@ -12714,7 +12714,7 @@ await check('arch: guard detects cycles, layer breaks, new oversized files and g
   await writeFile(path.join(dir, 'src', 'b.js'), "import { a } from '../core/a.js'\nexport const b = () => a\n")
   await writeFile(path.join(dir, 'web', 'x.js'), "import fs from 'node:fs'\nimport { a } from '../core/a.js'\nimport { b } from '../src/b.js'\nexport const x = [fs, a, b]\n")
   await writeFile(path.join(dir, 'core', 'big.js'), 'export const n = 1\n'.repeat(351))
-  await writeFile(path.join(dir, 'src', 'agent.js'), 'export const n = 1\n'.repeat(4615))
+  await writeFile(path.join(dir, 'src', 'agent.js'), 'export const n = 1\n'.repeat(4700))
   const result = await analyzeArchitecture(dir)
   const rules = new Set(result.violations.map(item => item.rule))
   assert.ok(rules.has('layer-direction'), 'core -> src and web -> src must be reported')
@@ -12764,7 +12764,7 @@ await check('core: src shims re-export the exact same implementations', async ()
     ['zai-agent', 'providers/zai-agent'],
   ]
   for (const [shim, target] of pairs) {
-    const fromSrc = await import(`../src/${shim}.js`)
+    const fromSrc = await import(`../src/${shim}.ts`)
     const fromCore = await import(`../core/${target}.ts`)
     for (const name of Object.keys(fromCore)) {
       assert.equal(fromSrc[name], fromCore[name], `src/${shim}.js should reuse core/${target}.js:${name}`)
@@ -13703,7 +13703,7 @@ await check('/model: 分步登记模型，密钥不进正文，且不自动启�
   const previous = process.env.GEINI_MODEL_REGISTRY
   process.env.GEINI_MODEL_REGISTRY = file
   try {
-    const { loadModelRegistry } = await import('../src/model-registry.js')
+    const { loadModelRegistry } = await import('../src/model-registry.ts')
     const answers = ['https://api.example.com/v1//', ' sk-very-secret ', 'deepseek-ai/DeepSeek-V4.1', 'DeepSeek V4.1']
     const prompts = []
     const lines = []
@@ -13775,7 +13775,7 @@ await check('/models: picker 切换运行时配置、持久化并从下一轮使
   }
   process.env.GEINI_MODEL_REGISTRY = file
   try {
-    const { loadModelRegistry, upsertModelEntry } = await import('../src/model-registry.js')
+    const { loadModelRegistry, upsertModelEntry } = await import('../src/model-registry.ts')
     await upsertModelEntry({
       name: '备用',
       provider: 'anthropic',
@@ -13892,7 +13892,7 @@ await check('/models: 空登记表提示、当前配置补登与取消', async (
   const previous = process.env.GEINI_MODEL_REGISTRY
   process.env.GEINI_MODEL_REGISTRY = file
   try {
-    const { loadModelRegistry, upsertModelEntry } = await import('../src/model-registry.js')
+    const { loadModelRegistry, upsertModelEntry } = await import('../src/model-registry.ts')
     const lines = []
     const config = { provider: 'openai', baseUrl: 'https://old.example.com', model: 'old', apiKey: '' }
     const base = {
@@ -13929,7 +13929,7 @@ await check('/models: 空登记表提示、当前配置补登与取消', async (
 })
 
 await check('model registry: load, save, upsert and remove round-trip through one file', async () => {
-  const { loadModelRegistry, removeModelEntry, upsertModelEntry } = await import('../src/model-registry.js')
+  const { loadModelRegistry, removeModelEntry, upsertModelEntry } = await import('../src/model-registry.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-models-'))
   const file = path.join(dir, 'models.json')
   const entry = name => ({
@@ -13972,7 +13972,7 @@ await check('config: 配置里的端点与密钥压过厂商环境变量，GEINI
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-env-precedence-'))
   const configFile = path.join(dir, 'config.json')
   const probe = [
-    `const { loadConfig } = await import(${JSON.stringify(new URL('../src/config.js', import.meta.url).href)})`,
+    `const { loadConfig } = await import(${JSON.stringify(new URL('../src/config.ts', import.meta.url).href)})`,
     'const c = await loadConfig()',
     'console.log(JSON.stringify({ provider: c.provider, baseUrl: c.baseUrl, apiKey: c.apiKey, model: c.model }))',
   ].join('\n')
@@ -14152,7 +14152,7 @@ await check('web ui: 切换前补登未登记的当前模型，切走不丢配�
   } catch {
     // 还没写过配置文件：测试结束删掉自己创建的那一份。
   }
-  const { upsertModelEntry } = await import('../src/model-registry.js')
+  const { upsertModelEntry } = await import('../src/model-registry.ts')
   await upsertModelEntry({
     name: '备用',
     provider: 'anthropic',
@@ -14913,8 +14913,8 @@ await check('cron: TUI/REPL 内置调度器执行到点任务并通知摘要，�
   assert.equal(aborted.lastRun, undefined)
   assert.ok(aborted.nextRun <= now + 2 * 3_600_000, '任务保持到期，留给下个宿主')
 
-  const replSource = await readFile(new URL('../src/repl.js', import.meta.url), 'utf8')
-  const tuiSource = await readFile(new URL('../src/tui.js', import.meta.url), 'utf8')
+  const replSource = await readFile(new URL('../src/repl.ts', import.meta.url), 'utf8')
+  const tuiSource = await readFile(new URL('../src/tui.ts', import.meta.url), 'utf8')
   assert.match(replSource, /interactive[\s\S]{0,120}startInteractiveCron/, '交互式 REPL 要启动内置调度器')
   assert.match(tuiSource, /interactive[\s\S]{0,120}startInteractiveCron/, 'TUI 要启动内置调度器')
   assert.match(replSource, /cron\?\.stop\(\)/, 'REPL 关闭时要停掉调度器')
@@ -15171,7 +15171,7 @@ await check('web ui: 工作区看板标签、SSE 订阅、权限桥接、词典�
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
     readFile(new URL('../web/panel.js', import.meta.url), 'utf8'),
     readFile(new URL('../web/i18n.js', import.meta.url), 'utf8'),
-    readFile(new URL('../src/web-server.js', import.meta.url), 'utf8'),
+    readFile(new URL('../src/web-server.ts', import.meta.url), 'utf8'),
     readFile(new URL('../web/workspace-board.js', import.meta.url), 'utf8'),
     readFile(new URL('../web/workspace-board-view.js', import.meta.url), 'utf8'),
   ])
@@ -19435,7 +19435,7 @@ await check('insights: window comparison flags direction with lower-is-better me
 })
 
 await check('insights: cache reuses digests until mtime or size changes', async () => {
-  const { loadDigests } = await import('../src/insights.js')
+  const { loadDigests } = await import('../src/insights.ts')
 
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-insights-'))
   try {
@@ -19691,7 +19691,7 @@ await check('memory: candidates merge idempotently, suppress rejects and reopen 
 })
 
 await check('memory: review accepts explicitly and never commits without a decision', async () => {
-  const { loadCandidates, proposeCandidates, reviewCandidates } = await import('../src/memory-candidates.js')
+  const { loadCandidates, proposeCandidates, reviewCandidates } = await import('../src/memory-candidates.ts')
 
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-candidates-'))
   try {
@@ -19873,7 +19873,7 @@ await check('memory: 单字查询命中长汉字段，recall 在全量去重池�
 await check('memory: recall 与助理任务切片尊重 memoryRankingMode 且模式影响排序', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-memory-mode-'))
   try {
-    const { saveMemory, recallMemory } = await import('../src/memory.js')
+    const { saveMemory, recallMemory } = await import('../src/memory.ts')
     const { taskMemoryBlock } = await import('../core/assistant/context.ts')
     const rows = [
       { date: '2026-01-01', text: '发版前先确认回滚脚本可用', tags: [] },
@@ -19914,7 +19914,7 @@ await check('memory: 首轮真实提问触发上下文记忆重排且首轮后�
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-first-prompt-memory-'))
   try {
     await mkdir(path.join(dir, '.geini'), { recursive: true })
-    const { saveMemory, loadMemory } = await import('../src/memory.js')
+    const { saveMemory, loadMemory } = await import('../src/memory.ts')
     await saveMemory(dir, [
       { date: '2026-12-01', text: '构建 缓存 常规约定', tags: [] },
       { date: '2026-12-01', text: '铜锁 发布口令 是 铜锁-9911', tags: [] },
@@ -21337,7 +21337,7 @@ await check('insights: injection switch and budget are honored and recorded', as
 })
 
 await check('insights: session-end refresh is throttled and never touches memory', async () => {
-  const { loadLessons, refreshInsights } = await import('../src/insights.js')
+  const { loadLessons, refreshInsights } = await import('../src/insights.ts')
 
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-refresh-'))
   try {
@@ -21714,7 +21714,7 @@ await check('agent: 子智能体拿不到宿主的提问能力', async () => {
 // ── 向用户提问：TUI 面板 ────────────────────────────────────────────────────
 
 {
-  const { createTuiQuestion, reduceTuiQuestionKey, renderTuiQuestionRows } = await import('../src/tui-render.js')
+  const { createTuiQuestion, reduceTuiQuestionKey, renderTuiQuestionRows } = await import('../src/tui-render.ts')
 
   const tuiQState = (input = questionInput) => {
     const state = createTuiState()
@@ -22156,7 +22156,7 @@ await check('web question: 停止任务后待答条目被清理', async () => {
 // ── 向用户提问：REPL 与 ACP 宿主 ────────────────────────────────────────────
 
 await check('repl: 非 TTY 提问立刻返回不可用，不读输入也不挂起', async () => {
-  const { createReplAskChoice } = await import('../src/repl.js')
+  const { createReplAskChoice } = await import('../src/repl.ts')
   const question = questionOf(questionInput)
 
   const printed = []
@@ -22183,7 +22183,7 @@ await check('repl: 非 TTY 提问立刻返回不可用，不读输入也不挂�
 })
 
 await check('repl: 数字选选项、空行取消、其余文字当自定义答案', async () => {
-  const { createReplAskChoice, parseReplChoice, replQuestionLines } = await import('../src/repl.js')
+  const { createReplAskChoice, parseReplChoice, replQuestionLines } = await import('../src/repl.ts')
   const question = questionOf(questionInput)
 
   assert.deepEqual(parseReplChoice(question, '1'), { kind: 'option', index: 1 })
@@ -22233,7 +22233,7 @@ await check('repl: 数字选选项、空行取消、其余文字当自定义答�
 })
 
 await check('acp: 提问映射成 request_permission 选项，推荐项带标记，取消与无效结果按已取消', async () => {
-  const { acpQuestionOptions, acpQuestionAnswer } = await import('../src/acp-stdio.js')
+  const { acpQuestionOptions, acpQuestionAnswer } = await import('../src/acp-stdio.ts')
   const question = questionOf(questionInput)
 
   const options = acpQuestionOptions(question)
@@ -22312,7 +22312,7 @@ await check('acp stdio: 提问真的落到 session/request_permission，选项�
 })
 
 await check('cli: --print 与 cron 路径不注入提问能力，保持"无人可问"', async () => {
-  const source = await readFile(path.join(import.meta.dirname, '..', 'src', 'cli.js'), 'utf8')
+  const source = await readFile(path.join(import.meta.dirname, '..', 'src', 'cli.ts'), 'utf8')
   assert.doesNotMatch(source, /askChoice/, '--print 与 cron 必须继续返回"无人可问"，不能挂起')
   assert.equal(source.match(/ask: printAsk/g)?.length ?? 0, 2, '两处 --print/resume 构造只接权限确认')
   assert.match(source, /ask: async \(\) => 'n'/, 'cron 路径同样只处理权限确认')
@@ -22634,7 +22634,7 @@ await check('assistant: 任务记录按安全切点裁剪，续用块带上结�
 })
 
 await check('assistant: 事项落盘可读写，冲突错误带回当前简报', async () => {
-  const { createSpace, listSpaces, readSpace, writeSpace, spacesRoot, SpaceError } = await import('../src/spaces.js')
+  const { createSpace, listSpaces, readSpace, writeSpace, spacesRoot, SpaceError } = await import('../src/spaces.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-space-'))
   try {
     const created = await createSpace(dir, { name: 'Bunny 开场卡片', goal: '把开场卡片改到能用', projects: ['geini-work'] })
@@ -22665,9 +22665,9 @@ await check('assistant: 事项落盘可读写，冲突错误带回当前简报',
 })
 
 await check('assistant: Space 工具覆盖建/读/写/冲突，且只装在 Router 上', async () => {
-  const { createSpaceTool } = await import('../src/space-tool.js')
-  const { ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.js')
-  const { WORKER_EXCLUDED } = await import('../src/worker-tools.js')
+  const { createSpaceTool } = await import('../src/space-tool.ts')
+  const { ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.ts')
+  const { WORKER_EXCLUDED } = await import('../src/worker-tools.ts')
   assert.ok(ROUTER_TOOLS.includes('Space') && ROUTER_ONLY_TOOLS.has('Space'))
   assert.ok(WORKER_EXCLUDED.has('Space'), '执行 Agent 拿不到 Space：简报只能由 Router 写')
 
@@ -22723,7 +22723,7 @@ await check('insights: 遗忘墓碑按语义匹配，期望计数按 key 累加'
 })
 
 await check('memory: 删除即遗忘，换措辞也写不回；遗忘清单可以显式撤销', async () => {
-  const { createMemoryTool } = await import('../src/memory-tool.js')
+  const { createMemoryTool } = await import('../src/memory-tool.ts')
   const tool = createMemoryTool()
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-forgotten-'))
   const ctx = { cwd: dir }
@@ -22750,9 +22750,9 @@ await check('memory: 删除即遗忘，换措辞也写不回；遗忘清单可�
 
 await check('memory: 被删过的内容不会再从候选队列写回', async () => {
   const { enqueueMemoryMirrors } = await import('../core/insights/candidates.ts')
-  const { reviewCandidates, saveCandidates } = await import('../src/memory-candidates.js')
-  const { forgetText } = await import('../src/forgotten.js')
-  const { loadProjectMemory } = await import('../src/memory.js')
+  const { reviewCandidates, saveCandidates } = await import('../src/memory-candidates.ts')
+  const { forgetText } = await import('../src/forgotten.ts')
+  const { loadProjectMemory } = await import('../src/memory.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-forgotten-candidate-'))
   try {
     await forgetText(dir, '提交信息统一用中文写', { date: '2026-12-14' })
@@ -22783,7 +22783,7 @@ await check('cron: 空闲触发只在用户安静够久、且当天没跑过时�
   assert.equal(idleDue({ idleMs: 0 }, { now, lastActivityAt: 0 }).due, false, '不是空闲任务')
 
   await saveCron({ jobs: [] })
-  const { addJob: addIdleJob, runDueJobs } = await import('../src/cron.js')
+  const { addJob: addIdleJob, runDueJobs } = await import('../src/cron.ts')
   const created = await addIdleJob({ kind: 'memory-consolidate', idleMs: 30 * 60_000 })
   assert.equal(created.nextRun, null, '空闲任务没有固定触发时间')
   assert.equal(created.idleMs, 30 * 60_000)
@@ -22806,7 +22806,7 @@ await check('cron: 空闲触发只在用户安静够久、且当天没跑过时�
 })
 
 await check('assistant: 关掉可选提示块后系统提示逐字节还原', async () => {
-  const { enterAssistant, leaveAssistant, setAssistantAutonomy } = await import('../src/assistant.js')
+  const { enterAssistant, leaveAssistant, setAssistantAutonomy } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-prompt-'))
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -22836,7 +22836,7 @@ await check('assistant: 关掉可选提示块后系统提示逐字节还原', as
     await leaveAssistant(agent)
     assert.equal(agent.system, coder, '退出助理模式后回到进入前的提示')
   } finally {
-    const { uninstallAssistantTools } = await import('../src/assistant.js')
+    const { uninstallAssistantTools } = await import('../src/assistant.ts')
     uninstallAssistantTools()
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
@@ -23038,7 +23038,7 @@ await check('assistant: 回退计划拒绝未确认、脏工作区与缺参数',
 })
 
 await check('assistant: 助理模式只暴露编排工具，切回普通模式后恢复', async () => {
-  const { enterAssistant, leaveAssistant, ROUTER_TOOLS, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, leaveAssistant, ROUTER_TOOLS, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-role-'))
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -23072,9 +23072,9 @@ await check('assistant: 助理模式只暴露编排工具，切回普通模式�
 })
 
 await check('assistant: CronCreate 直接登记定时任务，执行 Agent 拿不到它', async () => {
-  const { createCronTool } = await import('../src/cron-tool.js')
-  const { installAssistantTools, uninstallAssistantTools, ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.js')
-  const { resolveWorkerTools, WORKER_EXCLUDED } = await import('../src/worker-tools.js')
+  const { createCronTool } = await import('../src/cron-tool.ts')
+  const { installAssistantTools, uninstallAssistantTools, ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.ts')
+  const { resolveWorkerTools, WORKER_EXCLUDED } = await import('../src/worker-tools.ts')
   const { ROUTER_PROMPT } = await import('../core/assistant/prompt.ts')
   await saveCron({ jobs: [] })
   installAssistantTools()
@@ -23109,7 +23109,7 @@ await check('assistant: CronCreate 直接登记定时任务，执行 Agent 拿�
 })
 
 await check('assistant: 画像工具名大小写不敏感，写错或只写编排工具时派发前就报错', async () => {
-  const { resolveWorkerTools, WORKER_EXCLUDED } = await import('../src/worker-tools.js')
+  const { resolveWorkerTools, WORKER_EXCLUDED } = await import('../src/worker-tools.ts')
   const { normalizeAgent } = await import('../core/assistant/registry.ts')
 
   const lower = resolveWorkerTools(normalizeAgent({ name: 'lower', tools: ['bash', 'read'] }))
@@ -23130,7 +23130,7 @@ await check('assistant: 画像工具名大小写不敏感，写错或只写编�
 })
 
 await check('assistant: 被挡住的工具要给出下一步指引，而不是只说"不允许"', async () => {
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-blocked-'))
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -23182,7 +23182,7 @@ await check('assistant: 被挡住的工具要给出下一步指引，而不是�
 })
 
 await check('assistant: 路由表来自 assistant.json，项目路径按配置解析', async () => {
-  const { loadAssistantRegistry } = await import('../src/assistant-config.js')
+  const { loadAssistantRegistry } = await import('../src/assistant-config.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-config-'))
   try {
     await writeFile(
@@ -23202,7 +23202,7 @@ await check('assistant: 路由表来自 assistant.json，项目路径按配置�
 })
 
 await check('assistant: Route 按依赖分批派发，上游结论传给下游，失败也记录', async () => {
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-route-'))
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -23252,7 +23252,7 @@ await check('assistant: Route 按依赖分批派发，上游结论传给下游�
 })
 
 await check('assistant: 上游失败时下游跳过，并发受上限约束，长结论落盘', async () => {
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-skip-'))
   const artifacts = path.join(dir, 'artifacts')
   const agent = new Agent({
@@ -23331,7 +23331,7 @@ await check('assistant: 已完成的任务原样重派会被拒绝，goal 变了
   assert.deepEqual(repeatedTasks([{ id: 't2', goal: '补限流' }], completed), [], '换 id 不算重派')
   assert.deepEqual(repeatedTasks([{ id: 't1', goal: '补限流' }], null), [])
 
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-repeat-'))
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -23378,7 +23378,7 @@ await check('assistant: 已完成的任务原样重派会被拒绝，goal 变了
 })
 
 await check('assistant: Perceive 报告路由表、项目状态与待办', async () => {
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-perceive-'))
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -23409,7 +23409,7 @@ await check('assistant: Perceive 报告路由表、项目状态与待办', async
 })
 
 await check('assistant: Perceive 按目标带来其他项目的相关记忆', async () => {
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const alpha = await mkdtemp(path.join(tmpdir(), 'geini-assistant-alpha-'))
   const beta = await mkdtemp(path.join(tmpdir(), 'geini-assistant-beta-'))
   await addMemory(beta, '登录限流阈值每客户端每分钟 60 次', { date: '2026-01-01' })
@@ -23448,7 +23448,7 @@ await check('assistant: Perceive 按目标带来其他项目的相关记忆', as
 })
 
 await check('assistant: 一轮里记忆与 git 状态只读一次', async () => {
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-cache-'))
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -23490,7 +23490,7 @@ await check('assistant: 一轮里记忆与 git 状态只读一次', async () => 
 })
 
 await check('assistant: 一轮助理对话会派发执行 Agent，输出汇进同一条时间线', async () => {
-  const { enterAssistant, runAssistantTurn, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, runAssistantTurn, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-turn-'))
   const printed = []
   const agent = new Agent({
@@ -23530,7 +23530,7 @@ await check('assistant: 一轮助理对话会派发执行 Agent，输出汇进�
 })
 
 await check('assistant: 没跑完的闭环在下一条消息里接着跑，正常收尾后不复活', async () => {
-  const { enterAssistant, runAssistantTurn, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, runAssistantTurn, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-carry-'))
   const printed = []
   const agent = new Agent({
@@ -23595,7 +23595,7 @@ await check('assistant: 没跑完的闭环落盘，换一个 Agent 恢复会话�
   assert.equal(restoreCycle(null), null, '坏数据按没有闭环处理')
   assert.equal(restoreCycle('x'), null)
 
-  const { enterAssistant, runAssistantTurn, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, runAssistantTurn, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-persist-'))
   const sessionId = 'carry-persist'
   const make = () =>
@@ -23696,8 +23696,8 @@ await check('agent: 轮次上限可配置，撞上限时把剩余待办摆出来
 })
 
 await check('assistant: 版本追溯与回退（脏工作区拒绝、单文件与整项目）', async () => {
-  const { installAssistantTools, uninstallAssistantTools } = await import('../src/assistant.js')
-  const { runGit } = await import('../src/versions.js')
+  const { installAssistantTools, uninstallAssistantTools } = await import('../src/assistant.ts')
+  const { runGit } = await import('../src/versions.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-version-'))
   const git = args => runGit(['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], dir)
   try {
@@ -23754,7 +23754,7 @@ await check('assistant: 版本追溯与回退（脏工作区拒绝、单文件�
 })
 
 await check('assistant: /assistant 命令切换角色，非法参数给出用法', async () => {
-  const { uninstallAssistantTools } = await import('../src/assistant.js')
+  const { uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-command-'))
   const output = []
   const agent = new Agent({
@@ -23848,8 +23848,8 @@ await check('cli: --attach accepts repeated media file paths', () => {
 
 await check('cli: --advisor 是本次运行的显式开关，支持登记名与 provider/model', async () => {
   assert.equal(parseArgs(['-p', 'x', '--advisor', 'off']).advisor, 'off')
-  const { saveModelRegistry } = await import('../src/model-registry.js')
-  const { applyAdvisorOption } = await import('../src/advisor.js')
+  const { saveModelRegistry } = await import('../src/model-registry.ts')
+  const { applyAdvisorOption } = await import('../src/advisor.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-cli-'))
   const file = path.join(dir, 'models.json')
   const previous = process.env.GEINI_MODEL_REGISTRY
@@ -24076,11 +24076,11 @@ await check('permissions: every Agent host gates elevated modes or is explicitly
   const srcRoot = fileURLToPath(new URL('../src/', import.meta.url))
   // 豁免名单必须带理由：新增宿主默认要过闸门，想豁免得在这里写清为什么。
   const exempt = new Map([
-    ['web-commands.js', '只跑斜杠命令，不经过工具授权，没有可放行的写操作'],
+    ['web-commands.ts', '只跑斜杠命令，不经过工具授权，没有可放行的写操作'],
   ])
   const hosts = []
   for (const entry of await readdir(srcRoot)) {
-    if (!entry.endsWith('.js')) continue
+    if (!entry.endsWith('.ts')) continue
     const text = await readFile(path.join(srcRoot, entry), 'utf8')
     if (!/new Agent\(/.test(text)) continue
     hosts.push(entry)
@@ -24501,7 +24501,7 @@ await check('permissions: delegation leaves subagent_start / subagent_end in the
   }
 
   // Route 执行 Agent：同样是子代理，痕迹必须落在 Router 的会话里。
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-route-trace-'))
   const routerSession = new Session(dir)
   const router = new Agent({
@@ -24948,9 +24948,9 @@ await check('verify: tool is registered read-only and sub-agents cannot widen pe
   const home = path.join(verifyWorkspace, 'verify-home')
   await mkdir(home, { recursive: true })
   const script = [
-    "import { createRuntime, shutdownRuntime } from './src/runtime.js'",
-    "import { toolDefinitions } from './src/tools.js'",
-    "import { decide } from './src/permissions.js'",
+    "import { createRuntime, shutdownRuntime } from './src/runtime.ts'",
+    "import { toolDefinitions } from './src/tools.ts'",
+    "import { decide } from './src/permissions.ts'",
     "const runtime = await createRuntime({ cwd: process.cwd(), enableMcp: false, enablePlugins: false })",
     "const def = toolDefinitions(runtime.registry).find(item => item.name === 'Verify')",
     "const plan = decide({ toolName: 'Verify', mode: 'plan', registry: runtime.registry }).allowed",
@@ -25294,7 +25294,7 @@ await check('advisor: 输入、证据预算与结构化报告都有确定边界'
 })
 
 await check('advisor: 使用登记表的独立模型，证据由宿主组装且请求没有工具', async () => {
-  const { runAdvisor } = await import('../src/advisor.js')
+  const { runAdvisor } = await import('../src/advisor.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-call-'))
   await writeFile(path.join(dir, 'a.txt'), 'alpha fact\n')
   const entry = {
@@ -25367,7 +25367,7 @@ await check('advisor: 使用登记表的独立模型，证据由宿主组装且�
 })
 
 await check('advisor: 只有登记了视觉能力的顾问才转发图片，否则留占位', async () => {
-  const { runAdvisor } = await import('../src/advisor.js')
+  const { runAdvisor } = await import('../src/advisor.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-image-'))
   const imagePath = path.join(dir, 'screen.png')
   await writeFile(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
@@ -25415,7 +25415,7 @@ await check('advisor: 只有登记了视觉能力的顾问才转发图片，否�
 })
 
 await check('advisor: 超时中止并记录失败，不留下无限等待的咨询', async () => {
-  const { runAdvisor } = await import('../src/advisor.js')
+  const { runAdvisor } = await import('../src/advisor.ts')
   const entry = {
     name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', apiKey: '',
     model: 'flagship-id', maxContextTokens: null, maxTokens: null, thinking: 'auto', pricing: null,
@@ -25444,7 +25444,7 @@ await check('advisor: 超时中止并记录失败，不留下无限等待的咨�
 })
 
 await check('advisor: 失败统一成 outcome，只有使用错误才抛错', async () => {
-  const { runAdvisor } = await import('../src/advisor.js')
+  const { runAdvisor } = await import('../src/advisor.ts')
   const { advisorSteerError } = await import('../core/advisor.ts')
   const entry = {
     name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', apiKey: '',
@@ -25550,7 +25550,7 @@ await check('advisor: 失败统一成 outcome，只有使用错误才抛错', as
 
 
 await check('advisor: 用户插话中断正在运行的顾问，但保留主循环的插话语义', async () => {
-  const { saveModelRegistry } = await import('../src/model-registry.js')
+  const { saveModelRegistry } = await import('../src/model-registry.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-steer-'))
   const file = path.join(dir, 'models.json')
   const previous = process.env.GEINI_MODEL_REGISTRY
@@ -25599,7 +25599,7 @@ await check('advisor: 用户插话中断正在运行的顾问，但保留主循�
 
 
 await check('advisor: 同名登记项变化时不会静默重钉身份', async () => {
-  const { saveModelRegistry } = await import('../src/model-registry.js')
+  const { saveModelRegistry } = await import('../src/model-registry.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-identity-'))
   const file = path.join(dir, 'models.json')
   const previous = process.env.GEINI_MODEL_REGISTRY
@@ -25692,7 +25692,7 @@ await check('advisor: 裁决必须引用证据，补证请求只认结构合法�
 })
 
 await check('advisor: 顾问点名补证时宿主下钻原文，取不到就如实说明', async () => {
-  const { runAdvisor } = await import('../src/advisor.js')
+  const { runAdvisor } = await import('../src/advisor.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-drill-'))
   await writeFile(path.join(dir, 'a.txt'), 'alpha fact\n')
   await writeFile(path.join(dir, 'hidden.txt'), 'hidden fact\n')
@@ -25780,7 +25780,7 @@ await check('advisor: 顾问点名补证时宿主下钻原文，取不到就如�
 })
 
 await check('advisor: web 补证由宿主检索，结果编号成可引用的证据', async () => {
-  const { runAdvisor } = await import('../src/advisor.js')
+  const { runAdvisor } = await import('../src/advisor.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-web-'))
   const entry = {
     name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', apiKey: '',
@@ -25864,7 +25864,7 @@ await check('advisor: 宿主联网补证走工具闸门，拒绝时如实回给�
 })
 
 await check('advisor: 补证那一轮占用同一份额度，额度用尽就不再下钻', async () => {
-  const { saveModelRegistry } = await import('../src/model-registry.js')
+  const { saveModelRegistry } = await import('../src/model-registry.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-budget-'))
   const file = path.join(dir, 'models.json')
   const previous = process.env.GEINI_MODEL_REGISTRY
@@ -25927,7 +25927,7 @@ await check('advisor: 补证那一轮占用同一份额度，额度用尽就不�
 })
 
 await check('advisor: Agent 默认隐藏工具，手动开启后可见，Router 与子代理不继承', async () => {
-  const { saveModelRegistry } = await import('../src/model-registry.js')
+  const { saveModelRegistry } = await import('../src/model-registry.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-agent-'))
   const file = path.join(dir, 'models.json')
   const previous = process.env.GEINI_MODEL_REGISTRY
@@ -26008,8 +26008,8 @@ await check('advisor: Agent 默认隐藏工具，手动开启后可见，Router 
 })
 
 await check('advisor: /advisor 支持开关、持久化模型和单次咨询', async () => {
-  const { saveModelRegistry } = await import('../src/model-registry.js')
-  const { handleReplCommand } = await import('../src/repl.js')
+  const { saveModelRegistry } = await import('../src/model-registry.ts')
+  const { handleReplCommand } = await import('../src/repl.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-command-'))
   const file = path.join(dir, 'models.json')
   const previous = process.env.GEINI_MODEL_REGISTRY
@@ -26056,7 +26056,7 @@ await check('advisor: /advisor 支持开关、持久化模型和单次咨询', a
 })
 
 await check('advisor: Web 开关返回端点，新会话复位但保留模型选择', async () => {
-  const { saveModelRegistry } = await import('../src/model-registry.js')
+  const { saveModelRegistry } = await import('../src/model-registry.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-advisor-web-'))
   const registryFile = path.join(dir, 'models.json')
   const configFile = path.join(TEST_HOME, 'config.json')
@@ -26240,7 +26240,7 @@ await check('memory: 注入块自己声明优先级，会话指令压过存储�
 await check('memory: 写入前检测语义冲突，冲突双方都进候选队列由人裁决', async () => {
   const { findConflictingEntries, polarity } = await import('../core/insights/memory-conflict.ts')
   const { emptyCandidates, enqueueMemoryMirrors } = await import('../core/insights/candidates.ts')
-  const { loadCandidates, proposeCandidates, reviewCandidates } = await import('../src/memory-candidates.js')
+  const { loadCandidates, proposeCandidates, reviewCandidates } = await import('../src/memory-candidates.ts')
 
   assert.equal(polarity('不要用 pnpm 安装依赖'), 'negated')
   assert.equal(polarity('用 pnpm 安装依赖'), 'affirmative')
@@ -26317,7 +26317,7 @@ await check('memory: 写入前检测语义冲突，冲突双方都进候选队�
 })
 
 await check('subagent: Task 工具声明真实可用的后台、模型、画像与超时参数', async () => {
-  const { createTaskTool, createTaskManageTool } = await import('../src/subagent.js')
+  const { createTaskTool, createTaskManageTool } = await import('../src/subagent.ts')
   const tool = createTaskTool()
   assert.deepEqual(Object.keys(tool.input_schema.properties).sort(), [
     'agent',
@@ -26856,7 +26856,7 @@ await check('digest: reduce 合并同结论、标出冲突、校准置信度、�
 })
 
 await check('digest: 工具只读、不递归，超出上限只给清单，子代理失败不影响其余块', async () => {
-  const { createDigestTool } = await import('../src/digest.js')
+  const { createDigestTool } = await import('../src/digest.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-digest-'))
   try {
     const file = path.join(dir, 'big.txt')
@@ -27193,7 +27193,7 @@ await check('subagent: run_in_background 立即返回句柄，完成后自动回
   ]))
   const previous = process.env.GEINI_MOCK_SCRIPT
   process.env.GEINI_MOCK_SCRIPT = script
-  const { createTaskTool: makeTaskTool, createTaskManageTool: makeManageTool } = await import('../src/subagent.js')
+  const { createTaskTool: makeTaskTool, createTaskManageTool: makeManageTool } = await import('../src/subagent.ts')
   for (const tool of [makeTaskTool(), makeManageTool()]) {
     if (!TOOL_BY_NAME.has(tool.name)) registerTool(tool)
   }
@@ -27317,7 +27317,7 @@ await check('subagent: 独立超时、取消与运行状态（run_id）管理', 
   ]))
   const previous = process.env.GEINI_MOCK_SCRIPT
   process.env.GEINI_MOCK_SCRIPT = script
-  const { createTaskTool: makeTaskTool, createTaskManageTool: makeManageTool } = await import('../src/subagent.js')
+  const { createTaskTool: makeTaskTool, createTaskManageTool: makeManageTool } = await import('../src/subagent.ts')
   for (const tool of [makeTaskTool(), makeManageTool()]) {
     if (!TOOL_BY_NAME.has(tool.name)) registerTool(tool)
   }
@@ -27484,7 +27484,7 @@ await check('assistant: Route 任务级模型、失败/超时重试与降级画�
   let uninstall = null
   try {
     await agent.init()
-    const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+    const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
     uninstall = uninstallAssistantTools
     const state = await enterAssistant(agent)
     const calls = []
@@ -27616,7 +27616,7 @@ await check('prompt: 按角色裁剪 BASE_PROMPT，Router/worker/subagent 去掉
     const routerPrompt = await buildSystemPrompt(dir, { role: 'router' })
     assert.match(full, /## 编辑与版本控制/)
     assert.doesNotMatch(routerPrompt, /## 编辑与版本控制/)
-    const { buildStableSystemParts } = await import('../src/system-prompt.js')
+    const { buildStableSystemParts } = await import('../src/system-prompt.ts')
     const parts = await buildStableSystemParts(dir, { role: 'router' })
     assert.equal(parts[0].name, 'base', '裁剪后仍用同一个 base 段名，注入审计不会漂移')
     assert.doesNotMatch(parts[0].content, /## 编辑与版本控制/)
@@ -27632,7 +27632,7 @@ await check('prompt: 按角色裁剪 BASE_PROMPT，Router/worker/subagent 去掉
     })
     await agent.init()
     const coderSystem = agent.system
-    const { enterAssistant, leaveAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+    const { enterAssistant, leaveAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
     try {
       await enterAssistant(agent)
       assert.doesNotMatch(agent.system, /## 编辑与版本控制/)
@@ -28165,7 +28165,7 @@ await check('web: 语音界面、录音按钮与 /mic、/read 命令已接线', 
     readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
     readFile(new URL('../web/provider.js', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
-    readFile(new URL('../src/repl.js', import.meta.url), 'utf8'),
+    readFile(new URL('../src/repl.ts', import.meta.url), 'utf8'),
   ])
   assert.match(html, /id="dock-mic"/)
   assert.match(html, /id="i-mic"/)
@@ -28194,7 +28194,7 @@ await check('web: 语音界面、录音按钮与 /mic、/read 命令已接线', 
 })
 
 await check('voice: TUI/REPL 的 /mic 与 /read 命令行为', async () => {
-  const { CONFIG_FILE: configFile } = await import('../src/config.js')
+  const { CONFIG_FILE: configFile } = await import('../src/config.ts')
   const before = await readFile(configFile, 'utf8').catch(() => null)
   const output = []
   const base = {
@@ -28232,7 +28232,7 @@ await check('voice: TUI/REPL 的 /mic 与 /read 命令行为', async () => {
 })
 
 await check('voice: TTS 流式 WAV 的哨兵长度字段会被修正为实际字节数', async () => {
-  const { repairWavHeader } = await import('../src/voice.js')
+  const { repairWavHeader } = await import('../src/voice.ts')
   const build = ({ riff, data } = {}) => {
     const pcm = Buffer.alloc(320, 3)
     const wav = Buffer.alloc(44 + pcm.length)
@@ -28266,7 +28266,7 @@ await check('voice: TTS 流式 WAV 的哨兵长度字段会被修正为实际字
 })
 
 await check('voice: 安卓 Termux 录音选择 termux-microphone-record 并使用 m4a 格式', async () => {
-  const { recorderSpec, recorderMissingMessage, transcribeAudio } = await import('../src/voice.js')
+  const { recorderSpec, recorderMissingMessage, transcribeAudio } = await import('../src/voice.ts')
   const findOf = available => name => available[name] ?? null
   const android = recorderSpec({
     platform: 'android',
@@ -28355,7 +28355,7 @@ await check('voice: 安卓 Termux 录音选择 termux-microphone-record 并使�
 
 await check('voice: 安卓 Termux 录音异步启动、-q 收尾并返回 m4a 文件', async () => {
   const { EventEmitter } = await import('node:events')
-  const { startMicRecording } = await import('../src/voice.js')
+  const { startMicRecording } = await import('../src/voice.ts')
   const root = await mkdtemp(path.join(tmpdir(), 'geini-mic-test-'))
   const find = name => (name === 'termux-microphone-record' ? '/bin/termux-microphone-record' : null)
   const makeChild = () => {
@@ -28458,7 +28458,7 @@ await check('voice: 安卓 Termux 录音异步启动、-q 收尾并返回 m4a �
 })
 
 await check('voice: 安卓 Termux 播放优先 play-audio，termux-media-player 作为回退', async () => {
-  const { playerSpec, playerMissingMessage, parseMediaPlayerInfo } = await import('../src/voice.js')
+  const { playerSpec, playerMissingMessage, parseMediaPlayerInfo } = await import('../src/voice.ts')
   const findOf = available => name => available[name] ?? null
   const both = playerSpec({
     file: '/tmp/speech.wav',
@@ -28510,7 +28510,7 @@ await check('voice: 安卓 Termux 播放优先 play-audio，termux-media-player 
 
 await check('voice: 安卓播放 play-audio 启动失败时回退到 termux-media-player', async () => {
   const { EventEmitter } = await import('node:events')
-  const { playAudioFile } = await import('../src/voice.js')
+  const { playAudioFile } = await import('../src/voice.ts')
   const root = await mkdtemp(path.join(tmpdir(), 'geini-play-fallback-'))
   const file = path.join(root, 'speech.wav')
   await writeFile(file, Buffer.alloc(1024, 0))
@@ -28574,7 +28574,7 @@ await check('voice: 安卓播放 play-audio 启动失败时回退到 termux-medi
 
 await check('voice: 安卓 Termux 播放异步开始、info 轮询到结束并支持 stop', async () => {
   const { EventEmitter } = await import('node:events')
-  const { playAudioFile } = await import('../src/voice.js')
+  const { playAudioFile } = await import('../src/voice.ts')
   const root = await mkdtemp(path.join(tmpdir(), 'geini-play-test-'))
   const file = path.join(root, 'speech.wav')
   await writeFile(file, Buffer.alloc(1024, 0))
@@ -28759,7 +28759,7 @@ await check('voice: Web 语音端点保存配置，并走 OpenAI 与百炼两套
     },
   }
   const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
-  const { CONFIG_FILE: configFile } = await import('../src/config.js')
+  const { CONFIG_FILE: configFile } = await import('../src/config.ts')
   const before = await readFile(configFile, 'utf8').catch(() => null)
   const server = await startGeiniWebServer({ cwd: webRoot, config, runtime, port: 0 })
   try {
@@ -29409,7 +29409,7 @@ await check('repair: 未闭合 tool_use 按 WAL 结果/已开始/未开始三级
 })
 
 await check('otel: 默认关闭不静默外发、不导出 prompt/input 原文，跨批次配对并经 OTLP HTTP 与 JSONL 导出', async () => {
-  const { resolveOtelOptions, createOtelExporter } = await import('../src/otel-exporter.js')
+  const { resolveOtelOptions, createOtelExporter } = await import('../src/otel-exporter.ts')
   const { ledgerEventsToSpans } = await import('../core/otel.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-p3-otel-'))
   try {
@@ -29628,12 +29628,12 @@ await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻�
   }
   i18n.setLanguage('zh')
   assert.equal(webI18n.translateWebText('模型设置'), '模型设置')
-  const { DEFAULTS } = await import('../src/config.js')
+  const { DEFAULTS } = await import('../src/config.ts')
   assert.equal(DEFAULTS.language, 'zh')
 })
 
 await check('phase3: A/B 开关控制并行提示、旧调度名单、Recall 提示与记忆排序', async () => {
-  const { recallHintFor, RECALL_HINT, RECALL_HANDLE_HINT } = await import('../src/recall-hints.js')
+  const { recallHintFor, RECALL_HINT, RECALL_HANDLE_HINT } = await import('../src/recall-hints.ts')
   assert.equal(recallHintFor({ recallPrompt: 'legacy' }), RECALL_HINT)
   assert.equal(recallHintFor({}), RECALL_HANDLE_HINT)
   assert.match(RECALL_HANDLE_HINT, /handle/)
@@ -29667,9 +29667,9 @@ await check('phase3: A/B 开关控制并行提示、旧调度名单、Recall 提
 })
 
 await check('assistant runs: 后台 Route 立即返回 run_id，Perceive/RouteManage 看进度，权限随取消归拒绝', async () => {
-  const { enterAssistant, uninstallAssistantTools, ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools, ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.ts')
   const { ROUTER_FREE_TOOLS } = await import('../core/assistant/budget.ts')
-  const { WORKER_EXCLUDED } = await import('../src/worker-tools.js')
+  const { WORKER_EXCLUDED } = await import('../src/worker-tools.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-bg-route-'))
   await mkdir(path.join(dir, 'alpha'), { recursive: true })
   await mkdir(path.join(dir, 'beta'), { recursive: true })
@@ -29796,7 +29796,7 @@ await check('assistant runs: 后台 Route 立即返回 run_id，Perceive/RouteMa
 })
 
 await check('assistant runs: RouteManage retry 只重跑未完成项并继承上游，continue 复用原记录', async () => {
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-run-retry-'))
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -29868,7 +29868,7 @@ await check('assistant runs: RouteManage retry 只重跑未完成项并继承上
 })
 
 await check('assistant runs: 重启只把本会话未结束运行标为 interrupted，保留已完成且不动其它会话', async () => {
-  const { saveRunRecord, loadRunRecords, runFile } = await import('../src/assistant-run-store.js')
+  const { saveRunRecord, loadRunRecords, runFile } = await import('../src/assistant-run-store.ts')
   const { normalizeStoredRun, INTERRUPTED_MESSAGE } = await import('../core/assistant/runs.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-run-recover-'))
   const build = (id, sessionId) => normalizeStoredRun({
@@ -29911,8 +29911,8 @@ await check('assistant runs: 重启只把本会话未结束运行标为 interrup
 })
 
 await check('assistant runs: 执行 runtime 按目标工作区隔离复用、只继承两边都有且已开启的 MCP 并按引用释放', async () => {
-  const { acquireWorkerRuntime, closeWorkerRuntimes } = await import('../src/assistant-worker-runtime.js')
-  const { createToolRegistry } = await import('../src/tool-registry.js')
+  const { acquireWorkerRuntime, closeWorkerRuntimes } = await import('../src/assistant-worker-runtime.ts')
+  const { createToolRegistry } = await import('../src/tool-registry.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-worker-rt-'))
   const pa = path.join(dir, 'pa')
   const pb = path.join(dir, 'pb')
@@ -30119,8 +30119,8 @@ await check('assistant runs: Web 看板接口鉴权、后台权限确认闭环�
 })
 
 await check('assistant runs: Web 桥接 closeBoards 释放登记看板、落盘 interrupted 并拒绝待授权', async () => {
-  const { createWebRunBridge } = await import('../src/web-assistant-board.js')
-  const { loadRunRecords } = await import('../src/assistant-run-store.js')
+  const { createWebRunBridge } = await import('../src/web-assistant-board.ts')
+  const { loadRunRecords } = await import('../src/assistant-run-store.ts')
   const { normalizeStoredRun } = await import('../core/assistant/runs.ts')
   const closeRoot = await mkdtemp(path.join(tmpdir(), 'geini-board-close-'))
   try {
@@ -30162,7 +30162,7 @@ await check('assistant phase2: specExtras/normalizeTasks/handoff_from 依赖与�
   const { taskLevels } = await import('../core/assistant/plan.ts')
   const { normalizeHandoff, parseHandoffBlock, renderHandoffBrief, workerScopeBlock } = await import('../core/assistant/handoff.ts')
   const { normalizeStoredRun, serializeRun, taskView } = await import('../core/assistant/runs.ts')
-  const { deriveRetrySpecs, deriveContinueSpecs } = await import('../src/assistant-run-plans.js')
+  const { deriveRetrySpecs, deriveContinueSpecs } = await import('../src/assistant-run-plans.ts')
 
   const { tasks, errors } = normalizeTasks([
     { id: 'up', goal: '上游改造', acceptance: 'ok', worktree: true, worktree_auto_merge: true, collect_patch: true },
@@ -30252,7 +30252,7 @@ await check('assistant phase2: specExtras/normalizeTasks/handoff_from 依赖与�
 })
 
 await check('assistant phase2: workspaceBoundary 单测覆盖 read_roots 只读、junction 逃逸与新建文件祖先 realpath', async () => {
-  const { workspaceBoundaryError } = await import('../src/workspace-boundary.js')
+  const { workspaceBoundaryError } = await import('../src/workspace-boundary.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-ws-boundary-'))
   const wsA = path.join(dir, 'a')
   const wsB = path.join(dir, 'b')
@@ -30340,8 +30340,8 @@ await check('assistant phase2: 真实 git worktree 隔离、交接落盘、冲�
   const { stat, realpath } = await import('node:fs/promises')
   const exists = target => stat(target).then(() => true, () => false)
   const { execFileSync } = await import('node:child_process')
-  const { ensureTaskWorktree, mergeWorktreeBranch, applyPatchToWorkspace, gitTry } = await import('../src/assistant-worktree.js')
-  const { captureWorkerHandoff } = await import('../src/assistant-handoff-store.js')
+  const { ensureTaskWorktree, mergeWorktreeBranch, applyPatchToWorkspace, gitTry } = await import('../src/assistant-worktree.ts')
+  const { captureWorkerHandoff } = await import('../src/assistant-handoff-store.ts')
 
   const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   const repo = await mkdtemp(path.join(tmpdir(), 'geini-wt-'))
@@ -30432,7 +30432,7 @@ await check('assistant phase2: 真实 git worktree 隔离、交接落盘、冲�
     git(repo, ['checkout', 'main'])
 
     // 用冲突 worktree 对 main 做补丁预检/原子应用：冲突上下文未更新前 git apply --check 失败且不改任何文件。
-    const conflictPatch = (await import('../src/assistant-handoff-store.js')).loadHandoffByRef
+    const conflictPatch = (await import('../src/assistant-handoff-store.ts')).loadHandoffByRef
     const loadedT2 = await conflictPatch([repo], 't-two')
     assert.ok(loadedT2?.patchPath && (await exists(loadedT2.patchPath)))
     const badApply = await applyPatchToWorkspace({ targetPath: repo, patchPath: loadedT2.patchPath, checkOnly: false })
@@ -30470,11 +30470,11 @@ await check('assistant phase2: 真实 git worktree 隔离、交接落盘、冲�
 
 await check('assistant phase2: validateTaskScopes、filterWorkerToolsForScope、mergeRunWorktrees 无人值守闸门与看板 merge 路由', async () => {
   const { Readable } = await import('node:stream')
-  const { createToolRegistry } = await import('../src/tool-registry.js')
-  const { ensureTaskWorktree, gitTry } = await import('../src/assistant-worktree.js')
-  const { validateTaskScopes, filterWorkerToolsForScope, saveHandoffBundle } = await import('../src/assistant-handoff-store.js')
-  const { mergeRunWorktrees } = await import('../src/assistant-merge.js')
-  const { createAssistantRunsRoutes } = await import('../src/web-routes/assistant-runs.js')
+  const { createToolRegistry } = await import('../src/tool-registry.ts')
+  const { ensureTaskWorktree, gitTry } = await import('../src/assistant-worktree.ts')
+  const { validateTaskScopes, filterWorkerToolsForScope, saveHandoffBundle } = await import('../src/assistant-handoff-store.ts')
+  const { mergeRunWorktrees } = await import('../src/assistant-merge.ts')
+  const { createAssistantRunsRoutes } = await import('../src/web-routes/assistant-runs.ts')
   const { stat } = await import('node:fs/promises')
   const { execFileSync } = await import('node:child_process')
   const exists = target => stat(target).then(() => true, () => false)
@@ -30571,7 +30571,7 @@ await check('assistant phase2: validateTaskScopes、filterWorkerToolsForScope、
     assert.equal(resU2.ok, false, 'state.agent.unattended=true 时同样拒绝合并')
 
     // RouteManage merge 与 apply_patch（用假 board 或直接复用真 board 验证 RouteManage 参数透传）
-    const { createRouteManageTool } = await import('../src/route-manage-tool.js')
+    const { createRouteManageTool } = await import('../src/route-manage-tool.ts')
     const rmTool = createRouteManageTool()
     const ctx = { assistant: { runs: { ready: Promise.resolve(), mergeRun: async (runId, opts) => ({ ok: true, message: `merged:${runId}:${opts.taskId}`, mergeSummary: { total: 1, merged: 1, conflict: 0, refused: 0, failed: 0, skipped: 0 } }), findRun: () => null }, agent: { cwd: dir }, registry: state.registry } }
     assert.equal(await rmTool.run({ action: 'merge', run_id: 'run-x', task_id: 't-x' }, ctx), 'merged:run-x:t-x')
@@ -30613,10 +30613,10 @@ await check('assistant phase2: 真实 Worker 端到端（worktree 隔离+merge/a
   const { stat, realpath } = await import('node:fs/promises')
   const { execFileSync } = await import('node:child_process')
   const exists = target => stat(target).then(() => true, () => false)
-  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
-  const { closeWorkerRuntimes } = await import('../src/assistant-worker-runtime.js')
-  const { loadTaskRecord } = await import('../src/task-record.js')
-  const { loadHandoffByRef } = await import('../src/assistant-handoff-store.js')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
+  const { closeWorkerRuntimes } = await import('../src/assistant-worker-runtime.ts')
+  const { loadTaskRecord } = await import('../src/task-record.ts')
+  const { loadHandoffByRef } = await import('../src/assistant-handoff-store.ts')
 
   const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   const initRepo = async (dir, files) => {

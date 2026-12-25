@@ -4,7 +4,7 @@
 import { readdir, stat, lstat } from 'node:fs/promises'
 import path from 'node:path'
 import { startServer, defineTool, text } from './_lib/server.mjs'
-import { APP_VERSION } from '../src/version.js'
+import { APP_VERSION } from '../src/version.ts'
 import {
   requireString,
   optionalInt,

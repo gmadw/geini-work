@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 process.chdir(rootDir)
-const { loadModelRegistry, findModelEntry } = await import('../src/model-registry.js')
+const { loadModelRegistry, findModelEntry } = await import('../src/model-registry.ts')
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, cur, i, arr) => {
   if (cur.startsWith('--')) acc.push([cur.slice(2), arr[i + 1] && !arr[i + 1].startsWith('--') ? arr[i + 1] : 'true'])

@@ -4,10 +4,10 @@ import { access, chmod, constants, mkdir, rename, writeFile } from 'node:fs/prom
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { parseArgs } from './src/cli.js'
-import { loadConfig } from './src/config.js'
-import { bundledRgName } from './src/ripgrep.js'
-import { installGeiniCommand } from './src/install.js'
+import { parseArgs } from './src/cli.ts'
+import { loadConfig } from './src/config.ts'
+import { bundledRgName } from './src/ripgrep.ts'
+import { installGeiniCommand } from './src/install.ts'
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url))
 const VENDOR_DIR = path.join(ROOT, 'vendor', 'rg')

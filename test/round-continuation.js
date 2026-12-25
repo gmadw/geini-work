@@ -5,8 +5,8 @@ import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { Agent } from '../src/agent.js'
-import { loadConfig } from '../src/config.js'
+import { Agent } from '../src/agent.ts'
+import { loadConfig } from '../src/config.ts'
 
 const root = await mkdtemp(path.join(tmpdir(), 'geini-round-continuation-'))
 let passed = 0

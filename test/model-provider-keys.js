@@ -7,7 +7,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { startWebServer } from '../src/web-server.js'
+import { startWebServer } from '../src/web-server.ts'
 
 const root = await mkdtemp(path.join(tmpdir(), 'geini-provider-keys-'))
 const registryFile = path.join(root, 'models.json')

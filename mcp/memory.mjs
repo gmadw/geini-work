@@ -2,7 +2,7 @@
 // 默认路径跟随 memory-mirror；可用 MEMORY_FILE_PATH 覆盖。读工具只读放行，写工具按写操作确认。
 
 import { startServer, defineTool, defineResource } from './_lib/server.mjs'
-import { APP_VERSION } from '../src/version.js'
+import { APP_VERSION } from '../src/version.ts'
 import { MemoryGraphStore, resolveMemoryFile } from './_lib/memory-store.mjs'
 
 const MAX_QUERY = 2048

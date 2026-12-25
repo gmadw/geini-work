@@ -97,7 +97,7 @@ export function commandPrompt(name, arg = '') {
   return null
 }
 
-export function argumentChoices(name, runtime) {
+export function argumentChoices(name, runtime?) {
   if (name === 'mode') {
     return MODES.map(mode => ({ value: mode, label: mode, description: MODE_HELP[mode] ?? '' }))
   }
@@ -158,7 +158,7 @@ export function argumentChoices(name, runtime) {
   return null
 }
 
-export function resolveArgument(name, arg, runtime) {
+export function resolveArgument(name, arg, runtime?) {
   const choices = argumentChoices(name, runtime)
   if (!choices || !arg) return arg
   const exact = choices.find(choice => choice.value.toLowerCase() === arg.toLowerCase())

@@ -7,9 +7,9 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 import { groupTurns } from '../core/ledger.ts'
-import { Agent } from '../src/agent.js'
+import { Agent } from '../src/agent.ts'
 import { renderReplay } from '../core/ledger-render.ts'
-import { runAdvisor } from '../src/advisor.js'
+import { runAdvisor } from '../src/advisor.ts'
 import { parseAdvisorReport } from '../core/advisor.ts'
 
 let passed = 0

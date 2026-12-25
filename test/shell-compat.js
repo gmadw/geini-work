@@ -1,10 +1,10 @@
 
 import assert from 'node:assert/strict'
 
-import { normalizeShellCommand } from '../src/shell-command.js'
-import { detectShell, findGitBash, selectShell } from '../src/shell-runtime.js'
-import { executeTool, TOOL_BY_NAME } from '../src/tools.js'
-import { buildRuntimeContextParts } from '../src/system-prompt.js'
+import { normalizeShellCommand } from '../src/shell-command.ts'
+import { detectShell, findGitBash, selectShell } from '../src/shell-runtime.ts'
+import { executeTool, TOOL_BY_NAME } from '../src/tools.ts'
+import { buildRuntimeContextParts } from '../src/system-prompt.ts'
 
 let passed = 0
 let failed = 0

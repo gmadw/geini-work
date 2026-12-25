@@ -21,13 +21,13 @@ process.env.GEINI_HOME = geiniHome
 const modelConfig = JSON.parse(process.env.AB_MODEL_JSON || '{}')
 delete process.env.AB_MODEL_JSON
 
-const { Agent } = await import('../src/agent.js')
-const { Session } = await import('../src/session.js')
-const { saveMemory, loadMemory } = await import('../src/memory.js')
-const { recallSessionText } = await import('../src/session-recall.js')
-const { McpClient } = await import('../src/mcp-client.js')
+const { Agent } = await import('../src/agent.ts')
+const { Session } = await import('../src/session.ts')
+const { saveMemory, loadMemory } = await import('../src/memory.ts')
+const { recallSessionText } = await import('../src/session-recall.ts')
+const { McpClient } = await import('../src/mcp-client.ts')
 const { mcpToolDefinition } = await import('../core/mcp-tool.ts')
-const { registerTool } = await import('../src/tools.js')
+const { registerTool } = await import('../src/tools.ts')
 const { addUsage, normalizeUsage } = await import('../core/ledger.ts')
 const { lastExitCode } = await import('../core/tool-output.ts')
 
