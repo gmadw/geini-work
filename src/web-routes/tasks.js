@@ -1,10 +1,10 @@
 // Web 宿主 tasks 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
-import { argumentChoices, commandList } from '../../core/commands.js'
-import { MODES } from '../../core/permissions.js'
-import { applyAwaiting } from '../../core/progress.js'
-import { WEB_EVENTS as E, normalizePermissionAnswer } from '../../core/protocol.js'
-import { normalizeQuestionAnswer } from '../../core/question.js'
+import { argumentChoices, commandList } from '../../core/commands.ts'
+import { MODES } from '../../core/permissions.ts'
+import { applyAwaiting } from '../../core/progress.ts'
+import { WEB_EVENTS as E, normalizePermissionAnswer } from '../../core/protocol.ts'
+import { normalizeQuestionAnswer } from '../../core/question.ts'
 import { ensureWorkspaceActive } from '../history.js'
 import { HttpError, readJson, sendJson } from '../http-utils.js'
 import { Session } from '../session.js'

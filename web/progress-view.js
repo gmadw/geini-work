@@ -1,7 +1,7 @@
 // 产出栏里的「待办与实时进度」区：把服务端进度快照画成标题计数、进度条、状态行和待办列表。
 // 单独成文件既是为了让 panel.js 不超出行数上限，也是为了把这块 UI 的输入输出收在一处：
 // createProgressView({ els }) 只认 DOM 元素和快照，不碰网络、不碰会话状态。
-import { countTodos, isStalledAt, todoProgress } from '/core/progress.js'
+import { countTodos, isStalledAt, todoProgress } from '/core/progress.ts'
 
 const TICK_MS = 5_000
 

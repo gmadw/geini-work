@@ -14,7 +14,7 @@ import {
   speechText,
   voiceMissingText,
   voiceStatus,
-} from '../core/voice.js'
+} from '../core/voice.ts'
 
 export { speechText, voiceStatus, voiceMissingText, VOICE_PRESETS, VOICE_PROVIDERS }
 

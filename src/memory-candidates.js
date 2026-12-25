@@ -6,9 +6,9 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { projectStateDir } from './config.js'
 import { MEMORY_SCOPES, addMemory, loadGlobalMemory, loadMemory, loadProjectMemory, removeMemory, today } from './memory.js'
-import { validateMemoryText } from '../core/insights/guards.js'
-import { normalizeMemoryKey } from '../core/insights/memory-rank.js'
-import { findConflictingEntries } from '../core/insights/memory-conflict.js'
+import { validateMemoryText } from '../core/insights/guards.ts'
+import { normalizeMemoryKey } from '../core/insights/memory-rank.ts'
+import { findConflictingEntries } from '../core/insights/memory-conflict.ts'
 import { findForgotten, forgetText } from './forgotten.js'
 import { recordEvidence } from './memory-evidence.js'
 import {
@@ -20,8 +20,8 @@ import {
   parseCandidates,
   pendingCandidates,
   serializeCandidates,
-} from '../core/insights/candidates.js'
-import { renderCandidateList } from '../core/insights/render.js'
+} from '../core/insights/candidates.ts'
+import { renderCandidateList } from '../core/insights/render.ts'
 
 const FILE = 'memory-candidates.json'
 

@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { Agent } from '../src/agent.js'
 import { enterAssistant, runAssistantTurn, uninstallAssistantTools } from '../src/assistant.js'
-import { unverifiedIds } from '../core/assistant/loop.js'
-import { gradeOutcome, renderShadowReport } from '../core/shadow.js'
+import { unverifiedIds } from '../core/assistant/loop.ts'
+import { gradeOutcome, renderShadowReport } from '../core/shadow.ts'
 
 function parseArgs(argv) {
   const opts = { cases: 'test/shadow/cases.json', out: '', json: false }

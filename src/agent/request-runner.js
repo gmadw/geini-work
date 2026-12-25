@@ -3,8 +3,8 @@
 
 import { isContextOverflowError } from '../llm.js'
 import { estimateTokens, messageTokens, messagesTokens, toolResultTokens } from '../compact.js'
-import { usableBudget } from '../../core/budget.js'
-import { preview } from '../../core/ledger.js'
+import { usableBudget } from '../../core/budget.ts'
+import { preview } from '../../core/ledger.ts'
 
 // 每次模型请求使用独立的 AbortController：预算超时不能污染父会话的取消信号，
 // 否则执行预算一撞墙，连最后的收尾请求也会被一起取消。

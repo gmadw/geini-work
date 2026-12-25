@@ -3,7 +3,7 @@
 // 只读写既有的模型登记表与配置文件，不另建存储，也不在这里输出密钥原文。
 import { DEFAULTS, PROVIDERS, saveConfig } from './config.js'
 import { ensureConfigModelRegistered, loadModelRegistry, upsertModelEntry } from './model-registry.js'
-import { entryConfigPatch, findActiveEntry, normalizeModelEntry } from '../core/model-registry.js'
+import { entryConfigPatch, findActiveEntry, normalizeModelEntry } from '../core/model-registry.ts'
 
 const PROVIDER_LABELS = {
   anthropic: 'Anthropic Messages',

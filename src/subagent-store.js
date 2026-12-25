@@ -5,7 +5,7 @@
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import { repairInterruptedToolUses } from '../core/session/repair.js'
+import { repairInterruptedToolUses } from '../core/session/repair.ts'
 
 export function subagentDir(sessionFile) {
   if (!sessionFile) return null

@@ -12,7 +12,7 @@ import {
   getAppInfo,
   versionLine,
 } from '../src/version.js'
-import { RELEASE_TYPES, formatDate } from '../core/version.js'
+import { RELEASE_TYPES, formatDate } from '../core/version.ts'
 
 const HELP = `geini 版本号管理
 

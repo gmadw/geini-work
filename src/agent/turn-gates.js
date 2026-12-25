@@ -8,9 +8,9 @@ import {
   breakerRefusal,
   fingerprintText,
   nextBreakerState,
-} from '../../core/breaker.js'
-import { goalSummary, markGoalUsageLimited, resumeGoal as resumeGoalState } from '../../core/goal.js'
-import { preview } from '../../core/ledger.js'
+} from '../../core/breaker.ts'
+import { goalSummary, markGoalUsageLimited, resumeGoal as resumeGoalState } from '../../core/goal.ts'
+import { preview } from '../../core/ledger.ts'
 import { runBuiltinHooks } from '../builtin-hooks.js'
 import { clearUsageLimit, quotaRecoveryAt, readUsageLimit, recordUsageLimit } from '../usage-recovery.js'
 

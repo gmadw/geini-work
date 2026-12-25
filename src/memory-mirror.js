@@ -20,7 +20,7 @@ import {
   parseMemoryEntries,
   serializeGraph,
   sessionEntityFromText,
-} from '../core/memory-mirror.js'
+} from '../core/memory-mirror.ts'
 
 export const MIRROR_OUTPUT_NAME = 'memory-mcp.jsonl'
 export const MEMORY_SCOPES = ['all', 'project', 'global', 'off']

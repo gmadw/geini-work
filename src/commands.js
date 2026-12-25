@@ -1,1 +1,1 @@
-export * from '../core/commands.js'
+export * from '../core/commands.ts'

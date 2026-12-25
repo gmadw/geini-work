@@ -1,1 +1,1 @@
-export * from '../core/tui/tabs.js'
+export * from '../core/tui/tabs.ts'

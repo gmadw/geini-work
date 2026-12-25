@@ -1,1 +1,1 @@
-export * from '../core/providers/dashscope.js'
+export * from '../core/providers/dashscope.ts'

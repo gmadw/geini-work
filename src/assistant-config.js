@@ -4,7 +4,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { geiniPath } from './config.js'
-import { mergeRegistries, normalizeRegistry } from '../core/assistant/registry.js'
+import { mergeRegistries, normalizeRegistry } from '../core/assistant/registry.ts'
 
 export const ASSISTANT_FILE = 'assistant.json'
 

@@ -1,7 +1,7 @@
 
 import { createClient, isContextOverflowError } from './llm.js'
 import { loadModelRegistry } from './model-registry.js'
-import { entryConfigPatch } from '../core/model-registry.js'
+import { entryConfigPatch } from '../core/model-registry.ts'
 import {
   ADVISOR_DEFAULTS,
   ADVISOR_TIMEOUT_REASON,
@@ -14,8 +14,8 @@ import {
   parseAdvisorReport,
   renderAdvisorOutcome,
   renderAdvisorReport,
-} from '../core/advisor.js'
-import { estimateCost, normalizeUsage, resolvePricing } from '../core/ledger.js'
+} from '../core/advisor.ts'
+import { estimateCost, normalizeUsage, resolvePricing } from '../core/ledger.ts'
 import { prepareMediaPayload } from './media.js'
 import { collectAdvisorEvidence, collectDrillDownEvidence } from './advisor-evidence.js'
 

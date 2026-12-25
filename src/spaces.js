@@ -10,7 +10,7 @@ import {
   parseContext,
   revisionOf,
   spaceIdFromName,
-} from '../core/assistant/space.js'
+} from '../core/assistant/space.ts'
 
 const META = 'space.json'
 const BRIEF = 'context.md'

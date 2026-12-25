@@ -1,6 +1,6 @@
 // Web 宿主 agents 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
-import { advisorIdentity } from '../../core/advisor.js'
+import { advisorIdentity } from '../../core/advisor.ts'
 import { loadAcpRunners, normalizeRunner, removeAcpRunner, saveAcpRunners } from '../acp-runners.js'
 import { DEFAULT_RUNNER_TIMEOUT_MS } from '../acp-stdio-client.js'
 import { resolveAdvisorEntry } from '../advisor.js'

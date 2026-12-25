@@ -1,5 +1,5 @@
 // Web 动态句子的正则翻译规则（带数字、模型名、路径的文案）。
-import { getLanguage, hasPhrase, translatePhrase } from '../core/i18n.js'
+import { getLanguage, hasPhrase, translatePhrase } from '../core/i18n.ts'
 
 const PRICE_NAMES_EN = { 输入价: 'input price', 输出价: 'output price', 缓存价: 'cache price' }
 const SLOT_EDGE_NAMES_EN = { 开始时间: 'start time', 结束时间: 'end time' }

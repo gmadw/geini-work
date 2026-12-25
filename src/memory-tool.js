@@ -11,9 +11,9 @@ import {
   removeMemory,
   today,
 } from './memory.js'
-import { validateMemoryText } from '../core/insights/guards.js'
-import { normalizeMemoryKey } from '../core/insights/memory-rank.js'
-import { evidenceFor, evidenceLabel } from '../core/insights/memory-evidence.js'
+import { validateMemoryText } from '../core/insights/guards.ts'
+import { normalizeMemoryKey } from '../core/insights/memory-rank.ts'
+import { evidenceFor, evidenceLabel } from '../core/insights/memory-evidence.ts'
 import { findForgotten, forgetText, listForgotten, loadForgotten, unforget } from './forgotten.js'
 import { loadEvidence, recordEvidence } from './memory-evidence.js'
 

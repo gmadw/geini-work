@@ -5,7 +5,7 @@
 import { randomBytes } from 'node:crypto'
 import { appendFile, mkdir } from 'node:fs/promises'
 import path from 'node:path'
-import { buildOtlpTracesPayload, createOtelSpanTracker } from '../core/otel.js'
+import { buildOtlpTracesPayload, createOtelSpanTracker } from '../core/otel.ts'
 import { projectStateDir } from './config.js'
 
 function parseOtlpHeaders(raw) {

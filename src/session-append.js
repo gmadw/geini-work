@@ -1,6 +1,6 @@
 // 会话文件写入的串行队列与“追加前修复半行”逻辑，独立成模块便于单测与复用。
 import { appendFile } from 'node:fs/promises'
-import { stampSessionEvent } from '../core/session/format.js'
+import { stampSessionEvent } from '../core/session/format.ts'
 import { repairPartialLineTail } from './fs-atomic.js'
 
 // 同一 Session 实例的写入严格按调用顺序串行落盘：主会话事件、WAL 检查点与 WAL 清理

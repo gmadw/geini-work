@@ -12,12 +12,12 @@ import { createSpaceTool } from './space-tool.js'
 import { createVersionTools } from './versions.js'
 import { createAskGate, spawnWorker } from './assistant-worker.js'
 import { boardForAgent } from './assistant-run-hub.js'
-import { ROUTER_PROMPT, routerAutonomyBlock, routerRegistryBlock } from '../core/assistant/prompt.js'
-import { describeRegistry } from '../core/assistant/registry.js'
-import { openRoundBudget, observeBatch, roundRefusal } from '../core/assistant/budget.js'
-import { renderStateBlock } from '../core/assistant/state.js'
+import { ROUTER_PROMPT, routerAutonomyBlock, routerRegistryBlock } from '../core/assistant/prompt.ts'
+import { describeRegistry } from '../core/assistant/registry.ts'
+import { openRoundBudget, observeBatch, roundRefusal } from '../core/assistant/budget.ts'
+import { renderStateBlock } from '../core/assistant/state.ts'
 import { listSpaces } from './spaces.js'
-import { addEntry, badge, createTimeline } from '../core/assistant/timeline.js'
+import { addEntry, badge, createTimeline } from '../core/assistant/timeline.ts'
 import { runGoalLoop } from './goal-loop.js'
 import {
   DEFAULT_MAX_CYCLES,
@@ -30,7 +30,7 @@ import {
   serializeCycle,
   shouldContinue,
   stopReport,
-} from '../core/assistant/loop.js'
+} from '../core/assistant/loop.ts'
 
 export const ROUTER_TOOLS = [
   'Perceive',

@@ -16,7 +16,7 @@ export const FILE_LINE_LIMIT = 350
 export const OVERSIZE_BUDGET = Object.freeze({
   'web/app.js': 4960,
   'src/agent.js': 4614,
-  'src/web-server.js': 1692,
+  'src/web-server.js': 1748,
   'src/cli.js': 1320,
   'web/panel.js': 1251,
   'src/tui.js': 1237,

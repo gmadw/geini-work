@@ -3,7 +3,7 @@
 // 按钮上就是当前值，点开是一张自绘列表（与权限模式同一套行：名称 + 一句边界说明 + 勾选）。
 // 切换写回配置，下一轮生效；模型列表每次打开都现读，终端里改过 models.json 也看得见。
 import { icon, showToast } from './view.js'
-import { THINKING_HINTS, THINKING_LABELS, THINKING_LEVELS } from '/core/model-registry.js'
+import { THINKING_HINTS, THINKING_LABELS, THINKING_LEVELS } from '/core/model-registry.ts'
 
 const $ = selector => document.querySelector(selector)
 

@@ -7,7 +7,7 @@ import {
   normalizeAnswer,
   normalizeQuestion,
   renderQuestionResult,
-} from '../core/question.js'
+} from '../core/question.ts'
 
 export function createQuestionTool() {
   return {

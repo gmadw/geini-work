@@ -2,7 +2,7 @@
 // 状态栏几个数字的来源：最近一次请求的用量决定上下文占比，
 // 会话里全部 model_response 的合计决定输入 / 输出词元、缓存命中率与总费用。
 // 合计按会话缓存：切换会话时才重扫一遍会话文件，之后只靠 onUsage 增量累加。
-import { addCost, addUsage, sumCost } from '../core/ledger.js'
+import { addCost, addUsage, sumCost } from '../core/ledger.ts'
 import { readLedgerEvents } from './ledger.js'
 
 export function createUsageMeter() {

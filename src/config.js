@@ -3,9 +3,9 @@ import { readFile, mkdir, writeFile, rename } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
-import { normalizeAdvisorIdentity } from '../core/advisor.js'
-import { REASONING_EFFORT_VALUES } from '../core/thinking.js'
-import { VOICE_DEFAULTS, mergeVoiceConfig } from '../core/voice.js'
+import { normalizeAdvisorIdentity } from '../core/advisor.ts'
+import { REASONING_EFFORT_VALUES } from '../core/thinking.ts'
+import { VOICE_DEFAULTS, mergeVoiceConfig } from '../core/voice.ts'
 
 const DEFAULT_CONFIG_DIR = path.join(homedir(), '.geini')
 export const CONFIG_DIR = process.env.GEINI_CONFIG_FILE

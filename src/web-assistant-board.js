@@ -5,10 +5,10 @@ import { Agent } from './agent.js'
 import { enterAssistant } from './assistant.js'
 import { loadAssistantRegistry } from './assistant-config.js'
 import { boardForSession, closeAllRunBoards } from './assistant-run-hub.js'
-import { WEB_EVENTS } from '../core/protocol.js'
+import { WEB_EVENTS } from '../core/protocol.ts'
 import { HttpError } from './http-utils.js'
 import { Session } from './session.js'
-import { assertModeForHost } from '../core/permissions.js'
+import { assertModeForHost } from '../core/permissions.ts'
 
 function checkSessionId(value) {
   const id = String(value ?? '').trim()

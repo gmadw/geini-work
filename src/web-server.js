@@ -21,7 +21,7 @@ import {
   modelLabelFor,
   redactEntry,
   thinkingPatch,
-} from '../core/model-registry.js'
+} from '../core/model-registry.ts'
 import { readWorkspaceModel, setWorkspaceModel } from './workspace-model.js'
 import {
   enterAssistant,
@@ -31,14 +31,14 @@ import {
   uninstallAssistantTools,
 } from './assistant.js'
 import { loadAssistantRegistry } from './assistant-config.js'
-import { advisorIdentityMatches } from '../core/advisor.js'
+import { advisorIdentityMatches } from '../core/advisor.ts'
 import { createUsageMeter } from './usage-meter.js'
 import { computeNextRun, normalizeSchedule, resolveJobCwd, resolveJobSessionId } from './cron.js'
 import { createCronRunner } from './cron-runner.js'
 import { startCronScheduler } from './cron-scheduler.js'
-import { assertModeForHost } from '../core/permissions.js'
-import { WEB_EVENTS as E, sseFrame } from '../core/protocol.js'
-import { sanitizeTuiText } from '../core/tui/render.js'
+import { assertModeForHost } from '../core/permissions.ts'
+import { WEB_EVENTS as E, sseFrame } from '../core/protocol.ts'
+import { sanitizeTuiText } from '../core/tui/render.ts'
 import { mediaReferencesFromUploads } from './media.js'
 import { ensureWorkspaceActive, historySnapshot } from './history.js'
 import {
@@ -50,7 +50,7 @@ import {
   producedFileExists,
   recentProducedFiles,
 } from './produced-files.js'
-import { buildTurnMeta } from '../core/ledger.js'
+import { buildTurnMeta } from '../core/ledger.ts'
 import {
   applyAwaiting,
   applyTodos,
@@ -58,7 +58,7 @@ import {
   applyToolStart,
   createProgressState,
   progressSnapshot,
-} from '../core/progress.js'
+} from '../core/progress.ts'
 import { createWebRouter } from './web-router.js'
 import { createConfigRoutes } from './web-routes/config.js'
 import { createVoiceRoutes } from './web-routes/voice.js'

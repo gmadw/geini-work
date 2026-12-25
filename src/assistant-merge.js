@@ -3,8 +3,8 @@
 
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { resolveProject } from '../core/assistant/registry.js'
-import { isTaskActive } from '../core/assistant/runs.js'
+import { resolveProject } from '../core/assistant/registry.ts'
+import { isTaskActive } from '../core/assistant/runs.ts'
 import { applyPatchToWorkspace, mergeWorktreeBranch } from './assistant-worktree.js'
 import { loadHandoffByRef } from './assistant-handoff-store.js'
 

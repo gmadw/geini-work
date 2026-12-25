@@ -2,7 +2,7 @@
 // 和「连哪个端点」那几个字段分开一个模块，provider.js 只负责编排。
 // 思考强度是 effort 档位（默认 / 关闭 / 低 / 中 / 高 / 最高），与输入坞那颗按钮读同一份；
 // 数值预算只对支持的模型开放（Qwen / 旧版 Claude），不再按档位假定 8K/16K/32K。
-import { thinkingLevel } from '/core/model-registry.js'
+import { thinkingLevel } from '/core/model-registry.ts'
 import { createThinkingControls } from './provider-thinking.js'
 import { icon } from './view.js'
 import { createTimeField, shiftClock } from './time-menu.js'

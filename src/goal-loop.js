@@ -1,4 +1,4 @@
-import { DEFAULT_GOAL_CONTINUES, continuationPrompt, shouldContinueGoal } from '../core/goal.js'
+import { DEFAULT_GOAL_CONTINUES, continuationPrompt, shouldContinueGoal } from '../core/goal.ts'
 
 // 同一 Agent 的续跑必须串行：CLI 的 finally、Web 的排队消息、REPL 的下一条输入
 // 都可能在同一时刻想再发一轮。用 Promise 链而不是递归，避免 send 的 finally 里重入。

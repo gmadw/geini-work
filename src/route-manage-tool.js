@@ -1,8 +1,8 @@
 // RouteManage：Router 查看、取消、重试、续做多工作区运行（含后台运行）的工具。
 // 列入 ROUTER_FREE_TOOLS，不受单轮调查工具轮次上限约束；执行 Agent 拿不到它。
 
-import { summarizeResult } from '../core/assistant/context.js'
-import { isRunActive, renderRunsText, runCounts } from '../core/assistant/runs.js'
+import { summarizeResult } from '../core/assistant/context.ts'
+import { isRunActive, renderRunsText, runCounts } from '../core/assistant/runs.ts'
 
 function findTaskRun(board, taskId) {
   const id = String(taskId ?? '').trim()

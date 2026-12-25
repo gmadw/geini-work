@@ -3,8 +3,8 @@
 
 import { readFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { unifiedPatch } from '../core/diff.js'
-import { estimateTokens } from '../core/compact.js'
+import { unifiedPatch } from '../core/diff.ts'
+import { estimateTokens } from '../core/compact.ts'
 import { startServer, defineTool, text } from './_lib/server.mjs'
 import { APP_VERSION } from '../src/version.js'
 import { requireString, optionalString, optionalInt, optionalBool, resolveInside } from './_lib/args.mjs'

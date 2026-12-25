@@ -1,12 +1,12 @@
 // 助理的感知工具 Perceive 与 Route 的兼容出口：Route 实现见 route-tool.js。
 
-import { describeRegistry, resolveProject } from '../core/assistant/registry.js'
-import { openTodos } from '../core/assistant/loop.js'
-import { renderRunsText } from '../core/assistant/runs.js'
+import { describeRegistry, resolveProject } from '../core/assistant/registry.ts'
+import { openTodos } from '../core/assistant/loop.ts'
+import { renderRunsText } from '../core/assistant/runs.ts'
 import { listSpaces } from './spaces.js'
 import { gitLog, gitStatus } from './versions.js'
 import { loadGlobalMemory, loadProjectMemory } from './memory.js'
-import { selectMemory } from '../core/insights/memory-rank.js'
+import { selectMemory } from '../core/insights/memory-rank.ts'
 
 export { createRouteTool } from './route-tool.js'
 

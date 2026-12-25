@@ -1,5 +1,5 @@
 // 工作区看板的纯 DOM 渲染：输入快照与回调，产出节点，不发请求、不持有连接。
-import { getLanguage, t } from '../core/i18n.js'
+import { getLanguage, t } from '../core/i18n.ts'
 
 const ACTIVE = new Set(['queued', 'running'])
 const RUN_KEYS = { queued: '排队中', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }

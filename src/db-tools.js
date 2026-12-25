@@ -4,7 +4,7 @@
 
 import { mkdir, readdir, lstat } from 'node:fs/promises'
 import path from 'node:path'
-import { displayWidth } from '../core/text/width.js'
+import { displayWidth } from '../core/text/width.ts'
 
 const DEFAULT_LIMIT = 100
 const MAX_LIMIT = 1000

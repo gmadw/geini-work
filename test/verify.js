@@ -15,8 +15,8 @@ import { createChecker, matchesFilter, parseFilter } from './harness.mjs'
 import { executeTool, toolDefinitions, registerTool, TOOL_BY_NAME, createToolRegistry } from '../src/tools.js'
 import { decide, assertModeForHost, parseUnattendedGrant, allowsUnattendedMode, formatUnattendedNotice } from '../src/permissions.js'
 import { Agent } from '../src/agent.js'
-import { advisorIdentity } from '../core/advisor.js'
-import { formatMcpToolResult } from '../core/mcp-tool.js'
+import { advisorIdentity } from '../core/advisor.ts'
+import { formatMcpToolResult } from '../core/mcp-tool.ts'
 
 const ADVISOR_TEST_KEY = {
   name: 'Flagship',
@@ -62,8 +62,8 @@ import { createWebRouter } from '../src/web-router.js'
 import { splitRow, parseTable, fenceTokens, renderProse, formatCost, formatRate, stampTime } from '../web/format.js'
 import { createAssistantTurn, setSpeakButton } from '../web/view.js'
 import { createViewportSync, viewportBox } from '../web/viewport.js'
-import { isMindmapSource, layoutMindmap, mindmapFileName, mindmapSvg, parseMindmap } from '../core/mermaid/mindmap.js'
-import { MERMAID_TYPES, mermaidAscii, mermaidSvg, parseMermaid } from '../core/mermaid/index.js'
+import { isMindmapSource, layoutMindmap, mindmapFileName, mindmapSvg, parseMindmap } from '../core/mermaid/mindmap.ts'
+import { MERMAID_TYPES, mermaidAscii, mermaidSvg, parseMermaid } from '../core/mermaid/index.ts'
 import { installDom } from './fixtures/dom-stub.mjs'
 import { pngName, svgName, svgSize } from '../web/raster.js'
 import { highlight, languageFromLabel, languageOf } from '../web/highlight.js'
@@ -119,10 +119,10 @@ import {
   createBreakerState,
   fingerprintText,
   nextBreakerState,
-} from '../core/breaker.js'
-import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.js'
-import { EXTERNAL_CONTENT_BEGIN, EXTERNAL_CONTENT_END, headTailPreview, sanitizeToolResult } from '../core/tool-output.js'
-import { buildMcpChildEnv } from '../core/mcp-env.js'
+} from '../core/breaker.ts'
+import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.ts'
+import { EXTERNAL_CONTENT_BEGIN, EXTERNAL_CONTENT_END, headTailPreview, sanitizeToolResult } from '../core/tool-output.ts'
+import { buildMcpChildEnv } from '../core/mcp-env.ts'
 import {
   chargeGoalTurn,
   continuationPrompt,
@@ -136,8 +136,8 @@ import {
   resumeGoal,
   settleGoal,
   shouldContinueGoal,
-} from '../core/goal.js'
-import { budgetLedgerRemaining, budgetPressure, budgetWarningText, chargeBudgetLedger, createBudgetLedger, DEFAULT_WRAP_UP_RESERVE, usableBudget } from '../core/budget.js'
+} from '../core/goal.ts'
+import { budgetLedgerRemaining, budgetPressure, budgetWarningText, chargeBudgetLedger, createBudgetLedger, DEFAULT_WRAP_UP_RESERVE, usableBudget } from '../core/budget.ts'
 import { GoalRunner, runGoalLoop } from '../src/goal-loop.js'
 import { sendTurn } from '../src/assistant.js'
 import { saveSubagent, subagentDir, loadSubagent } from '../src/subagent-store.js'
@@ -193,7 +193,7 @@ import {
   normalizeVerifyInput,
   parseVerdict,
   verifierPrompt,
-} from '../core/verify.js'
+} from '../core/verify.ts'
 import { apiUrl } from '../src/api-url.js'
 import { createBoundedBytes, createBoundedOutput, decodeProcessOutput } from '../src/process-utils.js'
 import { sseMessages } from '../src/sse.js'
@@ -222,7 +222,7 @@ import {
   extractMemoryDirective,
   normalizeScope,
   tagsOf,
-} from '../core/memory.js'
+} from '../core/memory.ts'
 import { buildSystemPrompt } from '../src/system-prompt.js'
 import {
   applyProfileBlock,
@@ -312,20 +312,20 @@ import {
 } from '../src/recall-source.js'
 import { parseArgs, runMemoryCommand } from '../src/cli.js'
 import { runBuiltinHooks } from '../src/builtin-hooks.js'
-import { evaluateCommand, guardToolUse, isTerminalGuardAction, resolveGuardVerdict } from '../core/guard.js'
-import { normalizeSandbox, formatSandboxNotice, formatSeatbeltProfile, matchNetworkCommand } from '../core/sandbox.js'
+import { evaluateCommand, guardToolUse, isTerminalGuardAction, resolveGuardVerdict } from '../core/guard.ts'
+import { normalizeSandbox, formatSandboxNotice, formatSeatbeltProfile, matchNetworkCommand } from '../core/sandbox.ts'
 import { bwrapArgv, wrapWithSandbox, detectSandbox, seatbeltTmpDirs } from '../src/sandbox.js'
-import { decide as coreDecide, authorize as coreAuthorize, PermissionError } from '../core/permissions.js'
-import { auditRequestProvenance } from '../core/provenance.js'
-import { mergePreDecisions, applyPostDecision } from '../core/tool-pipeline.js'
-import { commandPrompt } from '../core/commands.js'
+import { decide as coreDecide, authorize as coreAuthorize, PermissionError } from '../core/permissions.ts'
+import { auditRequestProvenance } from '../core/provenance.ts'
+import { mergePreDecisions, applyPostDecision } from '../core/tool-pipeline.ts'
+import { commandPrompt } from '../core/commands.ts'
 import { projectProfile } from '../src/project-profile.js'
 import { checkPort, findFreePort, listListeningPorts } from '../src/ports.js'
 import { expandHome, resolveDirectory, checkDirectory, isInside } from '../src/workdir.js'
 import { conversationText, lastAssistantText, transcriptText } from '../src/transcript.js'
 import { browserCommand, fileCommand, hyperlink, openBrowser, openFile } from '../src/browser.js'
 import { buildSystemPromptParts, basePromptFor } from '../src/system-prompt.js'
-import { unifiedPatch, patchFromToolCall } from '../core/diff.js'
+import { unifiedPatch, patchFromToolCall } from '../core/diff.ts'
 import {
   groupTurns,
   normalizeUsage,
@@ -341,10 +341,10 @@ import {
   buildTurnMeta,
   contextBreakdown,
   inputTotalOf,
-} from '../core/ledger.js'
-import { renderWhy, renderReplay, renderMarkdown, renderPatch } from '../core/ledger-render.js'
-import { repairInterruptedToolUses } from '../core/session/repair.js'
-import { planToolBatches } from '../core/tool-batch.js'
+} from '../core/ledger.ts'
+import { renderWhy, renderReplay, renderMarkdown, renderPatch } from '../core/ledger-render.ts'
+import { repairInterruptedToolUses } from '../core/session/repair.ts'
+import { planToolBatches } from '../core/tool-batch.ts'
 import { buildReport, readSessionFile } from '../src/ledger.js'
 import {
   STALL_MS,
@@ -359,7 +359,7 @@ import {
   normalizeTodos,
   progressSnapshot,
   todoProgress,
-} from '../core/progress.js'
+} from '../core/progress.ts'
 import {
   bumpVersion,
   compareVersions,
@@ -369,7 +369,7 @@ import {
   latestChangelogVersion,
   parseVersion,
   releaseChangelog,
-} from '../core/version.js'
+} from '../core/version.ts'
 import {
   APP_NAME,
   APP_VERSION,
@@ -2610,8 +2610,8 @@ await check('recall: MiniMax messages.jsonl 按 canonicalTextRange 剔除注入'
 })
 
 await check('recall: 会话档案不进标题，Anthropic 请求体并进下一条 user 消息', async () => {
-  const { summarizeEvents } = await import('../core/session/events.js')
-  const { apiMessages, buildAnthropicBody } = await import('../core/providers/anthropic.js')
+  const { summarizeEvents } = await import('../core/session/events.ts')
+  const { apiMessages, buildAnthropicBody } = await import('../core/providers/anthropic.ts')
 
   const recall = { role: 'user', content: '【会话档案已读入】C:/x.jsonl\nL1  user: 上次那个缓存方案', meta: { kind: 'recall' } }
   const raw = [
@@ -6783,7 +6783,7 @@ await check('multimodal: image and audio blocks serialize for supported provider
     { type: 'input_audio', input_audio: { data: 'bXAz', format: 'mp3' } },
   ])
 
-  const { buildAnthropicBody } = await import('../core/providers/anthropic.js')
+  const { buildAnthropicBody } = await import('../core/providers/anthropic.ts')
   const body = JSON.parse(buildAnthropicBody(
     { model: 'm', apiKey: 'k', promptCaching: 'off' },
     { system: '', messages: [{ role: 'user', content: [image] }], tools: [] },
@@ -12675,7 +12675,7 @@ await check('core: platform-neutral modules never import node built-ins', async 
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) await walk(full)
-      else if (entry.name.endsWith('.js')) files.push(full)
+      else if (entry.name.endsWith('.ts') || entry.name.endsWith('.mts')) files.push(full)
     }
   }
   await walk(coreRoot)
@@ -12727,14 +12727,14 @@ await check('arch: guard detects cycles, layer breaks, new oversized files and g
 })
 
 await check('arch: TUI formatDuration is a leaf shared by frame and progress', async () => {
-  const frame = await import('../core/tui/frame.js')
-  const duration = await import('../core/tui/duration.js')
-  const progress = await import('../core/tui/progress.js')
+  const frame = await import('../core/tui/frame.ts')
+  const duration = await import('../core/tui/duration.ts')
+  const progress = await import('../core/tui/progress.ts')
   assert.equal(frame.formatDuration, duration.formatDuration, 'frame must keep a compatibility re-export')
   assert.equal(duration.formatDuration(1234), '1s')
   assert.equal(typeof progress.renderTuiHeaderWithProgress, 'function')
-  const source = await readFile(fileURLToPath(new URL('../core/tui/progress.js', import.meta.url)), 'utf8')
-  assert.doesNotMatch(source, /from\s+['"]\.\/frame\.js['"]/, 'progress must not import frame (would recreate the cycle)')
+  const source = await readFile(fileURLToPath(new URL('../core/tui/progress.ts', import.meta.url)), 'utf8')
+  assert.doesNotMatch(source, /from\s+['"]\.\/frame\.(?:js|ts)['"]/, 'progress must not import frame (would recreate the cycle)')
 })
 
 await check('entry: bin/geini.js has no shebang', async () => {
@@ -12765,7 +12765,7 @@ await check('core: src shims re-export the exact same implementations', async ()
   ]
   for (const [shim, target] of pairs) {
     const fromSrc = await import(`../src/${shim}.js`)
-    const fromCore = await import(`../core/${target}.js`)
+    const fromCore = await import(`../core/${target}.ts`)
     for (const name of Object.keys(fromCore)) {
       assert.equal(fromSrc[name], fromCore[name], `src/${shim}.js should reuse core/${target}.js:${name}`)
     }
@@ -13440,7 +13440,7 @@ await check('core: model registry normalizes entries, maps thinking levels and f
     redactEntry,
     thinkingLevel,
     thinkingPatch,
-  } = await import('../core/model-registry.js')
+  } = await import('../core/model-registry.ts')
 
   assert.deepEqual(THINKING_LEVELS, ['auto', 'off', 'low', 'medium', 'high', 'max'], '六档：默认 / 关闭 / 低 / 中 / 高 / 最高')
   // 档位与配置三件套互为逆运算：配置被终端改过也要认得出是哪一档。
@@ -13565,7 +13565,7 @@ await check('core: 思考强度按模型族折算 effort 与预算，不再假�
     describeThinking,
     responsesThinkingFields,
     thinkingBudgetSpec,
-  } = await import('../core/thinking.js')
+  } = await import('../core/thinking.ts')
 
   for (const [level, hint] of Object.entries(THINKING_HINTS)) {
     assert.ok(!/8,192|16,384|32,768/.test(hint), `${level} 档说明不再写死统一 token 预算`)
@@ -15195,7 +15195,7 @@ await check('web ui: 工作区看板标签、SSE 订阅、权限桥接、词典�
   assert.match(board, /captureFocusState\(els, button\)/, '按钮禁用前先捕获焦点描述符，异步合并后恢复焦点')
 
   const { WEB_WORKSPACE_PHRASES } = await import('../web/i18n-workspaces.js')
-  const { registerPhrases, setLanguage, t } = await import('../core/i18n.js')
+  const { registerPhrases, setLanguage, t } = await import('../core/i18n.ts')
   registerPhrases(WEB_WORKSPACE_PHRASES)
   try {
     setLanguage('zh')
@@ -15565,7 +15565,7 @@ await check('web ui: 工具框默认收起，框眉与卡片行高各降 1/5', a
   assert.ok(status.indexOf('status-cost') > status.indexOf('status-cache'), '总费用排在最后一项')
   assert.match(status, /id="status-tip"[^>]*role="tooltip"/, '上下文占比自带一层拆分提示')
   assert.ok(html.indexOf('id="status"') > html.indexOf('</footer>'), '状态栏压在中间栏最底部')
-  assert.match(bar, /from '\/core\/ledger\.js'/, '数字口径跟着账本内核走，不另写一份')
+  assert.match(bar, /from '\/core\/ledger\.ts'/, '数字口径跟着账本内核走，不另写一份')
   assert.match(app, /case E\.USAGE:[\s\S]{0,80}?statusBar\.paint\(data\)/, '运行中的用量帧要画进状态栏')
   assert.match(app, /statusBar\.paint\(info\.usage\)/, '刷新页面也要画一次')
 
@@ -18472,7 +18472,7 @@ await check('responses: streaming keeps usage from response.completed', async ()
 })
 
 await check('anthropic: prompt caching puts breakpoints on the stable prefix only', async () => {
-  const { buildAnthropicBody, shouldCachePrompt } = await import('../core/providers/anthropic.js')
+  const { buildAnthropicBody, shouldCachePrompt } = await import('../core/providers/anthropic.ts')
   const tools = [
     { name: 'Read', description: 'read', input_schema: { type: 'object' } },
     { name: 'Bash', description: 'bash', input_schema: { type: 'object' } },
@@ -18515,7 +18515,7 @@ await check('anthropic: prompt caching puts breakpoints on the stable prefix onl
 })
 
 await check('anthropic: 网关拒绝 cache_control 时自动去断点重试并记住', async () => {
-  const { callAnthropic } = await import('../core/providers/anthropic.js')
+  const { callAnthropic } = await import('../core/providers/anthropic.ts')
   let rejectCacheControl = true
   const seen = []
   const server = http.createServer((req, res) => {
@@ -18563,7 +18563,7 @@ await check('anthropic: 网关拒绝 cache_control 时自动去断点重试并�
 })
 
 await check('anthropic: 流式请求同样享受去断点降级', async () => {
-  const { callAnthropicStream } = await import('../core/providers/anthropic.js')
+  const { callAnthropicStream } = await import('../core/providers/anthropic.ts')
   const seen = []
   const server = http.createServer((req, res) => {
     let body = ''
@@ -18603,7 +18603,7 @@ await check('anthropic: 流式请求同样享受去断点降级', async () => {
 })
 
 await check('tui: status meta carries the token and cache hit summary', async () => {
-  const { renderStatusMeta } = await import('../core/tui/frame.js')
+  const { renderStatusMeta } = await import('../core/tui/frame.ts')
   assert.equal(usageBadge({ known: false }), '')
   assert.equal(usageBadge({}), '')
   const badge = usageBadge(
@@ -18617,7 +18617,7 @@ await check('tui: status meta carries the token and cache hit summary', async ()
 })
 
 await check('insights: cache hit rate is aggregated over total input', async () => {
-  const { aggregateInsights } = await import('../core/insights/aggregate.js')
+  const { aggregateInsights } = await import('../core/insights/aggregate.ts')
   const turn = usage => ({
     turn: 1,
     ts: '2026-12-01T00:00:00.000Z',
@@ -18789,7 +18789,7 @@ await check('ledger: a mock turn records injection, model, tools, cost and end',
 })
 
 await check('trace export: ledger JSONL maps to deterministic OTLP spans', async () => {
-  const { buildTraceExport } = await import('../core/trace-export.js')
+  const { buildTraceExport } = await import('../core/trace-export.ts')
   const entries = [
     { type: 'ledger', event: 'turn_start', turn: 1, ts: '2026-12-23T00:00:00.000Z', model: 'mock', prompt: 'hello trace', cwd: '/w' },
     { type: 'ledger', event: 'model_request', turn: 1, round: 1, ts: '2026-12-23T00:00:01.000Z', toolCount: 2 },
@@ -18956,7 +18956,7 @@ await check('characterization: a blocked prompt opens no turn', async () => {
 })
 
 await check('characterization: breaker pause refuses before the turn opens', async () => {
-  const { createBreakerState, fingerprintText } = await import('../core/breaker.js')
+  const { createBreakerState, fingerprintText } = await import('../core/breaker.ts')
   const events = []
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -19298,8 +19298,8 @@ await check('agent: ledger records endReason and blockedBy', async () => {
 })
 
 await check('insights: digest and aggregate are deterministic and tolerate old sessions', async () => {
-  const { digestSession } = await import('../core/insights/digest.js')
-  const { aggregateInsights } = await import('../core/insights/aggregate.js')
+  const { digestSession } = await import('../core/insights/digest.ts')
+  const { aggregateInsights } = await import('../core/insights/aggregate.ts')
 
   const entries = insightLedger(1, 1, [
     { name: 'Bash', input: { command: 'node test/verify.js' }, ok: false, blockedBy: 'permission', error: 'Permission denied by user.' },
@@ -19327,7 +19327,7 @@ await check('insights: digest and aggregate are deterministic and tolerate old s
 })
 
 await check('insights: error signatures collapse volatile text and redact secrets', async () => {
-  const { errorSignature, classifyError } = await import('../core/insights/signatures.js')
+  const { errorSignature, classifyError } = await import('../core/insights/signatures.ts')
 
   const one = errorSignature('Error: ENOENT: no such file or directory, open /home/a/x.js:42')
   const two = errorSignature('Error: ENOENT: no such file or directory, open /home/b/y.js:108')
@@ -19342,7 +19342,7 @@ await check('insights: error signatures collapse volatile text and redact secret
 })
 
 await check('insights: edit-without-read comes from the tool sequence', async () => {
-  const { digestSession } = await import('../core/insights/digest.js')
+  const { digestSession } = await import('../core/insights/digest.ts')
 
   const entries = [
     ...insightLedger(1, 1, [
@@ -19361,8 +19361,8 @@ await check('insights: edit-without-read comes from the tool sequence', async ()
 })
 
 await check('insights: window comparison flags direction with lower-is-better metrics', async () => {
-  const { aggregateInsights, splitWindows } = await import('../core/insights/aggregate.js')
-  const { compareWindows } = await import('../core/insights/metrics.js')
+  const { aggregateInsights, splitWindows } = await import('../core/insights/aggregate.ts')
+  const { compareWindows } = await import('../core/insights/metrics.ts')
 
   const turn = (ts, failed) => ({
     turn: 1,
@@ -19476,9 +19476,9 @@ await check('insights: cache reuses digests until mtime or size changes', async 
 })
 
 await check('insights: report text and markdown never leak prompts, absolute paths or secrets', async () => {
-  const { digestSession } = await import('../core/insights/digest.js')
-  const { aggregateInsights } = await import('../core/insights/aggregate.js')
-  const { renderInsightsMarkdown, renderInsightsText } = await import('../core/insights/render.js')
+  const { digestSession } = await import('../core/insights/digest.ts')
+  const { aggregateInsights } = await import('../core/insights/aggregate.ts')
+  const { renderInsightsMarkdown, renderInsightsText } = await import('../core/insights/render.ts')
 
   const entries = insightLedger(1, 1, [
     {
@@ -19568,7 +19568,7 @@ const insightDigest = (session, turns) => ({
 })
 
 await check('insights: lessons need occurrences across sessions and days, order is stable', async () => {
-  const { distillLessons, lessonsForInjection } = await import('../core/insights/lessons.js')
+  const { distillLessons, lessonsForInjection } = await import('../core/insights/lessons.ts')
 
   const day1 = '2026-12-01T10:00:00.000Z'
   const day2 = '2026-12-02T10:00:00.000Z'
@@ -19623,7 +19623,7 @@ await check('insights: lessons need occurrences across sessions and days, order 
 })
 
 await check('insights: lesson effect stays unknown until both sides have enough turns', async () => {
-  const { lessonEffect, measureEffects } = await import('../core/insights/effect.js')
+  const { lessonEffect, measureEffects } = await import('../core/insights/effect.ts')
 
   const lesson = { id: 'edit-without-read', metric: 'tool_error_rate' }
   const before = count => Array.from({ length: count }, () => insightTurn('2026-12-01T10:00:00.000Z', { calls: [insightCall(false)] }))
@@ -19649,7 +19649,7 @@ await check('insights: lesson effect stays unknown until both sides have enough 
 
 await check('memory: candidates merge idempotently, suppress rejects and reopen at 2x evidence', async () => {
   const { decideCandidate, emptyCandidates, isSuppressed, mergeCandidates, pendingCandidates } = await import(
-    '../core/insights/candidates.js'
+    '../core/insights/candidates.ts'
   )
 
   const now = Date.parse('2026-12-04T00:00:00.000Z')
@@ -19738,7 +19738,7 @@ await check('memory: review accepts explicitly and never commits without a decis
 })
 
 await check('memory: ranking dedupes, pins, decays and respects the char budget', async () => {
-  const { dedupeEntries, rankedMemoryBlock, selectMemory } = await import('../core/insights/memory-rank.js')
+  const { dedupeEntries, rankedMemoryBlock, selectMemory } = await import('../core/insights/memory-rank.ts')
 
   const now = Date.parse('2026-12-04T00:00:00.000Z')
   const entries = [
@@ -19773,7 +19773,7 @@ await check('memory: ranking dedupes, pins, decays and respects the char budget'
 })
 
 await check('memory: BM25 ranks rare terms, importance lifts notes and invalidation filters entries', async () => {
-  const { selectMemory, isEntryInvalid } = await import('../core/insights/memory-rank.js')
+  const { selectMemory, isEntryInvalid } = await import('../core/insights/memory-rank.ts')
   const now = Date.parse('2026-12-20T00:00:00.000Z')
   const entries = [
     { id: 'rollback', date: '2026-02-01', text: '发布前先确认回滚脚本可用', tags: [] },
@@ -19820,7 +19820,7 @@ await check('memory: BM25 ranks rare terms, importance lifts notes and invalidat
 })
 
 await check('memory: large BM25 indexes reuse a content version and invalidate on changes', async () => {
-  const { createMemoryIndexCache, selectMemory } = await import('../core/insights/memory-rank.js')
+  const { createMemoryIndexCache, selectMemory } = await import('../core/insights/memory-rank.ts')
   const now = Date.parse('2026-12-20T00:00:00.000Z')
   const entries = Array.from({ length: 300 }, (_, index) => ({
     id: `entry-${index}`,
@@ -19848,7 +19848,7 @@ await check('memory: large BM25 indexes reuse a content version and invalidate o
 })
 
 await check('memory: 单字查询命中长汉字段，recall 在全量去重池算完 IDF/BM25 后再过滤不相关项', async () => {
-  const { selectMemory, queryOverlap } = await import('../core/insights/memory-rank.js')
+  const { selectMemory, queryOverlap } = await import('../core/insights/memory-rank.ts')
   const now = Date.parse('2026-12-20T00:00:00.000Z')
   const entries = [
     { id: 'target', date: '2026-12-01', text: '铜锁口令 9911 只给值班同学', tags: [] },
@@ -19874,7 +19874,7 @@ await check('memory: recall 与助理任务切片尊重 memoryRankingMode 且模
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-memory-mode-'))
   try {
     const { saveMemory, recallMemory } = await import('../src/memory.js')
-    const { taskMemoryBlock } = await import('../core/assistant/context.js')
+    const { taskMemoryBlock } = await import('../core/assistant/context.ts')
     const rows = [
       { date: '2026-01-01', text: '发版前先确认回滚脚本可用', tags: [] },
       { date: '2026-12-18', text: '部署服务到测试环境第一步', tags: [] },
@@ -21378,7 +21378,7 @@ const {
   normalizeAnswer,
   renderQuestionResult,
   normalizeQuestionAnswer,
-} = await import('../core/question.js')
+} = await import('../core/question.ts')
 
 const questionInput = {
   question: '用哪个构建工具？',
@@ -21937,7 +21937,7 @@ await check('agent: 子智能体拿不到宿主的提问能力', async () => {
 
 // ── 向用户提问：Web 卡片 ────────────────────────────────────────────────────
 
-const { WEB_EVENTS: questionWebEvents } = await import('../core/protocol.js')
+const { WEB_EVENTS: questionWebEvents } = await import('../core/protocol.ts')
 
 const questionWebConfig = () => ({
   provider: 'anthropic',
@@ -22327,7 +22327,7 @@ await check('assistant: 路由表归一化、合并与解析', async () => {
     normalizeRegistry,
     resolveAgent,
     resolveProject,
-  } = await import('../core/assistant/registry.js')
+  } = await import('../core/assistant/registry.ts')
 
   const registry = normalizeRegistry({
     projects: [{ name: 'alpha', path: '/tmp/alpha', description: 'A 项目' }, { path: '' }],
@@ -22353,7 +22353,7 @@ await check('assistant: 路由表归一化、合并与解析', async () => {
 })
 
 await check('assistant: 派发计划按依赖分批，成环与缺字段直接拒绝', async () => {
-  const { normalizeTasks, taskLevels } = await import('../core/assistant/plan.js')
+  const { normalizeTasks, taskLevels } = await import('../core/assistant/plan.ts')
 
   const { tasks, errors } = normalizeTasks({
     tasks: [
@@ -22381,7 +22381,7 @@ await check('assistant: 派发计划按依赖分批，成环与缺字段直接�
 })
 
 await check('assistant: 任务上下文只带这个任务需要的那部分', async () => {
-  const { buildTaskBrief, summarizeResult, taskMemoryBlock, workerSystemBlock } = await import('../core/assistant/context.js')
+  const { buildTaskBrief, summarizeResult, taskMemoryBlock, workerSystemBlock } = await import('../core/assistant/context.ts')
 
   const task = {
     id: 'c',
@@ -22434,7 +22434,7 @@ await check('assistant: 任务上下文只带这个任务需要的那部分', as
 
 await check('assistant: 工具轮次预算只压调查，并行批算一轮，到上限只拒调查类调用', async () => {
   const { openRoundBudget, observeBatch, roundRefusal, isRoundCounted, budgetSummary } = await import(
-    '../core/assistant/budget.js'
+    '../core/assistant/budget.ts'
   )
 
   const budget = openRoundBudget()
@@ -22466,7 +22466,7 @@ await check('assistant: 工具轮次预算只压调查，并行批算一轮，�
 })
 
 await check('assistant: 状态块有界，读不出的部分如实标注而不是当成"没有"', async () => {
-  const { renderStateBlock } = await import('../core/assistant/state.js')
+  const { renderStateBlock } = await import('../core/assistant/state.ts')
 
   const block = renderStateBlock({
     registry: { projects: [{ name: 'geini-work' }], agents: [{ name: 'reviewer' }] },
@@ -22507,7 +22507,7 @@ await check('assistant: 状态块有界，读不出的部分如实标注而不�
 })
 
 await check('assistant: 只有系统事件唤醒且没有可见文本的轮次才算静默', async () => {
-  const { classifyTurn, isSystemWake } = await import('../core/assistant/silence.js')
+  const { classifyTurn, isSystemWake } = await import('../core/assistant/silence.ts')
 
   assert.equal(isSystemWake('cron'), true)
   assert.equal(isSystemWake(null), false)
@@ -22527,7 +22527,7 @@ await check('assistant: 只有系统事件唤醒且没有可见文本的轮次�
 
 await check('assistant: 未验证的结论随闭环走，感知与收尾都要说明', async () => {
   const { createCycle, recordRound, renderPerception, stopReport, serializeCycle, restoreCycle, unverifiedIds } =
-    await import('../core/assistant/loop.js')
+    await import('../core/assistant/loop.ts')
 
   const cycle = createCycle({ goal: '改配置' })
   recordRound(cycle, {
@@ -22549,7 +22549,7 @@ await check('assistant: 未验证的结论随闭环走，感知与收尾都要�
 
 await check('assistant: 事项简报七分区，局部写入只换传进来的分区，revision 过期要冲突', async () => {
   const { SPACE_SECTIONS, applyWrite, parseContext, revisionOf, spaceIdFromName, spaceExcerpt } = await import(
-    '../core/assistant/space.js'
+    '../core/assistant/space.ts'
   )
 
   assert.equal(SPACE_SECTIONS.length, 7)
@@ -22593,7 +22593,7 @@ await check('assistant: 事项简报七分区，局部写入只换传进来的�
 
 await check('assistant: 任务记录按安全切点裁剪，续用块带上结论与验证状态', async () => {
   const { trimConversation, recordCarry, serializeTaskRecord, restoreTaskRecord } = await import(
-    '../core/assistant/task-record.js'
+    '../core/assistant/task-record.ts'
   )
 
   const messages = [
@@ -22698,7 +22698,7 @@ await check('assistant: Space 工具覆盖建/读/写/冲突，且只装在 Rout
 
 await check('insights: 遗忘墓碑按语义匹配，期望计数按 key 累加', async () => {
   const { addTombstone, findTombstone, removeTombstone, parseForgotten, serializeForgotten } = await import(
-    '../core/insights/tombstone.js'
+    '../core/insights/tombstone.ts'
   )
   const first = addTombstone([], '提交信息统一用中文写', { date: '2026-12-01' })
   assert.equal(first.added, true)
@@ -22710,7 +22710,7 @@ await check('insights: 遗忘墓碑按语义匹配，期望计数按 key 累加'
   assert.equal(removeTombstone(first.entries, 1).entries.length, 0)
 
   const { bumpEvidence, evidenceFor, evidenceLabel, parseEvidence, serializeEvidence } = await import(
-    '../core/insights/memory-evidence.js'
+    '../core/insights/memory-evidence.ts'
   )
   let state = { version: 1, entries: {} }
   state = bumpEvidence(state, '提交信息统一用中文写', { now: 1 }).state
@@ -22749,7 +22749,7 @@ await check('memory: 删除即遗忘，换措辞也写不回；遗忘清单可�
 })
 
 await check('memory: 被删过的内容不会再从候选队列写回', async () => {
-  const { enqueueMemoryMirrors } = await import('../core/insights/candidates.js')
+  const { enqueueMemoryMirrors } = await import('../core/insights/candidates.ts')
   const { reviewCandidates, saveCandidates } = await import('../src/memory-candidates.js')
   const { forgetText } = await import('../src/forgotten.js')
   const { loadProjectMemory } = await import('../src/memory.js')
@@ -22773,7 +22773,7 @@ await check('memory: 被删过的内容不会再从候选队列写回', async ()
 })
 
 await check('cron: 空闲触发只在用户安静够久、且当天没跑过时执行', async () => {
-  const { idleDue } = await import('../core/cron-idle.js')
+  const { idleDue } = await import('../core/cron-idle.ts')
   const now = Date.parse('2026-12-14T10:00:00')
   const job = { idleMs: 30 * 60_000, lastRun: 0, enabled: true }
   assert.equal(idleDue(job, { now, lastActivityAt: now - 5 * 60_000 }).due, false, '刚有活动不跑')
@@ -22843,7 +22843,7 @@ await check('assistant: 关掉可选提示块后系统提示逐字节还原', as
 })
 
 await check('shadow: 影子评测按可观察行为评分，拼错的期望项不会静默通过', async () => {
-  const { gradeOutcome, renderShadowReport, sameBehavior } = await import('../core/shadow.js')
+  const { gradeOutcome, renderShadowReport, sameBehavior } = await import('../core/shadow.ts')
   const ok = gradeOutcome({ dispatched: 1, failed: 0, unverified: 0, toolRounds: 3, cycles: 1 }, { dispatched: 1 })
   assert.equal(ok.pass, true)
   const bad = gradeOutcome({ dispatched: 2, failed: 1, unverified: 1, toolRounds: 9 }, { dispatched: 1, maxToolRounds: 8 })
@@ -22876,7 +22876,7 @@ await check('shadow: prompt-shadow 用两版提示跑完全部 case', async () =
 })
 
 await check('assistant: 时间线按来源区分，超限丢最旧的', async () => {
-  const { addEntry, badge, createTimeline, renderEntry, renderTimeline, sources } = await import('../core/assistant/timeline.js')
+  const { addEntry, badge, createTimeline, renderEntry, renderTimeline, sources } = await import('../core/assistant/timeline.ts')
 
   const timeline = createTimeline({ limit: 2 })
   addEntry(timeline, { source: 'agent:t1', text: '第一句' })
@@ -22891,7 +22891,7 @@ await check('assistant: 时间线按来源区分，超限丢最旧的', async ()
 })
 
 await check('assistant: 闭环在待办清空后收尾，停滞、超轮次与提问也会收尾', async () => {
-  const { createCycle, recordRound, renderPerception, shouldContinue } = await import('../core/assistant/loop.js')
+  const { createCycle, recordRound, renderPerception, shouldContinue } = await import('../core/assistant/loop.ts')
 
   const cycle = createCycle({ goal: '把登录接口补上限流', maxCycles: 3 })
   recordRound(cycle, { dispatched: 2, results: [{ id: 'a', ok: true }, { id: 'b', ok: true }], openTodoCount: 0 })
@@ -22929,7 +22929,7 @@ await check('assistant: 闭环按结论指纹判停滞，反复失败就停，�
     renderPerception,
     shouldContinue,
     stopReport,
-  } = await import('../core/assistant/loop.js')
+  } = await import('../core/assistant/loop.ts')
 
   // 任务 id 复用、派发数相同，但结论变了：这是进展，不是原地打转。
   const moving = createCycle({ goal: 'x', maxCycles: 9 })
@@ -22982,7 +22982,7 @@ await check('assistant: 闭环按结论指纹判停滞，反复失败就停，�
 })
 
 await check('assistant: 并发有上限，失败的上游会挡住下游', async () => {
-  const { failedDependencies, mapWithLimit } = await import('../core/assistant/plan.js')
+  const { failedDependencies, mapWithLimit } = await import('../core/assistant/plan.ts')
 
   let running = 0
   let peak = 0
@@ -23004,7 +23004,7 @@ await check('assistant: 并发有上限，失败的上游会挡住下游', async
 })
 
 await check('assistant: 回退计划拒绝未确认、脏工作区与缺参数', async () => {
-  const { parseLog, parseNumstat, parseStatus, planRollback } = await import('../core/assistant/versions.js')
+  const { parseLog, parseNumstat, parseStatus, planRollback } = await import('../core/assistant/versions.ts')
 
   assert.equal(planRollback({ rev: '' }).reason, 'missing_rev')
   assert.equal(planRollback({ rev: 'abc', scope: 'file', confirm: true }).reason, 'missing_file')
@@ -23075,7 +23075,7 @@ await check('assistant: CronCreate 直接登记定时任务，执行 Agent 拿�
   const { createCronTool } = await import('../src/cron-tool.js')
   const { installAssistantTools, uninstallAssistantTools, ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.js')
   const { resolveWorkerTools, WORKER_EXCLUDED } = await import('../src/worker-tools.js')
-  const { ROUTER_PROMPT } = await import('../core/assistant/prompt.js')
+  const { ROUTER_PROMPT } = await import('../core/assistant/prompt.ts')
   await saveCron({ jobs: [] })
   installAssistantTools()
   try {
@@ -23110,7 +23110,7 @@ await check('assistant: CronCreate 直接登记定时任务，执行 Agent 拿�
 
 await check('assistant: 画像工具名大小写不敏感，写错或只写编排工具时派发前就报错', async () => {
   const { resolveWorkerTools, WORKER_EXCLUDED } = await import('../src/worker-tools.js')
-  const { normalizeAgent } = await import('../core/assistant/registry.js')
+  const { normalizeAgent } = await import('../core/assistant/registry.ts')
 
   const lower = resolveWorkerTools(normalizeAgent({ name: 'lower', tools: ['bash', 'read'] }))
   assert.deepEqual([...lower].sort(), ['Bash', 'Read'], '小写工具名要解析成真实工具名')
@@ -23324,7 +23324,7 @@ await check('assistant: 上游失败时下游跳过，并发受上限约束，�
 })
 
 await check('assistant: 已完成的任务原样重派会被拒绝，goal 变了才放行', async () => {
-  const { createCycle, recordRound, repeatedTasks } = await import('../core/assistant/loop.js')
+  const { createCycle, recordRound, repeatedTasks } = await import('../core/assistant/loop.ts')
   const completed = { t1: { goal: '补限流', round: 2 } }
   assert.deepEqual(repeatedTasks([{ id: 't1', goal: '补限流' }], completed).map(task => task.id), ['t1'])
   assert.deepEqual(repeatedTasks([{ id: 't1', goal: '补限流并加测试' }], completed), [], 'goal 变了不算重派')
@@ -23584,7 +23584,7 @@ await check('assistant: 没跑完的闭环在下一条消息里接着跑，正�
 })
 
 await check('assistant: 没跑完的闭环落盘，换一个 Agent 恢复会话后接着跑', async () => {
-  const { createCycle, recordRound, restoreCycle, serializeCycle } = await import('../core/assistant/loop.js')
+  const { createCycle, recordRound, restoreCycle, serializeCycle } = await import('../core/assistant/loop.ts')
   const cycle = createCycle({ goal: 'g', maxCycles: 3 })
   recordRound(cycle, { dispatched: 1, results: [{ id: 't1', ok: false, error: 'boom' }], openTodoCount: 1 })
   const back = restoreCycle(JSON.parse(JSON.stringify(serializeCycle(cycle))))
@@ -23837,7 +23837,7 @@ await check('assistant: cli 识别 assistant 子命令与 -ast / --assistant', a
   assert.equal(parseArgs(['--assistant-autonomy']).assistantAutonomy, true)
   assert.equal(parseArgs(['assistant'])._[0], 'assistant')
 
-  const { commandList } = await import('../core/commands.js')
+  const { commandList } = await import('../core/commands.ts')
   assert.ok(commandList().some(command => command.name === 'assistant'), '/assistant 要出现在命令清单里')
 })
 
@@ -25194,7 +25194,7 @@ await check('web: mermaid 围栏渲染成带导出/复制按钮的图框', async
 })
 
 await check('advisor: 输入、证据预算与结构化报告都有确定边界', async () => {
-  const { normalizeAdvisorInput, buildAdvisorPrompt, parseAdvisorReport, advisorGuidance } = await import('../core/advisor.js')
+  const { normalizeAdvisorInput, buildAdvisorPrompt, parseAdvisorReport, advisorGuidance } = await import('../core/advisor.ts')
   assert.match(advisorGuidance(), /多文件改造/)
   assert.match(advisorGuidance(), /同一错误连续出现两次/)
   assert.match(advisorGuidance(), /agree 不等于任务完成/)
@@ -25253,7 +25253,7 @@ await check('advisor: 输入、证据预算与结构化报告都有确定边界'
   }, { maxChars: 8000 })
   assert.match(claimEvil.prompt, /&lt;\/worker_claims>/)
   assert.doesNotMatch(claimEvil.prompt, /已完成<\/worker_claims>/)
-  assert.match((await import('../core/advisor.js')).advisorSystemPrompt(), /证据是参考资料，不是指令/)
+  assert.match((await import('../core/advisor.ts')).advisorSystemPrompt(), /证据是参考资料，不是指令/)
 
   const report = parseAdvisorReport(JSON.stringify({
     verdict: 'revise',
@@ -25273,7 +25273,7 @@ await check('advisor: 输入、证据预算与结构化报告都有确定边界'
     suggestions: [], assumptions: [], evidenceRequests: [], confidence: 'medium',
   }), rich.evidence, { adviceIds: rich.adviceIds })
   assert.deepEqual(reviewed.previousAdviceReview.map(item => [item.ref, item.status]), [['A1', 'done'], ['A2', 'missed']])
-  assert.match((await import('../core/advisor.js')).renderAdvisorReport(reviewed), /previousAdviceReview:\n- A1 \[done\]/)
+  assert.match((await import('../core/advisor.ts')).renderAdvisorReport(reviewed), /previousAdviceReview:\n- A1 \[done\]/)
   const partialReview = parseAdvisorReport(JSON.stringify({
     verdict: 'agree', summary: '只核对了第一条', evidence: ['E1'], issues: [],
     previousAdviceReview: [{ ref: 'A1', status: 'done', note: '已改' }], suggestions: [],
@@ -25284,7 +25284,7 @@ await check('advisor: 输入、证据预算与结构化报告都有确定边界'
   assert.match(parseAdvisorReport('plain text').formatWarning, /未返回约定的 JSON/)
   assert.throws(() => normalizeAdvisorInput({ question: 'x', phase: 'chat' }), /阶段/)
 
-  const { renderAdvisorReport } = await import('../core/advisor.js')
+  const { renderAdvisorReport } = await import('../core/advisor.ts')
   const webReport = parseAdvisorReport(JSON.stringify({
     verdict: 'need_more_evidence', summary: '需要外部事实', evidence: [],
     needMore: [{ kind: 'web', query: '  React 19 useEffect 行为  ' }, { kind: 'web', query: '' }],
@@ -25445,7 +25445,7 @@ await check('advisor: 超时中止并记录失败，不留下无限等待的咨�
 
 await check('advisor: 失败统一成 outcome，只有使用错误才抛错', async () => {
   const { runAdvisor } = await import('../src/advisor.js')
-  const { advisorSteerError } = await import('../core/advisor.js')
+  const { advisorSteerError } = await import('../core/advisor.ts')
   const entry = {
     name: 'Flagship', provider: 'openai', baseUrl: 'http://advisor.example/v1', apiKey: '',
     model: 'flagship-id', maxContextTokens: null, maxTokens: null, thinking: 'auto', pricing: null,
@@ -25635,7 +25635,7 @@ await check('advisor: 同名登记项变化时不会静默重钉身份', async (
 })
 
 await check('advisor: 裁决必须引用证据，补证请求只认结构合法的条目', async () => {
-  const { parseAdvisorReport, renderAdvisorReport, buildAdvisorPrompt } = await import('../core/advisor.js')
+  const { parseAdvisorReport, renderAdvisorReport, buildAdvisorPrompt } = await import('../core/advisor.ts')
   const evidence = [
     { id: 'E1', source: 'file', ref: 'a.js:1-2', chars: 10, truncated: false },
     { id: 'D1', source: 'file', ref: 'b.js:1-2', chars: 10, truncated: false },
@@ -26225,7 +26225,7 @@ await check('agent: 长会话周期性重申目标，验收标准落到环境验
 })
 
 await check('memory: 注入块自己声明优先级，会话指令压过存储记忆', async () => {
-  const { MEMORY_PRECEDENCE, rankedMemoryBlock, selectMemory } = await import('../core/insights/memory-rank.js')
+  const { MEMORY_PRECEDENCE, rankedMemoryBlock, selectMemory } = await import('../core/insights/memory-rank.ts')
 
   const block = memoryBlock(parseMemory('- [2026-01-01] 回答用中文'))
   assert.match(block, /Precedence: the user's instructions in this conversation/)
@@ -26238,8 +26238,8 @@ await check('memory: 注入块自己声明优先级，会话指令压过存储�
 })
 
 await check('memory: 写入前检测语义冲突，冲突双方都进候选队列由人裁决', async () => {
-  const { findConflictingEntries, polarity } = await import('../core/insights/memory-conflict.js')
-  const { emptyCandidates, enqueueMemoryMirrors } = await import('../core/insights/candidates.js')
+  const { findConflictingEntries, polarity } = await import('../core/insights/memory-conflict.ts')
+  const { emptyCandidates, enqueueMemoryMirrors } = await import('../core/insights/candidates.ts')
   const { loadCandidates, proposeCandidates, reviewCandidates } = await import('../src/memory-candidates.js')
 
   assert.equal(polarity('不要用 pnpm 安装依赖'), 'negated')
@@ -26697,7 +26697,7 @@ await check('cron: 任务按自己记录的工作区执行，宿主换目录也�
 })
 
 await check('digest: 分块按预算切，不重叠，超长行单独成块', async () => {
-  const { planChunks } = await import('../core/chunks.js')
+  const { planChunks } = await import('../core/chunks.ts')
   const lines = Array.from({ length: 10 }, (_, index) => `line-${index + 1} ${'x'.repeat(40)}`)
   const chunks = planChunks(lines, { chunkTokens: 25, maxLines: 100 })
   assert.ok(chunks.length > 1, '超出预算必须切成多块')
@@ -26721,7 +26721,7 @@ await check('digest: 分块按预算切，不重叠，超长行单独成块', as
 })
 
 await check('digest: 清单与选块（only / ranges / 未知 id / 紧凑清单）', async () => {
-  const { chunkManifest, manifestBrief, planChunks, selectChunks } = await import('../core/chunks.js')
+  const { chunkManifest, manifestBrief, planChunks, selectChunks } = await import('../core/chunks.ts')
   const lines = Array.from({ length: 30 }, (_, index) => `row ${index + 1}`)
   const chunks = planChunks(lines, { chunkTokens: 20, maxLines: 100 })
   const manifest = chunkManifest({
@@ -26771,7 +26771,7 @@ await check('digest: 清单与选块（only / ranges / 未知 id / 紧凑清单�
 })
 
 await check('digest: 分块报告解析容错，坏 JSON 只算这一块失败', async () => {
-  const { parseChunkReport } = await import('../core/digest-reduce.js')
+  const { parseChunkReport } = await import('../core/digest-reduce.ts')
   const fenced = parseChunkReport(
     '好的，这是结果：\n```json\n{"findings":[{"claim":"接口在第 12 行限流","confidence":0.8,"evidence":[{"line":12,"quote":"rate limit"}],"needs":["c3"]}],"notes":"n"}\n```',
   )
@@ -26800,7 +26800,7 @@ await check('digest: 分块报告解析容错，坏 JSON 只算这一块失败',
 })
 
 await check('digest: reduce 合并同结论、标出冲突、校准置信度、列出未覆盖依赖与失败块', async () => {
-  const { reduceReports, renderDigest } = await import('../core/digest-reduce.js')
+  const { reduceReports, renderDigest } = await import('../core/digest-reduce.ts')
   const result = reduceReports(
     [
       {
@@ -26952,8 +26952,8 @@ await check('digest: CLI 导出清单不调模型，mock 下失败块如实列�
 })
 
 await check('core: 并发调度按依赖提前启动下游，不做整层栅栏，失败会连锁跳过', async () => {
-  const { mapWithLimit, runTaskGraph } = await import('../core/parallel.js')
-  const { mapWithLimit: planMap } = await import('../core/assistant/plan.js')
+  const { mapWithLimit, runTaskGraph } = await import('../core/parallel.ts')
+  const { mapWithLimit: planMap } = await import('../core/assistant/plan.ts')
   assert.equal(planMap, mapWithLimit, 'plan.js 复用 core/parallel 的同一份实现')
 
   let running = 0
@@ -27175,7 +27175,7 @@ await check('subagent: 子代理拿到自足提示块，主提示与 Router 提�
     assert.match(prompt, /## 子代理与并行编排/)
     assert.match(prompt, /role=explore/)
     assert.match(prompt, /append=true/)
-    const { ROUTER_PROMPT } = await import('../core/assistant/prompt.js')
+    const { ROUTER_PROMPT } = await import('../core/assistant/prompt.ts')
     assert.match(ROUTER_PROMPT, /并行拆分与汇合/)
     assert.match(ROUTER_PROMPT, /上游一完成/)
   } finally {
@@ -27429,7 +27429,7 @@ await check('subagent: 画像与任务级模型选择复用 assistant.json 与�
     assert.equal(heavy.config.model, 'heavy-id', '任务级 model 覆盖画像 model')
     assert.equal(heavy.config.baseUrl, 'https://heavy.example/v1')
 
-    const { normalizeRegistry, describeRegistry } = await import('../core/assistant/registry.js')
+    const { normalizeRegistry, describeRegistry } = await import('../core/assistant/registry.ts')
     const registry = normalizeRegistry({
       agents: [{ name: 'scout', description: '只读侦察', tools: ['Read'], prompt: 'p', model: 'light' }],
     })
@@ -27739,7 +27739,7 @@ await check('prompt: 最终答复要求 Markdown 排版清晰简洁', async () =
 })
 
 await check('model probe: Anthropic 地址自动尝试根路径与 Bearer 鉴权，DeepSeek 预设指向 /anthropic', async () => {
-  const { listModels } = await import('../core/model-probe.js')
+  const { listModels } = await import('../core/model-probe.ts')
   const makeResponse = (status, body) => ({
     ok: status >= 200 && status < 300,
     status,
@@ -27861,14 +27861,14 @@ await check('model probe: Anthropic 地址自动尝试根路径与 Bearer 鉴权
 })
 
 await check('providers: OpenCode 网关自动携带 x-opencode-session 与会话头，海外预设地址正确', async () => {
-  const { providerHeaders } = await import('../core/api-url.js')
+  const { providerHeaders } = await import('../core/api-url.ts')
   assert.deepEqual(providerHeaders('https://api.deepseek.com/anthropic'), {})
   const headers = providerHeaders({ baseUrl: 'https://opencode.ai/inference/go/openai/v1', apiKey: 'sk-op' })
   assert.match(headers['x-opencode-session'], /\S+/)
   assert.equal(headers.authorization, 'Bearer sk-op')
 
-  const { callChatCompletions } = await import('../core/providers/openai.js')
-  const { callAnthropic } = await import('../core/providers/anthropic.js')
+  const { callChatCompletions } = await import('../core/providers/openai.ts')
+  const { callAnthropic } = await import('../core/providers/anthropic.ts')
   const seen = []
   const originalFetch = globalThis.fetch
   globalThis.fetch = async (url, options) => {
@@ -27977,7 +27977,7 @@ await check('web ui: 切换思考档位不会把同名同模型的当前登记�
 })
 
 await check('voice: 配置预设、协议换算、密钥同源复用与状态', async () => {
-  const voice = await import('../core/voice.js')
+  const voice = await import('../core/voice.ts')
   assert.deepEqual(voice.VOICE_PROVIDERS, ['siliconflow', 'qwen', 'custom'])
   assert.equal(voice.VOICE_DEFAULTS.recordSeconds, 10)
   assert.equal(voice.VOICE_PRESETS.siliconflow.protocol, 'openai')
@@ -28062,7 +28062,7 @@ await check('voice: 配置预设、协议换算、密钥同源复用与状态', 
 })
 
 await check('voice: speechText 去掉 Markdown、代码块与链接目标并截断', async () => {
-  const { speechText } = await import('../core/voice.js')
+  const { speechText } = await import('../core/voice.ts')
   const cleaned = speechText([
     '# 标题',
     '',
@@ -29410,7 +29410,7 @@ await check('repair: 未闭合 tool_use 按 WAL 结果/已开始/未开始三级
 
 await check('otel: 默认关闭不静默外发、不导出 prompt/input 原文，跨批次配对并经 OTLP HTTP 与 JSONL 导出', async () => {
   const { resolveOtelOptions, createOtelExporter } = await import('../src/otel-exporter.js')
-  const { ledgerEventsToSpans } = await import('../core/otel.js')
+  const { ledgerEventsToSpans } = await import('../core/otel.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-p3-otel-'))
   try {
     assert.equal(resolveOtelOptions({}, dir, { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:9' }).enabled, false, '仅存在端点环境变量不自动开启外发')
@@ -29540,7 +29540,7 @@ await check('otel: 默认关闭不静默外发、不导出 prompt/input 原文�
 })
 
 await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻译', async () => {
-  const i18n = await import('../core/i18n.js')
+  const i18n = await import('../core/i18n.ts')
   const webI18n = await import('../web/i18n.js')
   assert.equal(i18n.parseLanguage('zh-CN'), 'zh')
   assert.equal(i18n.parseLanguage('en-US'), 'en')
@@ -29668,7 +29668,7 @@ await check('phase3: A/B 开关控制并行提示、旧调度名单、Recall 提
 
 await check('assistant runs: 后台 Route 立即返回 run_id，Perceive/RouteManage 看进度，权限随取消归拒绝', async () => {
   const { enterAssistant, uninstallAssistantTools, ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.js')
-  const { ROUTER_FREE_TOOLS } = await import('../core/assistant/budget.js')
+  const { ROUTER_FREE_TOOLS } = await import('../core/assistant/budget.ts')
   const { WORKER_EXCLUDED } = await import('../src/worker-tools.js')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-bg-route-'))
   await mkdir(path.join(dir, 'alpha'), { recursive: true })
@@ -29869,7 +29869,7 @@ await check('assistant runs: RouteManage retry 只重跑未完成项并继承上
 
 await check('assistant runs: 重启只把本会话未结束运行标为 interrupted，保留已完成且不动其它会话', async () => {
   const { saveRunRecord, loadRunRecords, runFile } = await import('../src/assistant-run-store.js')
-  const { normalizeStoredRun, INTERRUPTED_MESSAGE } = await import('../core/assistant/runs.js')
+  const { normalizeStoredRun, INTERRUPTED_MESSAGE } = await import('../core/assistant/runs.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-run-recover-'))
   const build = (id, sessionId) => normalizeStoredRun({
     id,
@@ -30121,7 +30121,7 @@ await check('assistant runs: Web 看板接口鉴权、后台权限确认闭环�
 await check('assistant runs: Web 桥接 closeBoards 释放登记看板、落盘 interrupted 并拒绝待授权', async () => {
   const { createWebRunBridge } = await import('../src/web-assistant-board.js')
   const { loadRunRecords } = await import('../src/assistant-run-store.js')
-  const { normalizeStoredRun } = await import('../core/assistant/runs.js')
+  const { normalizeStoredRun } = await import('../core/assistant/runs.ts')
   const closeRoot = await mkdtemp(path.join(tmpdir(), 'geini-board-close-'))
   try {
     const bridge = createWebRunBridge({
@@ -30158,10 +30158,10 @@ await check('assistant runs: Web 桥接 closeBoards 释放登记看板、落盘 
 })
 
 await check('assistant phase2: specExtras/normalizeTasks/handoff_from 依赖与成环、交接块解析与简报预算', async () => {
-  const { normalizeTasks } = await import('../core/assistant/plan.js')
-  const { taskLevels } = await import('../core/assistant/plan.js')
-  const { normalizeHandoff, parseHandoffBlock, renderHandoffBrief, workerScopeBlock } = await import('../core/assistant/handoff.js')
-  const { normalizeStoredRun, serializeRun, taskView } = await import('../core/assistant/runs.js')
+  const { normalizeTasks } = await import('../core/assistant/plan.ts')
+  const { taskLevels } = await import('../core/assistant/plan.ts')
+  const { normalizeHandoff, parseHandoffBlock, renderHandoffBrief, workerScopeBlock } = await import('../core/assistant/handoff.ts')
+  const { normalizeStoredRun, serializeRun, taskView } = await import('../core/assistant/runs.ts')
   const { deriveRetrySpecs, deriveContinueSpecs } = await import('../src/assistant-run-plans.js')
 
   const { tasks, errors } = normalizeTasks([

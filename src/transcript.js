@@ -1,1 +1,1 @@
-export * from '../core/transcript.js'
+export * from '../core/transcript.ts'

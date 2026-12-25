@@ -1,1 +1,1 @@
-export * from '../core/tui/select.js'
+export * from '../core/tui/select.ts'

@@ -1,1 +1,1 @@
-export * from '../core/model-probe.js'
+export * from '../core/model-probe.ts'

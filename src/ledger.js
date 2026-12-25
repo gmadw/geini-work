@@ -3,9 +3,9 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { sessionsDir } from './config.js'
 import { Session } from './session.js'
-import { groupTurns, sessionTotals } from '../core/ledger.js'
-import { renderMarkdown, renderPatch, renderReplay, renderWhy } from '../core/ledger-render.js'
-import { buildTraceExport } from '../core/trace-export.js'
+import { groupTurns, sessionTotals } from '../core/ledger.ts'
+import { renderMarkdown, renderPatch, renderReplay, renderWhy } from '../core/ledger-render.ts'
+import { buildTraceExport } from '../core/trace-export.ts'
 
 async function exists(file) {
   try {

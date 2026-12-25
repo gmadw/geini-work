@@ -6,11 +6,11 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-import { groupTurns } from '../core/ledger.js'
+import { groupTurns } from '../core/ledger.ts'
 import { Agent } from '../src/agent.js'
-import { renderReplay } from '../core/ledger-render.js'
+import { renderReplay } from '../core/ledger-render.ts'
 import { runAdvisor } from '../src/advisor.js'
-import { parseAdvisorReport } from '../core/advisor.js'
+import { parseAdvisorReport } from '../core/advisor.ts'
 
 let passed = 0
 let failed = 0

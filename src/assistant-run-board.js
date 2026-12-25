@@ -1,7 +1,7 @@
 // 会话级运行看板：同时承载前台与后台 Route 运行，脱离单回合 Agent/signal/ask 存活。
 // Web 每回合新建 Agent 或恢复出新 Session 对象时，只要 cwd + session.id 不变就复用同一块看板。
 
-import { boardSnapshot, isRunActive, normalizeStoredRun } from '../core/assistant/runs.js'
+import { boardSnapshot, isRunActive, normalizeStoredRun } from '../core/assistant/runs.ts'
 import { loadRunRecords, saveRunRecord } from './assistant-run-store.js'
 import { prepareDispatch } from './assistant-dispatch.js'
 import { deriveContinueSpecs, deriveRetrySpecs, makeTaskStates } from './assistant-run-plans.js'

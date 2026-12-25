@@ -1,1 +1,1 @@
-export * from '../core/api-url.js'
+export * from '../core/api-url.ts'

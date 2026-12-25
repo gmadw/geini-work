@@ -1,1 +1,1 @@
-export * from '../core/tui/keys.js'
+export * from '../core/tui/keys.ts'

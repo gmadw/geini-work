@@ -3,7 +3,7 @@
 
 import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { interruptStaleRuns, normalizeStoredRun, serializeRun } from '../core/assistant/runs.js'
+import { interruptStaleRuns, normalizeStoredRun, serializeRun } from '../core/assistant/runs.ts'
 
 const queues = new Map()
 

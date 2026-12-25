@@ -6,7 +6,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { projectStateDir } from './config.js'
-import { bumpEvidence, emptyEvidence, parseEvidence, serializeEvidence } from '../core/insights/memory-evidence.js'
+import { bumpEvidence, emptyEvidence, parseEvidence, serializeEvidence } from '../core/insights/memory-evidence.ts'
 
 const FILE = 'memory-evidence.json'
 

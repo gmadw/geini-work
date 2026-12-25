@@ -14,7 +14,7 @@ import {
   parseVerdict,
   renderVerifyReport,
   verifierPrompt,
-} from '../core/verify.js'
+} from '../core/verify.ts'
 
 const execFileAsync = promisify(execFile)
 const DEFAULT_TIMEOUT_MS = 180_000

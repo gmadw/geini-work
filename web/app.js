@@ -1,7 +1,7 @@
 
-import { sseMessages } from '/core/sse.js'
-import { WEB_EVENTS as E } from '/core/protocol.js'
-import { commandPrompt, parseCommand } from '/core/commands.js'
+import { sseMessages } from '/core/sse.ts'
+import { WEB_EVENTS as E } from '/core/protocol.ts'
+import { commandPrompt, parseCommand } from '/core/commands.ts'
 import { toolLabel } from './format.js'
 import {
   copyText,
@@ -29,7 +29,7 @@ import { createStatusBar } from './status-bar.js'
 import { isLongPaste, normalizePastedDocument, pasteDocumentName } from './paste-doc.js'
 import { createViewportSync } from './viewport.js'
 import { initTheme, flipTheme } from './theme.js'
-import { getLanguage, parseLanguage } from '/core/i18n.js'
+import { getLanguage, parseLanguage } from '/core/i18n.ts'
 import { applyWebLanguage, initWebI18n, localizeDom, translateWebText } from './i18n.js'
 
 const $ = selector => document.querySelector(selector)

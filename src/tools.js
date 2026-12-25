@@ -20,7 +20,7 @@ import { createAdvisorTool } from './advisor.js'
 import { normalizeShellCommand } from './shell-command.js'
 import { selectShell } from './shell-runtime.js'
 import { mediaReferencesFromPaths } from './media.js'
-import { headTailPreview } from '../core/tool-output.js'
+import { headTailPreview } from '../core/tool-output.ts'
 import { formatLongBashOutput } from './bash-output.js'
 import { initToolRegistry, TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions } from './tool-registry.js'
 

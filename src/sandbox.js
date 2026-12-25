@@ -2,7 +2,7 @@
 // 并把要执行的命令包进那层隔离里（Linux: bwrap / macOS: sandbox-exec）。
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { formatSandboxNotice, formatSeatbeltProfile, normalizeSandbox } from '../core/sandbox.js'
+import { formatSandboxNotice, formatSeatbeltProfile, normalizeSandbox } from '../core/sandbox.ts'
 
 let detected = null
 

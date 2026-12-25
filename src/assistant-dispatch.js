@@ -1,12 +1,12 @@
 // Route 派发计划校验与执行引擎：同步 Route、后台 RunBoard、重试与续做共用。
 // 执行入口默认走 state.spawnWorker，因此测试与宿主仍可覆写它拦截 Worker。
 
-import { resolveAgent, resolveProject } from '../core/assistant/registry.js'
-import { normalizeTasks, taskLevels } from '../core/assistant/plan.js'
-import { runTaskGraph } from '../core/parallel.js'
-import { summarizeResult } from '../core/assistant/context.js'
-import { spaceExcerpt } from '../core/assistant/space.js'
-import { repeatedTasks } from '../core/assistant/loop.js'
+import { resolveAgent, resolveProject } from '../core/assistant/registry.ts'
+import { normalizeTasks, taskLevels } from '../core/assistant/plan.ts'
+import { runTaskGraph } from '../core/parallel.ts'
+import { summarizeResult } from '../core/assistant/context.ts'
+import { spaceExcerpt } from '../core/assistant/space.ts'
+import { repeatedTasks } from '../core/assistant/loop.ts'
 import { readSpace } from './spaces.js'
 import { loadMemory } from './memory.js'
 import { resolveWorkerTools } from './worker-tools.js'

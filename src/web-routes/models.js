@@ -1,7 +1,7 @@
 // Web 宿主 models 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
-import { modelLabel, normalizeModelEntry, redactEntry, thinkingLevel } from '../../core/model-registry.js'
-import { listModels } from '../../core/model-probe.js'
+import { modelLabel, normalizeModelEntry, redactEntry, thinkingLevel } from '../../core/model-registry.ts'
+import { listModels } from '../../core/model-probe.ts'
 import { PROVIDERS } from '../config.js'
 import { HttpError, readJson, sendJson } from '../http-utils.js'
 import { loadModelRegistry, removeModelEntry, upsertModelEntry } from '../model-registry.js'

@@ -4,12 +4,12 @@ import path from 'node:path'
 import { geiniPath } from './config.js'
 import { McpClient } from './mcp-client.js'
 import { McpHttpClient } from './mcp-http-client.js'
-import { mcpToolDefinition } from '../core/mcp-tool.js'
-import { mcpEnvConfig } from '../core/mcp-env.js'
+import { mcpToolDefinition } from '../core/mcp-tool.ts'
+import { mcpEnvConfig } from '../core/mcp-env.ts'
 
 export { McpClient } from './mcp-client.js'
 export { McpHttpClient } from './mcp-http-client.js'
-export { mcpToolDefinition, formatMcpToolResult } from '../core/mcp-tool.js'
+export { mcpToolDefinition, formatMcpToolResult } from '../core/mcp-tool.ts'
 
 const DEFAULT_MCP_CONNECT_TIMEOUT_MS = 15_000
 const DEFAULT_MCP_TOOLS_CACHE_TTL_MS = 24 * 60 * 60 * 1000

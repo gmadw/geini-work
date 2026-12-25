@@ -10,7 +10,7 @@ import { Agent } from '../src/agent.js'
 import { executeTool } from '../src/tools.js'
 import { enterAssistant, runAssistantTurn, uninstallAssistantTools } from '../src/assistant.js'
 import { createRouteTool } from '../src/assistant-tools.js'
-import { buildTaskBrief } from '../core/assistant/context.js'
+import { buildTaskBrief } from '../core/assistant/context.ts'
 
 const root = await mkdtemp(path.join(tmpdir(), 'geini-assistant-routing-'))
 let passed = 0

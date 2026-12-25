@@ -4,8 +4,8 @@
 
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { resolveProject } from '../core/assistant/registry.js'
-import { normalizeHandoff, parseHandoffBlock } from '../core/assistant/handoff.js'
+import { resolveProject } from '../core/assistant/registry.ts'
+import { normalizeHandoff, parseHandoffBlock } from '../core/assistant/handoff.ts'
 import { WORKER_EXCLUDED } from './worker-tools.js'
 import { isGitRepo } from './worktree.js'
 import { createToolRegistry } from './tool-registry.js'

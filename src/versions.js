@@ -3,7 +3,7 @@
 
 import { spawn } from 'node:child_process'
 import path from 'node:path'
-import { resolveProject } from '../core/assistant/registry.js'
+import { resolveProject } from '../core/assistant/registry.ts'
 import {
   LOG_FORMAT,
   describeRollback,
@@ -11,7 +11,7 @@ import {
   parseNumstat,
   parseStatus,
   planRollback,
-} from '../core/assistant/versions.js'
+} from '../core/assistant/versions.ts'
 
 const MAX_OUTPUT = 20_000
 

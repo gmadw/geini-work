@@ -9,7 +9,7 @@ import {
   registerPhrases,
   setLanguage,
   translatePhrase,
-} from '../core/i18n.js'
+} from '../core/i18n.ts'
 
 import { WEB_PHRASES } from './i18n-zh-en.js'
 import { WEB_PHRASES_2 } from './i18n-zh-en-2.js'

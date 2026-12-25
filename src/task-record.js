@@ -4,7 +4,7 @@
 
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { restoreTaskRecord, serializeTaskRecord } from '../core/assistant/task-record.js'
+import { restoreTaskRecord, serializeTaskRecord } from '../core/assistant/task-record.ts'
 
 export function tasksRoot(cwd) {
   return path.join(path.resolve(cwd), '.geini', 'assistant', 'tasks')

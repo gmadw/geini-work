@@ -1,5 +1,5 @@
 import { TOOL_BY_NAME } from './tools.js'
-import { decide as coreDecide, authorize as coreAuthorize } from '../core/permissions.js'
+import { decide as coreDecide, authorize as coreAuthorize } from '../core/permissions.ts'
 
 export {
   MODES,
@@ -11,7 +11,7 @@ export {
   parseUnattendedGrant,
   allowsUnattendedMode,
   formatUnattendedNotice,
-} from '../core/permissions.js'
+} from '../core/permissions.ts'
 
 const BUILTIN_READ_ONLY = new Set(['Read', 'Glob', 'Grep', 'TodoWrite', 'Skill'])
 

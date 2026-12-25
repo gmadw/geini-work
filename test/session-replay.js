@@ -15,7 +15,7 @@ import assert from 'node:assert/strict'
 
 import { Agent } from '../src/agent.js'
 import { Session } from '../src/session.js'
-import { transcriptText } from '../core/transcript.js'
+import { transcriptText } from '../core/transcript.ts'
 import { projectStateDir } from '../src/config.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))

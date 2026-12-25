@@ -12,9 +12,9 @@ import {
 } from './permissions.js'
 import { CRON_DEFAULT_BUDGETS, resolveJobCwd } from './cron.js'
 import { runGoalLoop } from './goal-loop.js'
-import { DEFAULT_GOAL_CONTINUES } from '../core/goal.js'
+import { DEFAULT_GOAL_CONTINUES } from '../core/goal.ts'
 import { loadModelRegistry } from './model-registry.js'
-import { entryConfigPatch } from '../core/model-registry.js'
+import { entryConfigPatch } from '../core/model-registry.ts'
 import {
   WINDOW_MS,
   describeProduced,

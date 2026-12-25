@@ -1,1 +1,1 @@
-export * from '../core/tui/render.js'
+export * from '../core/tui/render.ts'

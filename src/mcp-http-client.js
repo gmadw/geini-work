@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { sseMessages } from './sse.js'
 import { APP_VERSION } from './version.js'
-import { formatMcpToolResult, normalizeRequestOptions } from '../core/mcp-tool.js'
+import { formatMcpToolResult, normalizeRequestOptions } from '../core/mcp-tool.ts'
 import { abortReasonError, cancellationReasonText, listAllTools, readJsonRpcFromSse, validRpcResponse } from './mcp-client-shared.js'
 
 const PROTOCOL_VERSION = '2025-06-18'

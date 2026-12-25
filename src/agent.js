@@ -12,16 +12,16 @@ import {
   breakerAction,
   breakerReminder,
   createBreakerState,
-} from '../core/breaker.js'
-import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.js'
-import { planToolBatches } from '../core/tool-batch.js'
-import { isParallelReadTool, LEGACY_PARALLEL_READ_NAMES, PARALLEL_READ_SCHEDULE_BLOCK } from '../core/tool-policy.js'
+} from '../core/breaker.ts'
+import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.ts'
+import { planToolBatches } from '../core/tool-batch.ts'
+import { isParallelReadTool, LEGACY_PARALLEL_READ_NAMES, PARALLEL_READ_SCHEDULE_BLOCK } from '../core/tool-policy.ts'
 import { recallHintFor, isRecallHintLine } from './recall-hints.js'
-import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.js'
+import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.ts'
 import { createOtelExporter, resolveOtelOptions } from './otel-exporter.js'
 import { workspaceBoundaryError } from './workspace-boundary.js'
-import { classifyTurn } from '../core/assistant/silence.js'
-import { mapWithLimit } from '../core/parallel.js'
+import { classifyTurn } from '../core/assistant/silence.ts'
+import { mapWithLimit } from '../core/parallel.ts'
 import {
   budgetLedgerRemaining,
   budgetPressure,
@@ -33,7 +33,7 @@ import {
   reserveBudgetLedger,
   resetBudgetLedger,
   usableBudget,
-} from '../core/budget.js'
+} from '../core/budget.ts'
 import {
   chargeGoalTurn,
   createGoalState,
@@ -41,7 +41,7 @@ import {
   proposeGoal,
   resumeGoal as resumeGoalState,
   settleGoal,
-} from '../core/goal.js'
+} from '../core/goal.ts'
 import { loadSubagent, saveSubagent } from './subagent-store.js'
 import { memoryBlock, loadMemory, rankedMemoryBlock, selectMemory } from './memory.js'
 import { runBuiltinHooks } from './builtin-hooks.js'
@@ -53,15 +53,15 @@ import { loadTodos, renderRecitation, saveTodos, todoFile } from './todos.js'
 import { saveSessionArtifact } from './artifacts.js'
 import { Session } from './session.js'
 import { runAdvisor, resolveAdvisorEntry } from './advisor.js'
-import { advisorGuidance, advisorIdentity, advisorSteerError, ADVISOR_DEFAULTS } from '../core/advisor.js'
+import { advisorGuidance, advisorIdentity, advisorSteerError, ADVISOR_DEFAULTS } from '../core/advisor.ts'
 import { createSubagentTrace } from './subagent-trace.js'
 import { applyModelEntry, loadModelRegistry, resolveModelEntry } from './model-registry.js'
 import { loadAssistantRegistry } from './assistant-config.js'
-import { resolveAgent as resolveProfile } from '../core/assistant/registry.js'
+import { resolveAgent as resolveProfile } from '../core/assistant/registry.ts'
 import { resolveWorkerTools } from './worker-tools.js'
 import { lessonContext } from './insights.js'
-import { lessonsForInjection, renderLessonLine } from '../core/insights/lessons.js'
-import { normalizeAnswer } from '../core/question.js'
+import { lessonsForInjection, renderLessonLine } from '../core/insights/lessons.ts'
+import { normalizeAnswer } from '../core/question.ts'
 import {
   LEDGER_VERSION,
   addCost,
@@ -72,9 +72,9 @@ import {
   preview,
   resolvePricing,
   systemSectionStats,
-} from '../core/ledger.js'
-import { matchNetworkCommand, sandboxSummary } from '../core/sandbox.js'
-import { applyPostDecision, mergePreDecisions } from '../core/tool-pipeline.js'
+} from '../core/ledger.ts'
+import { matchNetworkCommand, sandboxSummary } from '../core/sandbox.ts'
+import { applyPostDecision, mergePreDecisions } from '../core/tool-pipeline.ts'
 import { announceSandbox, resolveSandbox } from './sandbox.js'
 import { createTurnGates } from './agent/turn-gates.js'
 import { createBoundedStream, runModelRequest } from './agent/request-runner.js'

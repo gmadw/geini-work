@@ -6,8 +6,8 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { geiniPath, projectStateDir } from './config.js'
-import { normalizeScope } from '../core/memory.js'
-import { addTombstone, findTombstone, parseForgotten, removeTombstone, serializeForgotten } from '../core/insights/tombstone.js'
+import { normalizeScope } from '../core/memory.ts'
+import { addTombstone, findTombstone, parseForgotten, removeTombstone, serializeForgotten } from '../core/insights/tombstone.ts'
 
 const FILE = 'forgotten.md'
 

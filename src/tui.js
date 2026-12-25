@@ -35,10 +35,10 @@ import {
   summarizeToolInput,
   tuiSelectionTextFor,
 } from './tui-render.js'
-import { applyAwaiting, applyToolEnd, applyToolStart, applyTodos, applyTurnStart, createProgressState, progressSnapshot } from '../core/progress.js'
-import { usageBadge } from '../core/ledger.js'
+import { applyAwaiting, applyToolEnd, applyToolStart, applyTodos, applyTurnStart, createProgressState, progressSnapshot } from '../core/progress.ts'
+import { usageBadge } from '../core/ledger.ts'
 import { APP_VERSION as VERSION } from './version.js'
-import { setLanguage, t } from '../core/i18n.js'
+import { setLanguage, t } from '../core/i18n.ts'
 
 export * from './tui-render.js'
 export * from './tui-keys.js'

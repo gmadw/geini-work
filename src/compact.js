@@ -1,1 +1,1 @@
-export * from '../core/compact.js'
+export * from '../core/compact.ts'

@@ -1,1 +1,1 @@
-export * from '../core/tui/suggest.js'
+export * from '../core/tui/suggest.ts'

@@ -1,6 +1,6 @@
 // 中间栏底部的状态栏：上下文占比（悬停看拆分）、输入 / 输出词元、缓存命中率、总费用。
 // 数字全部来自服务端账本的合计；还没有 usage 时显示「—」，绝不把未知画成 0。
-import { cacheHitRate, compactTokens, contextBreakdown, inputTotalOf } from '/core/ledger.js'
+import { cacheHitRate, compactTokens, contextBreakdown, inputTotalOf } from '/core/ledger.ts'
 import { formatCost } from './format.js'
 
 const $ = selector => document.querySelector(selector)

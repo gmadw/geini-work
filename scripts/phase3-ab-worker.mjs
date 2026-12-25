@@ -26,10 +26,10 @@ const { Session } = await import('../src/session.js')
 const { saveMemory, loadMemory } = await import('../src/memory.js')
 const { recallSessionText } = await import('../src/session-recall.js')
 const { McpClient } = await import('../src/mcp-client.js')
-const { mcpToolDefinition } = await import('../core/mcp-tool.js')
+const { mcpToolDefinition } = await import('../core/mcp-tool.ts')
 const { registerTool } = await import('../src/tools.js')
-const { addUsage, normalizeUsage } = await import('../core/ledger.js')
-const { lastExitCode } = await import('../core/tool-output.js')
+const { addUsage, normalizeUsage } = await import('../core/ledger.ts')
+const { lastExitCode } = await import('../core/tool-output.ts')
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const scenario = args.scenario

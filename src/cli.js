@@ -6,12 +6,12 @@ import {
   assertModeForHost,
   parseUnattendedGrant,
   formatUnattendedNotice,
-} from '../core/permissions.js'
+} from '../core/permissions.ts'
 import { isInteractiveHost } from './host-tty.js'
-import { COLORS } from '../core/tui/palette.js'
+import { COLORS } from '../core/tui/palette.ts'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
-import { RELEASE_TYPES } from '../core/version.js'
+import { RELEASE_TYPES } from '../core/version.ts'
 import {
   APP_VERSION,
   bumpProjectVersion,
@@ -302,7 +302,7 @@ async function runWithGoal(agent, opts, prompt, { media = [] } = {}) {
     if (!opts.goalContinue) return await agent.send(prompt, { media })
     const [{ runGoalLoop }, { DEFAULT_GOAL_CONTINUES }] = await Promise.all([
       import('./goal-loop.js'),
-      import('../core/goal.js'),
+      import('../core/goal.ts'),
     ])
     const parsed = Number(opts.maxContinues)
     const maxContinues = Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : DEFAULT_GOAL_CONTINUES
@@ -832,7 +832,7 @@ export async function runMemoryCommand(opts, write = chunk => process.stdout.wri
   if (action === 'add') {
     const text = opts._.slice(2).join(' ') || opts.prompt
     if (!text) throw new Error('memory add needs text')
-    const { validateMemoryText } = await import('../core/insights/guards.js')
+    const { validateMemoryText } = await import('../core/insights/guards.ts')
     const check = validateMemoryText(text)
     if (!check.ok) throw new Error(`记忆写入被拒绝（${check.reason}）：${check.hint}`)
     const scope = globalOnly ? 'global' : 'project'

@@ -15,14 +15,14 @@ import {
   resolveArgument,
 } from './commands.js'
 import { COLORS, displayWidth, fitTuiText } from './tui-render.js'
-import { OTHER_OPTION } from '../core/question.js'
+import { OTHER_OPTION } from '../core/question.ts'
 import { createSkillTool } from './skills.js'
 import { checkDirectory, resolveDirectory } from './workdir.js'
 import { conversationText, lastAssistantText, transcriptText } from './transcript.js'
 import { buildReport } from './ledger.js'
 import { startInteractiveCron } from './cron-host.js'
-import { goalSummary } from '../core/goal.js'
-import { getLanguage, parseLanguage, setLanguage, t } from '../core/i18n.js'
+import { goalSummary } from '../core/goal.ts'
+import { getLanguage, parseLanguage, setLanguage, t } from '../core/i18n.ts'
 
 const PROMPT = '\n\x1b[1m>\x1b[0m '
 
@@ -443,7 +443,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         return false
       }
       const enabled = verb === 'on'
-      const { mergeVoiceConfig } = await import('../core/voice.js')
+      const { mergeVoiceConfig } = await import('../core/voice.ts')
       const next = mergeVoiceConfig(config.voice, { autoRead: enabled })
       config.voice = next
       if (agent?.config) agent.config.voice = next
@@ -719,7 +719,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const sub = arg.trim().toLowerCase()
       if (sub === 'review') {
         const { loadCandidates, reviewCandidates } = await import('./memory-candidates.js')
-        const { renderCandidateList } = await import('../core/insights/render.js')
+        const { renderCandidateList } = await import('../core/insights/render.ts')
         const state = await loadCandidates(agent.cwd)
         const pending = state.candidates.filter(item => item.status === 'pending')
         if (pending.length === 0) {

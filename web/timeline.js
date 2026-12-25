@@ -1,5 +1,5 @@
 
-import { getLanguage } from '/core/i18n.js'
+import { getLanguage } from '/core/i18n.ts'
 import { initWebI18n, translateWebText } from './i18n.js'
 import { bytes, chip, count, duration, el, money, renderTurns, short, usageText } from './timeline-view.js'
 

@@ -16,7 +16,7 @@ import {
   isValidVersion,
   latestChangelogVersion,
   releaseChangelog,
-} from '../core/version.js'
+} from '../core/version.ts'
 
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 

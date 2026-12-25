@@ -1,1 +1,1 @@
-export * from '../core/text/width.js'
+export * from '../core/text/width.ts'

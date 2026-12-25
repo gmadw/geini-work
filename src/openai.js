@@ -1,1 +1,1 @@
-export * from '../core/providers/openai.js'
+export * from '../core/providers/openai.ts'

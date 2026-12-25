@@ -2,10 +2,10 @@
 // 只做两件事：用户显式说"记住"时写一条记忆；回合结束时确定性压缩。
 // 任何失败都只作为旁路信息返回，绝不抛错、绝不阻断提问。
 
-import { extractMemoryDirective, normalizeScope } from '../core/memory.js'
-import { guardToolUse } from '../core/guard.js'
-import { validateMemoryText } from '../core/insights/guards.js'
-import { normalizeMemoryKey } from '../core/insights/memory-rank.js'
+import { extractMemoryDirective, normalizeScope } from '../core/memory.ts'
+import { guardToolUse } from '../core/guard.ts'
+import { validateMemoryText } from '../core/insights/guards.ts'
+import { normalizeMemoryKey } from '../core/insights/memory-rank.ts'
 import {
   addMemory,
   compactMemory,

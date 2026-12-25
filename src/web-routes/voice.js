@@ -1,6 +1,6 @@
 // Web 宿主 voice 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
-import { mergeVoiceConfig } from '../../core/voice.js'
+import { mergeVoiceConfig } from '../../core/voice.ts'
 import { saveConfig } from '../config.js'
 import { HttpError, readBytes, readJson, sendJson } from '../http-utils.js'
 import { VOICE_PRESETS, VOICE_PROVIDERS, synthesizeSpeech, transcribeAudio, voiceStatus } from '../voice.js'

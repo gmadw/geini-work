@@ -5,7 +5,7 @@ import path from 'node:path'
 import { CONFIG_DIR, geiniPath, sessionsDir } from './config.js'
 import { MODES, parseUnattendedGrant } from './permissions.js'
 import { Session, assertSessionId } from './session.js'
-import { idleDue } from '../core/cron-idle.js'
+import { idleDue } from '../core/cron-idle.ts'
 import { validateBuiltinJob } from './cron-builtins.js'
 
 const CRON_FILE = 'cron.json'

@@ -11,8 +11,8 @@ import {
   manifestJson,
   planChunks,
   selectChunks,
-} from '../core/chunks.js'
-import { parseChunkReport, reduceReports, renderDigest } from '../core/digest-reduce.js'
+} from '../core/chunks.ts'
+import { parseChunkReport, reduceReports, renderDigest } from '../core/digest-reduce.ts'
 
 export const DIGEST_LIMITS = { maxChunks: 32, parallel: 4 }
 

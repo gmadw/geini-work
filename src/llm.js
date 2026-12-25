@@ -1,6 +1,6 @@
 
 import { readFileSync } from 'node:fs'
-import { createClient as createCoreClient, LlmError, isContextOverflowError } from '../core/client.js'
+import { createClient as createCoreClient, LlmError, isContextOverflowError } from '../core/client.ts'
 import { prepareMediaPayload } from './media.js'
 
 export { LlmError, isContextOverflowError }

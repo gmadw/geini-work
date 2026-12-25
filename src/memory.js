@@ -2,7 +2,7 @@ import { readFile, writeFile, mkdir, rename, copyFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { geiniPath, projectStateDir } from './config.js'
-import { rankedMemoryBlock, selectMemory, MEMORY_PRECEDENCE } from '../core/insights/memory-rank.js'
+import { rankedMemoryBlock, selectMemory, MEMORY_PRECEDENCE } from '../core/insights/memory-rank.ts'
 import {
   MEMORY_SCOPES,
   mergeColdEntries,
@@ -13,7 +13,7 @@ import {
   planCompaction,
   serializeMemoryEntries,
   tagsOf,
-} from '../core/memory.js'
+} from '../core/memory.ts'
 
 const MEMORY_NAME = 'memory.md'
 const COLD_NAME = 'memory.cold.md'
@@ -27,7 +27,7 @@ export {
   scoreEntry,
   selectMemory,
   tokenize,
-} from '../core/insights/memory-rank.js'
+} from '../core/insights/memory-rank.ts'
 
 export { MEMORY_SCOPES, normalizeScope, tagsOf }
 

@@ -5,7 +5,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { resolveInside } from './path-guard.js'
 import { gitArgs } from './git-args.js'
-import { normalizeAdvisorInput } from '../core/advisor.js'
+import { normalizeAdvisorInput } from '../core/advisor.ts'
 
 const execFileAsync = promisify(execFile)
 const MAX_FILE_CHARS = 16_000

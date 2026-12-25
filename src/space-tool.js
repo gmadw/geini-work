@@ -3,7 +3,7 @@
 // 只装在 Router 手上：执行 Agent 拿到的是任务简报里的摘录，不能自己改简报——
 // 否则每个执行 Agent 都会按自己那一段的视角重写"下一步"，简报就没人信了。
 
-import { SPACE_SECTIONS } from '../core/assistant/space.js'
+import { SPACE_SECTIONS } from '../core/assistant/space.ts'
 import { SpaceError, createSpace, listSpaces, readSpace, updateSpace, writeSpace } from './spaces.js'
 
 const MAX_ECHO = 4000

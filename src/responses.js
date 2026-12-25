@@ -1,1 +1,1 @@
-export * from '../core/providers/responses.js'
+export * from '../core/providers/responses.ts'

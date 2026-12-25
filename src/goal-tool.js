@@ -1,7 +1,7 @@
 // 目标工具：模型可以创建目标、读目标、提议终态。它**不能**自己结算——
 // complete / blocked / paused 都只是"提议"，由宿主在轮末按完成闸门的结果迁移状态。
 
-import { GOAL_STATUSES, MODEL_PROPOSABLE, goalSummary } from '../core/goal.js'
+import { GOAL_STATUSES, MODEL_PROPOSABLE, goalSummary } from '../core/goal.ts'
 
 function renderGoal(goal, { applied = false, reason = 'ok', note = '' } = {}) {
   if (!goal) return '（当前没有目标）'

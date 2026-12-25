@@ -1,5 +1,5 @@
 
-import { inputTotalOf } from '../core/ledger.js'
+import { inputTotalOf } from '../core/ledger.ts'
 import { translateWebText } from './i18n.js'
 import { CURRENCY_SIGNS, DEFAULT_CURRENCY } from './format.js'
 

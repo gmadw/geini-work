@@ -1,8 +1,8 @@
 // Web 宿主 config 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
-import { THINKING_LEVELS, modelLabel, thinkingLevel } from '../../core/model-registry.js'
-import { parseLanguage, setLanguage } from '../../core/i18n.js'
-import { MODES } from '../../core/permissions.js'
+import { THINKING_LEVELS, modelLabel, thinkingLevel } from '../../core/model-registry.ts'
+import { parseLanguage, setLanguage } from '../../core/i18n.ts'
+import { MODES } from '../../core/permissions.ts'
 import { CONFIG_FILE, DEFAULTS, DEFAULT_BASE_URLS, PROVIDERS, REASONING_EFFORTS, THINKING_MODES, saveConfig } from '../config.js'
 import { HttpError, readJson, sendJson } from '../http-utils.js'
 import { ensureConfigModelRegistered, registerConfigModel } from '../model-registry.js'

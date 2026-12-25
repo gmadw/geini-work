@@ -3,7 +3,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { geiniPath } from './config.js'
-import { configEntry, entryConfigPatch, findActiveEntry, normalizeModelEntry } from '../core/model-registry.js'
+import { configEntry, entryConfigPatch, findActiveEntry, normalizeModelEntry } from '../core/model-registry.ts'
 
 export function modelRegistryFile() {
   return process.env.GEINI_MODEL_REGISTRY || geiniPath('models.json')

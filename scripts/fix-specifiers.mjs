@@ -70,12 +70,12 @@ async function preferredRelative(fromFile, spec) {
 async function preferredBrowserCore(spec) {
   if (!spec.startsWith('/core/')) return spec
   if (spec.endsWith('.js')) {
-    const rel = spec.slice(1, -3)
+    const rel = spec.slice('/core/'.length, -3)
     if (await exists(path.join(ROOT, `${rel}.ts`))) return `/core/${rel}.ts`
     return spec
   }
   if (spec.endsWith('.mjs')) {
-    const rel = spec.slice(1, -4)
+    const rel = spec.slice('/core/'.length, -4)
     if (await exists(path.join(ROOT, `${rel}.mts`))) return `/core/${rel}.mts`
     return spec
   }

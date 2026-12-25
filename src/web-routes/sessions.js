@@ -1,7 +1,7 @@
 // Web 宿主 sessions 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
-import { progressSnapshot } from '../../core/progress.js'
-import { transcriptText } from '../../core/transcript.js'
+import { progressSnapshot } from '../../core/progress.ts'
+import { transcriptText } from '../../core/transcript.ts'
 import { sessionsDir } from '../config.js'
 import { ensureWorkspaceActive, historySnapshot, sessionAction, workspaceAction } from '../history.js'
 import { HttpError, readJson, sendJson } from '../http-utils.js'

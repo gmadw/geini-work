@@ -1,1 +1,1 @@
-export * from '../core/providers/zai-agent.js'
+export * from '../core/providers/zai-agent.ts'

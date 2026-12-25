@@ -1,1 +1,1 @@
-export * from '../core/sse.js'
+export * from '../core/sse.ts'

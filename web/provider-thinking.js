@@ -1,6 +1,6 @@
 // 模型设置里「思考强度 + 可选预算」这一小组：单选档位、预算输入与说明文字。
 // 独立成模块，provider-tuning 保持在既有行数基线内；说明按模型族实际发送的参数生成。
-import { describeThinking, thinkingBudgetSpec } from '/core/thinking.js'
+import { describeThinking, thinkingBudgetSpec } from '/core/thinking.ts'
 
 export function createThinkingControls({ body, budget, note, type, modelInput }) {
   const radios = () => [...body.querySelectorAll('input[type="radio"]')]

@@ -1,8 +1,8 @@
 // Web 侧 mermaid 外框：头部标题 + 复制源码 / 导出 SVG，正文挂内联 SVG。
 // SVG 由 core/mermaid 生成（与 TUI 共享布局），文字已在生成时转义。
 
-import { TYPE_LABELS, mermaidSvg } from '../core/mermaid/index.js'
-import { LIGHT } from '../core/mermaid/palette.js'
+import { TYPE_LABELS, mermaidSvg } from '../core/mermaid/index.ts'
+import { LIGHT } from '../core/mermaid/palette.ts'
 import { copyButton, pngButton, svgButton } from './block-actions.js'
 import { pngName, svgName } from './raster.js'
 

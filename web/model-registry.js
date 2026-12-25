@@ -1,7 +1,7 @@
 // 模型面板的左页：已登记的模型。点一行切换过去，右侧两枚按钮分别是编辑与删除。
 // 读写的是 ~/.geini/models.json（服务端代劳），面板自己不缓存条目。
 import { icon, showToast } from './view.js'
-import { THINKING_LABELS } from '/core/model-registry.js'
+import { THINKING_LABELS } from '/core/model-registry.ts'
 
 const $ = selector => document.querySelector(selector)
 
