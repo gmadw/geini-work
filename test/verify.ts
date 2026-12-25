@@ -15641,6 +15641,9 @@ await check('web ui: 厂商预设按 API 类型一一对应，地址落在各自
   }
   const presetUrl = (protocol, name) =>
     presetsFor(protocol).flatMap(group => group.items).find(item => item.name === name)?.url
+  assert.equal(presetUrl('openai', 'Google Gemini（OpenAI 兼容）'), 'https://generativelanguage.googleapis.com/v1beta/openai')
+  assert.ok(!names('responses').includes('Google Gemini（OpenAI 兼容）'), 'Gemini 预设只走 OpenAI 兼容层')
+  assert.ok(!names('anthropic').includes('Google Gemini（OpenAI 兼容）'))
   for (const protocol of ['openai', 'responses', 'anthropic']) {
     assert.equal(presetUrl(protocol, 'OpenRouter'), 'https://openrouter.ai/api/v1')
     assert.equal(presetUrl(protocol, 'Together AI'), 'https://api.together.xyz/v1')
@@ -18739,6 +18742,51 @@ await check('openai: gateways that reject stream_options degrade instead of fail
     assert.equal(normalizeUsage(message.usage).known, false, '拿不到 usage 只是观测缺失，不是失败')
   } finally {
     await server.close()
+  }
+})
+
+await check('provider openai: extraBody 仅在显式配置时透传私有请求字段', async () => {
+  const { createServer } = await import('node:http')
+  const seenBodies = []
+  const server = createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    seenBodies.push(JSON.parse(raw))
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 5, completion_tokens: 1, total_tokens: 6 },
+    }))
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  try {
+    const baseUrl = `http://127.0.0.1:${(server.address() as any).port}`
+    const { callChatCompletions } = await import('../core/providers/openai.ts')
+    await callChatCompletions(
+      { provider: 'openai', baseUrl, apiKey: 'k', model: 'm' },
+      { messages: [{ role: 'user', content: 'hi' }] },
+    )
+    await callChatCompletions(
+      {
+        provider: 'openai',
+        baseUrl,
+        apiKey: 'k',
+        model: 'gemini-3.8-flash',
+        extraBody: {
+          extra_body: {
+            google: {
+              thinking_config: { thinking_level: 'high', include_thoughts: true },
+            },
+          },
+        },
+      },
+      { messages: [{ role: 'user', content: 'hi' }] },
+    )
+    assert.equal(seenBodies[0].extra_body, undefined, '默认不发送私有字段，保护标准兼容端点')
+    assert.deepEqual(seenBodies[1].extra_body.google.thinking_config, { thinking_level: 'high', include_thoughts: true })
+    assert.equal(seenBodies[1].max_tokens, seenBodies[0].max_tokens, '透传私有字段不影响正常请求参数')
+  } finally {
+    await new Promise(resolve => server.close(resolve))
   }
 })
 

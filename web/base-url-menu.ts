@@ -121,6 +121,10 @@ export const BASE_URL_GROUPS = [
     label: '海外云',
     vendors: [
       {
+        name: 'Google Gemini（OpenAI 兼容）', note: '使用 /v1beta/openai 兼容层，提供 Chat Completions、流式与函数调用',
+        endpoints: { openai: 'https://generativelanguage.googleapis.com/v1beta/openai' },
+      },
+      {
         name: 'OpenRouter',
         endpoints: {
           openai: 'https://openrouter.ai/api/v1',
@@ -245,16 +249,8 @@ export const BASE_URL_GROUPS = [
           anthropic: 'http://127.0.0.1:3000/v1',
         },
       },
-      {
-        name: 'One API',
-        note: '只提供 Chat Completions',
-        endpoints: { openai: 'http://127.0.0.1:3000/v1' },
-      },
-      {
-        name: 'Atomic Chat',
-        note: '只提供 Chat Completions',
-        endpoints: { openai: 'http://127.0.0.1:1337/v1' },
-      },
+      { name: 'One API', note: '只提供 Chat Completions', endpoints: { openai: 'http://127.0.0.1:3000/v1' } },
+      { name: 'Atomic Chat', note: '只提供 Chat Completions', endpoints: { openai: 'http://127.0.0.1:1337/v1' } },
     ],
   },
 ]

@@ -199,6 +199,29 @@ The main config file is `~/.geini/config.json`. Set `GEINI_HOME` to change the c
 
 `geini config`, `/model`, and Web's "Model settings" share `~/.geini/models.json` as the model catalog; `config.json` stores only the active entry. Models saved from the terminal with `geini config` are also registered in the catalog, so switching to another model with `/models` later can still restore the previous endpoint, key, and parameters. Registry entries can include `supportsImages` (Web's "Image input" switch); the advisor receives images only when it is explicitly `true`, otherwise the evidence contains `[image omitted: path]`.
 
+To attach vendor-specific fields to an OpenAI-compatible request, add a top-level `extraBody` to `config.json` (or write it with `geini config --set 'extraBody={...}'`). It is merged verbatim into the `/chat/completions` request body only when `provider` is `"openai"`; by default it is not sent, so strict standard-compatible endpoints stay unaffected. Google Gemini's OpenAI compatibility layer expects native fields under `extra_body.google`:
+
+```json
+{
+  "provider": "openai",
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "model": "gemini-3.8-flash",
+  "thinkingMode": "auto",
+  "extraBody": {
+    "extra_body": {
+      "google": {
+        "thinking_config": {
+          "thinking_level": "high",
+          "include_thoughts": true
+        }
+      }
+    }
+  }
+}
+```
+
+`extraBody` belongs only to the current `config.json` and is not stored in or switched with `models.json` entries. When using `thinking_config`, keep `thinkingMode` at `auto` (choose "Default" for thinking effort in Web model settings): the official compatibility layer does not allow `reasoning_effort` together with `thinking_level` / `thinking_budget`. Put fields such as search grounding and `cached_content` under `extra_body.google` as documented by Google.
+
 ### Thinking effort and budget
 
 Thinking effort has six levels: `auto` / `off` / `low` / `medium` / `high` / `max`. The Web panel, the dock switch, and the terminal share the same setting. What actually gets sent is translated per model family (`reasoning_effort`, `thinking.type`, `enable_thinking`, or Anthropic's `output_config.effort`) instead of hard-coding Medium / High / Max as 8K / 16K / 32K tokens.
@@ -455,6 +478,18 @@ The agent can also view media without a user upload: call the read-only tool `Vi
 geini -p "Describe this image" --attach ./diagram.png
 geini -p "Summarize this recording" --attach ./meeting.mp3
 ```
+
+### Google Gemini (OpenAI compatibility)
+
+Gemini is currently accessed through Google's official OpenAI compatibility layer; geini does not implement a separate native `generateContent` protocol. In Web "Model settings → Add model", choose "OpenAI compatible" as the API type, click the arrow next to the base URL and pick "Google Gemini（OpenAI 兼容）" (`https://generativelanguage.googleapis.com/v1beta/openai`), then fill in the API key and a model ID such as `gemini-3.8-flash`. Chat, SSE streaming, function calling, and `reasoning_effort` thinking levels work through this path.
+
+For Gemini-native parameters such as `thinking_config`, `cached_content`, or search grounding, add a top-level `extraBody` to `config.json`; its contents are merged verbatim into the `/chat/completions` request body (put fields under `extra_body.google`; see "Model and context example" above):
+
+```bash
+geini config --set 'extraBody={"extra_body":{"google":{"thinking_config":{"thinking_level":"high","include_thoughts":true}}}}'
+```
+
+Note: this compatibility layer only covers the OpenAI-style chat path. Native `generateContent`, the Files API, Batch, Embeddings, and Live API are outside this provider's scope; `extraBody` also applies only to the current `config.json` and is not stored in or switched with model catalog entries.
 
 ### DashScope and Agent Chat native APIs
 

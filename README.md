@@ -199,6 +199,29 @@ geini version bump patch --notes "- 修复退出时报错"
 
 `geini config`、`/model` 与 Web 的「模型设置」共用 `~/.geini/models.json` 作为模型目录；`config.json` 只保存当前生效的那一条。终端用 `geini config` 保存的模型也会同步登记到目录，之后用 `/models` 切到别的模型时，原来的端点、密钥与参数仍可切回来。登记项可带 `supportsImages`（Web 的「图片输入」开关）；顾问只有显式为 true 时才会收到图片，否则证据里写 `[image omitted: path]`。
 
+需要在 OpenAI 兼容请求中附带厂商私有字段时，在 `config.json` 顶层加 `extraBody`（也可用 `geini config --set 'extraBody={...}'` 写入）。它只在 `provider: "openai"` 时原样并入 `/chat/completions` 请求体，默认不发送，避免影响只认标准字段的端点。例如 Google Gemini 的 OpenAI 兼容层要求原生字段放在 `extra_body.google` 下：
+
+```json
+{
+  "provider": "openai",
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+  "model": "gemini-3.8-flash",
+  "thinkingMode": "auto",
+  "extraBody": {
+    "extra_body": {
+      "google": {
+        "thinking_config": {
+          "thinking_level": "high",
+          "include_thoughts": true
+        }
+      }
+    }
+  }
+}
+```
+
+`extraBody` 只属于当前 `config.json`，不随 `models.json` 目录项保存或切换。使用 `thinking_config` 时请把 `thinkingMode` 保持 `auto`（Web 模型设置的思考强度选「默认」），因为官方兼容层不允许 `reasoning_effort` 与 `thinking_level` / `thinking_budget` 同时出现；搜索接地、`cached_content` 等字段也按官方文档放进 `extra_body.google`。
+
 ### 思考强度与预算
 
 思考强度分为 `auto` / `off` / `low` / `medium` / `high` / `max` 六档，Web 面板、输入坞与终端共用同一份设置，具体发送什么由模型族自动换算（例如 `reasoning_effort`、`thinking.type`、`enable_thinking` 或 Anthropic 的 `output_config.effort`），不会把「中 / 高 / 最高」统一写死成 8K / 16K / 32K tokens。
@@ -456,6 +479,18 @@ Agent 不需要用户上传也能看媒体：调用只读工具 `ViewMedia` 并�
 geini -p "描述这张图" --attach ./diagram.png
 geini -p "总结这段录音" --attach ./meeting.mp3
 ```
+
+### Google Gemini（OpenAI 兼容）
+
+Gemini 目前通过官方 OpenAI 兼容层接入，不单独实现原生 `generateContent` 协议。在 Web「模型设置 → 添加模型」里把 API 类型选为「OpenAI 兼容」，点接口地址右侧箭头选择「Google Gemini（OpenAI 兼容）」（`https://generativelanguage.googleapis.com/v1beta/openai`），再填 API Key 与模型 ID（如 `gemini-3.8-flash`）即可使用对话、SSE 流式、函数调用与 `reasoning_effort` 思考档位。
+
+需要 `thinking_config`、`cached_content` 或搜索接地等 Gemini 原生参数时，在 `config.json` 顶层加 `extraBody`，其内容会原样并入 `/chat/completions` 请求体（字段放在 `extra_body.google` 下，示例见上文「模型与上下文示例」）：
+
+```bash
+geini config --set 'extraBody={"extra_body":{"google":{"thinking_config":{"thinking_level":"high","include_thoughts":true}}}}'
+```
+
+注意：该兼容层只覆盖 OpenAI 风格的对话链路，原生 `generateContent`、Files API、Batch、Embeddings、Live API 不在这个 provider 的适配范围内；`extraBody` 也只作用于当前 `config.json`，不随模型目录条目保存或切换。
 
 ### DashScope 与 Agent Chat 原生接口
 

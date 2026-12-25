@@ -148,6 +148,11 @@ function buildBody(config, payload, stream, { includeUsage = true }: any = {}) {
   if (payload.tools?.length) body.tools = toChatTools(payload.tools)
   // 思考字段按模型族折算：effort 档位为主，只有 Qwen 填了预算时才发送 thinking_budget。
   Object.assign(body, chatThinkingFields(config))
+  // 兼容 SiliconFlow / vLLM / Gemini 等私有字段（如 thinking、extra_body.google）：
+  // 默认不传不改请求体，避免向只认标准 Chat Completions 的端点发送额外字段。
+  if (config.extraBody && typeof config.extraBody === 'object' && !Array.isArray(config.extraBody)) {
+    Object.assign(body, config.extraBody)
+  }
   // 流式默认不带 usage：不显式要求的话，缓存命中与成本永远是空的。
   if (stream && includeUsage && config.streamUsage !== false) {
     body.stream_options = { include_usage: true }
