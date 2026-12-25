@@ -5,19 +5,19 @@
 
 ## 背景
 
-Web 界面中间栏的正文一直由 `web/format.js` 的 `renderProse` 渲染：标题、列表、行内代码、
+Web 界面中间栏的正文一直由 `web/format.ts` 的 `renderProse` 渲染：标题、列表、行内代码、
 围栏代码块、管道表格。实测（最小 DOM 桩跑一遍样例）三件事的状态是：
 
 - **语法高亮：不支持。** 围栏代码块只是 `code.textContent = 原文`，0 个 token span，
   也没有语言角标。共享高亮器 `core/highlight` 早就存在，但只有右侧检视栏的
-  `web/panel.js` 在用。
+  `web/panel.ts` 在用。
 - **表格：已支持。** `parseTable` 认 GFM 三件套、对齐与 `\|` 转义，样式在 `.prose table`。
 - **思维导图：不支持。** 模型输出的 ```mermaid mindmap 块原样当代码打印出来。
 
 ## 决策
 
-1. **代码块复用同一套高亮器**，不再各写一份规则：`renderProse` 调 `web/highlight.js`
-   （转发 `core/highlight/index.js`），token 一律用 `textContent` 写入 span，
+1. **代码块复用同一套高亮器**，不再各写一份规则：`renderProse` 调 `web/highlight.ts`
+   （转发 `core/highlight/index.ts`），token 一律用 `textContent` 写入 span，
    颜色走既有的 `--tok-*` 变量，亮暗两套主题都不用新增颜色。
 2. **代码块与导图都套一层带头部栏的外框**（`.code-block` / `.mindmap-frame`）：头部左边是
    语言名或「思维导图」标题，右上角放动作按钮，正文自己在框里滚动。原先用
@@ -25,7 +25,7 @@ Web 界面中间栏的正文一直由 `web/format.js` 的 `renderProse` 渲染�
    （选中复制会把按钮文字一起带走）。
 3. **右上角两个动作**：
    - 代码块「复制」：把围栏里的原文写进剪贴板（不是带 span 的 DOM），成功后在按钮上闪一下
-     「已复制」。`copyText` 抽到 `web/clipboard.js`，`view.js` 原样再导出，
+     「已复制」。`copyText` 抽到 `web/clipboard.ts`，`view.js` 原样再导出，
      避免 `format.js` 反向依赖 `view.js` 形成循环。
    - 导图「导出 SVG」：`mindmapSvg(layout, palette)` 是纯函数，直接按布局数据拼一份独立
      SVG 文本——样式写进属性、节点文字转义、带 `xmlns`，脱离页面 CSS 也能打开；颜色在点击时
@@ -33,7 +33,7 @@ Web 界面中间栏的正文一直由 `web/format.js` 的 `renderProse` 渲染�
      `\ / : * ? " < > |` 与空白）。
 4. **流式有上限**：`fenceTokens` 在超过 64 KiB 或 12000 个 token 时返回 `null` 退回纯文本。
    中间栏每来一个 chunk 就整块重画，超大代码块不能每次都重新切 token。
-5. **思维导图新模块 `web/mindmap.js`**，纯函数 + 一层 DOM：
+5. **思维导图新模块 `web/mindmap.ts`**，纯函数 + 一层 DOM：
    - `parseMindmap`：认 mermaid 的缩进语法（`root((…))` / `[…]` / `:::` / `::icon()`），
      剥掉 `root` 这个 id 前缀与装饰后缀；多个顶层节点时补一个虚拟根，避免画出孤岛。
    - `layoutMindmap`：横向树，叶子从上往下排，父节点落在子节点跨度的中线上；
@@ -44,7 +44,7 @@ Web 界面中间栏的正文一直由 `web/format.js` 的 `renderProse` 渲染�
 
 ## 后果
 
-- `web/format.js` 325 行、`web/mindmap.js` 306 行、`web/clipboard.js` 23 行，都在单文件上限内。
+- `web/format.ts` 325 行、`web/mindmap.ts` 306 行、`web/clipboard.ts` 23 行，都在单文件上限内。
 - 新模块由 `serveStatic` 的兜底路由提供（`cache-control: no-cache` + ETag），不需要改
   `staticStamp` 的名单；`verify.js` 增加一条 `/mindmap.js` 可取到的断言。
 - 回归用例：围栏 token 完整覆盖原文、认不出语言/超大块退回纯文本、导图层级解析、

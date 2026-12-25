@@ -21,7 +21,7 @@ created: 2026-12-17
 
 ## What
 
-### 1. 日期工具层（`src/web-dates.js`，纯函数）
+### 1. 日期工具层（`src/web-dates.ts`，纯函数）
 
 - `parseDateText(text, now)`：中文相对时间（`3小时前` / `2天前` / `昨天` / `刚刚`）、中文绝对日期（`2026年12月15日` / `2026-12-15` / `2026/12/15` / `12月16日`，后者年份缺失且落在未来时退一年）、英文日期（`Dec 16, 2026` / `16 Dec 2026` / `3 hours ago`）；`2026年12月` 这类只到月的返回 `precision: 'month'`。
 - `parseTimestamp(value, now)`：发布时间字段（RSS pubDate / ISO 时间戳 / `12:19` / `12-17`），纯日期串按字面日期处理，避免 `new Date('2026-12-10')` 被当成 UTC 午夜后换算到前一天。
@@ -31,7 +31,7 @@ created: 2026-12-17
 - `withinWindow(dateInfo, window)`：`true / false / null`（日期未知或月精度与窗口部分重叠时返回 null，不硬判）；`windowEpochSeconds()` 给百度 `gpc` 用。
 - `localDateContext(now)`：本地日期、星期、UTC 偏移（及 IANA 时区名）。
 
-### 2. `WebSearch` 参数与请求（`src/web-tools.js` / `src/web.js`）
+### 2. `WebSearch` 参数与请求（`src/web-tools.ts` / `src/web.ts`）
 
 | 参数 | 作用 |
 |---|---|
@@ -58,7 +58,7 @@ created: 2026-12-17
 - 窗口内一条不剩时明确返回 `No results within …; N older result(s) were filtered out (newest: …). Try a wider time_range, another provider, or news: true.`，而不是 `No results found`。
 - 标题行带窗口标签，例如 `Search: 新闻 (so360, news, past week 2026-12-10..2026-12-17)`。
 
-### 4. 系统提示与时间上下文（`src/system-prompt.js`）
+### 4. 系统提示与时间上下文（`src/system-prompt.ts`）
 
 - Environment 的 `Date` 从 UTC 日期改为本地日期 + 星期 + 时区：`Date: 2026-12-17 (Thursday, Asia/Shanghai, UTC+08:00)`。
 - BASE_PROMPT 新增 `## 搜索与时效`：相对时间先按 Environment 换算；新闻/时敏查询必须带 `time_range` 或 `after/before`，新闻再加 `news: true`；`[日期未知]` 不能当已确认的近期信息；结果全被过滤时换后端 / 放宽窗口并在答复中写明时间范围。
@@ -73,12 +73,12 @@ created: 2026-12-17
 - [x] AC-5: `news: true` 在 so360 走 `news.so.com/ns` 并解析来源/时间、跳过视频卡片；searxng 带 `categories=news`；其他后端回退网页搜索并注明
 - [x] AC-6: Environment 带本地日期、星期与时区；BASE_PROMPT 含 `## 搜索与时效`；WebSearch schema 暴露 `time_range` 枚举
 
-对应用例（`test/verify.js`）：`web: date parsing, time windows and URL dates are deterministic`、`web: WebSearch annotates dates and filters stale results by time window`、`web: WebSearch sends provider-native time filters`、`web: WebSearch news vertical uses 360 news with dates and sources`、`web: SearXNG publishedDate shows up and environment carries local date context`。fixture 在 `test/fixtures/web-server.mjs`（`/bing-dated`、`/bing-old`、`/so360/news`、`/searxng-dated`，并记录收到的请求 URL）。
+对应用例（`test/verify.ts`）：`web: date parsing, time windows and URL dates are deterministic`、`web: WebSearch annotates dates and filters stale results by time window`、`web: WebSearch sends provider-native time filters`、`web: WebSearch news vertical uses 360 news with dates and sources`、`web: SearXNG publishedDate shows up and environment carries local date context`。fixture 在 `test/fixtures/web-server.mjs`（`/bing-dated`、`/bing-old`、`/so360/news`、`/searxng-dated`，并记录收到的请求 URL）。
 
 ## Dependencies
 
-- `src/web.js` 的 `searchWeb` / `parseJsonResults` 与现有各引擎解析器
-- `src/system-prompt.js` 的 `environmentContent` 与 BASE_PROMPT
+- `src/web.ts` 的 `searchWeb` / `parseJsonResults` 与现有各引擎解析器
+- `src/system-prompt.ts` 的 `environmentContent` 与 BASE_PROMPT
 - 无新增运行时依赖（仅 `node:` 内置与 `Intl`）
 
 ## Risk

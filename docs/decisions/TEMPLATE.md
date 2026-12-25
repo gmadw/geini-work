@@ -4,7 +4,7 @@
 - 日期：YYYY-MM-DD
 
 > 用法：复制本文件为 `docs/decisions/00NN-短横线主题.md`，编号递增，正文按下面五节写全。
-> `test/verify.js` 的 `decisions: new records carry status and alternatives` 会校验
+> `test/verify.ts` 的 `decisions: new records carry status and alternatives` 会校验
 > 新记录必须带「状态」与「备选方案」两节（0001–0010 为既有记录，不追溯）。
 
 ## 背景

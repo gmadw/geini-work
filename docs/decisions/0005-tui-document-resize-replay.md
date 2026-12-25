@@ -42,5 +42,5 @@
   内的转录会被重打成新宽度，滚动条里的历史也是干净的。
 - 重建代价与转录长度成正比：2MB 转录（上限）约 3.3M 字符 / 118k 行，实测渲染约 136ms；
   正常会话只有几百行，无感。
-- 回归用例：`test/verify.js` 的「a resize replays the banner and the whole transcript
+- 回归用例：`test/verify.ts` 的「a resize replays the banner and the whole transcript
   at the new width」断言重放后横幅换成窄档字标、每行都在新宽度内、且没有重复行。

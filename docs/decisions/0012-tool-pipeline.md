@@ -16,7 +16,7 @@
 | `pre-execute` | 内置守卫结论 + 外部钩子结论 | `allow` / `ask` / `deny`（含来源与原因） |
 | `post-execute` | 工具结果 + 钩子结论 | 接受 / 替换内容 / 阻断（转成错误结果） |
 
-- `core/tool-pipeline.js` 提供 `mergePreDecisions()` 与 `applyPostDecision()`，两者都不碰 IO。
+- `core/tool-pipeline.ts` 提供 `mergePreDecisions()` 与 `applyPostDecision()`，两者都不碰 IO。
 - 优先级固定：`deny` > `ask` > `allow`；deny 是终态，不接受"再问一次"。
 - 来源必须写清（`guard` / `hook` / `permission`），并进 `blockedBy` 与账本，不允许一律记成"用户拒绝"。
 - `post-execute` 的阻断与替换通过钩子返回 `{ "decision": "block" }` / `{ "replaceOutput": "..." }` 表达。
@@ -36,5 +36,5 @@
 
 ## 验证
 
-- `node test/verify.js`：`tool pipeline: pre-execute merges guard and hook with deny first`、`tool pipeline: post-execute can replace or block a result`、`agent: a PostToolUse hook can replace or block the tool result`。
+- `node test/verify.ts`：`tool pipeline: pre-execute merges guard and hook with deny first`、`tool pipeline: post-execute can replace or block a result`、`agent: a PostToolUse hook can replace or block the tool result`。
 - 回归：既有 `guard: ...`、`builtin hooks: ...`、`agent: permission denial ...` 用例必须保持绿。

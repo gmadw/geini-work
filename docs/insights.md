@@ -1,6 +1,6 @@
 # Insights（自动生成）
 
-> 由 `node scripts/insights-report.mjs` 生成于 2026-12-15T04:00:08.936Z。
+> 由 `node scripts/insights-report.ts` 生成于 2026-12-15T04:00:08.936Z。
 > 只含计数、工具名、命令动词、相对路径与归一化错误签名；不含 prompt、助手原文、绝对路径与凭据。
 
 ## 样本
@@ -62,4 +62,4 @@
 
 （无）
 
-复现：`node scripts/insights-report.mjs --out docs/insights.md`
+复现：`node scripts/insights-report.ts --out docs/insights.md`

@@ -9,10 +9,10 @@
 
 ## 决策
 
-- **`package.json` 的 `version` 是唯一事实来源**，遵循 SemVer。`core/version.js` 放平台无关的解析、比较、递增（`bumpVersion`）与 CHANGELOG 文本维护；`src/version.js` 负责读 `package.json`、一致性检查、递增并写文件、打附注标签。
-- **各入口只派生不复制**：`geini --version` / `geini version`、TUI 欢迎卡片、Web `/api/state` 与 `/api/version`、内置 MCP 的 `serverInfo.version` 都读取 `src/version.js`；单文件构建在编译期用 `--define process.env.GEINI_BUILD_VERSION` 注入同一份版本作为兜底。
-- **发布流程**：`geini version bump <release>`（简写 `geini version <release>`、`geini version --set x.y.z`）或 `node scripts/version.mjs <release>` 同时更新 `package.json` 与 `CHANGELOG.md`（把 `[Unreleased]` 段落搬到新版本下，或用 `--notes` 指定摘要）；`--dry-run` 只计算；`--tag` 先预检工作树干净，再写文件、提交并打 `v<version>` 附注标签。工作树不干净时在写文件前就报错，不留下"版本号改了但没打上标签"的半成品。
-- **一致性可校验**：`geini version check` / `npm run version:check` 校验 `package.json` 合法且 `CHANGELOG.md` 最新条目与它一致，`test/verify.js` 也将其纳入回归。
+- **`package.json` 的 `version` 是唯一事实来源**，遵循 SemVer。`core/version.ts` 放平台无关的解析、比较、递增（`bumpVersion`）与 CHANGELOG 文本维护；`src/version.ts` 负责读 `package.json`、一致性检查、递增并写文件、打附注标签。
+- **各入口只派生不复制**：`geini --version` / `geini version`、TUI 欢迎卡片、Web `/api/state` 与 `/api/version`、内置 MCP 的 `serverInfo.version` 都读取 `src/version.ts`；单文件构建在编译期用 `--define process.env.GEINI_BUILD_VERSION` 注入同一份版本作为兜底。
+- **发布流程**：`geini version bump <release>`（简写 `geini version <release>`、`geini version --set x.y.z`）或 `node scripts/version.ts <release>` 同时更新 `package.json` 与 `CHANGELOG.md`（把 `[Unreleased]` 段落搬到新版本下，或用 `--notes` 指定摘要）；`--dry-run` 只计算；`--tag` 先预检工作树干净，再写文件、提交并打 `v<version>` 附注标签。工作树不干净时在写文件前就报错，不留下"版本号改了但没打上标签"的半成品。
+- **一致性可校验**：`geini version check` / `npm run version:check` 校验 `package.json` 合法且 `CHANGELOG.md` 最新条目与它一致，`test/verify.ts` 也将其纳入回归。
 - 不支持降级（`--set` 目标必须高于当前版本），已存在的 CHANGELOG 条目拒绝重复写入。
 
 ## 备选方案
@@ -31,6 +31,6 @@
 
 ## 验证
 
-- `node test/verify.js`：`version: semver ...`、`version: changelog ...`、`version: app version ...`、`version: cli ...`、`version: script ...`、`version: built-in mcp ...`、`version: web ...` 用例。
-- `node scripts/version.mjs --check` 退出码为 0。
-- `node bin/geini.js --version` 输出 `geini work <package.json version>`。
+- `node test/verify.ts`：`version: semver ...`、`version: changelog ...`、`version: app version ...`、`version: cli ...`、`version: script ...`、`version: built-in mcp ...`、`version: web ...` 用例。
+- `node scripts/version.ts --check` 退出码为 0。
+- `node bin/geini.ts --version` 输出 `geini work <package.json version>`。

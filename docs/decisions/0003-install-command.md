@@ -11,7 +11,7 @@
 
 ## 决策
 
-1. **装命令的逻辑放在 `src/install.js`，入口在 `start.js`**：`start.js` 每次启动都会尝试装一次（幂等，已经装好就静默跳过）；也可以显式跑 `node start.js install` 或 `geini install`。
+1. **装命令的逻辑放在 `src/install.ts`，入口在 `start.ts`**：`start.ts` 每次启动都会尝试装一次（幂等，已经装好就静默跳过）；也可以显式跑 `node start.ts install` 或 `geini install`。
 2. **只往「已经在 PATH 里、且当前用户可写」的目录装**：
    - Windows：`%LOCALAPPDATA%\Microsoft\WindowsApps` → `%APPDATA%\npm` → `%ProgramFiles%\nodejs` → `%SystemRoot%\System32`
    - macOS/Linux：`/usr/local/bin` → `/usr/bin` → `~/.local/bin` → `~/bin`
@@ -23,7 +23,7 @@
 
 ## 后果
 
-- 跑过 `node start.js`（或 `start.bat`）之后，终端里可以直接敲 `geini`，等价于 `node <仓库>/bin/geini.js`。
+- 跑过 `node start.ts`（或 `start.bat`）之后，终端里可以直接敲 `geini`，等价于 `node <仓库>/bin/geini.ts`。
 - 垫片里记着 node 的绝对路径：换了 node 版本管理器且路径变了的话，重跑一次 `geini install` 就能刷新。
-- `src/cli.js` 用动态 `import()` 载入 `src/install.js`，普通启动不额外加载文件系统的活。
-- 测试里给 start.js 的子进程传 `GEINI_NO_INSTALL=1`，避免测试顺手往真实 bin 目录里写东西。
+- `src/cli.ts` 用动态 `import()` 载入 `src/install.ts`，普通启动不额外加载文件系统的活。
+- 测试里给 start.ts 的子进程传 `GEINI_NO_INSTALL=1`，避免测试顺手往真实 bin 目录里写东西。

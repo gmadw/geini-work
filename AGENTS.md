@@ -2,35 +2,37 @@
 
 ## 谁该读这份文件
 
-**读者**：任何在本仓库工作的编码智能体——包括 geini 自己（`src/system-prompt.js` 的 `PROJECT_FILES = ['AGENTS.md', 'GEINI.md']` 会把本文件注入为 `# Project instructions`），以及其他按同名约定读取项目说明的宿主。
+**读者**：任何在本仓库工作的编码智能体——包括 geini 自己（`src/system-prompt.ts` 的 `PROJECT_FILES = ['AGENTS.md', 'GEINI.md']` 会把本文件注入为 `# Project instructions`），以及其他按同名约定读取项目说明的宿主。
 
-**维护权**：本文件由维护者维护；智能体默认只读不写，只有维护者明确要求修改时才更新。修改文件规模清单后运行 `node scripts/arch-check.mjs` 校验（`--report` 可看逐项对照），避免文档与代码漂移。
+**维护权**：本文件由维护者维护；智能体默认只读不写，只有维护者明确要求修改时才更新。修改文件规模清单后运行 `node scripts/arch-check.ts` 校验（`--report` 可看逐项对照），避免文档与代码漂移。
 
 **事实来源优先级**：本文件 > `README.md`（用法与能力说明）> `docs/`（记录与报告）。`docs/` 里与本文件冲突的内容以本文件为准；`docs/SOP.md` 是外部模板，**不适用于本仓库**（见该文件顶部说明）。
 
 ## 项目定位
 
-`geini work` 是一个零依赖的终端 coding agent：Node ≥ 22、纯 ESM、无任何 npm 运行时依赖。
+`geini work` 是一个零依赖的终端 coding agent：Node ≥ 22.18、纯 ESM、TypeScript 源码直接运行（Node 原生类型剥离），无任何 npm 运行时依赖。
 
 ## 硬约束（可机器校验，违反即视为未完成）
 
 | 约束 | 校验方式 |
 |---|---|
-| 不引入运行时依赖：`package.json` 的 `dependencies` 必须为空，只能用 `node:` 内置模块 | `node scripts/dep-health.mjs` 报告"运行时依赖"与"Node 内置模块"清单 |
-| `core/**/*.js` 平台无关：不得 import `node:*`、不得出现 `process`、不得 `require(` | `test/verify.js` 用例 `core: platform-neutral modules never import node built-ins` |
-| ESM only：只用 `import` / `export` | `package.json` 的 `"type": "module"`；`test/verify.js` 对 `mcp/*.mjs` 断言无 `require(` |
-| `src/*` 兼容 shim 必须逐个导出与 `core/` 完全相同的实现，不得各写一份 | `test/verify.js` 用例 `core: src shims re-export the exact same implementations` |
-| `bin/geini.js` 首行不能是 `#!` | `test/verify.js` 用例 `entry: bin/geini.js has no shebang` |
-| 默认只监听 `127.0.0.1`；监听非 loopback 地址必须同时给 token | `src/web-server.js` 启动前校验，缺 token 直接抛错 |
-| 无人值守宿主默认不得使用 `acceptEdits` / `bypassPermissions`，除非按场景显式 opt-in。**哪些宿主算无人值守，以"安全底线"的宿主清单为唯一事实来源**；清单外的新宿主必须显式表态 | `test/verify.js` 用例 `permissions: unattended hosts refuse elevated modes`、`permissions: unattended grant is explicit, per-mode and never implicit`、`permissions: every Agent host gates elevated modes or is explicitly exempt`、`permissions: grant travels host → agent → subagent`、`permissions: cron grant is per job, not per daemon`、`permissions: Task subagent inherits the parent grant but never widens it`、`permissions: acp never accepts an unattended grant`、`acp: server refuses to start with an elevated mode`、`cli: non-interactive -p refuses elevated modes from flag and config`、`cli: --allow-unattended opts in per invocation and announces itself` |
-| 新增能力必须补 `test/verify.js` 用例 | 由评审与 `node test/verify.js` 的 0 failed 共同保证 |
-| 结构守卫：`core/` 平台无关、无反向分层、无依赖环；超限基线文件只减不增，新增文件 ≤350 行 | `npm run arch`（`scripts/arch-check.mjs`）；`test/verify.js` 的 `arch:` 用例 |
+| 不引入运行时依赖：`package.json` 的 `dependencies` 必须为空，只能用 `node:` 内置模块 | `node scripts/dep-health.ts` 报告"运行时依赖"与"Node 内置模块"清单 |
+| `core/**/*.ts` 平台无关：不得 import `node:*`、不得出现 `process`、不得 `require(` | `test/verify.ts` 用例 `core: platform-neutral modules never import node built-ins` |
+| TypeScript 源码直跑：只用可擦除语法（不用 enum / namespace / 参数属性），不引入构建步骤；`strict:false` 下 `tsc --noEmit` 必须 0 error | `npm run typecheck`（`tsc -p tsconfig.json --noEmit`） |
+| 相对导入说明符写 `.ts` / `.mts` 扩展名（`test/fixtures/*.mjs` 与外部技能脚本例外） | `npm run specifiers:check`（`scripts/fix-specifiers.ts --check`） |
+| ESM only：只用 `import` / `export` | `package.json` 的 `"type": "module"`；`test/verify.ts` 对 `mcp/*.mts` 断言无 `require(` |
+| `src/*` 兼容 shim 必须逐个导出与 `core/` 完全相同的实现，不得各写一份 | `test/verify.ts` 用例 `core: src shims re-export the exact same implementations` |
+| `bin/geini.ts` 首行不能是 `#!` | `test/verify.ts` 用例 `entry: bin/geini.ts has no shebang` |
+| 默认只监听 `127.0.0.1`；监听非 loopback 地址必须同时给 token | `src/web-server.ts` 启动前校验，缺 token 直接抛错 |
+| 无人值守宿主默认不得使用 `acceptEdits` / `bypassPermissions`，除非按场景显式 opt-in。**哪些宿主算无人值守，以"安全底线"的宿主清单为唯一事实来源**；清单外的新宿主必须显式表态 | `test/verify.ts` 用例 `permissions: unattended hosts refuse elevated modes`、`permissions: unattended grant is explicit, per-mode and never implicit`、`permissions: every Agent host gates elevated modes or is explicitly exempt`、`permissions: grant travels host → agent → subagent`、`permissions: cron grant is per job, not per daemon`、`permissions: Task subagent inherits the parent grant but never widens it`、`permissions: acp never accepts an unattended grant`、`acp: server refuses to start with an elevated mode`、`cli: non-interactive -p refuses elevated modes from flag and config`、`cli: --allow-unattended opts in per invocation and announces itself` |
+| 新增能力必须补 `test/verify.ts` 用例 | 由评审与 `node test/verify.ts` 的 0 failed 共同保证 |
+| 结构守卫：`core/` 平台无关、无反向分层、无依赖环；超限基线文件只减不增，新增文件 ≤350 行 | `npm run arch`（`scripts/arch-check.ts`）；`test/verify.ts` 的 `arch:` 用例 |
 
-可选加速产物是**允许的例外**：多平台 ripgrep 二进制（`vendor/rg/`）与 `dist/` 里的原生单文件（`scripts/build-cli.mjs` 用 bun 编译）属于构建物，不写进 `dependencies`；缺失时 CLI / Web 必须回退到纯 JS 实现。
+可选加速产物是**允许的例外**：多平台 ripgrep 二进制（`vendor/rg/`）与 `dist/` 里的原生单文件（`scripts/build-cli.ts` 用 bun 编译）属于构建物，不写进 `dependencies`；缺失时 CLI / Web 必须回退到纯 JS 实现。
 
 ## 约定（需要判断，不做机器校验）
 
-- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。以下既有超限文件（当前行数：`web/app.js` 4886、`src/agent.js` 4408、`src/web-server.js` 1692、`src/cli.js` 1315、`web/panel.js` 1251、`src/tui.js` 1237、`src/repl.js` 1195、`src/mcp.js` 767、`web/view.js` 740、`src/cron.js` 720、`src/tools.js` 718、`src/voice.js` 669、`src/web.js` 645、`src/assistant.js` 555、`src/acp.js` 515、`web/provider.js` 514、`web/cron-modal.js` 506、`mcp/_lib/sessions.mjs` 485、`core/ledger.js` 475、`src/config.js` 464、`core/advisor.js` 456、`web/base-url-menu.js` 452、`src/acp-stdio-client.js` 428、`src/session.js` 412、`src/extensions.js` 404、`core/goal.js` 400、`core/ledger-render.js` 400、`src/acp-stdio.js` 388、`src/advisor.js` 387、`core/tui/keys.js` 386、`src/assistant-tools.js` 384、`web/format.js` 360）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务；基线以 `scripts/arch-check.mjs` 的 `OVERSIZE_BUDGET` 为准。
+- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。以下既有超限文件（当前行数：`web/app.ts` 4960、`src/agent.ts` 4621、`src/web-server.ts` 1728、`src/cli.ts` 1320、`web/panel.ts` 1251、`src/repl.ts` 1247、`src/tui.ts` 1235、`web/view.ts` 740、`src/tools.ts` 728、`src/cron.ts` 717、`src/web.ts` 647、`src/acp.ts` 521、`web/provider.ts` 514、`web/cron-modal.ts` 506、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 467、`core/advisor.ts` 456、`src/acp-stdio-client.ts` 455、`web/base-url-menu.ts` 452、`src/mcp.ts` 440、`src/session.ts` 430、`core/goal.ts` 400、`core/ledger-render.ts` 400、`src/acp-stdio.ts` 388、`src/advisor.ts` 387、`src/extensions.ts` 386、`src/voice.ts` 381、`web/format.ts` 360）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务；基线以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为准。
 - 空 `catch` 必须写注释说明为什么可以忽略。
 - 错误信息面向使用者，写清"发生了什么 + 怎么改"。
 - 公共函数尽量可测试：把纯逻辑与 IO 分开。
@@ -39,42 +41,44 @@
 ## 目录约定
 
 ```
-bin/geini.js          入口（首行无 shebang）
-core/*.js             平台无关内核（宽度 / 渲染 / 会话 / 压缩 / provider / 协议 / 账本 / 权限 / 守卫 / 差异 / 进度 /
+bin/geini.ts          入口（首行无 shebang）
+core/*.ts             平台无关内核（宽度 / 渲染 / 会话 / 压缩 / provider / 协议 / 账本 / 权限 / 守卫 / 差异 / 进度 /
                       分块 / 消化 reduce）
-core/tui/*.js         平台无关 TUI（document / frame / rows / keys / select / suggest / table / palette / wordmark …）
-core/providers/*.js   模型协议适配：anthropic（Messages）/ openai（Chat Completions）/ responses /
+core/tui/*.ts         平台无关 TUI（document / frame / rows / keys / select / suggest / table / palette / wordmark …）
+core/providers/*.ts   模型协议适配：anthropic（Messages）/ openai（Chat Completions）/ responses /
                       dashscope / zai-agent
-core/session/*.js     会话事件、压缩与工具检查点、中断修复（恢复优先复用已完成结果）
-core/text/*.js        宽度计算
-core/highlight/*.js   语法高亮
-core/insights/*.js    数据飞轮内核（度量 / 签名 / 蒸馏 / 记忆排序 / 候选队列 / 渲染）
-core/assistant/*.js   助理（Router）内核（路由表 / 派发计划 / 任务上下文 / 时间线 / 闭环 / 版本回退）
-core/trace-export.js  账本事件 → OTLP/JSON trace 适配（零依赖，只读导出）
-src/*.js              Node 适配层，一个模块一个主题（agent / tools / mcp / acp / web-server / cron / digest / plugins …）
-src/agent/*.js        Agent.send() 协作者（轮次准入 turn-gates / 模型请求 request-runner）
-src/session-wal.js    工具结果 sidecar WAL；主会话提交配对的 tool_result 后清理对应检查点
-src/tool-registry.js  runtime 工具注册表实例（同名不同定义冲突，全局表仅兼容回退）
-src/web-router.js     Web 路由表；src/web-routes/*.js 按域拆分的 API handlers
-src/tui-*.js 等       兼容 shim，实现一律来自 core/（另有 transcript / compact / commands / api-url / sse /
+core/session/*.ts     会话事件、压缩与工具检查点、中断修复（恢复优先复用已完成结果）
+core/text/*.ts        宽度计算
+core/highlight/*.ts   语法高亮
+core/insights/*.ts    数据飞轮内核（度量 / 签名 / 蒸馏 / 记忆排序 / 候选队列 / 渲染）
+core/assistant/*.ts   助理（Router）内核（路由表 / 派发计划 / 任务上下文 / 时间线 / 闭环 / 版本回退）
+core/trace-export.ts  账本事件 → OTLP/JSON trace 适配（零依赖，只读导出）
+src/*.ts              Node 适配层，一个模块一个主题（agent / tools / mcp / acp / web-server / cron / digest / plugins …）
+src/agent/*.ts        Agent.send() 协作者（轮次准入 turn-gates / 模型请求 request-runner）
+src/session-wal.ts    工具结果 sidecar WAL；主会话提交配对的 tool_result 后清理对应检查点
+src/tool-registry.ts  runtime 工具注册表实例（同名不同定义冲突，全局表仅兼容回退）
+src/web-router.ts     Web 路由表；src/web-routes/*.ts 按域拆分的 API handlers
+src/tui-*.ts 等       兼容 shim，实现一律来自 core/（另有 transcript / compact / commands / api-url / sse /
                       model-probe / openai / responses）
-mcp/*.mjs             项目级内置 MCP 服务器（零依赖、只读；`_` 前缀文件与子目录是共享库，不被发现）
+mcp/*.mts             项目级内置 MCP 服务器（零依赖、只读；`_` 前缀文件与子目录是共享库，不被发现）
 mcp/mcp.json          可选清单：覆盖 / 禁用（"disabled": true）/ 新增内置服务器
 web/                  浏览器 UI 与 PWA manifest（只依赖 `/core/*` 与 `/api/*`）
 skills/               项目级技能（受版本控制）。geini work 会把 `<cwd>/skills` 作为第一优先级技能目录加载，
                       改动会直接影响本仓库会话里可用的技能
-test/verify.js        测试主入口（全部用例；支持 --filter/--grep，过滤只适合独立前缀）
-test/harness.mjs      测试 harness（createChecker / parseFilter / matchesFilter）
-test/bench.mjs        性能基准
-test/workload.mjs     TUI / 工具工作负载
+test/verify.ts        测试主入口（全部用例；支持 --filter/--grep，过滤只适合独立前缀）
+test/harness.ts      测试 harness（createChecker / parseFilter / matchesFilter）
+test/bench.ts        性能基准
+test/workload.ts     TUI / 工具工作负载
 test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP、memory-eval.json）
 scripts/              build-cli、arch-check、memory-eval、dep-health、insights-report、long-task-quality、version
 docs/                 架构评审、依赖体检、洞察报告、长任务质量、决策记录（decisions/）、特性规格（features/）、
                       讨论（discussions/）、预览图（preview/）
 vendor/rg/            多平台 ripgrep 二进制
 BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
-根启动器              geini（POSIX）、geini.cmd / geini-web.cmd / start.cmd（Windows）、start.js
+根启动器              geini（POSIX）、geini.cmd / geini-web.cmd / start.cmd（Windows）、start.ts
 ```
+
+例外：`test/fixtures/*.mjs`（测试夹具）与 `skills/skill-creator/scripts/lint-skill.js` 保持 JS / MJS，不在 TS 迁移范围内。
 
 ### 不要当成项目代码的目录
 
@@ -88,8 +92,8 @@ BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
 - **项目约定**：`AGENTS.md` 优先，其次 `GEINI.md`，取第一个存在的注入为 `# Project instructions`。
 - **用户档案**：`~/.geini/USER.md`，跨工作区共享；工作区里的 `USER.md` 不读取。
 - **长期记忆**：`~/.geini/projects/<workspace>-<hash>/memory.md` 是热层（进提示）；压缩时被挤出的过期/超上限条目移入同目录的 `memory.cold.md`（不进提示，仍可被 `Memory` 的 `recall` 检索）。被上下文压缩驱逐的消息原文保留在会话文件的 `compaction` 事件里，`Recall` 工具按关键词回取。会话记录在同目录的 `sessions/*.jsonl`。**仓库根的 `memory/` 与此无关。**
-- **记忆元数据与排序**：记忆行尾可追加 `<!-- geini-meta {"importance":1-5,"invalidAt":"...","supersededBy":"..."} -->`（旧解析兼容，失效条目会被过滤）；`memoryRankingMode` 默认 `bm25`，必要时可设 `legacy` 回退，`GEINI_MEMORY_RANKING` 可覆盖。改动打分后运行 `npm run memory:eval` 并保留 `test/verify.js` 用例。
-- **MCP 三层**，优先级从低到高：`<cwd>/mcp/*.mjs`（项目内置）< `~/.geini/plugins/*/plugin.json` < `~/.geini/mcp.json`。后层同名条目覆盖前层；写 `null` 或 `{ "disabled": true }` 是墓碑，会屏蔽前层的同名服务器。内置服务器同样**默认关闭**，发现阶段只读目录名，不 spawn 进程。
+- **记忆元数据与排序**：记忆行尾可追加 `<!-- geini-meta {"importance":1-5,"invalidAt":"...","supersededBy":"..."} -->`（旧解析兼容，失效条目会被过滤）；`memoryRankingMode` 默认 `bm25`，必要时可设 `legacy` 回退，`GEINI_MEMORY_RANKING` 可覆盖。改动打分后运行 `npm run memory:eval` 并保留 `test/verify.ts` 用例。
+- **MCP 三层**，优先级从低到高：`<cwd>/mcp/*.mjs` 或 `*.mts`（项目内置）< `~/.geini/plugins/*/plugin.json` < `~/.geini/mcp.json`。后层同名条目覆盖前层；写 `null` 或 `{ "disabled": true }` 是墓碑，会屏蔽前层的同名服务器。内置服务器同样**默认关闭**，发现阶段只读目录名，不 spawn 进程。
 - **技能目录优先级**：`<cwd>/skills` > `~/.geini/skills` > `~/.agents/skills`（可用 `GEINI_AGENTS_HOME` 改）> 插件附加目录。
 - **钩子事件**：`SessionStart` / `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop`。`SessionStart` 与 `UserPromptSubmit` 可通过 `hookSpecificOutput.enableMcp` / `enableSkills` 按名字开启扩展。
 
@@ -97,7 +101,7 @@ BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
 
 - 会话主文件是 append-only JSONL；工具检查点先写入旁边的 `.wal` 文件，配对的 `tool_result` 提交到主会话后才清理 WAL，不把暂存检查点混入正常事件流。
 - Agent 每完成一个工具就记录检查点。恢复时合并主会话与 WAL：已完成工具复用原结果，未完成工具标记为“执行中断”，**不得自动重放**，避免副作用工具绕过权限或重复执行。
-- 改动会话恢复逻辑必须覆盖“批次中途崩溃、部分结果已提交、正常提交后 WAL 清理”三类路径；真实进程崩溃回归在 `test/long-task-p1.js`。
+- 改动会话恢复逻辑必须覆盖“批次中途崩溃、部分结果已提交、正常提交后 WAL 清理”三类路径；真实进程崩溃回归在 `test/long-task-p1.ts`。
 - 决策账本可导出为 OTLP/JSON trace：`geini why --format otlp --out trace.json`。导出只读账本，不引入 OpenTelemetry SDK 或运行时依赖。
 
 ## 验证要求
@@ -105,19 +109,19 @@ BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
 **每次改动必跑**：
 
 ```bash
-node test/verify.js     # 全部用例，必须 0 failed
+node test/verify.ts     # 全部用例，必须 0 failed
 ```
 
 **按触发条件补跑**：
 
 ```bash
-node test/bench.mjs                                           # 改到 Grep、启动路径或热循环
-node test/workload.mjs                                        # 改到 core/tui、工具执行或进度渲染
-node test/long-task-p1.js                                     # 改到会话恢复 / checkpoint / sidecar WAL / 墙钟预算
+node test/bench.ts                                           # 改到 Grep、启动路径或热循环
+node test/workload.ts                                        # 改到 core/tui、工具执行或进度渲染
+node test/long-task-p1.ts                                     # 改到会话恢复 / checkpoint / sidecar WAL / 墙钟预算
 npm run arch                                                  # 改到导入关系/新增模块/文件规模（结构、环、行数棘轮）
 npm run memory:eval                                           # 改到记忆排序 / BM25 / 失效标记
-node scripts/dep-health.mjs --out docs/dependency-health.md   # 新增/移动模块或改依赖
-node scripts/insights-report.mjs --out docs/insights.md       # 改了账本字段、度量或经验规则
+node scripts/dep-health.ts --out docs/dependency-health.md   # 新增/移动模块或改依赖
+node scripts/insights-report.ts --out docs/insights.md       # 改了账本字段、度量或经验规则
 ```
 
 不允许宣称"完成"而没有测试输出。修 bug 先复现、再定位根因、最后修。
@@ -125,7 +129,7 @@ node scripts/insights-report.mjs --out docs/insights.md       # 改了账本字�
 ## 安全底线
 
 - 默认只监听 `127.0.0.1`；对外暴露需显式指定 host 与 token。
-- **宿主清单（唯一事实来源）**：谁算"有人在旁边"只认这张表。新增宿主必须在这里落一行，并在 `test/verify.js` 里过闸门或进带理由的豁免名单。
+- **宿主清单（唯一事实来源）**：谁算"有人在旁边"只认这张表。新增宿主必须在这里落一行，并在 `test/verify.ts` 里过闸门或进带理由的豁免名单。
 
   | 宿主 | 有人值守？ | 闸门与提问通道 |
   |---|---|---|
@@ -141,7 +145,7 @@ node scripts/insights-report.mjs --out docs/insights.md       # 改了账本字�
   | `geini web`（非 loopback + token） | **否** | 启动闸门 + `/api/mode` 切换时再过一次；token 持有者不等于操作者 |
   | `web-commands`（只跑斜杠命令） | — | 豁免：不经过工具授权，没有可放行的写操作 |
 
-- `permissionMode` 为 `acceptEdits` 或 `bypassPermissions` 时会在**提问之前**直接放行，因此无人值守宿主默认拒绝这两种模式：`core/permissions.js` 的 `assertModeForHost()` 在入口抛错。**判定"有人在旁边"与"提问通道能不能用"必须用同一个谓词**（`src/host-tty.js` 的 `isInteractiveHost()`：stdin 与 stdout 都是 TTY）——否则会出现"闸门判无人值守、提问却阻塞等 stdin 并把提示写进管道"的矛盾。
+- `permissionMode` 为 `acceptEdits` 或 `bypassPermissions` 时会在**提问之前**直接放行，因此无人值守宿主默认拒绝这两种模式：`core/permissions.ts` 的 `assertModeForHost()` 在入口抛错。**判定"有人在旁边"与"提问通道能不能用"必须用同一个谓词**（`src/host-tty.ts` 的 `isInteractiveHost()`：stdin 与 stdout 都是 TTY）——否则会出现"闸门判无人值守、提问却阻塞等 stdin 并把提示写进管道"的矛盾。
 - 无人值守 + `default` / `plan` 不是"半自动"：提问通道恒为拒绝，所以 `default` 下写操作必被拒、`plan` 下只有只读工具能过。想让无人值守任务真的写文件，只能显式授权。授权也要选对模式：`acceptEdits` 只放行 Write / Edit，无人值守下 `Bash`、`Task` 等仍会被拒；要跑命令或派子代理得授 `bypassPermissions`。
 - **授权必须沿 宿主 → Agent → 子代理 逐层传递**：宿主把授权交给 `assertModeForHost()` 之后，还必须作为 `unattendedGrant` 传给 `new Agent(...)`，Task 子代理与 Route 执行 Agent 再从父 Agent 继承。漏传一层的后果是账本记成"未授权"，而且被授权的运行反而派不了子代理（子代理拿空授权过不了闸）。
 - **无人值守自动批准必须显式 opt-in，且粒度跟着场景走**（`parseUnattendedGrant` / `allowsUnattendedMode`）：
@@ -157,6 +161,6 @@ node scripts/insights-report.mjs --out docs/insights.md       # 改了账本字�
 
   授权只认点名模式：`bypassPermissions` 覆盖 `acceptEdits`，反向不成立；笔误（如 `bypass`）当场报错，不会静默当成"未授权"。**授权不读 `config.json`、不读环境变量**——配置里的 `permissionMode` 是全局的，写一次会让所有无人值守宿主一起变成全自动（cron 的 job 级授权存在 `~/.geini/cron.json`，那是授权的载体，不是全局配置）。
 - **授权生效时必须留痕**：stderr 打印 `[unattended] …`；账本 `turn_start` 记 `unattended` 与 `unattendedGrant`。子代理与 Route 执行 Agent 没有自己的会话（`session: null`），所以它们必须在**父会话**账本里留下 `subagent_start` / `subagent_end`（含任务标识、mode、`unattended`、`unattendedGrant`）——否则"授权在子代理里生效"事后查不出来。
-- 新增无人值守宿主时必须给 `Agent` 传 `unattended: true`、调 `assertModeForHost()`、把授权传下去；漏传 `interactive` 一律按无人值守处理。`test/verify.js` 的 `permissions: every Agent host gates elevated modes or is explicitly exempt` 会枚举 `src/` 里所有 `new Agent(` 的宿主逐个校验——按宿主校验，不是按 `ask: async () => 'n'` 的写法校验。
+- 新增无人值守宿主时必须给 `Agent` 传 `unattended: true`、调 `assertModeForHost()`、把授权传下去；漏传 `interactive` 一律按无人值守处理。`test/verify.ts` 的 `permissions: every Agent host gates elevated modes or is explicitly exempt` 会枚举 `src/` 里所有 `new Agent(` 的宿主逐个校验——按宿主校验，不是按 `ask: async () => 'n'` 的写法校验。
 - `assertModeForHost()` 的 `grantHint` 要覆盖新宿主：给出与该宿主匹配的授权方式，别让 cron / web 场景收到"加 `--allow-unattended`"这种错指引。
 - 不把密钥、token、Cookie 写入日志、会话记录或记忆文件。

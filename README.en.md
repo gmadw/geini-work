@@ -6,14 +6,14 @@ English | [简体中文](README.md)
 
 geini work is a zero-runtime-dependency coding agent that packs terminal efficiency, an intuitive browser workbench, permission controls, long-task recovery, and process auditing into one core. You can ask it to read code, edit files, run tests, call tools, and coordinate sub-agents — and inspect at any time why it acted that way and what it actually did.
 
-**Node.js ≥ 22 · zero runtime dependencies · terminal + browser · [MIT License](LICENSE)**
+**Node.js ≥ 22.18 · zero runtime dependencies · TypeScript source · terminal + browser · [MIT License](LICENSE)**
 
 > Repository: <https://gitcode.com/gmadw/geini-work>  
 > Copyright (c) 2026 gmadw · open source under the [MIT License](LICENSE)
 
 ## Why geini work
 
-- **Lightweight startup, no dependency drag**: only Node.js 22+ is required; `dependencies` is empty, so the source runs as-is. A `--mock` offline entry point makes installation, migration, and troubleshooting simpler.
+- **Lightweight startup, no dependency drag**: only Node.js 22.18+ is required; TypeScript sources run directly via Node native type stripping with no build step; `dependencies` is empty, so the source runs as-is. A `--mock` offline entry point makes installation, migration, and troubleshooting simpler.
 - **One core, two productive surfaces**: TUI / REPL suits immersive terminal work, while Web / PWA suits visual management; sessions, tools, permissions, and the ledger are not two separate implementations.
 - **Resilient long tasks — interruption does not mean starting over**: multi-round windows, context compaction, truncation continuation, budget wrap-up, and stale-loop protection work together. Tool-level checkpoints plus a sidecar WAL keep completed results across crash recovery and never replay unfinished tools.
 - **Automation with boundaries, delegated power with evidence**: four permission modes, write confirmations, mandatory tokens for non-loopback access, and per-task explicit grants for unattended runs mean "can run automatically" never means "runs out of control".
@@ -55,8 +55,8 @@ geini work is a zero-runtime-dependency coding agent that packs terminal efficie
 
 ## Requirements and Quick Start
 
-- Node.js 22 or later.
-- No third-party npm dependencies to install.
+- Node.js 22.18 or later (native type stripping runs `.ts` sources directly; no build step).
+- No third-party npm dependencies are needed at runtime; run `npm install` for development type-checking (only `typescript` and `@types/node` devDependencies).
 - On Windows, Git Bash is preferred for POSIX commands when detected; otherwise `cmd.exe` is used.
 
 ```bash
@@ -65,13 +65,13 @@ export ANTHROPIC_API_KEY=sk-...
 # OpenAI-compatible protocol uses OPENAI_API_KEY
 
 # Interactive session
-node bin/geini.js
+node bin/geini.ts
 
 # One-shot run
-node bin/geini.js -p "Explain src/cli.js"
+node bin/geini.ts -p "Explain src/cli.ts"
 
 # Offline mock, no model requests
-node bin/geini.js --mock -p "inspect"
+node bin/geini.ts --mock -p "inspect"
 
 # Browser workbench
 npm run web
@@ -81,10 +81,10 @@ The start script can install `geini` as a terminal command:
 
 ```bash
 # Start directly
-node start.js
+node start.ts
 
 # Install as a terminal command, then use geini
-node start.js install
+node start.ts install
 geini install
 # On Windows you can also double-click start.cmd
 ```
@@ -525,9 +525,9 @@ MCP configuration lives in `~/.geini/mcp.json`:
 }
 ```
 
-Supports stdio, HTTP JSON, and HTTP SSE. Project `./mcp/*.mjs` files are also registered as built-in servers for the current workspace, but are not started by default. Configuration precedence is: built-in project servers, plugins, user-level; later layers can disable same-name servers with `null` or `disabled:true`.
+Supports stdio, HTTP JSON, and HTTP SSE. Project `./mcp/*.mjs` / `*.mts` files are also registered as built-in servers for the current workspace, but are not started by default. Configuration precedence is: built-in project servers, plugins, user-level; later layers can disable same-name servers with `null` or `disabled:true`.
 
-The project ships a built-in memory graph server `mcp/memory.mjs` (server name `memory`): it reads and writes `~/.geini/memory-mcp.jsonl` directly, with JSONL format and tool set compatible with MCP `server-memory`, no npm package or npx config needed; `MEMORY_FILE_PATH` overrides the default path. It is off by default; enable it with `/mcp on memory`, `@memory`, or the panel switch. `read_graph`, `search_nodes`, and `open_nodes` are read-only tools; `create_entities`, `create_relations`, `add_observations`, `delete_entities`, `delete_observations`, and `delete_relations` write files and go through write permission confirmation, and are blocked in plan mode. It also exposes `memory://knowledge-graph` (`application/json`, full entities and relations) through MCP resources, supports `resources/subscribe` and resource `title`; every successful write tool pushes `notifications/resources/updated` (matching the official server, including duplicate writes). All 9 tools include `title`, full `annotations` (`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`), `outputSchema`, and `structuredContent`, with return shapes aligned with official `server-memory`; cross-process writes use a JSON file lock with heartbeat, dead-process detection, and stale-lock expiry protection.
+The project ships a built-in memory graph server `mcp/memory.mts` (server name `memory`): it reads and writes `~/.geini/memory-mcp.jsonl` directly, with JSONL format and tool set compatible with MCP `server-memory`, no npm package or npx config needed; `MEMORY_FILE_PATH` overrides the default path. It is off by default; enable it with `/mcp on memory`, `@memory`, or the panel switch. `read_graph`, `search_nodes`, and `open_nodes` are read-only tools; `create_entities`, `create_relations`, `add_observations`, `delete_entities`, `delete_observations`, and `delete_relations` write files and go through write permission confirmation, and are blocked in plan mode. It also exposes `memory://knowledge-graph` (`application/json`, full entities and relations) through MCP resources, supports `resources/subscribe` and resource `title`; every successful write tool pushes `notifications/resources/updated` (matching the official server, including duplicate writes). All 9 tools include `title`, full `annotations` (`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`), `outputSchema`, and `structuredContent`, with return shapes aligned with official `server-memory`; cross-process writes use a JSON file lock with heartbeat, dead-process detection, and stale-lock expiry protection.
 
 ### Plugins and hooks
 
@@ -561,7 +561,7 @@ The top of injected memory states its priority: session and project instructions
 
 Cross-session distilled experience first enters a candidate queue; only `geini memory review --accept <id>` writes it to `memory.md`. Before writing, deterministic conflict detection runs (same topic, opposite polarity): when hit, the new entry is not written and the conflicting entry is mirrored into the review queue — `--reject` on the mirrored candidate invalidates the old entry, after which the new entry can be written.
 
-To connect geini memory to a knowledge graph, the built-in `mcp/memory.mjs` (server name `memory`) reads and writes `~/.geini/memory-mcp.jsonl` directly, with tools and JSONL format compatible with MCP `server-memory` and no extra install of `@modelcontextprotocol/server-memory`. You can also use `npm run memory:mirror` or `node scripts/memory-mirror.mjs` to one-way export project/global hot and cold memory (optionally opencode graphs and session records) into that file: converted to `{"type":"entity"|"relation",...}` JSONL, atomically written to `~/.geini/memory-mcp.jsonl` by default, without modifying `memory.md`. `memory-mirror` atomically replaces the whole file, so if you also modify the graph with the built-in `memory` write tools, running the mirror again overwrites those writes unless you pass `--keep-existing` or disable the scheduled mirror. For scheduled sync, use the built-in cron task that makes no model calls: `geini cron add --schedule "daily 03:00" --kind memory-mirror`; add `--out <jsonl>` for a custom target path; see `node scripts/memory-mirror.mjs --help` for `--sessions`, `--session <id>`, and other flags.
+To connect geini memory to a knowledge graph, the built-in `mcp/memory.mts` (server name `memory`) reads and writes `~/.geini/memory-mcp.jsonl` directly, with tools and JSONL format compatible with MCP `server-memory` and no extra install of `@modelcontextprotocol/server-memory`. You can also use `npm run memory:mirror` or `node scripts/memory-mirror.ts` to one-way export project/global hot and cold memory (optionally opencode graphs and session records) into that file: converted to `{"type":"entity"|"relation",...}` JSONL, atomically written to `~/.geini/memory-mcp.jsonl` by default, without modifying `memory.md`. `memory-mirror` atomically replaces the whole file, so if you also modify the graph with the built-in `memory` write tools, running the mirror again overwrites those writes unless you pass `--keep-existing` or disable the scheduled mirror. For scheduled sync, use the built-in cron task that makes no model calls: `geini cron add --schedule "daily 03:00" --kind memory-mirror`; add `--out <jsonl>` for a custom target path; see `node scripts/memory-mirror.ts --help` for `--sessions`, `--session <id>`, and other flags.
 
 ## ACP, Verify, and Advisor
 
@@ -577,7 +577,7 @@ Local runner configuration lives in `~/.geini/acp_runners.json`:
 ```bash
 geini acp import
 geini acp agents
-geini acp run opencode "Explain src/cli.js"
+geini acp run opencode "Explain src/cli.ts"
 geini acp remove opencode
 ```
 
@@ -663,8 +663,8 @@ Unattended grants follow the task: tasks created in the Web UI write `permission
 ### Terminal command
 
 ```bash
-node start.js
-node start.js install
+node start.ts
+node start.ts install
 geini install
 ```
 
@@ -673,13 +673,13 @@ On Windows it installs as `start.cmd`; macOS/Linux use symlinks. Existing files 
 ### Executable artifacts
 
 ```bash
-node scripts/build-cli.mjs
-node scripts/build-cli.mjs --all
+node scripts/build-cli.ts
+node scripts/build-cli.ts --all
 ```
 
 - On Windows it can build `dist/geini.exe` with the runtime embedded.
 - Other platforms build a launcher using the local Node.js.
-- `bin/geini.js` remains directly runnable; building does not change the source entry point.
+- `bin/geini.ts` remains directly runnable; building does not change the source entry point.
 - `geini web` needs the `web/` static assets from the source directory.
 
 ## Version management
@@ -700,28 +700,28 @@ npm run version:check
 geini version bump patch --notes "- Fix error on exit"
 geini version patch --dry-run        # "bump" can also be omitted
 geini version --set 1.0.0 --tag      # set a target version; --tag commits and tags v1.0.0
-node scripts/version.mjs minor --dry-run
-node scripts/version.mjs --set 1.0.0 --tag
+node scripts/version.ts minor --dry-run
+node scripts/version.ts --set 1.0.0 --tag
 ```
 
 - `bump` supports `patch | minor | major | prerelease | prepatch | preminor | premajor`; `--prerelease-id beta` sets the prerelease identifier.
 - Without `--notes`, existing entries under `## [Unreleased]` in `CHANGELOG.md` are moved under the new version.
 - `--dry-run` only prints the result without modifying files or committing; `--tag` runs `git add`, `git commit`, and creates an annotated tag `v<version>` after writing files.
 - `--tag` requires a clean working tree before release (no uncommitted changes other than the `package.json` / `CHANGELOG.md` to be committed); otherwise it errors before changing the version and never leaves a half-tagged release state.
-- To refresh the version shown in the dependency health report after a release, run `node scripts/dep-health.mjs --out docs/dependency-health.md` again.
+- To refresh the version shown in the dependency health report after a release, run `node scripts/dep-health.ts --out docs/dependency-health.md` again.
 
 ## Project structure
 
 | Path | Responsibility |
 | --- | --- |
 | `bin/` | CLI entry point |
-| `src/agent.js` | Main execution loop, context, rounds, and loop guards |
-| `src/assistant*.js` | Assistant mode and task dispatch |
-| `src/tools.js` | Built-in tools and tool registry |
-| `src/shell-*.js` | Git Bash detection, shell selection, and cmd compatibility |
-| `src/llm.js`, `core/providers/` | Model protocol adapters |
+| `src/agent.ts` | Main execution loop, context, rounds, and loop guards |
+| `src/assistant*.ts` | Assistant mode and task dispatch |
+| `src/tools.ts` | Built-in tools and tool registry |
+| `src/shell-*.ts` | Git Bash detection, shell selection, and cmd compatibility |
+| `src/llm.ts`, `core/providers/` | Model protocol adapters |
 | `core/` | Platform-neutral core; importing Node built-ins is forbidden |
-| `core/version.js`, `src/version.js` | SemVer parse/compare/bump, CHANGELOG maintenance, and version consistency checks |
+| `core/version.ts`, `src/version.ts` | SemVer parse/compare/bump, CHANGELOG maintenance, and version consistency checks |
 | `CHANGELOG.md` | Release change records; the latest entry must match `package.json`'s `version` |
 | `web/` | Browser/PWA workbench |
 | `mcp/` | Built-in project MCP servers and shared libraries (including the built-in memory graph `memory`) |
@@ -739,15 +739,19 @@ node scripts/version.mjs --set 1.0.0 --tag
 npm run verify
 
 # Main suite and targeted regressions
-node test/verify.js
-node test/context-overflow.js
-node test/assistant-routing.js
-node test/round-continuation.js
-node test/shell-compat.js
+node test/verify.ts
+node test/context-overflow.ts
+node test/assistant-routing.ts
+node test/round-continuation.ts
+node test/shell-compat.ts
+
+# Type check and import specifier check
+npm run typecheck
+npm run specifiers:check
 
 # Benchmarks and dependency health
-node test/bench.mjs
-node scripts/dep-health.mjs --out docs/dependency-health.md
+node test/bench.ts
+node scripts/dep-health.ts --out docs/dependency-health.md
 ```
 
 Targeted tests cover:

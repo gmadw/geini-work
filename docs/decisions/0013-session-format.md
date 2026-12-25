@@ -11,7 +11,7 @@
 
 - 给每个事件加一个整数字段 `f`，值等于写入时的 `SESSION_FORMAT_VERSION`（当前为 1）。
 - 版本取**第一条可解析事件**的 `f`；缺失即视为 v0。
-- 读取时：`f > 当前版本` 直接报错并给出会话 id、文件路径与两端版本，拒绝按旧代码解释新文件；`f < 当前版本` 走 `core/session/format.js` 的相邻迁移链。
+- 读取时：`f > 当前版本` 直接报错并给出会话 id、文件路径与两端版本，拒绝按旧代码解释新文件；`f < 当前版本` 走 `core/session/format.ts` 的相邻迁移链。
 - v0 → v1 的迁移是"补上标记"，不改任何事件内容——所以老会话无需重写就能继续用，写回时自然带上 `f: 1`。
 - 迁移只做读取期转换，绝不原地重写已提交文件。
 
@@ -31,5 +31,5 @@
 
 ## 验证
 
-- `node test/verify.js`：`session format: new sessions carry the marker, v0 still resumes, future is refused`。
+- `node test/verify.ts`：`session format: new sessions carry the marker, v0 still resumes, future is refused`。
 - 回归：`session: fork ...`、`ledger: ...` 等既有用例必须保持绿。

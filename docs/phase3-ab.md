@@ -132,6 +132,6 @@ CodeAct 未进入主线：仓库中没有任何 CodeAct 工具、提示块或代
 # 确定性回归（主套件 770 用例 + 专项 7 套件）
 npm run verify
 # 真实模型 A/B（需有可用余额的官方 DeepSeek 密钥，通过环境变量 ANTHROPIC_AUTH_TOKEN 提供）
-node scripts/phase3-ab.mjs --model deepseek-flash-hr --useEnvKey anthropic --reps 12 --concurrency 3 --tag main3
-node scripts/phase3-ab-report.mjs --dir .tmp/phase3-ab/main3-deepseek-flash-hr
+node scripts/phase3-ab.ts --model deepseek-flash-hr --useEnvKey anthropic --reps 12 --concurrency 3 --tag main3
+node scripts/phase3-ab-report.ts --dir .tmp/phase3-ab/main3-deepseek-flash-hr
 ```

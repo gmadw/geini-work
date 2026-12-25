@@ -29,23 +29,23 @@ TUI 和 Web 各写一份布局算法，会出现同一张图在两处结构不�
    - `parse-seq`：参与者、消息箭头、Note、loop/alt/opt/par/else 分块。
    - `parse-data`：pie / quadrant / radar / xy / sankey / venn / packet。
    - `parse-plan`：gantt（日期与 `after` 依赖）/ timeline / journey / kanban / gitGraph。
-   - `mindmap`：从 0009 的纯函数搬进 core；Web 不再保留专用外框，和其他图共用 `web/mermaid.js`。
+   - `mindmap`：从 0009 的纯函数搬进 core；Web 不再保留专用外框，和其他图共用 `web/mermaid.ts`。
 
 3. **图类型识别与降级**：`source.js` 先剥掉 front-matter、`%%` 注释、`accTitle`、
    `classDef/style/linkStyle/click`，再按首个关键字认类型；认不出、解析为空或绘制抛错
    时，TUI 与 Web 都退回原来的代码块（Web 还会做语法高亮），不吞内容。
 
-4. **TUI 集成**：`core/tui/mermaid.js` 缓存「源码 + 宽度 → 行」，按终端宽度裁切；
+4. **TUI 集成**：`core/tui/mermaid.ts` 缓存「源码 + 宽度 → 行」，按终端宽度裁切；
    `rows.js` 对 `mermaid` / `mindmap` 围栏隐藏围栏行，直接画图并标记 `volatile`，
    流式期间不提前定稿（与表格同一套退让规则）。图统一用 `COLORS.diagram`（256 色 109，
    低饱和），不额外上色。
 
-5. **Web 集成**：`web/mermaid.js` 只做外框（标题、复制源码、导出 SVG、导出 PNG），思维导图也走这里；SVG 由
+5. **Web 集成**：`web/mermaid.ts` 只做外框（标题、复制源码、导出 SVG、导出 PNG），思维导图也走这里；SVG 由
    `core/mermaid` 生成，标签在生成时已 `escapeXml`；浏览器里用 `DOMParser` 挂节点，
    测试环境没有 `DOMParser` 时把原文留在 `figure[data-svg]`。导出颜色在点击时读页面
    CSS 变量，跟随当前主题。复制的是原始 mermaid 源码。
 
-   PNG 走零依赖路径（`web/raster.js`）：SVG 塞进 Blob → `Image` 解码 → `canvas.drawImage`
+   PNG 走零依赖路径（`web/raster.ts`）：SVG 塞进 Blob → `Image` 解码 → `canvas.drawImage`
    → `canvas.toBlob('image/png')`，2 倍缩放、超宽图按最长边 8192px 折回，并用当前主题的
    底色填背景。不引入 canvas / sharp / resvg 之类依赖；代价是只能在浏览器里导出，终端没有
    像素图，TUI 只提供字符图，不提供 SVG/PNG 导出。
@@ -58,12 +58,12 @@ TUI 和 Web 各写一份布局算法，会出现同一张图在两处结构不�
 
 ## 后果
 
-- 新增 `core/mermaid/*`（22 个模块，单文件 18–271 行）与 `core/tui/mermaid.js`、
-  `web/mermaid.js`、`web/raster.js`、`web/block-actions.js`；原 `web/mindmap.js` 已删除，思维导图并入统一管线。
-- `test/verify.js` 新增 7 条用例：22 种图全覆盖（ASCII 宽度 ≤ 80 列、SVG 无
+- 新增 `core/mermaid/*`（22 个模块，单文件 18–271 行）与 `core/tui/mermaid.ts`、
+  `web/mermaid.ts`、`web/raster.ts`、`web/block-actions.ts`；原 `web/mindmap.ts` 已删除，思维导图并入统一管线。
+- `test/verify.ts` 新增 7 条用例：22 种图全覆盖（ASCII 宽度 ≤ 80 列、SVG 无
   `undefined/NaN`）、流程图/类图/时序图结构、数据与计划类图内容、SVG 转义与箭头标记、
   TUI 围栏隐藏与失败回退、Web 外框的复制/导出 SVG/导出 PNG 与失败回退；静态路由补
-  `/mermaid.js`、`/core/mermaid/index.js` 可取。
+  `/mermaid.ts`、`/core/mermaid/index.ts` 可取。
 - 已知边界：`RL` / `BT` 方向按 `LR` / `TB` 处理（不反向排布）；跨层边走右侧/下方
   走廊，密集图可能重叠；终端宽度不足时按列裁切；主题色在渲染时取样，切换主题后
   需要重新渲染才更新。SVG/PNG 导出都是独立文件；PNG 由浏览器 canvas 编码（零依赖），TUI 不提供导出。

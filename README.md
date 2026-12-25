@@ -6,14 +6,14 @@
 
 geini work 是一个零运行时依赖的编程智能体，把终端的高效、浏览器工作台的直观，以及权限控制、长任务恢复和过程审计装进同一套内核。你可以让它读代码、改文件、跑测试、调用工具、组织子代理，并随时查清它为什么这样做、实际做了什么。
 
-**Node.js ≥ 22 · 零运行时依赖 · 终端 + 浏览器双端 · [MIT License](LICENSE)**
+**Node.js ≥ 22.18 · 零运行时依赖 · TypeScript 源码直跑 · 终端 + 浏览器双端 · [MIT License](LICENSE)**
 
 > 项目仓库：<https://gitcode.com/gmadw/geini-work>  
 > Copyright (c) 2026 gmadw · 以 [MIT License](LICENSE) 开源
 
 ## 为什么选择 geini work
 
-- **轻装启动，不被依赖拖住**：只需 Node.js 22+，`dependencies` 为空，源码即可运行；还提供 `--mock` 离线验证入口，安装、迁移和排查都更简单。
+- **轻装启动，不被依赖拖住**：只需 Node.js 22.18+，TypeScript 源码由 Node 原生剥离类型直接运行，无需构建步骤；`dependencies` 为空，`dependencies` 为空，源码即可运行；还提供 `--mock` 离线验证入口，安装、迁移和排查都更简单。
 - **一套内核，两种高效现场**：TUI / REPL 适合沉浸式终端操作，Web / PWA 适合可视化管理；会话、工具、权限和账本不是两套割裂的实现。
 - **长任务有韧性，中断不等于重来**：多轮窗口、上下文压缩、截断续跑、预算收尾与无效循环保护协同工作；工具级检查点配合 sidecar WAL，崩溃恢复时保留已完成结果，不自动重放未完成工具。
 - **自动化有边界，放权有证据**：四种权限模式、写操作确认、非 loopback 强制 token，以及无人值守场景的逐任务显式授权，让“能自动做”不等于“不受控地做”。
@@ -55,8 +55,8 @@ geini work 是一个零运行时依赖的编程智能体，把终端的高效、
 
 ## 环境要求与快速开始
 
-- Node.js 22 或更高版本。
-- 无需安装 npm 第三方依赖。
+- Node.js 22.18 或更高版本（原生 TypeScript 类型剥离，可直接运行 `.ts` 源码，无需构建）。
+- 运行时无需安装 npm 第三方依赖；开发类型检查时用 `npm install` 安装 devDependencies（仅 `typescript` 与 `@types/node`）。
 - Windows 检测到 Git Bash 时会优先用于 POSIX 命令；没有 Git Bash 时使用 `cmd.exe`。
 
 ```bash
@@ -65,13 +65,13 @@ export ANTHROPIC_API_KEY=sk-...
 # OpenAI 兼容协议使用 OPENAI_API_KEY
 
 # 交互会话
-node bin/geini.js
+node bin/geini.ts
 
 # 单次执行
-node bin/geini.js -p "解释 src/cli.js"
+node bin/geini.ts -p "解释 src/cli.ts"
 
 # 离线 mock，不请求模型
-node bin/geini.js --mock -p "inspect"
+node bin/geini.ts --mock -p "inspect"
 
 # 浏览器工作台
 npm run web
@@ -81,10 +81,10 @@ npm run web
 
 ```bash
 # 直接启动
-node start.js
+node start.ts
 
 # 安装为终端命令后使用 geini
-node start.js install
+node start.ts install
 geini install
 # Windows 也可以直接双击 start.cmd
 ```
@@ -526,9 +526,9 @@ MCP 配置位于 `~/.geini/mcp.json`：
 }
 ```
 
-支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` 也会按当前工作区注册为内置服务器，但默认不启动。配置层叠顺序为：项目内置、插件、用户级；后层可用 `null` 或 `disabled:true` 禁用同名服务器。
+支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` / `*.mts` 也会按当前工作区注册为内置服务器，但默认不启动。配置层叠顺序为：项目内置、插件、用户级；后层可用 `null` 或 `disabled:true` 禁用同名服务器。
 
-项目自带内置记忆图谱服务器 `mcp/memory.mjs`（服务器名 `memory`）：直接读写 `~/.geini/memory-mcp.jsonl`，JSONL 格式和工具集兼容 MCP `server-memory`，不需要安装 npm 包或配置 npx；`MEMORY_FILE_PATH` 可覆盖默认路径。默认关闭，用 `/mcp on memory`、`@memory` 或面板开关启用。`read_graph`、`search_nodes`、`open_nodes` 为只读工具；`create_entities`、`create_relations`、`add_observations`、`delete_entities`、`delete_observations`、`delete_relations` 会写入文件，按写操作走权限确认，plan 模式下会被拦截。同时通过 MCP resources 暴露 `memory://knowledge-graph`（`application/json`，完整实体与关系），支持 `resources/subscribe` 与资源 `title`；每个写工具成功返回后都会推送 `notifications/resources/updated`（与官方一致，重复写入也通知）。9 个工具带 `title`、完整 `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`）、`outputSchema` 与 `structuredContent`，返回结构与官方 `server-memory` 对齐；跨进程写入使用带心跳、死进程检测与过期破锁保护的 JSON 文件锁。
+项目自带内置记忆图谱服务器 `mcp/memory.mts`（服务器名 `memory`）：直接读写 `~/.geini/memory-mcp.jsonl`，JSONL 格式和工具集兼容 MCP `server-memory`，不需要安装 npm 包或配置 npx；`MEMORY_FILE_PATH` 可覆盖默认路径。默认关闭，用 `/mcp on memory`、`@memory` 或面板开关启用。`read_graph`、`search_nodes`、`open_nodes` 为只读工具；`create_entities`、`create_relations`、`add_observations`、`delete_entities`、`delete_observations`、`delete_relations` 会写入文件，按写操作走权限确认，plan 模式下会被拦截。同时通过 MCP resources 暴露 `memory://knowledge-graph`（`application/json`，完整实体与关系），支持 `resources/subscribe` 与资源 `title`；每个写工具成功返回后都会推送 `notifications/resources/updated`（与官方一致，重复写入也通知）。9 个工具带 `title`、完整 `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`）、`outputSchema` 与 `structuredContent`，返回结构与官方 `server-memory` 对齐；跨进程写入使用带心跳、死进程检测与过期破锁保护的 JSON 文件锁。
 
 ### 插件与钩子
 
@@ -562,7 +562,7 @@ geini plugin remove <name>
 
 跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。
 
-需要把 geini 记忆接入知识图谱时，项目内置的 `mcp/memory.mjs`（服务器名 `memory`）直接读写 `~/.geini/memory-mcp.jsonl`，工具和 JSONL 格式与 MCP `server-memory` 兼容，无需额外安装 `@modelcontextprotocol/server-memory`。也可以用 `npm run memory:mirror` 或 `node scripts/memory-mirror.mjs` 把项目/全局热冷层记忆（可选 opencode 图谱与会话记录）单向导出到该文件：转成 `{"type":"entity"|"relation",...}` JSONL，默认原子写到 `~/.geini/memory-mcp.jsonl`，不会改写 `memory.md`。`memory-mirror` 是整份原子替换，若同时用内置 `memory` 的写工具修改了图谱，再跑镜像会覆盖这些写入，除非加 `--keep-existing` 或关闭定时镜像。定时同步可用不跑模型的内置 cron 任务：`geini cron add --schedule "daily 03:00" --kind memory-mirror`，需要指定目标路径时加 `--out <jsonl>`；`--sessions`、`--session <id>` 等参数见 `node scripts/memory-mirror.mjs --help`。
+需要把 geini 记忆接入知识图谱时，项目内置的 `mcp/memory.mts`（服务器名 `memory`）直接读写 `~/.geini/memory-mcp.jsonl`，工具和 JSONL 格式与 MCP `server-memory` 兼容，无需额外安装 `@modelcontextprotocol/server-memory`。也可以用 `npm run memory:mirror` 或 `node scripts/memory-mirror.ts` 把项目/全局热冷层记忆（可选 opencode 图谱与会话记录）单向导出到该文件：转成 `{"type":"entity"|"relation",...}` JSONL，默认原子写到 `~/.geini/memory-mcp.jsonl`，不会改写 `memory.md`。`memory-mirror` 是整份原子替换，若同时用内置 `memory` 的写工具修改了图谱，再跑镜像会覆盖这些写入，除非加 `--keep-existing` 或关闭定时镜像。定时同步可用不跑模型的内置 cron 任务：`geini cron add --schedule "daily 03:00" --kind memory-mirror`，需要指定目标路径时加 `--out <jsonl>`；`--sessions`、`--session <id>` 等参数见 `node scripts/memory-mirror.ts --help`。
 
 ## ACP、验证与顾问
 
@@ -578,7 +578,7 @@ geini 同时支持两种角色：
 ```bash
 geini acp import
 geini acp agents
-geini acp run opencode "解释 src/cli.js"
+geini acp run opencode "解释 src/cli.ts"
 geini acp remove opencode
 ```
 
@@ -664,8 +664,8 @@ Web 的右侧检视栏有「定时任务」页：手动创建走一张表单（�
 ### 终端命令
 
 ```bash
-node start.js
-node start.js install
+node start.ts
+node start.ts install
 geini install
 ```
 
@@ -674,13 +674,13 @@ Windows 安装为 `start.cmd`，macOS/Linux 使用软链。目标位置已有其
 ### 可执行产物
 
 ```bash
-node scripts/build-cli.mjs
-node scripts/build-cli.mjs --all
+node scripts/build-cli.ts
+node scripts/build-cli.ts --all
 ```
 
 - Windows 可生成内嵌运行时的 `dist/geini.exe`。
 - 其他平台生成使用本机 Node.js 的启动器。
-- `bin/geini.js` 保持可直接运行，构建不改变源码入口。
+- `bin/geini.ts` 保持可直接运行，构建不改变源码入口。
 - `geini web` 需要源码目录中的 `web/` 静态资源。
 
 ## 版本号管理
@@ -701,28 +701,28 @@ npm run version:check
 geini version bump patch --notes "- 修复退出时报错"
 geini version patch --dry-run        # 也可以省略 bump
 geini version --set 1.0.0 --tag      # 指定目标版本；--tag 提交并打 v1.0.0 标签
-node scripts/version.mjs minor --dry-run
-node scripts/version.mjs --set 1.0.0 --tag
+node scripts/version.ts minor --dry-run
+node scripts/version.ts --set 1.0.0 --tag
 ```
 
 - `bump` 支持 `patch | minor | major | prerelease | prepatch | preminor | premajor`；`--prerelease-id beta` 可指定预发布标识。
 - 不带 `--notes` 时，会把 `CHANGELOG.md` 里 `## [Unreleased]` 的现有条目搬到新版本下。
 - `--dry-run` 只打印结果，不改文件、不提交；`--tag` 在写文件后执行 `git add`、`git commit` 并打附注标签 `v<version>`。
 - `--tag` 要求发布前工作树干净（除将被提交的 `package.json` / `CHANGELOG.md` 外没有未提交改动），否则会在改版本号之前直接报错，不会留下打了一半的发布状态。
-- 发布后如需刷新依赖体检报告里的版本号，再跑一次 `node scripts/dep-health.mjs --out docs/dependency-health.md`。
+- 发布后如需刷新依赖体检报告里的版本号，再跑一次 `node scripts/dep-health.ts --out docs/dependency-health.md`。
 
 ## 项目结构
 
 | 路径 | 职责 |
 | --- | --- |
 | `bin/` | 命令行入口 |
-| `src/agent.js` | 主执行循环、上下文、轮次与循环守卫 |
-| `src/assistant*.js` | 助理模式与任务分派 |
-| `src/tools.js` | 内置工具与工具注册表 |
-| `src/shell-*.js` | Git Bash 检测、shell 选择与 cmd 兼容 |
-| `src/llm.js`、`core/providers/` | 模型协议适配 |
+| `src/agent.ts` | 主执行循环、上下文、轮次与循环守卫 |
+| `src/assistant*.ts` | 助理模式与任务分派 |
+| `src/tools.ts` | 内置工具与工具注册表 |
+| `src/shell-*.ts` | Git Bash 检测、shell 选择与 cmd 兼容 |
+| `src/llm.ts`、`core/providers/` | 模型协议适配 |
 | `core/` | 平台无关内核，禁止引用 Node 内置模块 |
-| `core/version.js`、`src/version.js` | SemVer 解析/比较/递增、CHANGELOG 维护与版本一致性检查 |
+| `core/version.ts`、`src/version.ts` | SemVer 解析/比较/递增、CHANGELOG 维护与版本一致性检查 |
 | `CHANGELOG.md` | 版本变更记录，最新条目必须与 `package.json` 的 `version` 一致 |
 | `web/` | 浏览器/PWA 工作台 |
 | `mcp/` | 项目内置 MCP 与共享库（含内置记忆图谱 `memory`） |
@@ -740,15 +740,19 @@ node scripts/version.mjs --set 1.0.0 --tag
 npm run verify
 
 # 主套件与专项回归
-node test/verify.js
-node test/context-overflow.js
-node test/assistant-routing.js
-node test/round-continuation.js
-node test/shell-compat.js
+node test/verify.ts
+node test/context-overflow.ts
+node test/assistant-routing.ts
+node test/round-continuation.ts
+node test/shell-compat.ts
+
+# 类型检查与导入说明符检查
+npm run typecheck
+npm run specifiers:check
 
 # 基准与依赖检查
-node test/bench.mjs
-node scripts/dep-health.mjs --out docs/dependency-health.md
+node test/bench.ts
+node scripts/dep-health.ts --out docs/dependency-health.md
 ```
 
 专项测试覆盖：

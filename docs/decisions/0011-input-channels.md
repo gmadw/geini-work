@@ -36,6 +36,6 @@
 
 ## 验证
 
-- `node test/verify.js`：`agent: an interjection is delivered before the next model request`（下一步语义）。
+- `node test/verify.ts`：`agent: an interjection is delivered before the next model request`（下一步语义）。
 - Web：`/api/chat` 在任务运行中带 `mode: "interject"` 时返回 `interjected: true`，队列项也能手动插队。
 - REPL 的插话目前只有人工验证（运行中发一句话，终端回"已插话"），没有自动化用例。

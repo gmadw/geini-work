@@ -1,7 +1,7 @@
 # geini-work TypeScript 迁移计划
 
 - **状态**：待评审（W0 尚未执行）
-- **迁移基线**：`D:\AI\geini-work` 当前工作树（`main` @ `072e633` + 79 项未提交变更：45 M + 34 ??）
+- **状态**：已完成（2026-12-25，W0–W6 与文档收口全部落地；原 `D:\AI\geini-work` 全程只读未改动）
 - **产出目录**：`D:\AI\geini-work_ts`
 - **制定日期**：2026-12-25
 
@@ -196,6 +196,24 @@
 3. **Termux 设备 Node 版本**：`node -v` 与 `node -p "process.features.typescript"` 需在手机上确认；决定手机端直跑 `.ts`、加 `--experimental-strip-types` 还是用预构建产物。
 4. **`stripTypeScriptTypes` 的 ExperimentalWarning** 是否接受（`geini web` 启动时 stderr 多一行）；不接受则走过滤或预编译 core 子集。
 5. **`test/fixtures/*.mjs` 保持 `.mjs`**（建议，少动 MCP 发现兼容）还是也改 `.mts`。
+
+
+## 12. 执行结果（2026-12-25）
+
+- **提交**：`b398a6d` 基线 → `c392341` W0 → `40e4dc5` W1 → `26072c7` W2 → `8de35fc` W3 → `ebcf240` W4 → `dd5667b` W5 → `00c3357` W6 → 文档收口（本提交）。
+- **源码形态**：`bin/`、`src/`、`core/`、`web/`、`scripts/`、`test/` 全部 `.ts`，`mcp/` 全部 `.mts`；仅保留 `skills/skill-creator/scripts/lint-skill.js` 与 16 个 `test/fixtures/*.mjs`（计划 §2/§10 例外）。
+- **类型门禁**：`npx tsc -p tsconfig.json --noEmit` → **0 error**（`strict:false`）。`strict:true` 仍留作后续严格度专项（§10-1）。
+- **结构守卫**：`node scripts/arch-check.ts` → 0 违规、0 环（360 文件 / 902 条本地依赖边 / 32 个超限预算；`AGENTS.md` 超限清单已同步为实际 29 个文件，19 处文档漂移清零）。
+- **说明符与依赖**：`node scripts/fix-specifiers.ts --check` → ok；`node scripts/dep-health.ts --out docs/dependency-health.md` → 运行时依赖 0，报告已刷新。
+- **测试结果**：
+  - `node test/verify.ts`：**810 passed / 0 failed**（W0 基线为 809/1，既有失败已随迁移前工作树修复）；
+  - `context-overflow.ts` 4/0、`assistant-routing.ts` 11/0、`round-continuation.ts` 13/0、`long-task-p1.ts` 13/0、`shell-compat.ts` 5/0、`model-provider-keys.ts` 4/0；
+  - `long-task-p0.ts` 3 passed / 1 failed：`resume enforces a read-only restatement phase before execution` 在迁移前 `D:\AI\geini-work` 原仓库同样复现（原 `src/agent.js:3997` / 迁移后 `src/agent.ts:4106` 读取 undefined 响应），属既有基线失败，未混入本次迁移。
+- **启动耗时**：`node bin/geini.ts --version` 5 次均值 **111ms**（118.1 / 109.7 / 107.8 / 110.4 / 109.3ms；探针 123ms，门槛 ≤60ms 且 ≤2×，满足，备用预编译路线未启用；W0 基线 65ms）。
+- **发布与启动 smoke**：`node scripts/build-cli.ts` 成功（291 模块 → `dist/geini.exe`）；`geini.cmd` / `start.cmd` / `node start.ts --version` / `node bin/geini.ts --version` 均 exit 0。
+- **兼容修复要点**：`src/ts-strip.ts` 封装 Node `stripTypeScriptTypes` 并在 Bun 运行时回退 `Bun.Transpiler`，修复 `bun build --compile` 单文件 exe 找不到 `node:module` 导出的问题；浏览器侧 `web/*.ts` 与 `core/*.ts` 由 `src/web-server.ts` 即时剥离，零构建。
+- **文档同步**：`AGENTS.md`、`README.md`、`README.en.md`、`docs/decisions/`、`docs/features/`、`docs/architecture-review-2026-12-23.md`、`docs/phase3-ab.md`、`docs/SOP.md` 的项目路径、Node ≥ 22.18、类型规则与测试命令已更新；`docs/dependency-health.md` 已重新生成。
+- **开放决定落地**：`web/` 同步 TS（完成）；`ExperimentalWarning` 已由 `src/ts-strip.ts` 内部拦截；`test/fixtures/*.mjs` 按计划保持 `.mjs`；严格度终点保持 `strict:false` 0 error；Termux 设备侧 Node 版本仍待在手机上确认（§10-3）。
 
 ## 11. 证据索引
 

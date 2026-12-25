@@ -26,6 +26,6 @@ date: 2026-12-03
 
 ## 影响
 
-- `core/ledger.js`、`core/ledger-render.js`、`core/diff.js` 保持平台无关，浏览器与安卓外壳可复用。
-- `src/ledger.js` 负责会话解析与 CLI/Web 出口。
-- `test/verify.js` 覆盖 diff、usage、定价、压缩驱逐、一轮完整埋点与 Web 接口。
+- `core/ledger.ts`、`core/ledger-render.ts`、`core/diff.ts` 保持平台无关，浏览器与安卓外壳可复用。
+- `src/ledger.ts` 负责会话解析与 CLI/Web 出口。
+- `test/verify.ts` 覆盖 diff、usage、定价、压缩驱逐、一轮完整埋点与 Web 接口。

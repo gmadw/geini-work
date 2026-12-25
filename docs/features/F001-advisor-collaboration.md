@@ -43,13 +43,13 @@ created: 2026-12-09
 - [x] AC-4: 超次、超时、取消、插话、上下文溢出、提供商错误、模型不可用、截断与非结构化输出都有确定行为；除使用错误外不抛错，不允许无限讨论或无限等待。
 - [x] AC-5: CLI 与 Web 均可开启、关闭和单次咨询；会话切换不会泄露开启状态。
 - [x] AC-6: 顾问用量与费用进入账本和会话统计；失败结局以 `outcome` 留痕。
-- [x] AC-7: `node test/verify.js` 全部通过，顾问专项覆盖核心、Agent、CLI、Web 和统计。
+- [x] AC-7: `node test/verify.ts` 全部通过，顾问专项覆盖核心、Agent、CLI、Web 和统计。
 - [x] AC-8: 顾问身份冻结、证据头尾保留与 omitted 提示、执行者自述降级、上一轮建议逐条核对、证据 XML 转义与注入硬化均有测试覆盖。
 - [x] AC-9: 顾问用量与主模型分开显示，咨询计时可见，`--advisor` 只对本次运行生效，视觉模型才转发图片、纯文本模型保留图片占位。
 
 ## Dependencies
 
-复用 `core/client.js` 三协议调用、`model-registry.js`、`Session` 账本、现有输入坞切换组件。无新增运行时依赖。
+复用 `core/client.ts` 三协议调用、`model-registry.js`、`Session` 账本、现有输入坞切换组件。无新增运行时依赖。
 
 ## Risk
 

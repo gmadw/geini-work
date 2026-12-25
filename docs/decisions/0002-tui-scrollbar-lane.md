@@ -28,7 +28,7 @@ geini work 的 TUI 原本是 alt-screen 全帧重绘：应用自己画滚动条�
 3. **不抢鼠标**：不启用鼠标上报，滚轮、滚动条、框选、复制全部归终端（`Ctrl+Shift+C`）。应用内选区和 copy-on-select 只保留在 `--fullscreen` 模式。
 4. **保留 `--fullscreen`**：旧的 alt-screen 全帧模式（自带滚动条、应用内选区、窗口变宽时正文重新折行），作为可选开关。
 5. **翻页键不再由应用消费**：document 模式下 `Ctrl+↑↓`/`PgUp`/`PgDn` 归终端；raw 模式下终端收不到这些键，所以键盘翻页在 document 模式不可用，滚轮和滚动条可用。
-6. **几何仍集中在 `core/tui/frame.js`**：fullscreen 模式的渲染和鼠标命中读同一份 `tuiContentBox()` / `tuiScrollbarLayout()`。
+6. **几何仍集中在 `core/tui/frame.ts`**：fullscreen 模式的渲染和鼠标命中读同一份 `tuiContentBox()` / `tuiScrollbarLayout()`。
 
 ## 后果
 
@@ -36,5 +36,5 @@ geini work 的 TUI 原本是 alt-screen 全帧重绘：应用自己画滚动条�
 - document 模式下应用不知道用户滚到了哪，上滚后有输出时视图会被拉回底部。
 - copy-on-select 换成终端原生框选（`Ctrl+Shift+C` 或右键复制）；要旧的拖选即复制请加 `--fullscreen`。
 - 状态栏提示随之变化：document 模式显示 `Enter send · wheel/scrollbar scroll · Ctrl+Shift+C copy`。
-- 新增 `core/tui/document.js`（document 模式的输出计划）与 `core/tui/rows.js` 的 `stableRowCount()`。
+- 新增 `core/tui/document.ts`（document 模式的输出计划）与 `core/tui/rows.ts` 的 `stableRowCount()`。
 - `core/tui/` 拆成 `palette.js`（配色）、`rows.js`（转录排版）、`frame.js`（fullscreen 版面）、`document.js`（document 版面）、`render.js`（状态与出口）。

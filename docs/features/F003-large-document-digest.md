@@ -24,14 +24,14 @@ created: 2026-12-11
 
 ## What
 
-### 1. 确定性分块（`core/chunks.js`，平台无关）
+### 1. 确定性分块（`core/chunks.ts`，平台无关）
 
-- 按行 + token 预算切（4 字符 ≈ 1 token，与 `core/compact.js` 的 `estimateTokens` 同口径），默认 `chunkTokens: 2500`、`maxLines: 1500`。
+- 按行 + token 预算切（4 字符 ≈ 1 token，与 `core/compact.ts` 的 `estimateTokens` 同口径），默认 `chunkTokens: 2500`、`maxLines: 1500`。
 - **不做 overlap**：检索场景下重叠没有可测量的收益，只会让同一段内容被两个子代理各读一遍，reduce 再把它当成两份独立证据，置信度凭空翻倍。
 - 单行超预算也自成一块（拆不开的行只能整行交给子代理）。
 - `chunkManifest()` / `selectChunks(only | ranges)` / `manifestBrief()`：清单是给外部检索吃的契约，`version: 1`。
 
-### 2. 分块 map（`src/digest.js`）
+### 2. 分块 map（`src/digest.ts`）
 
 - 每个分块一个只读子代理（`spawnSubAgent({ readOnlyOnly: true })`），子代理自己 `Read(offset, limit)` 取自己的行范围——**主上下文一个字节的原文都不读**。
 - 子代理工具集排除 `Task` / `Verify` / `Digest`：不可递归。
@@ -39,10 +39,10 @@ created: 2026-12-11
 - 一块失败不拖垮其余块：失败原因进 `coverage.failed`，reduce 如实列出。
 - 超过 `max_chunks`（默认 32）**不启动任何子代理**，只回清单 + 缩小范围的办法。
 
-### 3. 结构化 reduce（`core/digest-reduce.js`，平台无关）
+### 3. 结构化 reduce（`core/digest-reduce.ts`，平台无关）
 
 - 同结论合并（`normalizeMemoryKey` 归一），证据去重合并，`support` 记哪几块支持。
-- 冲突标记复用 `core/insights/memory-conflict.js`（同主题、极性相反，按较小一侧归一，`minOverlap: 0.7`）。
+- 冲突标记复用 `core/insights/memory-conflict.ts`（同主题、极性相反，按较小一侧归一，`minOverlap: 0.7`）。
 - 置信度校准只做三件事，每一项都留在 `factors` 里可解释：
 
   | 因子 | 作用 |
@@ -76,14 +76,14 @@ geini digest big.log --ranges 1-400                 # 或按行号范围
 - [x] AC-5: `Digest` 工具只读、不递归；超限只给清单；子代理失败不影响其余块；账本留 `digest_start` / `digest_end`
 - [x] AC-6: `geini digest --manifest` 离线可用（不需要 API key）；map 全部失败时退出码非 0、失败块如实列出
 
-对应用例（`test/verify.js`）：`digest: 分块按预算切…`、`digest: 清单与选块…`、`digest: 分块报告解析容错…`、`digest: reduce 合并同结论…`、`digest: 工具只读、不递归…`、`digest: CLI 导出清单不调模型…`。
+对应用例（`test/verify.ts`）：`digest: 分块按预算切…`、`digest: 清单与选块…`、`digest: 分块报告解析容错…`、`digest: reduce 合并同结论…`、`digest: 工具只读、不递归…`、`digest: CLI 导出清单不调模型…`。
 
 ## Dependencies
 
-- `core/compact.js` 的 `estimateTokens`（分块预算口径）
-- `core/insights/memory-rank.js` 的 `normalizeMemoryKey`（结论归一）
-- `core/insights/memory-conflict.js` 的 `findConflictingEntries`（冲突检测）
-- `src/agent.js` 的 `spawnSubAgent({ readOnlyOnly })`
+- `core/compact.ts` 的 `estimateTokens`（分块预算口径）
+- `core/insights/memory-rank.ts` 的 `normalizeMemoryKey`（结论归一）
+- `core/insights/memory-conflict.ts` 的 `findConflictingEntries`（冲突检测）
+- `src/agent.ts` 的 `spawnSubAgent({ readOnlyOnly })`
 
 ## Risk
 
