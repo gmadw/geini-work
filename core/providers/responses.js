@@ -1,6 +1,7 @@
 
 import { apiUrl, providerHeaders } from '../api-url.js'
 import { sseMessages } from '../sse.js'
+import { responsesThinkingFields } from '../thinking.js'
 
 function safeJson(text) {
   if (!text) return {}
@@ -130,7 +131,8 @@ function buildBody(config, payload, stream) {
   if (instructions) body.instructions = instructions
   if (payload.tools?.length) body.tools = toResponsesTools(payload.tools)
   if (config.maxTokens) body.max_output_tokens = config.maxTokens
-  if (config.thinkingMode === 'on') body.reasoning_effort = config.reasoningEffort
+  // Responses API 的档位写在 reasoning.effort 里，不是顶层 reasoning_effort。
+  Object.assign(body, responsesThinkingFields(config))
   return JSON.stringify(body)
 }
 

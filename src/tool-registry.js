@@ -43,7 +43,8 @@ export function createToolRegistry({ fallback = TOOL_BY_NAME } = {}) {
     },
     register(def) {
       assertToolDefinition(def)
-      const existing = local.get(def.name) ?? fallback.get(def.name)
+      // 只与本地层同名项判冲突：本地工具允许遮蔽全局回退表里的同名实例（如别处塞进 TOOL_BY_NAME 的 Task）。
+      const existing = local.get(def.name)
       if (existing && existing !== def) throw alreadyRegistered(def.name)
       local.set(def.name, def)
       return def

@@ -14,8 +14,35 @@ export function normalizeRequestOptions(options, defaultTimeout = 30_000) {
   return { timeout: defaultTimeout, signal: undefined }
 }
 
+function sameJson(left, right) {
+  if (left === right) return true
+  if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object') return false
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length && left.every((item, index) => sameJson(item, right[index]))
+  }
+  const keys = Object.keys(left)
+  return keys.length === Object.keys(right).length && keys.every(key => Object.prototype.hasOwnProperty.call(right, key) && sameJson(left[key], right[key]))
+}
+
+// 官方工具常把结构化结果再转成 JSON 文本放在 content 里：文本与 structuredContent 等价时不再重复追加，
+// 保留摘要文本 + 不同结构化数据（phase3 的契约）以及空文本的纯结构化结果。
+function duplicatesStructuredContent(text, structuredContent) {
+  if (!text.trim()) return false
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    // 文本不是 JSON（例如删除结果的中文摘要），必须保留 structuredContent 段。
+    return false
+  }
+  if (sameJson(parsed, structuredContent)) return true
+  if (structuredContent === null || typeof structuredContent !== 'object' || Array.isArray(structuredContent)) return false
+  const keys = Object.keys(structuredContent)
+  return keys.length === 1 && sameJson(parsed, structuredContent[keys[0]])
+}
+
 // structuredContent 不能丢：content 只有文本摘要或为空时，结构化字段才是工具真正的数据载荷。
-// 有文本时附在 [structuredContent] 段后；没有文本时直接返回 JSON，保持纯文本工具旧输出逐字不变。
+// 有文本但不等价时附在 [structuredContent] 段后；没有文本时直接返回 JSON，保持纯文本工具旧输出逐字不变。
 export function formatMcpToolResult(result, { maxStructuredChars = DEFAULT_MCP_STRUCTURED_CHARS } = {}) {
   const blocks = Array.isArray(result?.content) ? result.content : []
   const text = blocks
@@ -23,7 +50,7 @@ export function formatMcpToolResult(result, { maxStructuredChars = DEFAULT_MCP_S
     .join('\n')
 
   let structured = ''
-  if (result?.structuredContent !== undefined) {
+  if (result?.structuredContent !== undefined && !duplicatesStructuredContent(text, result.structuredContent)) {
     let json
     try {
       json = JSON.stringify(result.structuredContent, null, 2)

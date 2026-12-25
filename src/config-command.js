@@ -158,10 +158,14 @@ export async function runConfigWizard({ current, input = process.stdin, output =
   const reasoningEffort = thinkingMode === 'on'
     ? await choose('Reasoning effort', REASONING_EFFORTS, sameProvider ? config.reasoningEffort : 'medium')
     : sameProvider ? config.reasoningEffort : 'medium'
-  const thinkingBudgetTokens = thinkingMode === 'on' && provider === 'anthropic'
-    ? Number(await askText('Thinking budget (tokens)', String(sameProvider ? config.thinkingBudgetTokens : 8192)))
-    : sameProvider ? config.thinkingBudgetTokens : 8192
-  if (!Number.isInteger(thinkingBudgetTokens) || thinkingBudgetTokens <= 0) throw new Error('思考预算必须是严格为正的整数')
+  const budgetDefault = sameProvider ? Number(config.thinkingBudgetTokens) || 0 : 0
+  const budgetRaw = thinkingMode === 'on'
+    ? await askText('Thinking budget (tokens, optional; blank = model default)', budgetDefault > 0 ? String(budgetDefault) : '')
+    : budgetDefault > 0 ? String(budgetDefault) : ''
+  const thinkingBudgetTokens = String(budgetRaw ?? '').trim() === '' ? 0 : Number(budgetRaw)
+  if (!Number.isInteger(thinkingBudgetTokens) || thinkingBudgetTokens < 0) {
+    throw new Error('思考预算必须是非负整数（0 表示不指定固定预算）')
+  }
 
   const patch = {
     provider,

@@ -7,6 +7,7 @@ import { toolDefinitions } from './tools.js'
 // 编排归 Router：派发、感知、排期、提问与破坏性回退都不外包，Task 也留给 Router 统一编排。
 export const WORKER_EXCLUDED = new Set([
   'Route',
+  'RouteManage',
   'Perceive',
   'Space',
   'CronCreate',

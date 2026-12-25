@@ -1,7 +1,9 @@
 // 模型面板的第二段：长度、思考强度、单价与空闲时段价。
 // 和「连哪个端点」那几个字段分开一个模块，provider.js 只负责编排。
-// 思考强度是五档（默认 / 关闭 / 中 / 高 / 最高），与输入坞那颗按钮读的是同一份档位。
-import { THINKING_HINTS, THINKING_LABELS, thinkingLevel } from '/core/model-registry.js'
+// 思考强度是 effort 档位（默认 / 关闭 / 低 / 中 / 高 / 最高），与输入坞那颗按钮读同一份；
+// 数值预算只对支持的模型开放（Qwen / 旧版 Claude），不再按档位假定 8K/16K/32K。
+import { thinkingLevel } from '/core/model-registry.js'
+import { createThinkingControls } from './provider-thinking.js'
 import { icon } from './view.js'
 import { createTimeField, shiftClock } from './time-menu.js'
 
@@ -18,6 +20,7 @@ export function createTuning() {
     output: $('#provider-output'),
     imagesToggle: $('#provider-images-toggle'),
     body: $('#provider-thinking-body'),
+    budget: $('#provider-thinking-budget'),
     note: $('#provider-thinking-note'),
     currency: $('#provider-currency'),
     priceInput: $('#provider-price-input'),
@@ -29,17 +32,16 @@ export function createTuning() {
     offPeakAdd: $('#provider-offpeak-add'),
   }
 
-  const radios = () => [...els.body.querySelectorAll('input[type="radio"]')]
+  const thinking = createThinkingControls({
+    body: els.body,
+    budget: els.budget,
+    note: els.note,
+    type: $('#provider-type'),
+    modelInput: $('#provider-model'),
+  })
   let relayout = () => {}
   // 一段空闲时段 = 一句 DOM + 两个时间菜单 + 三个价目输入；删除时整段拆走。
   let slots = []
-
-  function setThinking(level) {
-    for (const radio of radios()) radio.checked = radio.value === level
-    els.note.textContent = `${THINKING_LABELS[level]}：${THINKING_HINTS[level]}。`
-  }
-
-  const selectedLevel = () => radios().find(radio => radio.checked)?.value ?? 'auto'
 
   function closeMenus() {
     for (const slot of slots) {
@@ -284,7 +286,9 @@ export function createTuning() {
     els.output.value = info.maxTokens ?? ''
     setImages(info.supportsImages === true)
 
-    setThinking(info.thinking ?? thinkingLevel(info))
+    thinking.setModel(info.provider ?? '', info.model ?? '')
+    thinking.setBudget(info.thinkingBudgetTokens)
+    thinking.setThinking(info.thinking ?? thinkingLevel(info))
 
     const entry = info.pricing ?? {}
     els.priceInput.value = entry.input ?? ''
@@ -301,7 +305,7 @@ export function createTuning() {
 
   function reset() {
     fill({})
-    setThinking('auto')
+    thinking.setThinking('auto')
     setImages(false)
     setOffPeak(false)
   }
@@ -314,15 +318,14 @@ export function createTuning() {
       maxTokens: readCount(els.output, '输出长度'),
       supportsImages: imagesOn(),
       pricing: collectPricing(),
-      thinking: selectedLevel(),
+      thinking: thinking.selectedLevel(),
+      thinkingBudgetTokens: thinking.readBudget(),
     }
   }
 
   function bind(options = {}) {
     relayout = options.onRelayout ?? relayout
-    for (const radio of radios()) {
-      radio.addEventListener('change', () => setThinking(selectedLevel()))
-    }
+    thinking.bind()
     els.imagesToggle.addEventListener('click', () => setImages(!imagesOn()))
     els.offPeakToggle.addEventListener('click', () => setOffPeak(!offPeakOn()))
     els.offPeakAdd.addEventListener('click', () => {
@@ -339,6 +342,7 @@ export function createTuning() {
     reset,
     collect,
     bind,
+    setModel: thinking.setModel,
     closeMenus,
     relayout: () => requestAnimationFrame(relayout),
   }

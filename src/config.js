@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { normalizeAdvisorIdentity } from '../core/advisor.js'
+import { REASONING_EFFORT_VALUES } from '../core/thinking.js'
 import { VOICE_DEFAULTS, mergeVoiceConfig } from '../core/voice.js'
 
 const DEFAULT_CONFIG_DIR = path.join(homedir(), '.geini')
@@ -53,7 +54,7 @@ const DEFAULT_BASE_URLS = {
 export const PROVIDERS = ['anthropic', 'openai', 'responses', 'dashscope', 'zai-agent']
 export const SEARCH_PROVIDERS = ['bing', 'so360', 'sogou', 'baidu', 'shenma', 'searxng']
 export const THINKING_MODES = ['auto', 'off', 'on']
-export const REASONING_EFFORTS = ['low', 'medium', 'high']
+export const REASONING_EFFORTS = REASONING_EFFORT_VALUES
 export const PROMPT_CACHING_MODES = ['auto', 'on', 'off']
 
 export const DEFAULTS = {
@@ -77,7 +78,7 @@ export const DEFAULTS = {
   permissionMode: 'default',
   thinkingMode: 'auto',
   reasoningEffort: 'medium',
-  thinkingBudgetTokens: 8192,
+  thinkingBudgetTokens: 0, // 0 = 不指定固定预算，由模型族按 effort 档位自适应；仅 Qwen / 旧版 Claude 可显式填写。
   // 显式 prompt caching：auto 只对官方 Anthropic 端点加 cache_control 断点，on / off 强制。
   promptCaching: 'auto',
   // usage 口径兜底：网关用 Anthropic 字段名报 Chat 语义（input 已含缓存读、从不报缓存写）时，
@@ -249,9 +250,7 @@ function validate(config) {
   }
   if (config.usageInputIncludesCache === 'true') config.usageInputIncludesCache = true
   if (config.usageInputIncludesCache === 'false') config.usageInputIncludesCache = false
-  if (!['auto', true, false].includes(config.usageInputIncludesCache)) {
-    throw new Error('usageInputIncludesCache 必须是 auto / true / false')
-  }
+  if (!['auto', true, false].includes(config.usageInputIncludesCache)) throw new Error('usageInputIncludesCache 必须是 auto / true / false')
   if (!['default', 'acceptEdits', 'bypassPermissions', 'plan'].includes(config.permissionMode)) {
     throw new Error('permissionMode 无效')
   }
@@ -261,7 +260,7 @@ function validate(config) {
   if (typeof config.webAllowPrivateNetwork !== 'boolean') {
     throw new Error('webAllowPrivateNetwork 必须是布尔值')
   }
-  for (const key of ['maxTokens', 'maxContextTokens', 'thinkingBudgetTokens', 'webTimeoutMs', 'webMaxBytes', 'lessonBudgetChars', 'insightsMaxSessions', 'memoryMaxEntries', 'memoryRetentionDays', 'maxRounds', 'maxOutputContinuations', 'assistantMaxCycles', 'assistantMaxParallel', 'subagentMaxParallel', 'advisorMaxCallsPerTurn', 'advisorEvidenceMaxChars', 'advisorTimeoutMs']) {
+  for (const key of ['maxTokens', 'maxContextTokens', 'webTimeoutMs', 'webMaxBytes', 'lessonBudgetChars', 'insightsMaxSessions', 'memoryMaxEntries', 'memoryRetentionDays', 'maxRounds', 'maxOutputContinuations', 'assistantMaxCycles', 'assistantMaxParallel', 'subagentMaxParallel', 'advisorMaxCallsPerTurn', 'advisorEvidenceMaxChars', 'advisorTimeoutMs']) {
     const raw = config[key]
     const value = typeof raw === 'string' && raw.trim() ? Number(raw) : raw
     if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
@@ -269,12 +268,12 @@ function validate(config) {
     }
     config[key] = value
   }
-  for (const key of ['maxRoundWindows', 'assistantWorkerTimeoutMs', 'subagentTimeoutMs', 'turnTokenBudget', 'turnTimeBudgetMs']) {
-    // 0 对窗口数表示不限窗口，对超时与预算表示不限时；负数与小数始终非法。
+  for (const key of ['maxRoundWindows', 'assistantWorkerTimeoutMs', 'subagentTimeoutMs', 'turnTokenBudget', 'turnTimeBudgetMs', 'thinkingBudgetTokens']) {
+    // 0 对窗口数表示不限窗口，对超时与预算表示不限时；思考预算 0 表示不指定固定预算；负数与小数始终非法。
     const raw = config[key]
     const value = typeof raw === 'string' && raw.trim() ? Number(raw) : raw
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
-      throw new Error(`${key} 必须为非负整数（0 表示不限制）`)
+      throw new Error(`${key} 必须为非负整数（0 表示${key === 'thinkingBudgetTokens' ? '不指定固定预算' : '不限制'}）`)
     }
     config[key] = value
   }

@@ -19,6 +19,8 @@ export const WEB_EVENTS = Object.freeze({
   USER: 'user',
   INTERJECT: 'interject',
   QUEUE: 'queue',
+  BOARD: 'board',
+  BOARD_NOTICE: 'board_notice',
   DONE: 'done',
   ERROR: 'error',
 })

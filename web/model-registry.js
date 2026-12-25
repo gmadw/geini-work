@@ -15,6 +15,17 @@ export const PROVIDER_LABELS = {
 
 const hostOf = url => String(url ?? '').replace(/^https?:\/\//, '').replace(/\/+$/, '')
 
+// 每一段各放一个文本节点：界面翻译按节点查表，把整行拼成一个字符串会让「思考 默认」这类片段匹配不到。
+function metaLine(parts) {
+  const meta = document.createElement('p')
+  meta.className = 'model-meta'
+  parts.forEach((part, index) => {
+    if (index) meta.append(' · ')
+    meta.append(String(part))
+  })
+  return meta
+}
+
 function badge(text, kind = '') {
   const node = document.createElement('span')
   node.className = `model-badge${kind ? ` ${kind}` : ''}`
@@ -86,13 +97,11 @@ export function createModelRegistry({ api, onEdit, onChanged }) {
     id.textContent = entry.model
     id.title = entry.model
 
-    const meta = document.createElement('p')
-    meta.className = 'model-meta'
-    meta.textContent = [
+    const meta = metaLine([
       PROVIDER_LABELS[entry.provider] ?? entry.provider,
       hostOf(entry.baseUrl),
       `思考 ${THINKING_LABELS[entry.thinking] ?? entry.thinking}`,
-    ].join(' · ')
+    ])
 
     row.append(head, id, meta)
     row.addEventListener('click', () => activate(entry))
@@ -126,9 +135,10 @@ export function createModelRegistry({ api, onEdit, onChanged }) {
     id.textContent = current.model
     id.title = current.model
 
-    const meta = document.createElement('p')
-    meta.className = 'model-meta'
-    meta.textContent = [PROVIDER_LABELS[current.provider] ?? current.provider, hostOf(current.baseUrl)].join(' · ')
+    const meta = metaLine([
+      PROVIDER_LABELS[current.provider] ?? current.provider,
+      hostOf(current.baseUrl),
+    ])
 
     row.append(head, id, meta)
     row.addEventListener('click', () => onEdit(current))

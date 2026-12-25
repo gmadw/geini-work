@@ -199,8 +199,8 @@ registerPhrases({
   '（省略 {n} 条）': ' ({n} omitted)',
   '已写入本次会话上下文；接下来直接提问即可。':
     'Loaded into this session context; just ask your next question.',
-  '界面语言：中文': 'Interface language: 中文',
-  'Language: English': 'Language: English',
+  '简体中文': 'Interface language: 中文',
+  'English': 'English',
   '切换界面语言': 'Switch interface language',
   '界面语言已切换为 English。': 'Interface language switched to English.',
   '界面语言已切换为中文。': '界面语言已切换为中文。',

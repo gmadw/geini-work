@@ -36,6 +36,7 @@ export function renderStateBlock({
   cycle = null,
   pendingCycle = null,
   spaces = undefined,
+  runs = [],
 } = {}) {
   const lines = []
   const projects = registry?.projects ?? []
@@ -60,6 +61,15 @@ export function renderStateBlock({
   if (spaces === null) unreadable.push('事项')
   else if (Array.isArray(spaces)) lines.push(spaces.length ? listLine('事项', spaces) : '事项：无')
 
+  if (Array.isArray(runs) && runs.length) {
+    const active = runs.filter(run => run.status === 'queued' || run.status === 'running')
+    const recent = runs.filter(run => run.background && !active.includes(run)).slice(0, 2)
+    for (const run of [...active, ...recent].slice(0, 3)) {
+      const summary = run.tasks?.filter(task => task.status === 'running' || task.status === 'completed')
+        .map(task => `${task.id}:${task.status}${task.currentTool ? `(${task.currentTool})` : ''}`).join(' ')
+      lines.push(clipLine(`后台/看板运行 ${run.id} [${run.status}]：${summary || run.summary || run.title}`))
+    }
+  }
   const counts = resultCounts(cycle)
   if (counts) {
     lines.push(

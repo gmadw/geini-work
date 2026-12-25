@@ -4,6 +4,7 @@
 
 import {
   getLanguage,
+  hasPhrase,
   parseLanguage,
   registerPhrases,
   setLanguage,
@@ -17,7 +18,9 @@ import { WEB_APP_PHRASES_2 } from './i18n-app-2.js'
 import { WEB_EXTRA_PHRASES } from './i18n-extra.js'
 import { WEB_EXTRA_PHRASES_2 } from './i18n-extra-2.js'
 import { WEB_TIMELINE_PHRASES } from './i18n-timeline.js'
+import { WEB_WORKSPACE_PHRASES } from './i18n-workspaces.js'
 registerPhrases(WEB_PHRASES)
+registerPhrases(WEB_WORKSPACE_PHRASES)
 registerPhrases(WEB_PHRASES_2)
 registerPhrases(WEB_APP_PHRASES)
 registerPhrases(WEB_APP_PHRASES_2)
@@ -65,7 +68,7 @@ const SKIP_SELECTOR = [
   '.frame-text',
 ].join(',')
 
-function renderOriginal(raw, language) {
+function renderOriginal(raw, language, scope = '') {
   if (language !== 'en') return raw
   const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw)
   if (!match) return raw
@@ -73,12 +76,19 @@ function renderOriginal(raw, language) {
   if (!core || !/[\u4e00-\u9fff]/.test(core)) return raw
   // 静态 HTML 里跨行的文案在 DOM 中带换行与缩进，先用折叠空白后的形式查表/匹配，再保留原始首尾空白。
   const compact = core.replace(/\s+/g, ' ')
-  const next = translateEnglishCore(compact)
+  // 同一个词在不同语境下译法不同（如思考档位「关闭」是 Off，按钮上的「关闭」是 Close）：
+  // 容器声明 data-i18n-scope="thinking" 时优先查带前缀的词条。
+  const scopedKey = scope ? `${scope}:${compact}` : ''
+  const next = scopedKey && hasPhrase(scopedKey) ? translatePhrase(scopedKey) : translateEnglishCore(compact)
   return next === compact ? raw : `${lead}${next.replace(/\s+/g, ' ')}${trail}`
 }
 
-function localizeString(raw) {
-  return renderOriginal(raw, getLanguage())
+function localizeString(raw, scope = '') {
+  return renderOriginal(raw, getLanguage(), scope)
+}
+
+function scopeOf(node) {
+  return node.parentElement?.closest?.('[data-i18n-scope]')?.getAttribute('data-i18n-scope') ?? ''
 }
 
 function skipped(node) {
@@ -90,15 +100,16 @@ function localizeTextNode(node) {
   if (skipped(node)) return
   const current = node.nodeValue ?? ''
   const stored = TEXT_ORIGINALS.get(node)
+  const scope = scopeOf(node)
   // 页面脚本可能改写同一文本节点：含中文就是新的源文案；不含中文且既不是旧原文也不是旧译文，说明它被改成了动态值。
   if (stored === undefined || /[\u4e00-\u9fff]/.test(current)) {
     TEXT_ORIGINALS.set(node, current)
-  } else if (current !== stored && current !== renderOriginal(stored, 'en')) {
+  } else if (current !== stored && current !== renderOriginal(stored, 'en', scope)) {
     TEXT_ORIGINALS.set(node, current)
   }
   const original = TEXT_ORIGINALS.get(node)
   if (original === undefined) return
-  const next = localizeString(original)
+  const next = localizeString(original, scope)
   if (node.nodeValue !== next) node.nodeValue = next
 }
 

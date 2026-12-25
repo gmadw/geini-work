@@ -2955,11 +2955,11 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
   padding: 14px 10px 10px 16px;
   border-bottom: 1px solid var(--line);
 }
-/* 栏眉的三个标签页：与模型设置的左右页同一套下划线语言，尺寸收窄到 320px 栏。 */
+/* 栏眉的四个标签页：与模型设置的左右页同一套下划线语言，尺寸收窄到 320px 栏。 */
 .panel-tabs {
   display: flex;
   align-items: baseline;
-  gap: 14px;
+  gap: 10px;
   flex: 1;
   min-width: 0;
   overflow-x: auto;
@@ -3020,6 +3020,137 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 .panel[data-tab="todo"] .panel-body,
 .panel[data-tab="cron"] .panel-body { display: none; }
 .panel[data-tab="cron"] .panel-cron { display: flex; }
+.panel[data-tab="ws"] .panel-body { display: none; }
+.panel[data-tab="ws"] .panel-ws { display: flex; }
+
+.ws-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 600 10.5px/1 var(--ui);
+  font-variant-numeric: tabular-nums;
+  vertical-align: 1px;
+}
+.ws-tab-badge[hidden] { display: none; }
+.ws-tab-badge.is-perm { background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); }
+
+.panel-ws {
+  display: none;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+  font: 12.5px/1.45 var(--ui);
+  color: var(--ink);
+}
+.ws-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: none; margin-bottom: 8px; }
+.ws-summary { margin: 0; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.ws-refresh { width: 28px; height: 28px; flex: none; }
+.ws-refresh.is-busy .ico { animation: spin .9s linear infinite; }
+.ws-error { margin: 0 0 8px; font-size: 12px; color: var(--red); overflow-wrap: anywhere; }
+.ws-perms { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+.ws-perm {
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--amber) 45%, var(--line));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--amber) 6%, var(--paper));
+}
+.ws-perm-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.ws-perm-project { font-weight: 600; font-size: 12px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-perm-task { margin-left: auto; flex: none; font: 11px var(--mono); color: var(--ink-3); }
+.ws-perm-q { margin: 6px 0 0; font-size: 12.5px; line-height: 1.5; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 180px; overflow-y: auto; }
+.ws-perm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.ws-btn { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+.ws-btn:disabled, .ws-link-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+.ws-list { display: flex; flex-direction: column; gap: 12px; }
+.ws-card { background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.ws-card-head { padding: 10px 12px 8px; }
+.ws-card-name { margin: 0; font: 600 13px/1.35 var(--ui); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-card-path { margin: 2px 0 0; font-size: 11px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.ws-count-chip { padding: 2px 6px; border-radius: 6px; font-size: 11px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.ws-count-chip.is-running { background: var(--accent-soft); color: var(--accent); }
+.ws-count-chip.is-interrupted { background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--amber); }
+.ws-count-chip.is-failed { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); }
+.ws-count-chip.is-completed { background: var(--hover); color: var(--ink-2); }
+.ws-count-idle { font-size: 12px; color: var(--ink-3); }
+.ws-card-empty { margin: 0; padding: 0 12px 12px; font-size: 12px; line-height: 1.5; color: var(--ink-3); }
+
+.ws-runs { border-top: 1px solid var(--line); }
+.ws-run { padding: 10px 12px 12px; }
+.ws-run + .ws-run { border-top: 1px solid var(--line); }
+.ws-run-head { display: flex; align-items: center; gap: 8px; }
+.ws-run-title { flex: 1; min-width: 0; font-weight: 500; font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-run-actions { display: flex; align-items: center; flex: none; }
+.ws-pill { display: inline-flex; align-items: center; flex: none; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 1.35; white-space: nowrap; }
+.ws-pill.is-running { background: var(--accent-soft); color: var(--accent); }
+.ws-pill.is-completed { background: var(--hover); color: var(--ink-2); }
+.ws-pill.is-failed { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); }
+.ws-pill.is-cancelled, .ws-pill.is-queued { background: var(--hover); color: var(--ink-3); }
+.ws-pill.is-interrupted, .ws-pill.is-perm { background: color-mix(in srgb, var(--amber) 16%, transparent); color: var(--amber); }
+
+.ws-task { margin-top: 10px; }
+.ws-task-top { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
+.ws-task-status { font-size: 12px; font-weight: 600; color: var(--ink-2); }
+.ws-task-status.is-running { color: var(--accent); }
+.ws-task-status.is-completed { color: var(--accent); }
+.ws-task-status.is-failed { color: var(--red); }
+.ws-task-status.is-interrupted, .ws-task-status.is-perm { color: var(--amber); }
+.ws-task-id { margin-left: auto; font: 11px var(--mono); color: var(--ink-3); }
+.ws-verif { font-size: 11px; }
+.ws-verif.is-ok { color: var(--accent); }
+.ws-verif.is-no { color: var(--amber); }
+.ws-verif.ws-tag { padding: 1px 5px; border-radius: 5px; background: var(--rail); color: var(--ink-2); font-weight: 600; }
+.ws-verif.ws-tag.is-wt { color: var(--accent); }
+.ws-goal {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.ws-task-meta { margin: 4px 0 0; font-size: 12px; line-height: 1.45; color: var(--ink-3); overflow-wrap: anywhere; }
+.ws-task-meta.is-error { color: var(--red); }
+.ws-details { margin-top: 6px; font-size: 12px; }
+.ws-details summary { width: fit-content; cursor: pointer; color: var(--ink-2); font-size: 12px; border-radius: 4px; }
+.ws-details summary:hover { color: var(--accent); }
+.ws-details summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ws-result-text { margin: 6px 0 0; padding: 8px; background: var(--rail); border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; line-height: 1.5; color: var(--ink-2); max-height: 240px; overflow-y: auto; }
+.ws-task-actions { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 6px; }
+.ws-link-btn { border: 0; background: none; padding: 0; font: 500 12px var(--ui); color: var(--accent); cursor: pointer; border-radius: 4px; }
+.ws-link-btn:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
+.ws-link-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.ws-link-btn.is-danger { color: var(--red); }
+.ws-continue { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ws-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: 12.5px var(--ui);
+}
+.ws-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.ws-continue-actions { display: flex; justify-content: flex-end; gap: 6px; }
+
+.ws-empty { padding: 14px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius); }
+.ws-empty-title { margin: 0 0 6px; font-weight: 600; font-size: 12.5px; color: var(--ink); }
+.ws-empty-hint { margin: 0; font-size: 12px; line-height: 1.6; color: var(--ink-2); }
 
 .cron-create {
   display: flex;
@@ -4068,7 +4199,8 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
 .provider-box {
   display: flex;
   flex-direction: column;
-  width: min(500px, 100%);
+  /* 比原来宽 1/5：多出来的 100px 平分成左右留白，文字与输入框仍保持原来的 462px 内容列。 */
+  width: min(600px, 100%);
   /* 多了长度、思考、单价三段，默认给到 88dvh；超出的部分在 body 里滚动。 */
   max-height: min(88dvh, 800px);
   border: 1px solid var(--line);
@@ -4077,12 +4209,15 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
   box-shadow: var(--shadow-lift);
   overflow: hidden;
 }
+/* 左右内边距随弹窗宽度增长：600px 时每边 68px，500px 及以下退回 18px，内容列始终约 462px。 */
 .provider-head {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 14px 12px 8px 18px;
+  padding: 14px max(12px, calc((100% - 462px) / 2 - 6px)) 8px max(18px, calc((100% - 462px) / 2));
 }
+.provider-box .pane-tabs { padding: 0 max(18px, calc((100% - 462px) / 2)); }
+.provider-box .pane-body { padding: 14px max(18px, calc((100% - 462px) / 2)) 18px; }
 .provider-title { flex: 1; font-size: 14px; font-weight: 650; }
 .provider-field { display: flex; flex-direction: column; gap: 6px; }
 .provider-label {
@@ -4301,7 +4436,7 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 18px;
+  padding: 12px max(18px, calc((100% - 462px) / 2));
   border-top: 1px solid var(--line);
   background: var(--rail);
 }
@@ -4391,7 +4526,7 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
 }
 .provider-segment {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--line);
@@ -4424,6 +4559,8 @@ html.is-resizing-rows * { cursor: row-resize !important; user-select: none !impo
   font-weight: 600;
 }
 .provider-seg input:focus-visible + span { box-shadow: 0 0 0 3px var(--accent-soft); }
+.provider-budget { max-width: 240px; }
+.provider-budget .provider-input:disabled { opacity: .55; cursor: not-allowed; }
 .provider-offpeak {
   display: flex;
   flex-direction: column;

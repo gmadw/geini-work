@@ -30,6 +30,7 @@
     "verify": "node test/verify.js && node test/context-overflow.js && node test/assistant-routing.js && node test/round-continuation.js && node test/long-task-p0.js && node test/long-task-p1.js && node test/shell-compat.js && node test/model-provider-keys.js",
     "arch": "node scripts/arch-check.mjs",
     "memory:eval": "node scripts/memory-eval.mjs",
+    "memory:mirror": "node scripts/memory-mirror.mjs",
     "bench": "node test/bench.mjs",
     "bench:long-task": "node scripts/long-task-quality.mjs --out docs/long-task-quality.md",
     "dep-health": "node scripts/dep-health.mjs",

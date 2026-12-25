@@ -68,6 +68,8 @@ import { createSessionsRoutes } from './web-routes/sessions.js'
 import { createExtensionsRoutes } from './web-routes/extensions.js'
 import { createWorkspaceRoutes } from './web-routes/workspace.js'
 import { createTasksRoutes } from './web-routes/tasks.js'
+import { createAssistantRunsRoutes } from './web-routes/assistant-runs.js'
+import { createWebRunBridge } from './web-assistant-board.js'
 
 const WEB_ROOT = fileURLToPath(new URL('../web/', import.meta.url))
 const CORE_ROOT = fileURLToPath(new URL('../core/', import.meta.url))
@@ -291,7 +293,7 @@ function securityHeaders(file) {
 }
 
 async function staticStamp() {
-  const names = ['app.js', 'i18n.js', 'i18n-patterns.js', 'i18n-zh-en.js', 'i18n-zh-en-2.js', 'i18n-app.js', 'i18n-app-2.js', 'i18n-extra.js', 'i18n-extra-2.js', 'i18n-timeline.js', 'provider.js', 'provider-tuning.js', 'model-registry.js', 'dock-switch.js', 'acp.js', 'panel.js', 'cron-format.js', 'cron-pane.js', 'cron-modal.js', 'view.js', 'format.js', 'viewport.js', 'theme.js', 'style.css']
+  const names = ['app.js', 'i18n.js', 'i18n-patterns.js', 'i18n-zh-en.js', 'i18n-zh-en-2.js', 'i18n-app.js', 'i18n-app-2.js', 'i18n-extra.js', 'i18n-extra-2.js', 'i18n-timeline.js', 'provider.js', 'provider-tuning.js', 'model-registry.js', 'dock-switch.js', 'acp.js', 'panel.js', 'cron-format.js', 'cron-pane.js', 'cron-modal.js', 'workspace-board.js', 'workspace-board-view.js', 'i18n-workspaces.js', 'view.js', 'format.js', 'viewport.js', 'theme.js', 'style.css']
   const parts = []
   for (const name of names) {
     try {
@@ -1404,10 +1406,8 @@ export async function startWebServer({
       if (routerMode) {
         // 时间线交给浏览器渲染：条目走独立事件，不再混进 Router 的正文流。
         await enterAssistant(agent, {
-          onTimeline: entry => {
-            const clean = timelineEntry(entry)
-            if (clean) emit(task, E.TIMELINE, clean)
-          },
+          runHost: runBridge.host,
+          onTimeline: entry => { const clean = timelineEntry(entry); if (clean) emit(task, E.TIMELINE, clean) },
         })
       }
       let prompt = message
@@ -1499,6 +1499,7 @@ export async function startWebServer({
     }
   }
 
+  const runBridge = createWebRunBridge({ state, getConfig: () => liveConfig, getRuntime: () => ready, isClosing: () => closing, sendStream })
   // O5：路由表按域拆分到 src/web-routes/*.js；本文件保留监听、鉴权、静态资源、任务表与事件流。
   const routeApi = {
     get liveConfig() { return liveConfig },
@@ -1565,8 +1566,7 @@ export async function startWebServer({
     taskSnapshot,
     usageMeter,
     validSessionId,
-    viewTask,
-    withModelNames,
+    viewTask, withModelNames, runBridge,
   }
   const router = createWebRouter()
   router.addRoutes([
@@ -1579,6 +1579,7 @@ export async function startWebServer({
     ...createExtensionsRoutes(routeApi),
     ...createWorkspaceRoutes(routeApi),
     ...createTasksRoutes(routeApi),
+    ...createAssistantRunsRoutes(routeApi),
   ])
 
   async function handle(req, res) {
@@ -1679,10 +1680,9 @@ export async function startWebServer({
       if (closing) return
       closing = true
       scheduler?.stop()
-      for (const task of state.tasks.values()) {
-        task.controller?.abort()
-        resolvePending(task, 'n')
-      }
+      for (const task of state.tasks.values()) { task.controller?.abort(); resolvePending(task, 'n') }
+      runBridge.closeStreams()
+      await runBridge.closeBoards()
       await new Promise(resolve => {
         server.close(() => resolve())
         server.closeAllConnections?.()

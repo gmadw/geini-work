@@ -53,9 +53,9 @@ Usage:
   geini install                link geini into a bin directory on PATH
   geini cron list              list scheduled jobs
   geini cron add --schedule "every 1h" --prompt "<text>" [--id name]
-  geini cron add --schedule "daily 03:00" --kind memory-consolidate
-                               offline memory consolidation: distil sessions into
-                               review candidates, never writes memory.md
+  geini cron add --schedule "daily 03:00" --kind memory-consolidate|memory-mirror [--out <jsonl>]
+                               offline consolidation (never writes memory.md), or mirror
+                               memory/opencode graph into MCP server-memory JSONL
   geini cron add --schedule "every 30m" --prompt "<text>" --session <id> [--assistant]
                                resume one session every run; --assistant re-enters the
                                router so an unfinished closed loop carries over
@@ -397,7 +397,7 @@ async function runCronCommand(opts) {
       const grant = (job.unattendedApproval ?? []).length
         ? `\n  unattendedApproval: ${JSON.stringify(job.unattendedApproval)}`
         : ''
-      const kind = job.kind ? `\n  kind: ${job.kind}` : ''
+      const kind = job.kind ? `\n  kind: ${job.kind}${job.out ? `\n  out: ${job.out}` : ''}` : ''
       const bound = job.sessionId ? `\n  session: ${job.sessionId}${job.assistant ? '（助理模式续跑闭环）' : ''}` : ''
       const goal = job.goal ? `\n  goal: ${job.goal}` : ''
       const goalLoop = job.goalContinue
@@ -422,7 +422,7 @@ async function runCronCommand(opts) {
     // 空闲任务没有固定时刻：--idle 30m 表示"用户安静 30 分钟后跑，一天最多一次"。
     const idleMs = opts.idle ? parseDuration(String(opts.idle)) : null
     if (!opts.schedule && !idleMs) throw new Error('cron add needs --schedule（或用 --idle 30m 做空闲触发）')
-    if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate)')
+    if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate | memory-mirror)')
     // 授权跟着任务走：写在 cron.json 里，list 能看见，改任务就能撤销。
     const unattendedApproval = grantFromOpts(opts)
     const job = await addJob({
@@ -432,7 +432,7 @@ async function runCronCommand(opts) {
       prompt: opts.prompt,
       // 记住登记时所在的工作区；之后从别的目录运行 daemon 也能找到绑定会话与文件。
       cwd,
-      kind: opts.kind ?? null,
+      kind: opts.kind ?? null, out: opts.out ?? null,
       sessionId: opts.session ?? null,
       goal: opts.goal ?? null,
       goalContinue: opts.goalContinue === true,
@@ -448,7 +448,7 @@ async function runCronCommand(opts) {
     })
     const next = job.nextRun ? new Date(job.nextRun).toISOString() : `空闲 ${job.idleMs}ms 后（一天最多一次）`
     process.stdout.write(`Added ${job.id}, next run ${next}\n`)
-    if (job.kind) process.stdout.write(`  内置任务：${job.kind}（不跑模型，只产出候选，不写 memory.md）\n`)
+    if (job.kind) process.stdout.write(`  内置任务：${job.kind}（不跑模型${job.kind === 'memory-mirror' ? `，镜像输出到 ${job.out ?? '~/.geini/memory-mcp.jsonl'}` : '，只产出候选，不写 memory.md'}）\n`)
     if (job.idleMs) process.stdout.write('  空闲触发：用户安静满这个时长才跑；当天跑过就不再跑\n')
     if (job.sessionId) {
       process.stdout.write(

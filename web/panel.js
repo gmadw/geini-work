@@ -4,6 +4,7 @@ import { icon, showToast } from './view.js'
 import { createProgressView } from './progress-view.js'
 import { highlight, languageOf } from './highlight.js'
 import { createCronPane } from './cron-pane.js'
+import { createWorkspaceBoard } from './workspace-board.js'
 
 const WRITE_TOOLS = new Set(['Write', 'Edit'])
 const TOOL_LABELS = { Write: '写入', Edit: '编辑' }
@@ -99,8 +100,8 @@ export function createSidePanel({
     body: root.querySelector('#panel-body'),
     tabTodo: root.querySelector('#panel-tab-todo'),
     tabOutput: root.querySelector('#panel-tab-output'),
-    tabCron: root.querySelector('#panel-tab-cron'),
-    todoPane: root.querySelector('#panel-todo'),
+    tabCron: root.querySelector('#panel-tab-cron'), tabWs: root.querySelector('#panel-tab-ws'),
+    todoPane: root.querySelector('#panel-todo'), wsPane: root.querySelector('#panel-ws'),
     cronPane: root.querySelector('#panel-cron'),
     divider: root.querySelector('#split-files'),
     files: root.querySelector('#file-list'),
@@ -169,10 +170,10 @@ export function createSidePanel({
     addReviewed: false,
   }
 
-  // 栏眉三个标签页：待办页独占任务进度与清单，产出页保持上下可拖动的两段，定时任务页是一条纵向流。
-  const TABS = ['todo', 'output', 'cron']
-  const tabButtons = { todo: els.tabTodo, output: els.tabOutput, cron: els.tabCron }
-  const tabPanes = { todo: els.todoPane, output: els.body, cron: els.cronPane }
+  // 栏眉四个标签页：待办、产出、定时任务，以及多工作区后台运行看板。
+  const TABS = ['todo', 'output', 'cron', 'ws']
+  const tabButtons = { todo: els.tabTodo, output: els.tabOutput, cron: els.tabCron, ws: els.tabWs }
+  const tabPanes = { todo: els.todoPane, output: els.body, cron: els.cronPane, ws: els.wsPane }
   let tab = 'output'
   let taskRunning = false
   const cronPane = createCronPane({
@@ -183,6 +184,7 @@ export function createSidePanel({
     onOpenSession: (id, job) => onOpenCronSession?.(id, job),
     getActiveSessionId: () => getSessionId?.() ?? '',
   })
+  const workspaceBoard = createWorkspaceBoard({ root, api, getSessionId })
 
   function setTab(next, { focus = false } = {}) {
     tab = TABS.includes(next) ? next : 'output'
@@ -195,12 +197,13 @@ export function createSidePanel({
       tabPanes[name].setAttribute('aria-hidden', String(!active))
     }
     if (focus) tabButtons[tab].focus()
+    workspaceBoard.setActive(tab === 'ws')
     if (tab === 'cron') cronPane.refresh()
     else if (tab === 'output') paintSplit()
   }
   for (const name of TABS) tabButtons[name].tabIndex = name === tab ? 0 : -1
   els.todoPane.setAttribute('aria-hidden', 'true')
-  els.cronPane.setAttribute('aria-hidden', 'true')
+  els.cronPane.setAttribute('aria-hidden', 'true'); els.wsPane.setAttribute('aria-hidden', 'true')
 
   // 任务开跑就自动翻到待办页，收工再翻回产出页；用户自己切去看定时任务时不抢回来。
   function setTaskRunning(running) {
@@ -1243,9 +1246,6 @@ export function createSidePanel({
     refreshCron: cronPane.refresh,
     setTab,
     setTaskRunning,
-    repaint() {
-      progressView.paint()
-      paintSplit()
-    },
+    repaint() { progressView.paint(); workspaceBoard.repaint(); paintSplit() },
   }
 }

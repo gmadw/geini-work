@@ -10,7 +10,6 @@ import { mentionsSkill, mentionsMcp, extensionPromptBlock } from './extension-me
 import { createExtensionTool } from './extension-tool.js'
 
 const SKILL_FILE = 'SKILL.md'
-const toolOf = (registry, name) => (registry ? registry.get(name) : TOOL_BY_NAME.get(name))
 
 export function extensionSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME }) {
   return [
@@ -56,8 +55,6 @@ export class ExtensionRegistry {
   }
 
   addTool(tool) {
-    const existing = toolOf(this.registry, tool.name)
-    if (existing && existing !== tool) throw new Error(`Tool already registered with a different definition: ${tool.name}`)
     this.registry ? this.registry.register(tool) : registerTool(tool)
     if (this.extraTools && !this.extraTools.includes(tool)) this.extraTools.push(tool)
   }
@@ -65,14 +62,17 @@ export class ExtensionRegistry {
   removeTool(tool) {
     const name = typeof tool === 'string' ? tool : tool?.name
     if (!name) return
-    const current = toolOf(this.registry, name)
-    // 只移除自己注册的那一份，避免误删同名的外部工具。
-    if (!current || (typeof tool !== 'string' && current !== tool)) return
-    if (this.registry ? !this.registry.remove(current) : !TOOL_BY_NAME.delete(name)) return
-    if (this.extraTools) {
-      const index = this.extraTools.indexOf(current)
-      if (index !== -1) this.extraTools.splice(index, 1)
+    // 本地注册表只移除本地层，不碰全局回退表；无本地表时只删自己注册的那份，避免误删外部同名工具。
+    let current = tool
+    if (this.registry) {
+      if (!this.registry.remove(tool)) return
+      current = this.extraTools?.find(item => item?.name === name)
+    } else {
+      current = TOOL_BY_NAME.get(name)
+      if (!current || (typeof tool !== 'string' && current !== tool) || !TOOL_BY_NAME.delete(name)) return
     }
+    const index = this.extraTools?.indexOf(current) ?? -1
+    if (index !== -1) this.extraTools.splice(index, 1)
   }
 
   syncSkillTool() {

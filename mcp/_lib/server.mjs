@@ -3,6 +3,7 @@
 
 const PROTOCOL_VERSION = '2025-06-18'
 const MAX_TEXT = 200_000
+const RESOURCE_NOT_FOUND = -32002
 
 function send(message) {
   // stdout 已关闭（父进程退出）时静默忽略，避免 EPIPE 把服务器进程打崩。
@@ -27,30 +28,61 @@ export function truncate(value, max = MAX_TEXT) {
   return `${raw.slice(0, max)}\n… [truncated ${raw.length - max} chars]`
 }
 
-export function defineTool({ name, description, inputSchema, readOnly = true, run }) {
-  return { name, description, inputSchema, readOnly, run }
+export function defineTool({ name, title, description, inputSchema, outputSchema, readOnly = true, annotations, run }) {
+  return { name, title, description, inputSchema, outputSchema, readOnly, annotations, run }
+}
+
+export function defineResource({ uri, name, title, description, mimeType = 'text/plain', subscribable = false, read }) {
+  return { uri, name: name ?? uri, title, description, mimeType, subscribable: subscribable === true, read }
 }
 
 export function listTools(tools) {
   return tools.map(tool => ({
     name: tool.name,
+    ...(tool.title ? { title: tool.title } : {}),
     description: tool.description,
     inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
-    // geini 用 readOnlyHint 决定是否需要权限确认：内置服务器全部只读。
-    annotations: { readOnlyHint: tool.readOnly !== false },
+    // geini 用 readOnlyHint 决定是否需要权限确认：只读工具标 true，写入型工具（如 memory）显式声明 readOnly: false。
+    annotations: { readOnlyHint: tool.readOnly !== false, ...(tool.annotations ?? {}) },
+    ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
   }))
 }
 
-async function dispatch(message, { name, version, tools }) {
+export function listResources(resources) {
+  return resources.map(resource => ({
+    uri: resource.uri,
+    name: resource.name ?? resource.uri,
+    ...(resource.title ? { title: resource.title } : {}),
+    ...(resource.description ? { description: resource.description } : {}),
+    mimeType: resource.mimeType ?? 'text/plain',
+  }))
+}
+
+function capabilitiesFor(resources, supportsSubscribe) {
+  const capabilities = { tools: {} }
+  if (resources.length > 0) {
+    capabilities.resources = supportsSubscribe ? { subscribe: true } : {}
+  }
+  return capabilities
+}
+
+function resourceUri(params, method) {
+  const uri = params?.uri
+  if (typeof uri !== 'string' || !uri) return { error: `${method} requires a uri` }
+  return { uri }
+}
+
+async function dispatch(message, server) {
   const { id, method, params } = message
   // 通知（无 id）不需要响应。
   if (id === undefined) return
+  const { name, version, tools, resources, resourceMap, supportsSubscribe, subscriptions, notifyResourceUpdated } = server
 
   switch (method) {
     case 'initialize':
       return result(id, {
         protocolVersion: PROTOCOL_VERSION,
-        capabilities: { tools: {} },
+        capabilities: capabilitiesFor(resources, supportsSubscribe),
         serverInfo: { name, version },
       })
     case 'ping':
@@ -61,24 +93,74 @@ async function dispatch(message, { name, version, tools }) {
       const tool = tools.find(item => item.name === params?.name)
       if (!tool) return fail(id, -32602, `unknown tool: ${params?.name}`)
       try {
-        const out = await tool.run(params?.arguments ?? {})
+        // 第二个参数给工具在资源内容变化时通知订阅者；不关心通知的工具忽略即可。
+        const out = await tool.run(params?.arguments ?? {}, { notifyResourceUpdated })
         return result(id, out && typeof out === 'object' && Array.isArray(out.content) ? out : text(out))
       } catch (error) {
         // 工具失败是业务结果而不是协议错误：回 isError，模型能读到原因并重试。
         return result(id, { content: [{ type: 'text', text: truncate(error.message) }], isError: true })
       }
     }
+    case 'resources/list':
+      if (!resources.length) return fail(id, -32601, `method not found: ${method}`)
+      return result(id, { resources: listResources(resources) })
+    case 'resources/read': {
+      if (!resources.length) return fail(id, -32601, `method not found: ${method}`)
+      const { uri, error } = resourceUri(params, method)
+      if (error) return fail(id, -32602, error)
+      const resource = resourceMap.get(uri)
+      if (!resource) return fail(id, RESOURCE_NOT_FOUND, `resource not found: ${uri}`)
+      // 资源读取不截断：JSON 图谱被截断后就无法解析，完整性优先。
+      const value = await resource.read()
+      const body = typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+      return result(id, { contents: [{ uri, mimeType: resource.mimeType ?? 'text/plain', text: body }] })
+    }
+    case 'resources/subscribe': {
+      if (!supportsSubscribe) return fail(id, -32601, `method not found: ${method}`)
+      const { uri, error } = resourceUri(params, method)
+      if (error) return fail(id, -32602, error)
+      const resource = resourceMap.get(uri)
+      if (!resource) return fail(id, RESOURCE_NOT_FOUND, `resource not found: ${uri}`)
+      if (!resource.subscribable) return fail(id, -32602, `resource is not subscribable: ${uri}`)
+      subscriptions.add(uri)
+      return result(id, {})
+    }
+    case 'resources/unsubscribe': {
+      if (!supportsSubscribe) return fail(id, -32601, `method not found: ${method}`)
+      const { uri, error } = resourceUri(params, method)
+      if (error) return fail(id, -32602, error)
+      if (!resourceMap.has(uri)) return fail(id, RESOURCE_NOT_FOUND, `resource not found: ${uri}`)
+      subscriptions.delete(uri)
+      return result(id, {})
+    }
     default:
       return fail(id, -32601, `method not found: ${method}`)
   }
 }
 
-export function startServer({ name, version = '0.1.0', tools }) {
+export function startServer({ name, version = '0.1.0', tools, resources = [] }) {
   const names = new Set()
   for (const tool of tools) {
     if (names.has(tool.name)) throw new Error(`${name}: duplicate tool "${tool.name}"`)
     names.add(tool.name)
   }
+  const resourceMap = new Map()
+  for (const resource of resources) {
+    if (!resource?.uri || typeof resource.read !== 'function') {
+      throw new Error(`${name}: resource must have uri and read()`)
+    }
+    if (resourceMap.has(resource.uri)) throw new Error(`${name}: duplicate resource "${resource.uri}"`)
+    resourceMap.set(resource.uri, resource)
+  }
+  const supportsSubscribe = resources.some(resource => resource.subscribable === true)
+  const subscriptions = new Set()
+  // 只有被订阅的 URI 才收到更新通知；没人订阅时 no-op，调用方不用自己判断。
+  const notifyResourceUpdated = uri => {
+    if (!subscriptions.has(uri)) return false
+    send({ jsonrpc: '2.0', method: 'notifications/resources/updated', params: { uri } })
+    return true
+  }
+  const server = { name, version, tools, resources, resourceMap, supportsSubscribe, subscriptions, notifyResourceUpdated }
 
   let buffer = ''
   process.stdin.setEncoding('utf8')
@@ -97,7 +179,7 @@ export function startServer({ name, version = '0.1.0', tools }) {
         continue
       }
       if (!message || message.jsonrpc !== '2.0') continue
-      dispatch(message, { name, version, tools }).catch(error => {
+      dispatch(message, server).catch(error => {
         if (message.id !== undefined) fail(message.id, -32603, error.message)
       })
     }

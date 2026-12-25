@@ -4,6 +4,7 @@
 // 预算超了就整段省略并说明，不做半截截断：半条上下文比没有更容易误导。
 
 import { rankedMemoryBlock, selectMemory } from '../insights/memory-rank.js'
+import { renderHandoffBrief } from './handoff.js'
 
 function clip(text, limit) {
   const value = String(text ?? '').trim()
@@ -25,7 +26,7 @@ export function dependencyResults(task, results = {}) {
 }
 
 // brief 是执行 Agent 唯一能看到的任务说明：它没有本次对话的记忆，写不清就做不对。
-export function buildTaskBrief(task, { project = null, agent = null, todos = [], results = {}, budgetChars = 6000, space = '', carry = '' } = {}) {
+export function buildTaskBrief(task, { project = null, agent = null, todos = [], results = {}, budgetChars = 6000, space = '', carry = '', handoffs = [], worktree = null } = {}) {
   const sections = []
   sections.push(`# 任务\n\n${clip(task.goal, Math.floor(budgetChars * 0.4))}`)
   if (task.context) sections.push(`## 背景与意图\n\n${clip(task.context, Math.floor(budgetChars * 0.15))}`)
@@ -39,7 +40,12 @@ export function buildTaskBrief(task, { project = null, agent = null, todos = [],
       : '派发方未显式提供。开始执行前先根据目标补出具体、可验证的完成条件；交付时逐项给出证据。'}`,
   )
   if (task.constraints?.length) sections.push(`## 约束与非目标\n\n${task.constraints.map(item => `- ${item}`).join('\n')}`)
-  if (project) sections.push(`## 执行位置\n\n项目 ${project.name}：${project.path}`)
+  if (project) {
+    const where = worktree?.path
+      ? `项目 ${project.name}：${worktree.path}（隔离 worktree，分支 ${worktree.branch}；原仓库 ${project.path} 不可直接改）`
+      : `项目 ${project.name}：${project.path}`
+    sections.push(`## 执行位置\n\n${where}`)
+  }
   if (agent) {
     const role = [`画像 ${agent.name}${agent.description ? `：${agent.description}` : ''}`, agent.prompt]
       .filter(Boolean)
@@ -55,6 +61,8 @@ export function buildTaskBrief(task, { project = null, agent = null, todos = [],
       .join('\n\n')
     sections.push(`## 上游任务结果\n\n${body}`)
   }
+  const handoffBrief = renderHandoffBrief(handoffs)
+  if (handoffBrief) sections.push(handoffBrief)
 
   const open = todoLines(todos)
   if (open.length) sections.push(`## 当前待办（整轮共享）\n\n${open.join('\n')}`)

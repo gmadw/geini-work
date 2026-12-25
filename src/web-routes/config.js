@@ -175,8 +175,11 @@ export function createConfigRoutes(api) {
           patch.reasoningEffort = effort
         }
         if (body.thinkingBudgetTokens !== undefined) {
-          const budget = readTokenCount(body.thinkingBudgetTokens, '思考预算')
-          if (budget === undefined) throw new HttpError(400, '思考预算必须是正整数')
+          const raw = body.thinkingBudgetTokens
+          const budget = raw === '' || raw === null ? 0 : Number(raw)
+          if (!Number.isInteger(budget) || budget < 0) {
+            throw new HttpError(400, '思考预算必须是非负整数（0 表示不指定固定预算）')
+          }
           patch.thinkingBudgetTokens = budget
         }
         // 单价跟着模型走：面板只提交当前模型的这一条，其余模型与 default 兜底行原样保留。

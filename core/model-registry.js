@@ -1,55 +1,22 @@
 // 模型登记表内核：条目形状、思考档位与配置三件套的换算、当前配置落在哪一条。
 // 纯函数，不碰文件也不碰 node:；读写在 src/model-registry.js，面板在 web/model-registry.js。
 
-// 五档思考强度。auto = 请求里不带任何思考参数，让模型按自己的默认行为走。
-export const THINKING_LEVELS = ['auto', 'off', 'medium', 'high', 'max']
+import { THINKING_LEVELS, thinkingLevel, thinkingPatch } from './thinking.js'
 
-// 档位 → 配置里的三件套。面板与输入坞按钮都只认档位，写回时由这里展开。
-export const THINKING_PATCH = {
-  auto: { thinkingMode: 'auto' },
-  off: { thinkingMode: 'off' },
-  medium: { thinkingMode: 'on', reasoningEffort: 'medium', thinkingBudgetTokens: 8192 },
-  high: { thinkingMode: 'on', reasoningEffort: 'high', thinkingBudgetTokens: 16384 },
-  max: { thinkingMode: 'on', reasoningEffort: 'high', thinkingBudgetTokens: 32768 },
-}
-
-export const THINKING_LABELS = {
-  auto: '默认',
-  off: '关闭',
-  medium: '中',
-  high: '高',
-  max: '最高',
-}
-
-export const THINKING_HINTS = {
-  auto: '不发思考参数，按模型默认',
-  off: '明确关掉思考',
-  medium: '思考预算 8,192 tokens',
-  high: '思考预算 16,384 tokens',
-  max: '思考预算 32,768 tokens',
-}
+export {
+  THINKING_HINTS,
+  THINKING_LABELS,
+  THINKING_LEVELS,
+  THINKING_PATCH,
+  thinkingLevel,
+  thinkingPatch,
+} from './thinking.js'
 
 const PRICE_FIELDS = ['input', 'output', 'cacheRead']
 const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-}
-
-// 当前配置落在哪一档：auto 之外的三件套都可能被终端改过，按最接近的一档认。
-export function thinkingLevel(config = {}) {
-  if (config.thinkingMode === 'off') return 'off'
-  if (config.thinkingMode !== 'on') return 'auto'
-  if (config.reasoningEffort === 'high') {
-    return Number(config.thinkingBudgetTokens) >= THINKING_PATCH.max.thinkingBudgetTokens ? 'max' : 'high'
-  }
-  return 'medium'
-}
-
-export function thinkingPatch(level) {
-  const patch = THINKING_PATCH[level]
-  if (!patch) throw new Error(`思考强度必须是以下值之一：${THINKING_LEVELS.join(', ')}`)
-  return { ...patch }
 }
 
 function readCount(raw, label) {
@@ -136,6 +103,9 @@ export function normalizeModelEntry(name, raw) {
     maxContextTokens: readCount(raw.maxContextTokens, `模型「${id}」的上下文长度`),
     maxTokens: readCount(raw.maxTokens, `模型「${id}」的输出长度`),
     thinking,
+    // 可选的自定义思考预算：只对 Qwen（thinking_budget）与旧版 Claude（budget_tokens）生效；
+    // 其他模型 normalize 时留空，请求里不会发送固定 token 预算。
+    thinkingBudgetTokens: readCount(raw.thinkingBudgetTokens, `模型「${id}」的思考预算`),
     // 只认显式 true；缺省是 false，未知模型不能被猜成能看图。
     supportsImages: raw.supportsImages === true,
     pricing: normalizePricing(raw.pricing, `模型「${id}」`),
@@ -219,6 +189,7 @@ export function configEntry(config = {}, { name, taken = [] } = {}) {
     maxContextTokens: config.maxContextTokens,
     maxTokens: config.maxTokens,
     thinking: thinkingLevel(config),
+    thinkingBudgetTokens: Number(config.thinkingBudgetTokens) > 0 ? config.thinkingBudgetTokens : null,
     pricing: table[model],
   })
 }
@@ -233,5 +204,7 @@ export function entryConfigPatch(entry) {
     // 条目没存密钥就明确清空：换端点时不能沿用上一条模型的密钥。
     apiKey: entry.apiKey ?? '',
     ...thinkingPatch(entry.thinking),
+    // 换模型时清掉上一条遗留的预算，避免旧模型的预算串到新模型请求里。
+    thinkingBudgetTokens: entry.thinkingBudgetTokens ?? 0,
   }
 }

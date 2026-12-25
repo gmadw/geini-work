@@ -172,10 +172,16 @@ export async function ensureRg({ log = console.log } = {}) {
   const extractDir = path.join(VENDOR_DIR, `.${tempName}.extract`)
   await writeFile(archivePath, archive)
   await mkdir(extractDir, { recursive: true })
+  // Windows 的 .zip 只能由系统 bsdtar 解开（Git Bash 的 GNU tar 不支持 zip，且会把盘符冒号当远程主机）。
+  const systemTar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+  const tarCommand = process.platform === 'win32'
+    && await access(systemTar, constants.X_OK).then(() => true, () => false)
+    ? systemTar
+    : 'tar'
   const extracted = spawnSync(
-    'tar',
-    ['-xf', archivePath, '-C', extractDir, '--strip-components=1', target.member],
-    { encoding: 'utf8', windowsHide: true, timeout: 30_000 },
+    tarCommand,
+    ['-xf', path.basename(archivePath), '-C', path.basename(extractDir), '--strip-components=1', target.member],
+    { cwd: VENDOR_DIR, encoding: 'utf8', windowsHide: true, timeout: 30_000 },
   )
   if (extracted.error || extracted.status !== 0) {
     const detail = extracted.error?.message || extracted.stderr?.trim() || `exit ${extracted.status}`

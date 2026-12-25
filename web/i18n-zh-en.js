@@ -110,7 +110,7 @@ export const WEB_PHRASES = {
   "插队：立即送达正在运行的任务（Ctrl+Enter）": "Interject: deliver immediately to the running task (Ctrl+Enter)",
   "待办": "To-do",
   "产出": "Output",
-  "定时任务": "Scheduled tasks",
+  "定时任务": "Automation",
   "空闲": "Idle",
   "产出文件": "Output files",
   "添加": "Add",

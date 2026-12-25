@@ -19,6 +19,7 @@ import { isParallelReadTool, LEGACY_PARALLEL_READ_NAMES, PARALLEL_READ_SCHEDULE_
 import { recallHintFor, isRecallHintLine } from './recall-hints.js'
 import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.js'
 import { createOtelExporter, resolveOtelOptions } from './otel-exporter.js'
+import { workspaceBoundaryError } from './workspace-boundary.js'
 import { classifyTurn } from '../core/assistant/silence.js'
 import { mapWithLimit } from '../core/parallel.js'
 import {
@@ -239,8 +240,9 @@ function clipGoal(text, max = 800) {
 }
 
 export class Agent {
-  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null }) {
+  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null }) {
     this.config = config
+    this.workspaceBoundary = workspaceBoundary ? { ...workspaceBoundary } : null
     this.cwd = cwd
     this.snapshotWorkspace = snapshotWorkspace
     this.output = output
@@ -3028,6 +3030,19 @@ export class Agent {
           content: '[harness] 续跑复述校验尚未完成：当前阶段只允许只读工具。请先核对并复述目标、已完成工作、剩余事项和下一步，再继续执行。',
           is_error: true,
         }
+        return result
+      }
+      // 文件边界放在 authorize 之前：bypassPermissions 或无人值守授权都不能越过 workspaceRoot / readRoots。
+      const boundaryError = await workspaceBoundaryError({
+        name,
+        input: input ?? {},
+        cwd: this.ctx.cwd,
+        boundary: this.workspaceBoundary,
+        toolReadOnly: this.toolByName(name)?.readOnly === true,
+      }).catch(error => error.message)
+      if (boundaryError) {
+        blockedBy = 'workspace_boundary'
+        result = { type: 'tool_result', tool_use_id: id, content: boundaryError, is_error: true }
         return result
       }
 

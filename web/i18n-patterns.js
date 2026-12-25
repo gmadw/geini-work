@@ -1,5 +1,71 @@
 // Web 动态句子的正则翻译规则（带数字、模型名、路径的文案）。
-import { getLanguage, translatePhrase } from '../core/i18n.js'
+import { getLanguage, hasPhrase, translatePhrase } from '../core/i18n.js'
+
+const PRICE_NAMES_EN = { 输入价: 'input price', 输出价: 'output price', 缓存价: 'cache price' }
+const SLOT_EDGE_NAMES_EN = { 开始时间: 'start time', 结束时间: 'end time' }
+
+// 思考档位走语境词条：默认/中/高/最高 与普通词同译，只有「关闭」要用 Off 而不是按钮的 Close。
+function translateThinkingLevel(level) {
+  const text = String(level ?? '').trim()
+  const key = `thinking:${text}`
+  return hasPhrase(key) ? translatePhrase(key) : translateEnglishCore(text)
+}
+
+// 顿号分隔的缺少项（接口地址、ASR 模型…）逐项翻译，保留原始顺序。
+function translateList(raw) {
+  return String(raw ?? '')
+    .split('、')
+    .map(item => item.trim())
+    .filter(Boolean)
+    .map(item => translateEnglishCore(item))
+    .join(', ')
+}
+
+// 模型面板的思考请求说明：档位 + 实际发送参数（随模型族变化，用规则表翻）。
+const THINKING_NOTE_HEAD = /^(默认|关闭|低|中|高|最高)：(.*)。$/
+const THINKING_NOTE_RULES = [
+  [/^不发思考参数，按模型默认$/, 'send no thinking parameters; use the model default'],
+  [/^该模型始终交错思考，不支持思考开关、档位或预算$/, 'this model always uses interleaved thinking and accepts no thinking toggle, effort, or budget'],
+  [/^发送 thinking\.type=disabled$/, 'send thinking.type=disabled'],
+  [/^发送 enable_thinking=false$/, 'send enable_thinking=false'],
+  [/^发送 reasoning_effort=(none|minimal)$/, 'send reasoning_effort=$1'],
+  [/^发送 reasoning\.effort=none$/, 'send reasoning.effort=none'],
+  [/^该模型始终思考，将按最低档 (.+) 发送$/, 'this model always thinks; sending the lowest effort $1'],
+  [/^不发送思考参数，模型默认不思考$/, "send no thinking parameters; the model's default is off"],
+  [/^adaptive thinking · output_config\.effort=(.+)（官方不公开 token 预算）$/, 'adaptive thinking · output_config.effort=$1 (official token budgets are not published)'],
+  [/^thinking\.type=enabled · output_config\.effort=(.+)（官方不公开 token 预算）$/, 'thinking.type=enabled · output_config.effort=$1 (official token budgets are not published)'], [/^thinking\.type=enabled · reasoning_effort=(.+)（官方不公开 token 预算）$/, 'thinking.type=enabled · reasoning_effort=$1 (official token budgets are not published)'],
+  [/^thinking\.budget_tokens=(\d+) tokens$/, 'thinking.budget_tokens=$1 tokens'],
+  [/^enable_thinking=true · thinking_budget=(\d+) tokens（填写预算时不发送 reasoning_effort）$/, 'enable_thinking=true · thinking_budget=$1 tokens (reasoning_effort is omitted when a budget is set)'],
+  [/^enable_thinking=true · reasoning_effort=(.+)（不发送固定 token 预算）$/, 'enable_thinking=true · reasoning_effort=$1 (no fixed token budget is sent)'],
+  [/^reasoning\.effort=(.+)（官方不公开 token 预算）$/, 'reasoning.effort=$1 (official token budgets are not published)'],
+  [/^reasoning_effort=(.+)（官方不公开 token 预算）$/, 'reasoning_effort=$1 (official token budgets are not published)'],
+]
+
+const THINKING_FOLD_RULES = [
+  [/^该模型最高支持 (.+?)，按 (.+?) 发送 · /, (_, max, effort) => `this model tops out at ${max}; sending ${effort} · `],
+  [/^未识别该模型的更高档位，按 (.+?) 保守发送 · /, (_, effort) => `no higher effort is confirmed for this model; conservatively sending ${effort} · `],
+  [/^该模型把(.)档映射为 (.+?)，按 (.+?) 发送 · /, (_, level, effort, sent) => `this model folds the ${translateThinkingLevel(level)} level to ${effort}; sending ${sent} · `],
+]
+
+function translateThinkingNote(text) {
+  const match = THINKING_NOTE_HEAD.exec(text)
+  if (!match) return null
+  let body = match[2]
+  let prefix = ''
+  for (const [pattern, render] of THINKING_FOLD_RULES) {
+    const hit = pattern.exec(body)
+    if (!hit) continue
+    prefix = render(...hit)
+    body = body.slice(hit[0].length)
+    break
+  }
+  for (const [pattern, replacement] of THINKING_NOTE_RULES) {
+    if (pattern.test(body)) {
+      return `${translateThinkingLevel(match[1])}: ${prefix}${body.replace(pattern, replacement)}.`
+    }
+  }
+  return null
+}
 
 export const WEB_PATTERNS = [
   // 定时任务：调度器说明、列表状态、时间格式
@@ -28,10 +94,12 @@ export const WEB_PATTERNS = [
   [/^今天 (\d{1,2}:\d{2})$/, 'Today $1'],
   [/^明天 (\d{1,2}:\d{2})$/, 'Tomorrow $1'],
   [/^(.+)：选择时间$/, (_, label) => `${translateEnglishCore(label)}: Select time`],
-  [/^语音输入未就绪：缺少 (.+) · 点击打开语音设置$/, (_, gaps) => `Voice input not ready: missing ${gaps.replace(/、/g, ', ')} · Click to open voice settings`],
-  [/^语音输入未就绪：缺少 (.+)$/, (_, gaps) => `Voice input not ready: missing ${gaps.replace(/、/g, ', ')}`],
-  [/^语音识别未就绪：缺少 (.+)，已打开语音设置$/, (_, gaps) => `Speech recognition not ready: missing ${gaps.replace(/、/g, ', ')}; voice settings opened`],
-  [/^语音朗读未就绪：缺少 (.+)，已打开语音设置$/, (_, gaps) => `Read-aloud not ready: missing ${gaps.replace(/、/g, ', ')}; voice settings opened`],
+  [/^语音输入未就绪：缺少 (.+) · 点击打开语音设置$/, (_, gaps) => `Voice input not ready: missing ${translateList(gaps)} · Click to open voice settings`],
+  [/^语音输入未就绪：缺少 (.+)$/, (_, gaps) => `Voice input not ready: missing ${translateList(gaps)}`],
+  [/^语音识别未就绪：缺少 (.+)，已打开语音设置$/, (_, gaps) => `Speech recognition not ready: missing ${translateList(gaps)}; voice settings opened`],
+  [/^语音朗读未就绪：缺少 (.+)，已打开语音设置$/, (_, gaps) => `Read-aloud not ready: missing ${translateList(gaps)}; voice settings opened`],
+  [/^未就绪：缺少 (.+)$/, (_, gaps) => `Not ready: missing ${translateList(gaps)}`],
+  [/^还缺少 (.+)，请到「模型设置 → 语音」补全$/, (_, gaps) => `Still missing ${translateList(gaps)}; complete it in Model settings → Voice`],
   [/^无法开始录音：(.+)$/, 'Could not start recording: $1'],
   [/^录音失败：(.+)$/, 'Recording failed: $1'],
   [/^语音识别失败：(.+)$/, 'Speech recognition failed: $1'],
@@ -39,6 +107,11 @@ export const WEB_PATTERNS = [
   [/^停止 (\d+:\d{2})$/, 'Stop $1'],
   [/^停止 (0:00)$/, 'Stop $1'],
   [/^语音输入：点击开始录音，再点一次结束并识别（\/mic · (\d+) 秒上限）$/, 'Voice input: click to record, click again to stop and transcribe (/mic · $1s max)'],
+
+  // 模型设置 · 语音：配置摘要、保存结果与缺少项
+  [/^(.+?) · 识别 (.+) · 合成 (.+?)(?:（(.+)）)? · 已就绪$/, (_, who, asr, tts, voice) => `${translateEnglishCore(who)} · ASR ${asr} · TTS ${tts}${voice ? ` (${voice})` : ''} · ready`],
+  [/^(.+?) · 识别 (.+) · 合成 (.+?)(?:（(.+)）)? · 缺少：(.+)$/, (_, who, asr, tts, voice, missing) => `${translateEnglishCore(who)} · ASR ${asr} · TTS ${tts}${voice ? ` (${voice})` : ''} · missing: ${translateList(missing)}`],
+  [/^已保存 · 仍缺少：(.+)$/, (_, missing) => `Saved · still missing: ${translateList(missing)}`],
 
   // 设置与通用顶栏
   [/^设置与权限：当前权限 (.+) · ACP · 模型设置$/, (_, mode) => `Settings & permissions: current mode ${translateEnglishCore(mode)} · ACP · Model settings`],
@@ -100,9 +173,9 @@ export const WEB_PATTERNS = [
   [/^环境变量这一行看不懂：「(.+)」，要写成 KEY=VALUE。$/, 'Cannot parse environment line "$1"; use KEY=VALUE.'],
   [/^下一轮使用：(.+)$/, 'Next turn uses: $1'],
   [/^模型已切换：(.+)$/, 'Model switched: $1'],
-  [/^仍缺少 (.+)，请到「模型设置 → 语音」补全$/, 'Still missing $1; complete it in Model settings → Voice'],
-  [/^(.+) · 已就绪$/, '$1 · ready'],
-  [/^(.+) · 缺少：(.+)$/, '$1 · missing: $2'],
+  [/^仍缺少 (.+)，请到「模型设置 → 语音」补全$/, (_, missing) => `Still missing ${translateList(missing)}; complete it in Model settings → Voice`],
+  [/^(.+) · 已就绪$/, (_, who) => `${translateEnglishCore(who)} · ready`],
+  [/^(.+) · 缺少：(.+)$/, (_, who, missing) => `${translateEnglishCore(who)} · missing: ${translateList(missing)}`],
   [/^已选择 (.+)$/, 'Selected $1'],
   [/^沿用同源主模型密钥；留空不修改$/, 'Reusing same-host main model key; leave empty to keep unchanged'],
   [/^沿用环境变量密钥；留空不修改$/, 'Reusing environment variable key; leave empty to keep unchanged'],
@@ -155,18 +228,30 @@ export const WEB_PATTERNS = [
   [/^；其中顾问 (.+)$/, '; advisor $1'],
   [/^（含顾问 (.+)）$/, ' (incl. advisor $1)'],
   [/^（其中缓存读取 (.+)）$/, ' (incl. cache read $1)'],
-  [/^模型：(.+) · 思考 (.+) · 顾问 (.+)$/, (_, model, think, advisor) => `Model: ${model} · Thinking ${translateEnglishCore(think)} · Advisor ${translateEnglishCore(advisor)}`],
-  [/^模型：(.+) · 点击切换$/, (_, model) => `Model: ${translateEnglishCore(model)} · Click to switch`],
+  [/^模型：(.+) · 思考 (.+) · 顾问 (.+)$/, (_, model, think, advisor) => `Model: ${model} · Thinking: ${translateThinkingLevel(think)} · Advisor ${translateEnglishCore(advisor)}`],
+  [/^模型：(.+) · 点击切换$/, (_, model) => `Model: ${translateEnglishCore(model).replace(/（/g, ' (').replace(/）/g, ')')} · Click to switch`],
   [/^模型：(.+)（(.+)）$/, 'Model: $1 ($2)'],
-  [/^思考强度：(.+) · 点击切换$/, (_, level) => `Thinking effort: ${translateEnglishCore(level)} · Click to switch`],
-  [/^思考强度：(.+)$/, (_, level) => `Thinking effort: ${translateEnglishCore(level)}`],
-  [/^下一轮思考强度：(.+)$/, (_, level) => `Next turn thinking effort: ${translateEnglishCore(level)}`],
+  [/^思考强度：(.+) · 点击切换$/, (_, level) => `Thinking effort: ${translateThinkingLevel(level)} · Click to switch`],
+  [/^思考强度：(.+)$/, (_, level) => `Thinking effort: ${translateThinkingLevel(level)}`],
+  [/^下一轮思考强度：(.+)$/, (_, level) => `Next turn thinking effort: ${translateThinkingLevel(level)}`],
   [/^顾问：(.+) · 证据发送到 (.+?) · 点击更换或关闭$/, 'Advisor: $1 · evidence sent to $2 · click to change or disable'],
   [/^顾问：(.+)$/, 'Advisor: $1'],
   [/^顾问已开启：(.+) · 证据发送到 (.+?) · 下一轮生效$/, 'Advisor on: $1 · evidence sent to $2 · takes effect next turn'],
   [/^顾问已开启：(.+) · 证据发送到 (.+)$/, 'Advisor on: $1 · evidence sent to $2'],
   [/^点击切换到 (.+)$/, 'Switch to $1'],
-  [/^思考 (.+)$/, (_, level) => `Thinking ${translateEnglishCore(level)}`],
+  [/^思考 (.+)$/, (_, level) => `Thinking: ${translateThinkingLevel(level)}`],
+  // 模型设置：空闲时段多段的标签、输入框说明与校验提示
+  [/^空闲时段(输入价|输出价|缓存价)$/, (_, price) => `Off-peak ${PRICE_NAMES_EN[price]}`],
+  [/^时段 (\d+)$/, 'Slot $1'],
+  [/^删除时段 (\d+)$/, 'Remove slot $1'],
+  [/^时段 (\d+) (开始时间|结束时间)$/, (_, n, edge) => `Slot ${n} ${SLOT_EDGE_NAMES_EN[edge]}`],
+  [/^时段 (\d+) (输入价|输出价|缓存价)$/, (_, n, price) => `Slot ${n} ${PRICE_NAMES_EN[price]}`],
+  [/^时段 (\d+) 的开始与结束不能相同。$/, (_, n) => `Slot ${n} start and end times cannot be the same.`],
+  [/^时段 (\d+) 与时段 (\d+) 的时间相同：重叠时只有先列出的那段生效，改一下时间或合并这两段。$/, (_, a, b) => `Slots ${a} and ${b} have the same time: when slots overlap, only the one listed first applies. Change one of the times or merge the slots.`],
+  [/^(.+?)必须是正整数，留空则用默认值。$/, (_, label) => `${translateEnglishCore(label)} must be a positive integer; leave empty to use the default.`],
+  [/^思考预算不能小于 (\d+)。$/, 'Thinking budget cannot be less than $1.'],
+  [/^思考预算不能超过 (\d+)。$/, 'Thinking budget cannot exceed $1.'],
+  [/^(.+?)必须是非负数。$/, (_, label) => `${translateEnglishCore(label)} must be a non-negative number.`],
   [/^已经在用 (.+)。$/, 'Already using $1.'],
   [/^正在切换到 (.+)…$/, 'Switching to $1…'],
   [/^已切换到 (.+)$/, 'Switched to $1'],
@@ -235,6 +320,8 @@ export const WEB_PATTERNS = [
 ]
 
 function applyPatterns(text) {
+  const thinkingNote = translateThinkingNote(text)
+  if (thinkingNote) return thinkingNote
   for (const [pattern, replacement] of WEB_PATTERNS) {
     if (pattern.test(text)) return text.replace(pattern, replacement)
   }

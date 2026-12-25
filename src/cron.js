@@ -6,12 +6,13 @@ import { CONFIG_DIR, geiniPath, sessionsDir } from './config.js'
 import { MODES, parseUnattendedGrant } from './permissions.js'
 import { Session, assertSessionId } from './session.js'
 import { idleDue } from '../core/cron-idle.js'
+import { validateBuiltinJob } from './cron-builtins.js'
 
 const CRON_FILE = 'cron.json'
 const cronFile = () => geiniPath(CRON_FILE)
 
 // 内置任务不跑模型、不建会话：daemon 只需要一个确定性的副作用。
-export const BUILTIN_JOB_KINDS = ['memory-consolidate']
+export { BUILTIN_JOB_KINDS } from './cron-builtins.js'
 // 无人值守任务默认有明确的 token 与墙钟上限；费用因模型单价/币种未知而显式记为 0（不限），可在任务上覆盖。
 export const CRON_DEFAULT_BUDGETS = Object.freeze({
   turnTokenBudget: 1_000_000,
@@ -319,7 +320,7 @@ function buildJob({
   cwd = null,
   enabled = true,
   unattendedApproval = [],
-  kind = null,
+  kind = null, out = null,
   sessionId = null,
   goal = null,
   goalContinue = false,
@@ -337,7 +338,7 @@ function buildJob({
   const idle = normalizeIdle(idleMs)
   // 空闲触发只给内置任务：模型任务在用户安静时自己跑一遍，多半会做用户没要求的事。
   if (idle > 0 && !kind) {
-    throw new Error('idle 只能用于内置任务（例如 --kind memory-consolidate）：模型任务请用固定时间或间隔')
+    throw new Error('idle 只能用于内置任务（例如 --kind memory-consolidate / memory-mirror）：模型任务请用固定时间或间隔')
   }
   // 空闲任务没有固定触发点：schedule 留空，是否该跑由"用户安静了多久"决定。
   const normalized = idle > 0 ? null : normalizeSchedule(schedule)
@@ -346,12 +347,7 @@ function buildJob({
   const grant = parseUnattendedGrant(unattendedApproval)
   const label = String(name ?? '').trim()
   if (label.length > 80) throw new Error('任务名称不要超过 80 个字符')
-  if (kind !== null && !BUILTIN_JOB_KINDS.includes(kind)) {
-    throw new Error(`未知的任务类型 "${kind}"（可用：${BUILTIN_JOB_KINDS.join(', ')}）`)
-  }
-  if (kind && prompt) throw new Error('内置任务不跑模型：kind 与 prompt 互斥')
-  if (!kind && !prompt) throw new Error('任务需要 prompt（跑模型）或 kind（内置任务）')
-  if (kind && sessionId) throw new Error('内置任务没有会话：kind 与 sessionId 互斥')
+  const mirrorOut = validateBuiltinJob({ kind, prompt, sessionId, out })
   // 会话 id 现在就校验：写进 cron.json 的笔误要等到触发时才炸，等于任务静默失败。
   if (sessionId) assertSessionId(String(sessionId))
   // 目标是绑定会话的长期意图：没有会话就没有"跨轮真相"可续，因此二者必须一起给。
@@ -404,6 +400,7 @@ function buildJob({
   if (workspace) job.cwd = workspace
   if (grant.length) job.unattendedApproval = grant
   if (kind) job.kind = kind
+  if (mirrorOut) job.out = mirrorOut
   if (idle > 0) job.idleMs = idle
   if (sessionId) job.sessionId = sessionId
   if (goalText) job.goal = goalText

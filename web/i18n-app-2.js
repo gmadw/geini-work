@@ -11,7 +11,7 @@ export const WEB_APP_PHRASES_2 = {
   "本轮改动": "Changes this turn",
   "待办": "To-do",
   "产出": "Output",
-  "定时任务": "Scheduled tasks",
+  "定时任务": "Automation",
   "运行中": "Running",
   "进行中": "In progress",
   "已完成": "Completed",

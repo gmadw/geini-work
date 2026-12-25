@@ -10,6 +10,7 @@ export const ROUTER_BLOCK_AT = 6
 // 免费工具：调用它们本身就是编排或收尾动作，不是"再看看"。
 export const ROUTER_FREE_TOOLS = Object.freeze([
   'Route',
+  'RouteManage',
   'TodoWrite',
   'Memory',
   'AskUserQuestion',
@@ -49,7 +50,7 @@ export function roundRefusal(budget, name) {
   if (budget.rounds <= budget.blockAt) return ''
   budget.blocked += 1
   return `[harness] ${name} 没有执行：本轮工具调查已用 ${budget.rounds} 轮，超过 ${budget.blockAt} 轮上限。` +
-    `Route、TodoWrite、Memory、AskUserQuestion、CronCreate 不占轮次。` +
+    `Route、RouteManage、TodoWrite、Memory、AskUserQuestion、CronCreate 不占轮次。` +
     '现在就把已知事实写成任务派发出去，或者直接给用户结论；不要再用别的工具重做同一个调查。'
 }
 

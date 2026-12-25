@@ -1,5 +1,6 @@
 import { apiUrl } from '../api-url.js'
 import { sseMessages } from '../sse.js'
+import { dashScopeThinkingFields } from '../thinking.js'
 
 // 千问 MaaS 与阿里云百炼共用 DashScope 原生协议，只是 host 不同。
 // 两种端点按这一轮是否带媒体自动选择，用户只需要把 baseUrl 指到 /api/v1。
@@ -117,10 +118,7 @@ export function buildDashScopeBody(config, { system, messages, tools }, stream) 
   const parameters = { result_format: 'message' }
   if (config.maxTokens) parameters.max_tokens = config.maxTokens
   if (stream) parameters.incremental_output = true
-  if (config.thinkingMode === 'on') {
-    parameters.enable_thinking = true
-    if (config.thinkingBudgetTokens) parameters.thinking_budget = config.thinkingBudgetTokens
-  }
+  Object.assign(parameters, dashScopeThinkingFields(config))
   if (tools?.length) {
     parameters.tools = toDashScopeTools(tools)
     parameters.tool_choice = 'auto'

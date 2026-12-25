@@ -103,6 +103,20 @@ export async function runBuiltinJob(job, { cwd, output = text => process.stdout.
     )
     return 'ok'
   }
+  if (job.kind === 'memory-mirror') {
+    const { mirrorMemory } = await import('./memory-mirror.js')
+    const result = await mirrorMemory({
+      out: job.out || undefined,
+      baseDir: cwd,
+      project: cwd,
+      memory: job.memory ?? 'all',
+      opencode: job.opencode ?? 'auto',
+    })
+    output(
+      `[cron ${job.id}] 记忆镜像：${result.entities} entity / ${result.relations} relation → ${result.out}`,
+    )
+    return 'ok'
+  }
   throw new Error(`未知的 cron 任务类型 "${job.kind}"`)
 }
 

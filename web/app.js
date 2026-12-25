@@ -2015,7 +2015,7 @@ function modeList() {
 
 function paintLanguage() {
   const en = getLanguage() === 'en'
-  if (els.languageLabel) els.languageLabel.textContent = en ? 'Language: English' : '界面语言：中文'
+  if (els.languageLabel) els.languageLabel.textContent = en ? 'English' : '简体中文'
   if (els.languageToggle) {
     const title = en ? 'Switch interface language (Chinese / English)' : '切换界面语言（中文 / English）'
     els.languageToggle.title = title

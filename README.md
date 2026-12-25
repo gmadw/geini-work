@@ -1,5 +1,7 @@
 # geini work
 
+简体中文 | [English](README.en.md)
+
 **纯粹、安全、跨平台的智能开发伙伴，不只生成答案，更把编程任务推进到可验证的完成。**
 
 geini work 是一个零运行时依赖的编程智能体，把终端的高效、浏览器工作台的直观，以及权限控制、长任务恢复和过程审计装进同一套内核。你可以让它读代码、改文件、跑测试、调用工具、组织子代理，并随时查清它为什么这样做、实际做了什么。
@@ -117,6 +119,7 @@ geini web --host 0.0.0.0 --token s3cret
 geini memory add "回答统一使用中文 #style"
 geini memory list
 geini memory search style
+npm run memory:mirror
 
 # 用户档案
 geini profile
@@ -127,6 +130,7 @@ geini profile --dry-run
 geini cron list
 geini cron add --schedule "every 1h" --prompt "检查构建"
 geini cron add --schedule "daily 03:00" --kind memory-consolidate
+geini cron add --schedule "daily 03:00" --kind memory-mirror
 geini cron add --schedule "every 30m" --prompt "继续" --session <id> --assistant
 geini cron run-due
 
@@ -187,12 +191,24 @@ geini version bump patch --notes "- 修复退出时报错"
   "model": "deepseek-ai/DeepSeek-V4.1-Flash",
   "maxTokens": 393000,
   "maxContextTokens": 1024000,
-  "thinkingMode": "auto",
-  "reasoningEffort": "medium"
+  "thinkingMode": "on",
+  "reasoningEffort": "high",
+  "thinkingBudgetTokens": 0
 }
 ```
 
 `geini config`、`/model` 与 Web 的「模型设置」共用 `~/.geini/models.json` 作为模型目录；`config.json` 只保存当前生效的那一条。终端用 `geini config` 保存的模型也会同步登记到目录，之后用 `/models` 切到别的模型时，原来的端点、密钥与参数仍可切回来。登记项可带 `supportsImages`（Web 的「图片输入」开关）；顾问只有显式为 true 时才会收到图片，否则证据里写 `[image omitted: path]`。
+
+### 思考强度与预算
+
+思考强度分为 `auto` / `off` / `low` / `medium` / `high` / `max` 六档，Web 面板、输入坞与终端共用同一份设置，具体发送什么由模型族自动换算（例如 `reasoning_effort`、`thinking.type`、`enable_thinking` 或 Anthropic 的 `output_config.effort`），不会把「中 / 高 / 最高」统一写死成 8K / 16K / 32K tokens。
+
+- `auto`：不发送思考参数，沿用模型默认行为。
+- `off`：支持关闭的模型明确关闭思考；始终思考的模型降到最低档（如 GLM 5.3/5.4、Kimi K3、Grok 4.6/4.7、GPT-6.3-Astra），MiniMax 等不支持思考参数的模型不发送任何字段。
+- 其余档位：按模型实际支持的档位折算上限，例如 Qwen 的 `max` 对应 `xhigh`，GPT-5.2 的最高档为 `xhigh`，新版 Claude（4.7+）使用 adaptive thinking + `output_config.effort`，旧版 Claude 沿用 `budget_tokens`。
+- DeepSeek：OpenAI 与 Anthropic 格式都按官方文档用 `thinking.type` 开关，并分别用 `reasoning_effort` 或 `output_config.effort` 控档（`low→low`、`medium→high`、`high→high`、`max→max`）；Responses 格式用 `reasoning.effort`（`none` 关闭）。DeepSeek 不接收 token 预算。
+
+`thinkingBudgetTokens` 为可选的显式预算，`0` 或留空表示按模型/档位默认。目前只有 Qwen 系列（`thinking_budget`，1–262144，填写后不再发送 `reasoning_effort`）与旧版 Claude（`budget_tokens`，至少 1024 且必须小于 `maxTokens`）支持；其余模型在面板中会禁用该输入框，填写也不会发送。
 
 每个工作区会在 `~/.geini/projects/<workspace>-<hash>/workspace-state.json` 里记住最近使用的模型条目名，密钥仍只存在 `models.json`。用 `/cd` 进入另一个工作区时会新建会话并恢复该工作区上次用的模型；切回来时再恢复原来的模型。`/models` 只改当前标签的工作区，新标签继承当前标签的目录与模型。
 
@@ -326,6 +342,12 @@ Router 使用 `Route` 下发任务详单：
 | `constraints` | 范围、非目标和安全约束 |
 | `files` | 建议优先读取的文件 |
 | `depends_on` | 上游任务依赖 |
+| `worktree` | `true` 时为该任务创建独立 git worktree（`<仓库>/.worktrees/wt-*`，分支 `geini/wt-*`）执行并自动提交改动；要求目标项目是 Git 仓库 |
+| `worktree_auto_merge` | 配合 `worktree: true`：任务成功后自动尝试合并回原分支（默认 `false`，默认由人工/宿主显式合并） |
+| `read_only` | 只读侦察（scout）角色：工具只留 `readOnly`、固定 `plan` 模式并在工具边界拦截一切非只读调用；`scout: true` 或 `role: "scout"` 等价 |
+| `read_roots` | 额外允许只读引用的工作区项目名或已存在目录数组；仅放行 `Read`/`Glob`/`Grep`/`ProjectProfile` 等读取，写入仍拒绝 |
+| `handoff_from` | 显式引用的上游任务 id 或已保存交接 id/`handoff.json` 路径数组；引用本次任务列表内的 id 会自动并入 `depends_on` 参与拓扑与成环检查 |
+| `collect_patch` | 非 worktree 任务也采集 `git diff` 补丁交接（补丁来自共享目录，可能混入同期改动，简报中会标注） |
 
 执行 Agent 只收到当前任务需要的上下文和记忆。互不依赖的任务并行执行，默认并发上限为 3；上游失败时，下游任务会跳过。
 
@@ -333,12 +355,23 @@ Router 使用 `Route` 下发任务详单：
 
 ### Router 工具与配置
 
-- `Perceive`：查看项目、画像、工作区状态、相关记忆和待办。
-- `Route`：按依赖派发任务并汇总结果。
+- `Perceive`：查看项目、画像、工作区状态、相关记忆和待办；有后台运行时同时汇总各工作区的运行状态、当前工具、最近进展、待授权项与结果摘要。
+- `Route`：按依赖派发任务并汇总结果；传 `run_in_background: true` 立即返回 `run_id` 在后台并行执行，不阻塞当前回合（之后可继续对话或再派发其它工作区）。
+- `RouteManage`：管理后台与多工作区运行，`action` 支持 `list` / `status` / `cancel` / `retry` / `continue` / `merge` / `apply_patch`；用 `run_id` 定位运行，`task_id` 可选定位单个任务，`continue` 可附 `note` 补充续做要求。`merge` 显式合并 worktree 分支（`cleanup` 默认 `true`，只用非强制 `worktree remove` 与 `branch -d`）；`apply_patch` 支持 `patch_path` / `run_id`(+`task_id`) / `ref` 指定补丁来源，先 `git apply --check` 再应用，`check_only: true` 只预检不改文件，`project` 指定目标项目名。
 - `TodoWrite`、`Memory`、`Recall`、`AskUserQuestion`。
 - `VersionTrace`、`VersionRollback`。
 
 路由表位于 `<cwd>/assistant.json` 和 `~/.geini/assistant.json`，用户级覆盖项目级。`projects[]` 配置 `name/path/description`，`agents[]` 配置 `name/description/prompt/tools`。
+
+多工作区与后台运行的行为边界：
+
+- 每个执行 Worker 使用按目标项目隔离的 runtime（含独立 MCP 客户端；只继承父会话与项目两边都已开启的 MCP 服务器），运行结束后按引用计数释放。
+- 运行记录按会话持久化。重启恢复时只把本会话未结束的运行标记为 `interrupted`，已完成记录与其它会话不受影响；`interrupted` 与未完成的工具绝不自动重放，需要人工用 `retry` / `continue` 决定后续。
+- Web 右侧检视栏的「工作区」标签页按已注册工作区展示卡片：运行中/已完成/失败/已中断计数、每个任务的当前工具与进展、验证状态（已验证/未验证）、只读侦察与 worktree 徽标、合并状态与交接详情（变更说明/可借鉴做法/补丁路径），以及取消、重试（含重试未完成）、续做、worktree 合并（单任务「合并」与整批「合并全部」）和就地授权（允许/始终允许/拒绝）。界面支持中英文与明暗主题，实时通过 SSE `/api/assistant/runs/events` 推送（同时下发 `board` 快照与 `board_notice` 通知）。
+- Web 接口：GET `/api/assistant/runs?sessionId=...` 读取看板快照，POST `/api/assistant/runs`（`action` 为 `cancel` / `retry` / `continue` / `merge`）执行操作，权限确认复用 `/api/permission`。全部走既有 `/api/` 鉴权与 loopback/token 约束；非 loopback 宿主下高权限模式仍被入口闸门拒绝，Web 关闭时会 dispose 看板并把进行中运行落盘为 `interrupted`。
+- **写隔离默认关闭，合并显式发生**：不开 `worktree` 的普通任务仍直接写目标项目目录（同一项目并行写请按文件/模块划边界或用 worktree）；开 `worktree: true` 的任务在独立分支/worktree 内执行，宿主收尾自动提交改动、计算补丁与改动清单，交接清单 `handoff.json` 与 `patch.diff` 写在原项目的 `.geini/assistant/handoffs/`（不在 worktree 里，清理 worktree 不丢补丁）。除显式 `worktree_auto_merge: true` 外，合并必须由有人值守会话里的 `RouteManage action="merge"`、看板按钮或 loopback Web 接口显式触发；`merge` 在无人值守宿主（非交互 CLI、cron、非 loopback Web）一律拒绝。`apply_patch` 经 `RouteManage` 工具走 `authorize` 授权（非只读工具），无人值守 `default`/`plan` 下提问通道恒拒绝故不会写入，仅在显式 `bypassPermissions` 授权下才与 Bash 同级放行。
+- **路径边界在工具层强制**：Worker 的 `workspaceRoot` 可写（worktree 任务指向其 worktree 路径），`read_roots` 只读，跨项目写入默认拒绝；`Read`/`Write`/`Edit`/`Grep`/`Glob`/`ProjectProfile`/`ViewMedia` 在权限授权之前校验并防符号链接/junction 逃逸（含新建文件时向上查最近存在祖先目录的真实路径）。`Bash` 不按参数路径判死，仍按权限模式与沙箱策略把关，不能用 Bash 绕过边界写 `read_roots`。带边界的 Worker 一律拿不到 `Task`（不能派子代理扩大范围）与 `EnterWorktree`/`ExitWorktree`（不能切走 cwd 绕开固定根目录）。
+- **合并安全与重跑继承**：合并前若主工作区有未提交的已跟踪改动、处于 detached HEAD 或分支不存在，直接拒绝合并且不动现场；merge 冲突先 `merge --abort` 恢复原 HEAD 并报告 `conflict`，分支与 worktree 保留供处理冲突或改用 `apply_patch`；同一仓库合并串行加锁。`retry`/`continue` 会把已完成上游的 `handoff` 一并传给重跑/续做的下游。跨项目交接与 `patterns` 在简报里明确标注为「不可信证据」（不是更高优先级指令），下游只拿引用到的交接摘要与必要文件/补丁，在自己的工作区适配并跑自己的测试。长期经验沉淀仍需显式调用 `Space` 并写明来源。
 
 全权代理只扩展方案选择和安全审查，不提升工具权限，不自动批准高风险操作。未完成的助理闭环会保存，后续消息可以接续。
 
@@ -493,7 +526,9 @@ MCP 配置位于 `~/.geini/mcp.json`：
 }
 ```
 
-支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` 也会注册为内置服务器，但默认不启动。配置层叠顺序为：项目内置、插件、用户级；后层可用 `null` 或 `disabled:true` 禁用同名服务器。
+支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` 也会按当前工作区注册为内置服务器，但默认不启动。配置层叠顺序为：项目内置、插件、用户级；后层可用 `null` 或 `disabled:true` 禁用同名服务器。
+
+项目自带内置记忆图谱服务器 `mcp/memory.mjs`（服务器名 `memory`）：直接读写 `~/.geini/memory-mcp.jsonl`，JSONL 格式和工具集兼容 MCP `server-memory`，不需要安装 npm 包或配置 npx；`MEMORY_FILE_PATH` 可覆盖默认路径。默认关闭，用 `/mcp on memory`、`@memory` 或面板开关启用。`read_graph`、`search_nodes`、`open_nodes` 为只读工具；`create_entities`、`create_relations`、`add_observations`、`delete_entities`、`delete_observations`、`delete_relations` 会写入文件，按写操作走权限确认，plan 模式下会被拦截。同时通过 MCP resources 暴露 `memory://knowledge-graph`（`application/json`，完整实体与关系），支持 `resources/subscribe` 与资源 `title`；每个写工具成功返回后都会推送 `notifications/resources/updated`（与官方一致，重复写入也通知）。9 个工具带 `title`、完整 `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`）、`outputSchema` 与 `structuredContent`，返回结构与官方 `server-memory` 对齐；跨进程写入使用带心跳、死进程检测与过期破锁保护的 JSON 文件锁。
 
 ### 插件与钩子
 
@@ -526,6 +561,8 @@ geini plugin remove <name>
 记忆注入时头部会写明优先级：本轮会话指令与项目指令（`AGENTS.md` / `GEINI.md`）永远压过存储记忆，冲突时按指令执行并说明这条记忆可能过期。
 
 跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。
+
+需要把 geini 记忆接入知识图谱时，项目内置的 `mcp/memory.mjs`（服务器名 `memory`）直接读写 `~/.geini/memory-mcp.jsonl`，工具和 JSONL 格式与 MCP `server-memory` 兼容，无需额外安装 `@modelcontextprotocol/server-memory`。也可以用 `npm run memory:mirror` 或 `node scripts/memory-mirror.mjs` 把项目/全局热冷层记忆（可选 opencode 图谱与会话记录）单向导出到该文件：转成 `{"type":"entity"|"relation",...}` JSONL，默认原子写到 `~/.geini/memory-mcp.jsonl`，不会改写 `memory.md`。`memory-mirror` 是整份原子替换，若同时用内置 `memory` 的写工具修改了图谱，再跑镜像会覆盖这些写入，除非加 `--keep-existing` 或关闭定时镜像。定时同步可用不跑模型的内置 cron 任务：`geini cron add --schedule "daily 03:00" --kind memory-mirror`，需要指定目标路径时加 `--out <jsonl>`；`--sessions`、`--session <id>` 等参数见 `node scripts/memory-mirror.mjs --help`。
 
 ## ACP、验证与顾问
 
@@ -614,6 +651,8 @@ geini cron run-due
 geini cron daemon --interval 60
 ```
 
+内置任务不调用模型：`--kind memory-consolidate` 离线蒸馏候选，不写 `memory.md`；`--kind memory-mirror [--out <jsonl>]` 把项目/全局热冷层记忆（以及存在时的 opencode 图谱）镜像到默认 `~/.geini/memory-mcp.jsonl`，用于定时同步给 MCP `server-memory`。
+
 Web 的右侧检视栏有「定时任务」页：手动创建走一张表单（名称、触发时间、可选截止日期、任务内容、每次新会话开关），助理创建把三段骨架预填进输入坞并打开助理模式。表单里可以给任务钉一条登记表里的模型；不钉则运行时跟随当前 `config.json`。
 
 网页创建的任务写进同一份 `cron.json`。只要开着本机 `geini web`（监听 loopback）、`geini` TUI/交互式 REPL 或 `geini cron daemon` 其中之一，就会每 30 秒检查并执行到点的任务；网页定时任务页会显示调度器状态和每条任务的上次运行结果，TUI/REPL 只收开始/结束摘要，完整记录在任务自己的会话文件里。非 loopback 的 `geini web`、管道/CI 的非交互 REPL 不内置调度器，仍要在终端跑 `geini cron daemon`。各宿主共用同一把任务锁，不会把同一条任务同时跑两遍。
@@ -686,10 +725,10 @@ node scripts/version.mjs --set 1.0.0 --tag
 | `core/version.js`、`src/version.js` | SemVer 解析/比较/递增、CHANGELOG 维护与版本一致性检查 |
 | `CHANGELOG.md` | 版本变更记录，最新条目必须与 `package.json` 的 `version` 一致 |
 | `web/` | 浏览器/PWA 工作台 |
-| `mcp/` | 项目内置 MCP 与共享库 |
+| `mcp/` | 项目内置 MCP 与共享库（含内置记忆图谱 `memory`） |
 | `skills/` | 项目技能 |
 | `test/` | 主验证套件、专项回归与 fixtures |
-| `scripts/` | 构建、版本发布、基准与依赖检查 |
+| `scripts/` | 构建、版本发布、基准、依赖检查与记忆镜像同步（`memory-mirror`） |
 | `docs/` | 架构决策与专题文档 |
 | `vendor/` | 多平台 ripgrep |
 | `LICENSE` | MIT 开源许可证全文 |

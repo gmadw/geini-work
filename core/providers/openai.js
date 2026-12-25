@@ -1,6 +1,7 @@
 
 import { apiUrl, providerHeaders } from '../api-url.js'
 import { sseMessages } from '../sse.js'
+import { chatThinkingFields } from '../thinking.js'
 
 function parseToolArguments(text) {
   if (!text) return { input: {} }
@@ -131,7 +132,8 @@ function buildBody(config, payload, stream, { includeUsage = true } = {}) {
     max_tokens: config.maxTokens,
   }
   if (payload.tools?.length) body.tools = toChatTools(payload.tools)
-  if (config.thinkingMode === 'on') body.reasoning_effort = config.reasoningEffort
+  // 思考字段按模型族折算：effort 档位为主，只有 Qwen 填了预算时才发送 thinking_budget。
+  Object.assign(body, chatThinkingFields(config))
   // 流式默认不带 usage：不显式要求的话，缓存命中与成本永远是空的。
   if (stream && includeUsage && config.streamUsage !== false) {
     body.stream_options = { include_usage: true }

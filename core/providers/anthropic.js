@@ -1,6 +1,7 @@
 
 import { apiUrl, providerHeaders } from '../api-url.js'
 import { sseMessages } from '../sse.js'
+import { anthropicThinkingFields } from '../thinking.js'
 
 const DEFAULT_MAX_TOKENS = 8192
 
@@ -134,9 +135,8 @@ export function buildAnthropicBody(config, { system, messages, tools }, stream) 
       })),
     messages: caching ? cachedMessages(messages) : apiMessages(messages),
   }
-  if (config.thinkingMode === 'on') {
-    body.thinking = { type: 'enabled', budget_tokens: config.thinkingBudgetTokens }
-  }
+  // Claude 4.7+ 走 adaptive + output_config.effort；旧版/未知端点沿用 budget_tokens。
+  Object.assign(body, anthropicThinkingFields(config))
   return JSON.stringify(body)
 }
 

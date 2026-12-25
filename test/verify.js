@@ -1,11 +1,12 @@
 // AI生成
 
 import { mkdtemp, rm, readFile, readdir, readlink, symlink, unlink, writeFile, mkdir, truncate, utimes, appendFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { deflateRawSync } from 'node:zlib'
 import net from 'node:net'
-import { tmpdir } from 'node:os'
+import { hostname, tmpdir } from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 
 import { TEST_HOME } from './fixtures/temp-home.mjs'
@@ -15,6 +16,7 @@ import { executeTool, toolDefinitions, registerTool, TOOL_BY_NAME, createToolReg
 import { decide, assertModeForHost, parseUnattendedGrant, allowsUnattendedMode, formatUnattendedNotice } from '../src/permissions.js'
 import { Agent } from '../src/agent.js'
 import { advisorIdentity } from '../core/advisor.js'
+import { formatMcpToolResult } from '../core/mcp-tool.js'
 
 const ADVISOR_TEST_KEY = {
   name: 'Flagship',
@@ -1164,7 +1166,7 @@ await check('mcp: 分层合并里 null / disabled 是墓碑，后层覆盖前层
   }
 })
 
-await check('mcp: 内置服务器握手、全部只读，且工具真实可用', async () => {
+await check('mcp: 内置只读服务器握手，且工具真实可用', async () => {
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
   const names = ['fs-map', 'git', 'http', 'json', 'sysinfo', 'text']
   const servers = Object.fromEntries(
@@ -1226,6 +1228,625 @@ await check('mcp: 内置服务器握手、全部只读，且工具真实可用',
     assert.match(await status.run({}), /branch: /)
   } finally {
     for (const client of gitOnly.clients) client.close()
+  }
+})
+
+await check('mcp: 内置 memory 服务器读写 memory-mcp.jsonl，兼容 server-memory 工具', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-memory-'))
+  const file = path.join(dir, 'memory-mcp.jsonl')
+  const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
+  const discovered = await loadProjectMcpServers(path.join(import.meta.dirname, '..'))
+  assert.equal(discovered.memory?.args?.[0], path.join(mcpDir, 'memory.mjs'), 'memory.mjs 会被当作内置服务器发现')
+  assert.match(discovered.memory?.description ?? '', /记忆图谱/)
+  const server = {
+    command: process.execPath,
+    args: [path.join(mcpDir, 'memory.mjs')],
+    env: { MEMORY_FILE_PATH: file },
+  }
+  const { clients, tools, errors } = await connectServers({ memory: server }, { cwd: dir, cache: false })
+  try {
+    assert.deepEqual(errors, [])
+    assert.deepEqual(
+      tools.map(tool => tool.name.replace('mcp__memory__', '')).sort(),
+      [
+        'add_observations',
+        'create_entities',
+        'create_relations',
+        'delete_entities',
+        'delete_observations',
+        'delete_relations',
+        'open_nodes',
+        'read_graph',
+        'search_nodes',
+      ],
+    )
+    for (const tool of tools) {
+      assert.match(tool.name, /^mcp__memory__/)
+      const write = /__(create_|add_|delete_)/.test(tool.name)
+      assert.equal(tool.readOnly, !write, `${tool.name} 的 readOnlyHint 必须与读写属性一致`)
+    }
+    const call = async (name, args = {}) => tools.find(item => item.name === `mcp__memory__${name}`).run(args)
+
+    assert.deepEqual(JSON.parse(await call('read_graph')), { entities: [], relations: [] })
+
+    const created = JSON.parse(await call('create_entities', {
+      entities: [
+        { name: 'geini', entityType: 'project', observations: ['支持内置 MCP'] },
+        { name: 'memory-mcp.jsonl', entityType: 'file', observations: ['JSONL 图谱'] },
+      ],
+    }))
+    assert.equal(created.length, 2)
+    const skipped = await call('create_entities', {
+      entities: [
+        { name: 'geini', entityType: 'project', observations: ['不应追加'] },
+        { name: 'memory', entityType: 'server', observations: ['内置'] },
+      ],
+    })
+    assert.match(skipped, /已跳过 1 个已存在或重复的实体：geini/)
+    const graphAfterCreate = JSON.parse(await call('read_graph'))
+    assert.deepEqual(graphAfterCreate.entities.map(entity => entity.name), ['geini', 'memory-mcp.jsonl', 'memory'])
+    assert.deepEqual(graphAfterCreate.entities[0].observations, ['支持内置 MCP'], '重复创建不追加 observation')
+
+    assert.equal(JSON.parse(await call('create_relations', {
+      relations: [{ from: 'geini', to: 'memory', relationType: 'uses' }],
+    })).length, 1)
+    await assert.rejects(
+      () => call('create_relations', { relations: [{ from: 'geini', to: 'missing', relationType: 'uses' }] }),
+      /Entity with name missing not found/,
+    )
+    const duplicates = JSON.parse(await call('create_relations', {
+      relations: [
+        { from: 'geini', to: 'memory', relationType: 'uses' },
+        { from: 'memory', to: 'memory-mcp.jsonl', relationType: 'reads' },
+        { from: 'memory', to: 'memory-mcp.jsonl', relationType: 'reads' },
+      ],
+    }))
+    assert.deepEqual(duplicates, [{ from: 'memory', to: 'memory-mcp.jsonl', relationType: 'reads' }])
+
+    const observations = JSON.parse(await call('add_observations', {
+      observations: [
+        { entityName: 'geini', contents: ['支持内置 MCP', '新增一条 observation'] },
+        { entityName: 'memory', contents: ['默认写 ~/.geini/memory-mcp.jsonl'] },
+      ],
+    }))
+    assert.deepEqual(observations[0], { entityName: 'geini', addedObservations: ['新增一条 observation'] })
+    assert.deepEqual(observations[1].addedObservations, ['默认写 ~/.geini/memory-mcp.jsonl'])
+    await assert.rejects(
+      () => call('add_observations', { observations: [{ entityName: 'missing', contents: ['x'] }] }),
+      /Entity with name missing not found/,
+    )
+
+    const searched = JSON.parse(await call('search_nodes', { query: 'OBSERVATION' }))
+    assert.deepEqual(searched.entities.map(entity => entity.name), ['geini'])
+    assert.deepEqual(searched.relations, [{ from: 'geini', to: 'memory', relationType: 'uses' }], '任一端命中的关系也带出')
+
+    const opened = JSON.parse(await call('open_nodes', { names: ['memory'] }))
+    assert.deepEqual(opened.entities.map(entity => entity.name), ['memory'])
+    assert.equal(opened.relations.length, 2)
+
+    assert.match(await call('delete_observations', {
+      deletions: [{ entityName: 'geini', observations: ['新增一条 observation'] }, { entityName: 'missing', observations: ['x'] }],
+    }), /已删除 1 条 observation；未找到实体：missing/)
+    assert.match(await call('delete_relations', {
+      relations: [{ from: 'geini', to: 'memory', relationType: 'uses' }],
+    }), /已删除 1 个关系/)
+    assert.match(await call('delete_entities', { entityNames: ['memory', 'missing'] }), /已删除 1 个实体；未找到：missing/)
+
+    const remaining = JSON.parse(await call('read_graph'))
+    assert.deepEqual(remaining.entities.map(entity => entity.name), ['geini', 'memory-mcp.jsonl'])
+    assert.deepEqual(remaining.relations, [], '删除实体时清理其关联关系')
+
+    const lines = (await readFile(file, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    assert.ok(lines.every(line => line.type === 'entity' || line.type === 'relation'))
+    assert.ok(lines.some(line => line.type === 'entity' && line.name === 'geini' && line.observations.includes('支持内置 MCP')))
+
+    await appendFile(file, 'not-json-line\n')
+    await call('create_entities', { entities: [{ name: 'after-corrupt', entityType: 'test', observations: [] }] })
+    assert.match(await readFile(file, 'utf8'), /not-json-line/, '写入时保留无法解析的原始行')
+    assert.equal(JSON.parse(await call('read_graph')).entities.some(entity => entity.name === 'after-corrupt'), true)
+
+    const second = await connectServers({ memory: server }, { cwd: dir, cache: false })
+    try {
+      assert.deepEqual(second.errors, [])
+      const call2 = async (name, args = {}) => second.tools.find(item => item.name === `mcp__memory__${name}`).run(args)
+      await Promise.all([
+        call('create_entities', { entities: [{ name: 'parallel-a', entityType: 'test', observations: [] }] }),
+        call2('create_entities', { entities: [{ name: 'parallel-b', entityType: 'test', observations: [] }] }),
+      ])
+      const names = JSON.parse(await call('read_graph')).entities.map(entity => entity.name)
+      assert.ok(names.includes('parallel-a') && names.includes('parallel-b'), '两个服务器进程并发写入不丢更新')
+    } finally {
+      for (const client of second.clients) client.close()
+    }
+  } finally {
+    for (const client of clients) client.close()
+  }
+
+  const home = await mkdtemp(path.join(tmpdir(), 'geini-mcp-memory-home-'))
+  const defaultClient = await connectServers({
+    memory: {
+      command: process.execPath,
+      args: [path.join(mcpDir, 'memory.mjs')],
+      env: { GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') },
+    },
+  }, { cwd: dir, cache: false })
+  try {
+    assert.deepEqual(defaultClient.errors, [])
+    const create = defaultClient.tools.find(tool => tool.name === 'mcp__memory__create_entities')
+    await create.run({ entities: [{ name: 'default-path', entityType: 'test', observations: [] }] })
+    assert.ok(existsSync(path.join(home, 'memory-mcp.jsonl')), '默认写到 GEINI_HOME/memory-mcp.jsonl')
+  } finally {
+    for (const client of defaultClient.clients) client.close()
+    await rm(home, { recursive: true, force: true, maxRetries: 20 })
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+// 直连 stdio MCP 服务器收发原始 JSON-RPC 帧：geini 客户端尚未消费 resources，协议级测试需要看原始通知。
+function spawnMcpRpc(script, env = {}) {
+  const child = spawn(process.execPath, [script], {
+    env: { ...process.env, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const messages = []
+  const waiters = []
+  let buffer = ''
+  let stderr = ''
+  child.stderr.on('data', chunk => { stderr += String(chunk) })
+  child.stdout.setEncoding('utf8')
+  child.stdout.on('data', chunk => {
+    buffer += chunk
+    let index
+    while ((index = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, index).trim()
+      buffer = buffer.slice(index + 1)
+      if (!line) continue
+      let message
+      try {
+        message = JSON.parse(line)
+      } catch {
+        continue
+      }
+      messages.push(message)
+      for (const wake of [...waiters]) wake()
+    }
+  })
+  let nextId = 0
+  const request = (method, params = {}) => new Promise((resolve, reject) => {
+    const id = ++nextId
+    const timer = setTimeout(() => {
+      reject(new Error(`MCP 请求超时：${method}${stderr ? `（stderr: ${stderr.slice(0, 200)}）` : ''}`))
+    }, 15_000)
+    const onMessage = () => {
+      if (!waiters.includes(onMessage)) return
+      const message = messages.find(item => item.id === id)
+      if (!message) return
+      clearTimeout(timer)
+      waiters.splice(waiters.indexOf(onMessage), 1)
+      resolve(message)
+    }
+    waiters.push(onMessage)
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
+  })
+  const close = async () => {
+    if (child.exitCode !== null) return
+    child.stdin.end()
+    await Promise.race([
+      new Promise(resolve => child.once('exit', resolve)),
+      new Promise(resolve => setTimeout(resolve, 2_000)),
+    ])
+    if (child.exitCode === null) child.kill()
+  }
+  return { messages, request, close }
+}
+
+await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回图谱并通知订阅者', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-memory-resource-'))
+  const file = path.join(dir, 'memory-mcp.jsonl')
+  const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
+  const rpc = spawnMcpRpc(path.join(mcpDir, 'memory.mjs'), { MEMORY_FILE_PATH: file })
+  const callTool = async (name, args = {}) => {
+    const response = await rpc.request('tools/call', { name, arguments: args })
+    assert.equal(response.error, undefined, `${name} 不应返回协议错误`)
+    return response.result
+  }
+  const updates = () => rpc.messages.filter(item => item.method === 'notifications/resources/updated')
+  try {
+    const init = await rpc.request('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: { name: 'verify', version: '0' },
+    })
+    assert.deepEqual(init.result.capabilities, { tools: {}, resources: { subscribe: true } }, '声明资源与订阅能力')
+    assert.equal(init.result.serverInfo.name, 'memory')
+
+    const listed = await rpc.request('resources/list')
+    assert.deepEqual(listed.result.resources, [{
+      uri: 'memory://knowledge-graph',
+      name: 'knowledge-graph',
+      title: 'Knowledge Graph',
+      description: '完整记忆图谱（所有实体与关系）的 JSON',
+      mimeType: 'application/json',
+    }])
+
+    const readEmpty = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
+    assert.equal(readEmpty.result.contents.length, 1)
+    assert.equal(readEmpty.result.contents[0].uri, 'memory://knowledge-graph')
+    assert.equal(readEmpty.result.contents[0].mimeType, 'application/json')
+    assert.deepEqual(JSON.parse(readEmpty.result.contents[0].text), { entities: [], relations: [] })
+
+    const readMissing = await rpc.request('resources/read', { uri: 'memory://missing' })
+    assert.equal(readMissing.error?.code, -32002, '未知资源返回 Resource not found')
+    const readNoUri = await rpc.request('resources/read', {})
+    assert.equal(readNoUri.error?.code, -32602)
+
+    const createdBeforeSubscribe = await callTool('create_entities', {
+      entities: [{ name: 'geini', entityType: 'project', observations: ['支持 MCP resources'] }],
+    })
+    assert.equal(createdBeforeSubscribe.isError, undefined)
+    assert.equal(updates().length, 0, '未订阅时不推送资源更新')
+
+    const subscribed = await rpc.request('resources/subscribe', { uri: 'memory://knowledge-graph' })
+    assert.deepEqual(subscribed.result, {})
+    const subscribeMissing = await rpc.request('resources/subscribe', { uri: 'memory://missing' })
+    assert.equal(subscribeMissing.error?.code, -32002)
+    const subscribeNoUri = await rpc.request('resources/subscribe', {})
+    assert.equal(subscribeNoUri.error?.code, -32602)
+
+    await callTool('create_entities', {
+      entities: [{ name: 'memory', entityType: 'server', observations: ['内置'] }],
+    })
+    assert.equal(updates().length, 1, 'create_entities 实际创建后通知订阅者')
+    assert.deepEqual(updates()[0].params, { uri: 'memory://knowledge-graph' })
+    assert.equal(updates()[0].id, undefined)
+    assert.equal(updates()[0].jsonrpc, '2.0')
+
+    const readAfterCreate = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
+    assert.deepEqual(JSON.parse(readAfterCreate.result.contents[0].text).entities.map(entity => entity.name), ['geini', 'memory'])
+
+    await callTool('create_entities', {
+      entities: [{ name: 'geini', entityType: 'project', observations: ['不应追加'] }],
+    })
+    assert.equal(updates().length, 2, '写工具成功即推送更新，重复创建也不例外（与官方一致）')
+
+    await callTool('add_observations', {
+      observations: [{ entityName: 'geini', contents: ['新增 observation'] }],
+    })
+    assert.equal(updates().length, 3, 'add_observations 成功后通知')
+    await callTool('add_observations', {
+      observations: [{ entityName: 'geini', contents: ['新增 observation'] }],
+    })
+    assert.equal(updates().length, 4, '重复 observation 成功返回也推送更新')
+
+    await callTool('create_relations', {
+      relations: [{ from: 'geini', to: 'memory', relationType: 'uses' }],
+    })
+    assert.equal(updates().length, 5, 'create_relations 成功后通知')
+    const failedRelation = await callTool('create_relations', {
+      relations: [{ from: 'geini', to: 'missing', relationType: 'uses' }],
+    })
+    assert.equal(failedRelation.isError, true)
+    assert.equal(updates().length, 5, '写工具失败不推送更新')
+
+    await callTool('delete_observations', {
+      deletions: [{ entityName: 'geini', observations: ['新增 observation'] }],
+    })
+    assert.equal(updates().length, 6, 'delete_observations 成功后通知')
+    await callTool('delete_relations', {
+      relations: [{ from: 'geini', to: 'memory', relationType: 'uses' }],
+    })
+    assert.equal(updates().length, 7, 'delete_relations 成功后通知')
+    await callTool('delete_entities', { entityNames: ['missing'] })
+    assert.equal(updates().length, 8, '删除未命中也属于成功返回，同样推送更新')
+    await callTool('delete_entities', { entityNames: ['memory'] })
+    assert.equal(updates().length, 9, 'delete_entities 成功后通知')
+
+    const readFinal = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
+    assert.deepEqual(JSON.parse(readFinal.result.contents[0].text), {
+      entities: [{ name: 'geini', entityType: 'project', observations: ['支持 MCP resources'] }],
+      relations: [],
+    }, '资源读取始终返回最新完整图谱')
+
+    const unsubscribed = await rpc.request('resources/unsubscribe', { uri: 'memory://knowledge-graph' })
+    assert.deepEqual(unsubscribed.result, {})
+    await callTool('create_entities', {
+      entities: [{ name: 'after-unsubscribe', entityType: 'test', observations: [] }],
+    })
+    assert.equal(updates().length, 9, '取消订阅后不再推送更新')
+    assert.ok(updates().every(item => item.params?.uri === 'memory://knowledge-graph'))
+  } finally {
+    await rpc.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('mcp: 资源能力按需声明，未声明订阅的资源与无资源服务器保持原行为', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-resource-capability-'))
+  const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
+  const serverModule = pathToFileURL(path.join(mcpDir, '_lib', 'server.mjs')).href
+  const staticServer = path.join(dir, 'static-server.mjs')
+  await writeFile(staticServer, [
+    `import { startServer, defineTool, defineResource } from ${JSON.stringify(serverModule)}`,
+    'startServer({',
+    "  name: 'resprobe',",
+    "  tools: [defineTool({ name: 'echo', description: 'echo', inputSchema: { type: 'object', properties: {} }, run: async () => 'ok' })],",
+    '  resources: [',
+    "    defineResource({ uri: 'probe://static', name: 'static', description: '静态资源', mimeType: 'text/plain', read: async () => 'hello' }),",
+    '  ],',
+    '})',
+    '',
+  ].join('\n'))
+  const mixedServer = path.join(dir, 'mixed-server.mjs')
+  await writeFile(mixedServer, [
+    `import { startServer, defineResource } from ${JSON.stringify(serverModule)}`,
+    'startServer({',
+    "  name: 'mixprobe',",
+    '  tools: [],',
+    '  resources: [',
+    "    defineResource({ uri: 'probe://static', name: 'static', read: async () => 'hello' }),",
+    "    defineResource({ uri: 'probe://live', name: 'live', mimeType: 'application/json', subscribable: true, read: async () => ({ ok: true }) }),",
+    '  ],',
+    '})',
+    '',
+  ].join('\n'))
+
+  const probe = spawnMcpRpc(staticServer)
+  try {
+    const init = await probe.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
+    assert.deepEqual(init.result.capabilities, { tools: {}, resources: {} }, '有资源但不支持订阅时只声明 resources')
+    const listed = await probe.request('resources/list')
+    assert.deepEqual(listed.result.resources, [{ uri: 'probe://static', name: 'static', description: '静态资源', mimeType: 'text/plain' }])
+    const read = await probe.request('resources/read', { uri: 'probe://static' })
+    assert.deepEqual(read.result, { contents: [{ uri: 'probe://static', mimeType: 'text/plain', text: 'hello' }] })
+    const subscribe = await probe.request('resources/subscribe', { uri: 'probe://static' })
+    assert.equal(subscribe.error?.code, -32601, '未启用订阅时 subscribe 按 method not found 拒绝')
+    const unsubscribe = await probe.request('resources/unsubscribe', { uri: 'probe://static' })
+    assert.equal(unsubscribe.error?.code, -32601)
+  } finally {
+    await probe.close()
+  }
+
+  const mixed = spawnMcpRpc(mixedServer)
+  try {
+    const init = await mixed.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
+    assert.deepEqual(init.result.capabilities, { tools: {}, resources: { subscribe: true } })
+    const listed = await mixed.request('resources/list')
+    assert.deepEqual(listed.result.resources, [
+      { uri: 'probe://static', name: 'static', mimeType: 'text/plain' },
+      { uri: 'probe://live', name: 'live', mimeType: 'application/json' },
+    ], 'defineResource 未写 description 时不列该字段，mimeType 默认 text/plain')
+    const read = await mixed.request('resources/read', { uri: 'probe://live' })
+    assert.deepEqual(JSON.parse(read.result.contents[0].text), { ok: true }, '对象返回值序列化为 JSON')
+    const notSubscribable = await mixed.request('resources/subscribe', { uri: 'probe://static' })
+    assert.equal(notSubscribable.error?.code, -32602, '未声明 subscribable 的资源拒绝订阅')
+    assert.match(notSubscribable.error.message, /not subscribable/)
+    const subscribed = await mixed.request('resources/subscribe', { uri: 'probe://live' })
+    assert.deepEqual(subscribed.result, {})
+    const unsubscribed = await mixed.request('resources/unsubscribe', { uri: 'probe://live' })
+    assert.deepEqual(unsubscribed.result, {})
+    const unsubscribeMissing = await mixed.request('resources/unsubscribe', { uri: 'probe://missing' })
+    assert.equal(unsubscribeMissing.error?.code, -32002)
+  } finally {
+    await mixed.close()
+  }
+
+  const plain = spawnMcpRpc(path.join(mcpDir, 'text.mjs'))
+  try {
+    const init = await plain.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
+    assert.deepEqual(init.result.capabilities, { tools: {} }, '没有资源的服务器不声明 resources 能力')
+    const listed = await plain.request('resources/list')
+    assert.equal(listed.error?.code, -32601, '没有资源的服务器 resources/list 仍是 method not found')
+  } finally {
+    await plain.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('mcp: memory 工具元数据与 structuredContent 对齐官方 server-memory', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-memory-metadata-'))
+  const file = path.join(dir, 'memory-mcp.jsonl')
+  const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
+  const rpc = spawnMcpRpc(path.join(mcpDir, 'memory.mjs'), { MEMORY_FILE_PATH: file })
+  const callTool = async (name, args = {}) => {
+    const response = await rpc.request('tools/call', { name, arguments: args })
+    assert.equal(response.error, undefined, `${name} 不应返回协议错误`)
+    return response.result
+  }
+  try {
+    await rpc.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
+    const listed = await rpc.request('tools/list')
+    const byName = new Map(listed.result.tools.map(tool => [tool.name, tool]))
+    const titles = {
+      create_entities: 'Create Entities',
+      create_relations: 'Create Relations',
+      add_observations: 'Add Observations',
+      delete_entities: 'Delete Entities',
+      delete_observations: 'Delete Observations',
+      delete_relations: 'Delete Relations',
+      read_graph: 'Read Graph',
+      search_nodes: 'Search Nodes',
+      open_nodes: 'Open Nodes',
+    }
+    assert.deepEqual([...byName.keys()].sort(), Object.keys(titles).sort())
+    const additive = new Set(['create_entities', 'create_relations', 'add_observations'])
+    const destructive = new Set(['delete_entities', 'delete_observations', 'delete_relations'])
+    for (const [name, tool] of byName) {
+      assert.equal(tool.title, titles[name], `${name} 带官方 title`)
+      assert.equal(tool.outputSchema?.additionalProperties, false, `${name} 的 outputSchema 关闭额外字段`)
+      assert.ok(Array.isArray(tool.outputSchema?.required), `${name} 带 outputSchema.required`)
+      if (additive.has(name)) {
+        assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }, `${name} annotations`)
+      } else if (destructive.has(name)) {
+        assert.deepEqual(tool.annotations, { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }, `${name} annotations`)
+      } else {
+        assert.deepEqual(tool.annotations, { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false }, `${name} annotations`)
+      }
+    }
+    assert.equal(byName.get('search_nodes').inputSchema.properties.query.maxLength, 2048, 'query 声明官方 maxLength')
+    assert.deepEqual(byName.get('read_graph').outputSchema.required, ['entities', 'relations'])
+    assert.deepEqual(byName.get('search_nodes').outputSchema.required, ['entities', 'relations'])
+    assert.deepEqual(byName.get('open_nodes').outputSchema.required, ['entities', 'relations'])
+    assert.deepEqual(byName.get('create_entities').outputSchema.required, ['entities'])
+    assert.deepEqual(Object.keys(byName.get('create_entities').outputSchema.properties).sort(), ['entities', 'skipped'])
+    assert.deepEqual(byName.get('create_relations').outputSchema.required, ['relations'])
+    assert.deepEqual(byName.get('add_observations').outputSchema.required, ['results'])
+    for (const name of destructive) assert.deepEqual(byName.get(name).outputSchema.required, ['success', 'message'])
+
+    const readEmpty = await callTool('read_graph')
+    assert.deepEqual(readEmpty.structuredContent, { entities: [], relations: [] })
+    assert.deepEqual(JSON.parse(readEmpty.content[0].text), readEmpty.structuredContent)
+
+    const first = await callTool('create_entities', {
+      entities: [{ name: 'alpha', entityType: 'test', observations: ['one'] }],
+    })
+    assert.equal(first.isError, undefined)
+    assert.equal(first.content.length, 1)
+    assert.deepEqual(first.structuredContent, { entities: [{ name: 'alpha', entityType: 'test', observations: ['one'] }] })
+    assert.equal('skipped' in first.structuredContent, false, '没有跳过时不返回 skipped 字段')
+    assert.deepEqual(JSON.parse(first.content[0].text), first.structuredContent.entities)
+
+    const mixed = await callTool('create_entities', {
+      entities: [
+        { name: 'alpha', entityType: 'test', observations: [] },
+        { name: 'beta', entityType: 'test', observations: [] },
+      ],
+    })
+    assert.deepEqual(mixed.structuredContent, {
+      entities: [{ name: 'beta', entityType: 'test', observations: [] }],
+      skipped: ['alpha'],
+    })
+    assert.equal(mixed.content.length, 2, '有跳过时追加提示块')
+    assert.deepEqual(JSON.parse(mixed.content[0].text), mixed.structuredContent.entities)
+    assert.match(mixed.content[1].text, /已跳过 1 个/)
+
+    const relation = await callTool('create_relations', {
+      relations: [{ from: 'alpha', to: 'beta', relationType: 'knows' }],
+    })
+    assert.deepEqual(relation.structuredContent, { relations: [{ from: 'alpha', to: 'beta', relationType: 'knows' }] })
+    assert.deepEqual(JSON.parse(relation.content[0].text), relation.structuredContent.relations)
+
+    const observations = await callTool('add_observations', {
+      observations: [{ entityName: 'alpha', contents: ['two'] }],
+    })
+    assert.deepEqual(observations.structuredContent, { results: [{ entityName: 'alpha', addedObservations: ['two'] }] })
+    assert.deepEqual(JSON.parse(observations.content[0].text), observations.structuredContent.results)
+
+    for (const [name, args] of [['read_graph', {}], ['search_nodes', { query: 'alpha' }], ['open_nodes', { names: ['alpha'] }]]) {
+      const result = await callTool(name, args)
+      assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent, `${name} 文本是 structuredContent 的 JSON`)
+      assert.ok(Array.isArray(result.structuredContent.entities) && Array.isArray(result.structuredContent.relations))
+    }
+
+    const tooLong = await callTool('search_nodes', { query: 'x'.repeat(2049) })
+    assert.equal(tooLong.isError, true)
+    assert.match(tooLong.content[0].text, /2048/)
+
+    const deletedRelation = await callTool('delete_relations', {
+      relations: [{ from: 'alpha', to: 'beta', relationType: 'knows' }],
+    })
+    assert.deepEqual(deletedRelation.structuredContent, { success: true, message: '已删除 1 个关系' })
+    assert.equal(deletedRelation.content[0].text, deletedRelation.structuredContent.message)
+
+    const deletedObservation = await callTool('delete_observations', {
+      deletions: [{ entityName: 'alpha', observations: ['two'] }],
+    })
+    assert.deepEqual(deletedObservation.structuredContent, { success: true, message: '已删除 1 条 observation' })
+    assert.equal(deletedObservation.content[0].text, deletedObservation.structuredContent.message)
+
+    const deletedEntity = await callTool('delete_entities', { entityNames: ['beta'] })
+    assert.deepEqual(deletedEntity.structuredContent, { success: true, message: '已删除 1 个实体' })
+    assert.equal(deletedEntity.content[0].text, deletedEntity.structuredContent.message)
+  } finally {
+    await rpc.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('mcp: 格式化工具结果时等价的文本与 structuredContent 不再重复追加', async () => {
+  const graphText = '{\n  "entities": [],\n  "relations": []\n}'
+  assert.equal(
+    formatMcpToolResult({ content: [{ type: 'text', text: graphText }], structuredContent: { entities: [], relations: [] } }),
+    graphText,
+    '文本 JSON 与 structuredContent 深度相等时只保留文本',
+  )
+  const relationText = '[{"from":"a","to":"b","relationType":"uses"}]'
+  assert.equal(
+    formatMcpToolResult({ content: [{ type: 'text', text: relationText }], structuredContent: { relations: [{ from: 'a', to: 'b', relationType: 'uses' }] } }),
+    relationText,
+    '单字段对象包装的数组文本也视为等价',
+  )
+  const summary = formatMcpToolResult({
+    content: [{ type: 'text', text: '已删除 1 个实体' }],
+    structuredContent: { success: true, message: '已删除 1 个实体' },
+  })
+  assert.match(summary, /^已删除 1 个实体\n\n\[structuredContent\]\n/)
+  assert.match(summary, /"success": true/)
+  const different = formatMcpToolResult({
+    content: [{ type: 'text', text: '{"ok":true}' }],
+    structuredContent: { ok: false },
+  })
+  assert.match(different, /\[structuredContent\]/, '文本 JSON 与结构化值不等价时仍追加')
+  const richer = formatMcpToolResult({
+    content: [{ type: 'text', text: '{"a":1}' }],
+    structuredContent: { a: 1, b: 2 },
+  })
+  assert.match(richer, /\[structuredContent\]/, '结构化数据包含文本之外的字段时必须保留')
+  const emptyText = formatMcpToolResult({ content: [], structuredContent: { ok: true } })
+  assert.equal(emptyText, '[structuredContent]\n{\n  "ok": true\n}')
+})
+
+await check('mcp: 记忆图谱文件锁检测死主、过期破锁、心跳续期且只删自己的锁', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-memory-lock-'))
+  const { withFileLock } = await import(pathToFileURL(path.join(import.meta.dirname, '..', 'mcp', '_lib', 'memory-store.mjs')).href)
+  try {
+    const deadPid = spawnSync(process.execPath, ['-e', 'process.exit(0)']).pid
+    const deadLock = path.join(dir, 'dead.jsonl.lock')
+    await writeFile(deadLock, JSON.stringify({ pid: deadPid, hostname: hostname(), token: 'dead' }))
+    const deadResult = await withFileLock(deadLock, async () => 'acquired', { staleMs: 60_000, timeoutMs: 2_000 })
+    assert.equal(deadResult, 'acquired', '同机已退出进程持有的锁视为死锁可立即接管')
+    await assert.rejects(() => readFile(deadLock, 'utf8'), /ENOENT/, '释放后锁文件被清理')
+
+    const staleLock = path.join(dir, 'stale.jsonl.lock')
+    await writeFile(staleLock, 'legacy-token')
+    const past = new Date(Date.now() - 10_000)
+    await utimes(staleLock, past, past)
+    const staleResult = await withFileLock(staleLock, async () => 'stale-ok', { staleMs: 200, timeoutMs: 2_000 })
+    assert.equal(staleResult, 'stale-ok', '超过 staleMs 且无法解析的旧锁会被破掉')
+    await assert.rejects(() => readFile(staleLock, 'utf8'), /ENOENT/)
+
+    const busyLock = path.join(dir, 'busy.jsonl.lock')
+    await writeFile(busyLock, JSON.stringify({ pid: process.pid, hostname: hostname(), token: 'busy' }))
+    await assert.rejects(
+      () => withFileLock(busyLock, async () => 'never', { staleMs: 60_000, timeoutMs: 80, retryMs: 5 }),
+      /等待记忆图谱锁超时/,
+    )
+    await unlink(busyLock)
+
+    const heartbeatLock = path.join(dir, 'heartbeat.jsonl.lock')
+    const order = []
+    const holder = withFileLock(heartbeatLock, async () => {
+      order.push('holder-start')
+      await new Promise(resolve => setTimeout(resolve, 1_100))
+      order.push('holder-end')
+      return 'holder'
+    }, { staleMs: 500, timeoutMs: 2_000, retryMs: 10 })
+    await new Promise(resolve => setTimeout(resolve, 650))
+    const waiter = withFileLock(heartbeatLock, async () => {
+      order.push('waiter-start')
+      return 'waiter'
+    }, { staleMs: 500, timeoutMs: 1_500, retryMs: 10 })
+    assert.equal(await holder, 'holder')
+    assert.equal(await waiter, 'waiter')
+    assert.deepEqual(order, ['holder-start', 'holder-end', 'waiter-start'], '心跳续期让等待者不会误破活跃锁，释放后才接管')
+
+    const ownedLock = path.join(dir, 'owned.jsonl.lock')
+    await withFileLock(ownedLock, async () => {
+      await writeFile(ownedLock, JSON.stringify({ pid: process.pid, hostname: hostname(), token: 'someone-else' }))
+      return 'done'
+    }, { staleMs: 60_000, timeoutMs: 2_000 })
+    assert.match(await readFile(ownedLock, 'utf8'), /someone-else/, '释放时只删除 token 匹配的锁')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
   }
 })
 
@@ -2823,6 +3444,40 @@ await check('tools: runtime registries isolate same-name tools while built-ins s
   } finally {
     await shutdownRuntime(r1)
     await shutdownRuntime(r2)
+  }
+})
+
+await check('tools: runtime 本地注册表遮蔽全局同名工具，只在本层判冲突与移除', async () => {
+  const names = ['Task', 'Extensions', 'Skill']
+  const saved = new Map(names.map(name => [name, TOOL_BY_NAME.get(name)]))
+  const globalStubs = new Map(names.map(name => [name, { name, description: 'global stub', input_schema: { type: 'object' }, run: async () => 'global' }]))
+  for (const [name, stub] of globalStubs) TOOL_BY_NAME.set(name, stub)
+  let runtime = null
+  try {
+    const localTask = { name: 'Task', description: 'local task', input_schema: { type: 'object' }, run: async () => 'local' }
+    const reg = createToolRegistry()
+    reg.register(localTask)
+    assert.equal(reg.get('Task'), localTask, '本地 Task 遮蔽全局回退表里的不同实例')
+    assert.throws(() => reg.register({ ...localTask }), /Tool already registered with a different definition/, '本地层同名不同实例仍报冲突')
+    assert.equal(reg.remove({ ...localTask }), false, '非本地实例不被误删')
+    assert.equal(reg.remove(localTask), true)
+    assert.equal(reg.get('Task'), globalStubs.get('Task'), '移除本地后重新回退到全局项')
+
+    runtime = await createRuntime({ cwd: root, enableMcp: false, enablePlugins: false })
+    const localRuntimeTask = runtime.extraTools.find(tool => tool.name === 'Task')
+    assert.ok(localRuntimeTask, '全局表已有 Task 时 createRuntime 仍注册出自己的 Task')
+    assert.equal(runtime.registry.get('Task'), localRuntimeTask)
+    assert.equal(runtime.registry.get('Extensions'), runtime.extensions.tool)
+    runtime.extensions.addTool(runtime.extensions.skillTool)
+    assert.equal(runtime.registry.get('Skill'), runtime.extensions.skillTool)
+    runtime.extensions.removeTool(runtime.extensions.skillTool)
+    assert.equal(TOOL_BY_NAME.get('Skill'), globalStubs.get('Skill'), 'removeTool 不删全局回退表里的同名工具')
+  } finally {
+    if (runtime) await shutdownRuntime(runtime)
+    for (const [name, original] of saved) {
+      if (original) TOOL_BY_NAME.set(name, original)
+      else TOOL_BY_NAME.delete(name)
+    }
   }
 })
 
@@ -12742,7 +13397,7 @@ await check('web ui: provider settings read, save and probe models', async () =>
       { maxTokens: 1.5 },
       { thinkingMode: 'turbo' },
       { reasoningEffort: 'ultra' },
-      { thinkingBudgetTokens: 0 },
+      { thinkingBudgetTokens: -1 },
       { pricing: { input: -1 } },
       { pricing: { offPeak: { from: '24:00', to: '08:00' } } },
       { pricing: { offPeak: [{ from: '00:30', to: '08:30' }, { from: '24:00', to: '08:00' }] } },
@@ -12787,12 +13442,16 @@ await check('core: model registry normalizes entries, maps thinking levels and f
     thinkingPatch,
   } = await import('../core/model-registry.js')
 
-  assert.deepEqual(THINKING_LEVELS, ['auto', 'off', 'medium', 'high', 'max'], '五档：默认 / 关闭 / 中 / 高 / 最高')
+  assert.deepEqual(THINKING_LEVELS, ['auto', 'off', 'low', 'medium', 'high', 'max'], '六档：默认 / 关闭 / 低 / 中 / 高 / 最高')
   // 档位与配置三件套互为逆运算：配置被终端改过也要认得出是哪一档。
   for (const level of THINKING_LEVELS) assert.equal(thinkingLevel(thinkingPatch(level)), level)
   assert.equal(thinkingLevel({ thinkingMode: 'on', reasoningEffort: 'high', thinkingBudgetTokens: 16384 }), 'high')
-  assert.equal(thinkingLevel({ thinkingMode: 'on', reasoningEffort: 'high', thinkingBudgetTokens: 40000 }), 'max')
+  assert.equal(thinkingLevel({ thinkingMode: 'on', reasoningEffort: 'max' }), 'max')
+  assert.equal(thinkingLevel({ thinkingMode: 'on', reasoningEffort: 'xhigh' }), 'max', 'xhigh 归到最高档')
+  assert.equal(thinkingLevel({ thinkingMode: 'on', reasoningEffort: 'minimal' }), 'low', 'minimal 归到低档')
+  assert.equal(thinkingLevel({ thinkingMode: 'on', reasoningEffort: 'high', thinkingBudgetTokens: 40000 }), 'high', '配置预算不再冒充档位')
   assert.equal(thinkingLevel({}), 'auto')
+  assert.equal('thinkingBudgetTokens' in thinkingPatch('high'), false, '档位补丁不再写死 token 预算')
   assert.throws(() => thinkingPatch('turbo'), /思考强度必须是以下值之一/)
 
   const entry = normalizeModelEntry('  DeepSeek V4.1 ', {
@@ -12881,7 +13540,161 @@ await check('core: model registry normalizes entries, maps thinking levels and f
   assert.equal(patch.apiKey, '', '条目没存密钥就明确清空：换端点不能沿用上一条的密钥')
   assert.equal(patch.thinkingMode, 'on')
   assert.equal(patch.reasoningEffort, 'high')
-  assert.equal(patch.thinkingBudgetTokens, THINKING_PATCH.high.thinkingBudgetTokens)
+  assert.equal(patch.thinkingBudgetTokens, 0, '没填预算的条目激活时清掉上一条遗留预算')
+  const budgeted = normalizeModelEntry('Qwen Budget', {
+    provider: 'openai',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    model: 'qwen4-max',
+    thinking: 'high',
+    thinkingBudgetTokens: '131072',
+  })
+  assert.equal(budgeted.thinkingBudgetTokens, 131072, '显式预算按正整数落盘')
+  assert.equal(entryConfigPatch(budgeted).thinkingBudgetTokens, 131072, '激活时带上这条自己的预算')
+  assert.throws(
+    () => normalizeModelEntry('Bad Budget', { provider: 'openai', baseUrl: 'https://x', model: 'm', thinkingBudgetTokens: 0 }),
+    /思考预算必须是正整数/,
+  )
+})
+
+await check('core: 思考强度按模型族折算 effort 与预算，不再假定统一的 8K/16K/32K', async () => {
+  const {
+    THINKING_HINTS,
+    anthropicThinkingFields,
+    chatThinkingFields,
+    dashScopeThinkingFields,
+    describeThinking,
+    responsesThinkingFields,
+    thinkingBudgetSpec,
+  } = await import('../core/thinking.js')
+
+  for (const [level, hint] of Object.entries(THINKING_HINTS)) {
+    assert.ok(!/8,192|16,384|32,768/.test(hint), `${level} 档说明不再写死统一 token 预算`)
+  }
+
+  // DeepSeek：OpenAI 格式按官方文档同时发 thinking.type=enabled 与 reasoning_effort；
+  // medium 映射 high、max 保留 max；关闭走 thinking.type=disabled；填预算也不发送。
+  assert.deepEqual(
+    chatThinkingFields({ model: 'deepseek-v4-pro', thinkingMode: 'on', reasoningEffort: 'medium', thinkingBudgetTokens: 32768 }),
+    { thinking: { type: 'enabled' }, reasoning_effort: 'high' },
+  )
+  assert.deepEqual(
+    chatThinkingFields({ model: 'deepseek-v4-pro', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { thinking: { type: 'enabled' }, reasoning_effort: 'max' },
+  )
+  assert.deepEqual(chatThinkingFields({ model: 'deepseek-v4-pro', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
+  assert.deepEqual(
+    responsesThinkingFields({ model: 'deepseek-v4.1-flash', thinkingMode: 'on', reasoningEffort: 'medium' }),
+    { reasoning: { effort: 'high' } },
+  )
+  assert.deepEqual(
+    responsesThinkingFields({ model: 'deepseek-v4.1-flash', thinkingMode: 'off' }),
+    { reasoning: { effort: 'none' } },
+    'DeepSeek Responses 格式用 reasoning.effort=none 关闭思考',
+  )
+  // DeepSeek 的 Anthropic 兼容端点走 output_config.effort，不能误用 Claude 的 budget_tokens。
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'deepseek-flash', thinkingMode: 'on', reasoningEffort: 'medium' }),
+    { thinking: { type: 'enabled' }, output_config: { effort: 'high' } },
+  )
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'deepseek-flash', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { thinking: { type: 'enabled' }, output_config: { effort: 'max' } },
+  )
+  assert.deepEqual(anthropicThinkingFields({ model: 'deepseek-flash', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
+  assert.deepEqual(thinkingBudgetSpec('anthropic', 'deepseek-flash'), null, 'DeepSeek 不接收 token 预算')
+
+  // Qwen：填了预算就不发 reasoning_effort（qwen4-max 两者互斥），没填按 effort 映射。
+  assert.deepEqual(
+    chatThinkingFields({ model: 'qwen4-max', thinkingMode: 'on', reasoningEffort: 'high', thinkingBudgetTokens: 131072 }),
+    { enable_thinking: true, thinking_budget: 131072 },
+  )
+  assert.deepEqual(
+    chatThinkingFields({ model: 'qwen4-max', thinkingMode: 'on', reasoningEffort: 'high' }),
+    { enable_thinking: true, reasoning_effort: 'high' },
+  )
+  assert.deepEqual(
+    chatThinkingFields({ model: 'qwen4-max', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { enable_thinking: true, reasoning_effort: 'xhigh' },
+  )
+  assert.deepEqual(chatThinkingFields({ model: 'qwen4-max', thinkingMode: 'off' }), { enable_thinking: false })
+  assert.deepEqual(thinkingBudgetSpec('openai', 'qwen4-max'), { min: 1, max: 262144, legacy: false })
+
+  // 其余国内模型：档位折叠、关闭方式、无预算参数。
+  assert.deepEqual(chatThinkingFields({ model: 'glm-5.4', thinkingMode: 'off' }), { reasoning_effort: 'low' }, 'GLM 5.3/5.4 始终思考，关闭降到 low')
+  assert.deepEqual(chatThinkingFields({ model: 'glm-5.4', thinkingMode: 'on', reasoningEffort: 'medium' }), { reasoning_effort: 'high' })
+  assert.deepEqual(chatThinkingFields({ model: 'glm-5.2', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
+  assert.deepEqual(chatThinkingFields({ model: 'kimi-k3', thinkingMode: 'on', reasoningEffort: 'medium' }), { reasoning_effort: 'high' }, 'Kimi 不接收 thinking 字段')
+  assert.deepEqual(chatThinkingFields({ model: 'kimi-k3.2-flash', thinkingMode: 'on', reasoningEffort: 'medium' }), { reasoning_effort: 'medium' })
+  assert.deepEqual(chatThinkingFields({ model: 'kimi-k3', thinkingMode: 'off' }), { reasoning_effort: 'low' })
+  assert.deepEqual(chatThinkingFields({ model: 'doubao-seed-2-1-pro', thinkingMode: 'on', reasoningEffort: 'max' }), { reasoning_effort: 'high' })
+  assert.deepEqual(chatThinkingFields({ model: 'doubao-seed-evolving', thinkingMode: 'on', reasoningEffort: 'max' }), { reasoning_effort: 'max' })
+  assert.deepEqual(chatThinkingFields({ model: 'doubao-seed-2-1-pro', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
+  assert.deepEqual(chatThinkingFields({ model: 'MiniMax-M3', thinkingMode: 'on', reasoningEffort: 'max' }), {}, 'MiniMax 不接收思考参数')
+
+  // 海外模型：按型号裁剪最高档与关闭方式，Responses 用 reasoning.effort。
+  assert.deepEqual(chatThinkingFields({ model: 'gpt-6-sol', thinkingMode: 'on', reasoningEffort: 'max' }), { reasoning_effort: 'max' })
+  assert.deepEqual(chatThinkingFields({ model: 'gpt-6.3-astra', thinkingMode: 'off' }), { reasoning_effort: 'low' }, 'Astra 不接收 none')
+  assert.deepEqual(chatThinkingFields({ model: 'gpt-5.2', thinkingMode: 'on', reasoningEffort: 'max' }), { reasoning_effort: 'xhigh' })
+  assert.deepEqual(chatThinkingFields({ model: 'grok-4.7', thinkingMode: 'on', reasoningEffort: 'max' }), { reasoning_effort: 'xhigh' })
+  assert.deepEqual(chatThinkingFields({ model: 'grok-4.7', thinkingMode: 'off' }), { reasoning_effort: 'low' })
+  assert.deepEqual(responsesThinkingFields({ model: 'gpt-6-sol', thinkingMode: 'on', reasoningEffort: 'high' }), { reasoning: { effort: 'high' } })
+
+  // Anthropic：4.7+ 用 adaptive + output_config.effort；旧版/未知端点沿用 budget_tokens。
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'claude-opus-5-6', thinkingMode: 'on', reasoningEffort: 'high' }),
+    { thinking: { type: 'adaptive' }, output_config: { effort: 'high' } },
+  )
+  assert.deepEqual(anthropicThinkingFields({ model: 'claude-opus-5-6', thinkingMode: 'off' }), { output_config: { effort: 'low' } })
+  assert.deepEqual(anthropicThinkingFields({ model: 'claude-sonnet-5', thinkingMode: 'off' }), { thinking: { type: 'disabled' } })
+  assert.deepEqual(anthropicThinkingFields({ model: 'claude-opus-4-7', thinkingMode: 'off' }), {}, 'Opus 4.7 默认关闭，省略即可')
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'claude-opus-4-7', thinkingMode: 'on', reasoningEffort: 'max' }),
+    { thinking: { type: 'adaptive' }, output_config: { effort: 'max' } },
+  )
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'claude-sonnet-4-6', thinkingMode: 'on', reasoningEffort: 'high', maxTokens: 64000 }),
+    { thinking: { type: 'enabled', budget_tokens: 16384 } },
+  )
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'claude-sonnet-4-6', thinkingMode: 'on', reasoningEffort: 'high', thinkingBudgetTokens: 20000, maxTokens: 64000 }),
+    { thinking: { type: 'enabled', budget_tokens: 20000 } },
+    '显式预算覆盖档位默认值',
+  )
+  assert.deepEqual(
+    anthropicThinkingFields({ model: 'claude-sonnet-4-6', thinkingMode: 'on', reasoningEffort: 'max', maxTokens: 16000 }),
+    { thinking: { type: 'enabled', budget_tokens: 15999 } },
+    'budget 必须小于 max_tokens',
+  )
+  assert.deepEqual(thinkingBudgetSpec('anthropic', 'claude-opus-5-6'), null, '新版 Claude 不使用数值预算')
+  assert.deepEqual(thinkingBudgetSpec('anthropic', 'claude-sonnet-4-6'), { min: 1024, max: null, legacy: true })
+
+  // DashScope 原生协议
+  assert.deepEqual(
+    dashScopeThinkingFields({ model: 'qwen4-max', thinkingMode: 'on', reasoningEffort: 'medium' }),
+    { enable_thinking: true, reasoning_effort: 'high' },
+  )
+  assert.deepEqual(
+    dashScopeThinkingFields({ model: 'qwen4-max', thinkingMode: 'on', reasoningEffort: 'high', thinkingBudgetTokens: 131072 }),
+    { enable_thinking: true, thinking_budget: 131072 },
+  )
+  assert.deepEqual(dashScopeThinkingFields({ model: 'qwen4-max', thinkingMode: 'off' }), { enable_thinking: false })
+
+  // 面板说明按实际发送参数生成，不再出现统一的假预算。
+  assert.match(describeThinking({ provider: 'openai', model: 'deepseek-v4-pro', level: 'medium' }), /^中：该模型把中档映射为 high，按 high 发送 · thinking\.type=enabled · reasoning_effort=high/)
+  assert.match(describeThinking({ provider: 'openai', model: 'deepseek-v4-pro', level: 'high' }), /^高：thinking\.type=enabled · reasoning_effort=high/)
+  assert.match(describeThinking({ provider: 'openai', model: 'deepseek-v4-pro', level: 'max' }), /^最高：thinking\.type=enabled · reasoning_effort=max/)
+  assert.match(describeThinking({ provider: 'responses', model: 'deepseek-v4.1-flash', level: 'medium' }), /^中：该模型把中档映射为 high，按 high 发送 · reasoning\.effort=high/)
+  assert.match(describeThinking({ provider: 'anthropic', model: 'deepseek-flash', level: 'medium' }), /^中：该模型把中档映射为 high，按 high 发送 · thinking\.type=enabled · output_config\.effort=high/)
+  assert.match(describeThinking({ provider: 'anthropic', model: 'deepseek-flash', level: 'off' }), /^关闭：发送 thinking\.type=disabled/)
+  assert.match(describeThinking({ provider: 'openai', model: 'gpt-5.1', level: 'max' }), /^最高：该模型最高支持 high，按 high 发送 · reasoning_effort=high/)
+  assert.match(describeThinking({ provider: 'responses', model: 'glm-4.7-flash', level: 'max' }), /^最高：该模型最高支持 high，按 high 发送 · reasoning\.effort=high/)
+  assert.match(describeThinking({ provider: 'openai', model: '', level: 'max' }), /^最高：未识别该模型的更高档位，按 high 保守发送 · reasoning_effort=high/)
+  assert.match(describeThinking({ provider: 'openai', model: 'qwen4-max', level: 'max' }), /^最高：该模型最高支持 xhigh，按 xhigh 发送 · enable_thinking=true · reasoning_effort=xhigh/)
+  assert.match(describeThinking({ provider: 'openai', model: 'gpt-6-sol', level: 'max' }), /^最高：reasoning_effort=max/, '真正支持 max 的模型不折叠')
+  assert.match(describeThinking({ provider: 'openai', model: 'qwen4-max', level: 'high', budgetTokens: 131072 }), /thinking_budget=131072 tokens/)
+  assert.match(describeThinking({ provider: 'anthropic', model: 'claude-opus-5-6', level: 'high' }), /adaptive thinking · output_config\.effort=high/)
+  assert.match(describeThinking({ provider: 'openai', model: 'MiniMax-M3', level: 'high' }), /始终交错思考/)
+  assert.ok(!/8,192|16,384|32,768/.test(describeThinking({ provider: 'openai', model: 'gpt-6-sol', level: 'high' })))
 })
 
 await check('/model: 分步登记模型，密钥不进正文，且不自动启用', async () => {
@@ -13012,7 +13825,7 @@ await check('/models: picker 切换运行时配置、持久化并从下一轮使
     assert.equal(config.model, 'claude-x')
     assert.equal(config.thinkingMode, 'on')
     assert.equal(config.reasoningEffort, 'high')
-    assert.equal(config.thinkingBudgetTokens, 16384)
+    assert.equal(config.thinkingBudgetTokens, 0, '没填写预算的模型不继承全局旧预算')
     assert.equal(config.maxContextTokens, 200000)
     assert.equal(config.maxTokens, 16000)
     assert.deepEqual(config.pricing['claude-x'], { input: 1, currency: 'CNY' })
@@ -14174,6 +14987,37 @@ await check('web ui: 顶栏是带齿轮的「模型设置」入口，输入坞�
   assert.match(app, /dockSwitch\.setModel\(state\.modelName, state\.model\)/, '当前模型显示在输入坞那颗按钮上')
 })
 
+await check('web ui: 模型设置弹窗宽五分之一，内容列宽度不变、多出的宽度留作左右空白', async () => {
+  const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  assert.match(css, /\.provider-box \{[^}]*width: min\(600px, 100%\);/, '弹窗宽度从 500px 加到 600px')
+  const inset = 'max\\(18px, calc\\(\\(100% - 462px\\) \\/ 2\\)\\)'
+  assert.match(css, new RegExp(`\\.provider-head \\{[^}]*padding: 14px max\\(12px, calc\\(\\(100% - 462px\\) \\/ 2 - 6px\\)\\) 8px ${inset};`), '标题栏左侧随留白内缩，关闭按钮仍靠右')
+  assert.match(css, new RegExp(`\\.provider-box \\.pane-tabs \\{ padding: 0 ${inset}; \\}`), '标签栏左右内边距随弹窗加宽')
+  assert.match(css, new RegExp(`\\.provider-box \\.pane-body \\{ padding: 14px ${inset} 18px; \\}`), '表单内容列宽度保持不变')
+  assert.match(css, new RegExp(`\\.provider-foot \\{[^}]*padding: 12px ${inset};`), '底栏同样内缩，内容与表单对齐')
+})
+
+await check('web ui: 思考强度为 effort 六档，预算仅对支持的模型开放，说明按实际请求生成', async () => {
+  const [html, css, tuning, thinkingControls, dock] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/provider-tuning.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/provider-thinking.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/dock-switch.js', import.meta.url), 'utf8'),
+  ])
+  const start = html.indexOf('id="provider-thinking-body"')
+  const thinking = html.slice(start, html.indexOf('</section>', start))
+  for (const level of ['auto', 'off', 'low', 'medium', 'high', 'max']) {
+    assert.match(thinking, new RegExp(`name="provider-thinking" value="${level}"`), `包含 ${level} 档`)
+  }
+  assert.match(thinking, /id="provider-thinking-budget"[^>]*placeholder="由模型决定"/, '可选预算输入框')
+  assert.match(css, /\.provider-segment \{[\s\S]{0,80}?grid-template-columns: repeat\(6, minmax\(0, 1fr\)\);/, '六档单选等宽排布')
+  assert.match(thinkingControls, /describeThinking\(\{/, '面板说明按模型与档位实际换算')
+  assert.match(thinkingControls, /thinkingBudgetSpec\(/, '预算输入按模型族启用/禁用')
+  assert.doesNotMatch(tuning + thinkingControls, /8,192|16,384|32,768/, '面板不再写死统一 token 预算')
+  assert.match(dock, /THINKING_HINTS/, '输入坞菜单仍使用统一档位说明')
+})
+
 await check('web ui: 输入坞窄了把模型组与插队/停止组各收成一颗按钮，点开纵向展开', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
@@ -14233,6 +15077,7 @@ await check('web ui: 顶栏右侧折成齿轮与助理两组图标入口，权�
   assert.match(configToggle, /<use href="#i-gear"\/>/, '折叠后的按钮只显示齿轮图标')
   assert.equal(configToggle.slice(configToggle.indexOf('>') + 1).replace(/<[^>]+>/g, '').trim(), '', '折叠按钮上不带文字')
   assert.match(config, /id="head-config-tray"[^>]*hidden/, '列表默认收起')
+  assert.match(html, /id="model" class="chip chip-toggle chip-model"/, '模型设置按钮与 ACP 设置共用 chip-toggle，避免原生按钮白灰底')
   const configOrder = ['id="acp"', 'id="model"'].map(id => config.indexOf(id))
   assert.ok(configOrder.every(index => index >= 0), 'ACP 与模型设置在同一组里')
   assert.ok(configOrder[0] < configOrder[1], '组内按 ACP → 模型设置排列')
@@ -14290,9 +15135,9 @@ await check('web ui: 右栏待办独立成标签排在产出左边，任务开�
   ])
 
   const tabs = html.slice(html.indexOf('class="panel-tabs"'), html.indexOf('id="timeline-open"'))
-  const order = ['id="panel-tab-todo"', 'id="panel-tab-output"', 'id="panel-tab-cron"'].map(id => tabs.indexOf(id))
-  assert.ok(order.every(index => index >= 0), '栏眉要有待办、产出、定时任务三个标签页')
-  assert.deepEqual([...order].sort((a, b) => a - b), order, '待办排在产出左边，定时任务在最后')
+  const order = ['id="panel-tab-todo"', 'id="panel-tab-output"', 'id="panel-tab-cron"', 'id="panel-tab-ws"'].map(id => tabs.indexOf(id))
+  assert.ok(order.every(index => index >= 0), '栏眉要有待办、产出、定时任务、工作区四个标签页')
+  assert.deepEqual([...order].sort((a, b) => a - b), order, '待办排在产出左边，工作区在最后')
   assert.match(tabs, /id="panel-tab-todo"[\s\S]{0,180}?aria-controls="panel-todo">待办</, '待办标签指向独立面板')
   assert.match(tabs, /id="panel-tab-output"[^>]*aria-selected="true"[^>]*aria-controls="panel-body">产出</, '默认仍停在产出页')
   assert.match(tabs, /id="panel-tab-cron"[\s\S]{0,120}?aria-controls="panel-cron">定时任务</, '定时任务标签保持原位')
@@ -14309,15 +15154,58 @@ await check('web ui: 右栏待办独立成标签排在产出左边，任务开�
   assert.match(css, /\.panel\[data-tab="todo"\] \.panel-body,\s*\.panel\[data-tab="cron"\] \.panel-body \{ display: none; \}/, '切到待办或定时任务时藏掉产出页')
   assert.match(css, /\.panel-todo \.todo-list \{ flex: 1; min-height: 0; max-height: none;/, '待办页的清单用满整栏高度')
 
-  // 标签页导航三个一起轮转；任务状态变化时自动切页。
-  assert.match(panel, /const TABS = \['todo', 'output', 'cron'\]/, '面板按待办 → 产出 → 定时任务维护标签')
+  // 标签页导航四个一起轮转；任务状态变化时自动切页。
+  assert.match(panel, /const TABS = \['todo', 'output', 'cron', 'ws'\]/, '面板按待办 → 产出 → 定时任务 → 工作区维护标签')
   assert.match(panel, /function setTaskRunning\(running\) \{[\s\S]{0,260}?if \(next\) setTab\('todo'\)[\s\S]{0,80}?else if \(tab === 'todo'\) setTab\('output'\)/, '任务开始显示待办，结束后从待办切回产出')
   assert.match(panel, /function beginTask\(\) \{[\s\S]{0,260}?setTaskRunning\(true\)[\s\S]{0,80}?if \(tab !== 'todo'\) setTab\('todo'\)/, '切到另一个正在跑的任务时同样显示待办页')
-  assert.match(panel, /const index = \(TABS\.indexOf\(tab\) \+ delta \+ TABS\.length\) % TABS\.length/, '方向键在三个标签间循环')
+  assert.match(panel, /const index = \(TABS\.indexOf\(tab\) \+ delta \+ TABS\.length\) % TABS\.length/, '方向键在四个标签间循环')
   const appBusy = app.slice(app.indexOf('function setBusy(busy)'), app.indexOf('const INPUT_PLACEHOLDER'))
   assert.match(appBusy, /sidePanel\.setTaskRunning\(busy\)/, '任务忙碌状态变化驱动右栏自动切页')
   const progress = await readFile(new URL('../web/progress-view.js', import.meta.url), 'utf8')
   assert.match(progress, /暂无待办/, '待办页空闲时给出空态说明')
+})
+
+await check('web ui: 工作区看板标签、SSE 订阅、权限桥接、词典与静态哈希接线完整', async () => {
+  const [html, css, panel, i18n, server, board, view] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/panel.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/i18n.js', import.meta.url), 'utf8'),
+    readFile(new URL('../src/web-server.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/workspace-board.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/workspace-board-view.js', import.meta.url), 'utf8'),
+  ])
+  assert.match(html, /id="panel-tab-ws"[^>]*aria-controls="panel-ws">工作区/, '工作区标签指向 panel-ws')
+  assert.match(html, /id="panel-ws"[^>]*role="tabpanel"[^>]*data-no-i18n/, '看板面板用 data-no-i18n 隔离 MutationObserver')
+  assert.match(css, /\.panel\[data-tab="ws"\] \.panel-body \{ display: none; \}/, '切到工作区时隐藏产出页')
+  assert.match(css, /\.panel\[data-tab="ws"\] \.panel-ws \{ display: flex; \}/, '切到工作区时露出看板')
+  assert.match(panel, /createWorkspaceBoard\(\{ root, api, getSessionId \}\)/, 'panel 把 api 与当前 sessionId 注入看板')
+  assert.match(panel, /workspaceBoard\.setActive\(tab === 'ws'\)/, '切到工作区标签时激活 SSE 与轮询')
+  assert.match(panel, /workspaceBoard\.repaint\(\)/, '语言切换时重绘看板文案')
+  assert.match(i18n, /registerPhrases\(WEB_WORKSPACE_PHRASES\)/, '工作区词典注册进共享短语表')
+  for (const name of ['workspace-board.js', 'workspace-board-view.js', 'i18n-workspaces.js']) {
+    assert.ok(server.includes(`'${name}'`), `staticStamp 包含 ${name}`)
+  }
+  assert.match(board, /new EventSource\(`\/api\/assistant\/runs\/events/, '通过 SSE 订阅看板快照')
+  assert.match(board, /api\('\/api\/permission', \{ method: 'POST', body: \{ id: perm\.id, answer \} \}\)/, '权限确认走既有 /api/permission 通道')
+  assert.match(board, /api\('\/api\/assistant\/runs', \{ method: 'POST', body: \{ action, runId, taskId, note \} \}\)/, '取消/重试/续做走 /api/assistant/runs')
+  for (const code of [board, view]) assert.doesNotMatch(code, /innerHTML|insertAdjacentHTML/, '渲染任意用户目标与结果只用 textContent，不拼 HTML')
+  assert.doesNotMatch(view, /setAttribute\('aria-label', title\)/, '看板按钮可访问名称保持可见文案，不被长 title 覆盖')
+  assert.match(view, /restoreFocus\(els, focusSaved\)/, '看板重绘后恢复焦点不丢到 body')
+  assert.match(board, /captureFocusState\(els, button\)/, '按钮禁用前先捕获焦点描述符，异步合并后恢复焦点')
+
+  const { WEB_WORKSPACE_PHRASES } = await import('../web/i18n-workspaces.js')
+  const { registerPhrases, setLanguage, t } = await import('../core/i18n.js')
+  registerPhrases(WEB_WORKSPACE_PHRASES)
+  try {
+    setLanguage('zh')
+    assert.equal(t('重试未完成'), '重试未完成')
+    setLanguage('en')
+    assert.equal(t('重试未完成'), WEB_WORKSPACE_PHRASES['重试未完成'])
+    assert.equal(t('当前工具 {tool}', { tool: 'Write' }), 'Current tool: Write')
+  } finally {
+    setLanguage('zh')
+  }
 })
 
 await check('web ui: 顶栏可收起并留下恢复把手，上翻历史时对话坞上方出现回到最新按钮', async () => {
@@ -25536,6 +26424,153 @@ await check('cron: 内置记忆整固任务不跑模型、不建会话、不写 
   }
 })
 
+await check('memory-mirror: scripts 同步命令导出记忆与会话并支持 --keep-existing', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-memory-mirror-'))
+  const home = path.join(base, 'home')
+  const proj = path.join(base, 'proj')
+  const script = path.join(import.meta.dirname, '..', 'scripts', 'memory-mirror.mjs')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  await mkdir(home, { recursive: true })
+  await mkdir(proj, { recursive: true })
+  const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json'), HOME: home, USERPROFILE: home }
+  const runMirror = (...args) => {
+    const result = spawnSync(process.execPath, [script, ...args], { env, cwd: proj, encoding: 'utf8', timeout: 60_000 })
+    return { status: result.status, out: `${result.stdout ?? ''}${result.stderr ?? ''}` }
+  }
+  const runCli = (...args) => {
+    const result = spawnSync(process.execPath, [bin, ...args], { env, cwd: base, encoding: 'utf8', timeout: 60_000 })
+    return { status: result.status, out: `${result.stdout ?? ''}${result.stderr ?? ''}` }
+  }
+  try {
+    assert.equal(runCli('memory', 'add', '项目记忆 #proj', '--cwd', proj).status, 0)
+    assert.equal(runCli('memory', 'add', '全局记忆', '--global').status, 0)
+
+    const sessionFile = path.join(base, 'session-abc.jsonl')
+    await writeFile(
+      sessionFile,
+      [
+        JSON.stringify({ ts: '2026-12-01T10:00:00.000Z', message: { role: 'user', content: '修复镜像输出' } }),
+        JSON.stringify({ message: { role: 'assistant', content: [{ type: 'text', text: '已完成 #done' }] } }),
+        JSON.stringify({ message: { role: 'system', content: '不应进入镜像' } }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+
+    // 用与 src/config.js 相同的规则准备项目 sessions 目录，验证 --sessions 路径。
+    const resolved = path.resolve(proj)
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    const dirName = path.basename(resolved).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'project'
+    const hash = createHash('sha256').update(key).digest('hex').slice(0, 8)
+    const sessions = path.join(home, 'projects', `${dirName}-${hash}`, 'sessions')
+    await mkdir(sessions, { recursive: true })
+    await writeFile(path.join(sessions, '2026-12-01T10-00-00.jsonl'), await readFile(sessionFile, 'utf8'), 'utf8')
+
+    const out = path.join(base, 'out.jsonl')
+    const result = runMirror('--out', out, '--project', proj, '--opencode', 'off', '--session', sessionFile, '--sessions', '--max-obs', '5')
+    assert.equal(result.status, 0, result.out)
+    assert.match(result.out, /geini 记忆：2 条/)
+    assert.match(result.out, /写出：/)
+    const rows = (await readFile(out, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    const byName = name => rows.find(row => row.type === 'entity' && row.name === name)
+    const projectEntry = byName('项目记忆 #proj')
+    assert.equal(projectEntry.entityType, 'proj')
+    assert.match(projectEntry.observations[0], /^\[\d{4}-\d{2}-\d{2}\] 项目记忆 #proj$/)
+    assert.ok(projectEntry.observations.includes('scope: project'))
+    assert.equal(byName('全局记忆').entityType, 'geini-global-memory')
+    assert.ok(rows.some(row => row.type === 'entity' && row.name === 'session:session-abc'))
+    assert.ok(rows.some(row => row.type === 'entity' && row.name === 'session:2026-12-01T10-00-00'))
+    const sessionEntity = byName('session:session-abc')
+    assert.equal(sessionEntity.entityType, 'session')
+    assert.ok(sessionEntity.observations.some(line => line.includes('user: 修复镜像输出')))
+    assert.ok(sessionEntity.observations.some(line => line.includes('assistant: 已完成 #done')))
+    assert.ok(!sessionEntity.observations.some(line => line.includes('不应进入镜像')))
+
+    const keepOut = path.join(base, 'keep.jsonl')
+    await writeFile(
+      keepOut,
+      [
+        JSON.stringify({ type: 'entity', name: '保留实体', entityType: 'custom', observations: ['old'] }),
+        JSON.stringify({ type: 'relation', from: '保留实体', to: '项目记忆 #proj', relationType: 'linked' }),
+      ].join('\n') + '\n',
+      'utf8',
+    )
+    const kept = runMirror('--out', keepOut, '--project', proj, '--opencode', 'off', '--keep-existing')
+    assert.equal(kept.status, 0, kept.out)
+    assert.match(kept.out, /保留已有：1 个 entity/)
+    const keptRows = (await readFile(keepOut, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    assert.ok(keptRows.some(row => row.type === 'entity' && row.name === '保留实体'))
+    assert.ok(keptRows.some(row => row.type === 'relation' && row.from === '保留实体' && row.to === '项目记忆 #proj'))
+
+    const helped = runMirror('--help')
+    assert.equal(helped.status, 0, helped.out)
+    assert.match(helped.out, /定时任务/)
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 200 })
+  }
+})
+
+await check('cron: 内置记忆镜像任务不跑模型并写出 memory-mcp.jsonl', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-mirror-'))
+  const home = path.join(base, 'home')
+  const proj = path.join(base, 'proj')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.js')
+  const configFile = path.join(home, 'config.json')
+  await mkdir(home, { recursive: true })
+  await mkdir(proj, { recursive: true })
+  await writeFile(
+    configFile,
+    JSON.stringify({ permissionMode: 'default', mock: true, model: 'mock', provider: 'openai' }),
+    'utf8',
+  )
+  const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: configFile, HOME: home, USERPROFILE: home }
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [bin, ...args], { env, cwd: base, encoding: 'utf8', timeout: 60_000 })
+    return { status: result.status, out: `${result.stdout ?? ''}${result.stderr ?? ''}` }
+  }
+  try {
+    assert.equal(run('memory', 'add', 'cron 项目记忆 #cron', '--cwd', proj).status, 0)
+    const out = path.join(base, 'mirror.jsonl')
+    const added = run('cron', 'add', '--id', 'mirror', '--schedule', 'daily 03:00', '--kind', 'memory-mirror', '--out', out, '--cwd', proj)
+    assert.equal(added.status, 0, added.out)
+    assert.match(added.out, /内置任务：memory-mirror/)
+    const listed = run('cron', 'list')
+    assert.match(listed.out, /kind: memory-mirror/)
+    assert.ok(listed.out.includes(out))
+
+    const withPrompt = run('cron', 'add', '--id', 'bad', '--schedule', 'daily 03:00', '--kind', 'memory-mirror', '--prompt', 'x')
+    assert.notEqual(withPrompt.status, 0, '内置任务不能同时带 prompt')
+    assert.match(withPrompt.out, /互斥/)
+    const wrongOut = run('cron', 'add', '--id', 'bad2', '--schedule', 'daily 03:00', '--kind', 'memory-consolidate', '--out', out)
+    assert.notEqual(wrongOut.status, 0, '--out 只属于 memory-mirror')
+    assert.match(wrongOut.out, /--out 只用于/)
+
+    const ran = run('cron', 'run', 'mirror')
+    assert.equal(ran.status, 0, ran.out)
+    assert.match(ran.out, /记忆镜像/)
+    const rows = (await readFile(out, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    assert.ok(rows.some(row => row.type === 'entity' && row.name === 'cron 项目记忆 #cron'))
+
+    const addedDefault = run('cron', 'add', '--id', 'mirror-default', '--schedule', 'daily 03:00', '--kind', 'memory-mirror', '--cwd', proj)
+    assert.equal(addedDefault.status, 0, addedDefault.out)
+    const ranDefault = run('cron', 'run', 'mirror-default')
+    assert.equal(ranDefault.status, 0, ranDefault.out)
+    const defaultOut = path.join(home, 'memory-mcp.jsonl')
+    assert.ok(existsSync(defaultOut), '默认写到配置目录的 memory-mcp.jsonl')
+    const defaultRows = (await readFile(defaultOut, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    assert.ok(defaultRows.some(row => row.type === 'entity' && row.name === 'cron 项目记忆 #cron'))
+
+    let mirrorSessionFiles = 0
+    for (const dir of await readdir(path.join(home, 'projects')).catch(() => [])) {
+      for (const name of await readdir(path.join(home, 'projects', dir, 'sessions')).catch(() => [])) {
+        if (name.endsWith('.jsonl')) mirrorSessionFiles += 1
+      }
+    }
+    assert.equal(mirrorSessionFiles, 0, '内置镜像任务不跑模型，不该留下会话')
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 200 })
+  }
+})
+
 await check('cron: 绑定会话的任务续跑历史，助理模式接上未完成的闭环', async () => {
   const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-resume-'))
   const home = path.join(base, 'home')
@@ -28519,6 +29554,78 @@ await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻�
   assert.equal(webI18n.translateWebText('模型设置'), 'Model settings')
   assert.equal(webI18n.translateWebText('第 3 项'), 'Option 3')
   assert.equal(webI18n.translateWebText('默认权限'), 'Default permissions')
+  assert.equal(webI18n.translateWebText('产出文件（含图片），点击可预览。'), 'Output files (including images); click to preview.')
+  assert.equal(webI18n.translateWebText('思考 默认'), 'Thinking: Default')
+  assert.equal(webI18n.translateWebText('思考 关闭'), 'Thinking: Off')
+  assert.equal(webI18n.translateWebText('关闭'), 'Close', '按钮上的「关闭」仍是 Close，不被思考档位词条带偏')
+  assert.equal(webI18n.translateWebText('默认：不发思考参数，按模型默认。'), 'Default: send no thinking parameters; use the model default.')
+  assert.equal(webI18n.translateWebText('中：reasoning_effort=high（官方不公开 token 预算）。'), 'Medium: reasoning_effort=high (official token budgets are not published).')
+  assert.equal(
+    webI18n.translateWebText('最高：该模型最高支持 high，按 high 发送 · reasoning_effort=high（官方不公开 token 预算）。'),
+    'Max: this model tops out at high; sending high · reasoning_effort=high (official token budgets are not published).',
+  )
+  assert.equal(
+    webI18n.translateWebText('中：该模型把中档映射为 high，按 high 发送 · reasoning_effort=high（官方不公开 token 预算）。'),
+    'Medium: this model folds the Medium level to high; sending high · reasoning_effort=high (official token budgets are not published).',
+  )
+  assert.equal(
+    webI18n.translateWebText('最高：未识别该模型的更高档位，按 high 保守发送 · reasoning_effort=high（官方不公开 token 预算）。'),
+    'Max: no higher effort is confirmed for this model; conservatively sending high · reasoning_effort=high (official token budgets are not published).',
+  )
+  assert.equal(webI18n.translateWebText('最高：enable_thinking=true · thinking_budget=131072 tokens（填写预算时不发送 reasoning_effort）。'), 'Max: enable_thinking=true · thinking_budget=131072 tokens (reasoning_effort is omitted when a budget is set).')
+  assert.equal(
+    webI18n.translateWebText('高：thinking.type=enabled · reasoning_effort=high（官方不公开 token 预算）。'),
+    'High: thinking.type=enabled · reasoning_effort=high (official token budgets are not published).',
+  )
+  assert.equal(
+    webI18n.translateWebText('中：该模型把中档映射为 high，按 high 发送 · thinking.type=enabled · output_config.effort=high（官方不公开 token 预算）。'),
+    'Medium: this model folds the Medium level to high; sending high · thinking.type=enabled · output_config.effort=high (official token budgets are not published).',
+  )
+  assert.equal(webI18n.translateWebText('关闭：该模型始终思考，将按最低档 low 发送。'), 'Off: this model always thinks; sending the lowest effort low.')
+  assert.equal(webI18n.translateWebText('关闭：该模型始终交错思考，不支持思考开关、档位或预算。'), 'Off: this model always uses interleaved thinking and accepts no thinking toggle, effort, or budget.')
+  assert.equal(webI18n.translateWebText('高：adaptive thinking · output_config.effort=high（官方不公开 token 预算）。'), 'High: adaptive thinking · output_config.effort=high (official token budgets are not published).')
+  assert.equal(webI18n.translateWebText('思考强度：关闭 · 点击切换'), 'Thinking effort: Off · Click to switch')
+  assert.equal(i18n.hasPhrase('thinking:关闭'), true, '思考档位语境词条已注册')
+  assert.equal(i18n.hasPhrase('thinking:低'), true, '新增的低档语境词条已注册')
+  assert.equal(webI18n.translateWebText('时段 1 开始时间'), 'Slot 1 start time')
+  assert.equal(webI18n.translateWebText('时段 2 与时段 1 的时间相同：重叠时只有先列出的那段生效，改一下时间或合并这两段。'), 'Slots 2 and 1 have the same time: when slots overlap, only the one listed first applies. Change one of the times or merge the slots.')
+  assert.equal(webI18n.translateWebText('上下文长度必须是正整数，留空则用默认值。'), 'Context length must be a positive integer; leave empty to use the default.')
+  assert.equal(
+    webI18n.translateWebText('千问 / 百炼 · 识别 qwen-audio-3.1-asr-flash · 合成 qwen-audio-3.1-tts-plus（longanhuan_v3.1） · 缺少：TTS 音色、接口地址'),
+    'Qwen / Bailian · ASR qwen-audio-3.1-asr-flash · TTS qwen-audio-3.1-tts-plus (longanhuan_v3.1) · missing: TTS voice, Base URL',
+  )
+  const i18nHtml = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  assert.match(i18nHtml, /id="dock-thinking"[\s\S]{0,300}?data-i18n-scope="thinking"/, '输入坞思考按钮按语境翻译「关闭」')
+  assert.match(i18nHtml, /id="dock-thinking-menu"[^>]*data-i18n-scope="thinking"/, '输入坞思考菜单按语境翻译「关闭」')
+  assert.match(i18nHtml, /id="provider-thinking-body"[^>]*data-i18n-scope="thinking"/, '模型设置思考强度分段按语境翻译「关闭」')
+  const modelRegistrySource = await readFile(new URL('../web/model-registry.js', import.meta.url), 'utf8')
+  assert.match(modelRegistrySource, /function metaLine/, '模型列表元信息分段渲染，逐段翻译')
+  {
+    // 无浏览器环境：用最小 DOM 节点验证 data-i18n-scope 的语境翻译与切回中文的恢复。
+    const prevDocument = globalThis.document
+    globalThis.document = {}
+    try {
+      const scoped = { getAttribute: name => (name === 'data-i18n-scope' ? 'thinking' : null) }
+      const span = {
+        nodeType: 1,
+        matches: () => false,
+        hasAttribute: () => false,
+        childNodes: [],
+        closest: sel => (sel === '[data-i18n-scope]' ? scoped : null),
+      }
+      const textNode = { nodeType: 3, nodeValue: '关闭', parentElement: span }
+      span.childNodes = [textNode]
+      webI18n.localizeDom(span)
+      assert.equal(textNode.nodeValue, 'Off', 'data-i18n-scope="thinking" 下「关闭」译作 Off')
+      webI18n.applyWebLanguage('zh', { root: span, persist: false })
+      assert.equal(textNode.nodeValue, '关闭', '切回中文恢复原文')
+      webI18n.applyWebLanguage('en', { root: span, persist: false })
+      assert.equal(textNode.nodeValue, 'Off', '再切英文仍得到 Off')
+    } finally {
+      if (prevDocument === undefined) delete globalThis.document
+      else globalThis.document = prevDocument
+    }
+  }
   i18n.setLanguage('zh')
   assert.equal(webI18n.translateWebText('模型设置'), '模型设置')
   const { DEFAULTS } = await import('../src/config.js')
@@ -28556,6 +29663,1165 @@ await check('phase3: A/B 开关控制并行提示、旧调度名单、Recall 提
     await legacy.close?.()
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('assistant runs: 后台 Route 立即返回 run_id，Perceive/RouteManage 看进度，权限随取消归拒绝', async () => {
+  const { enterAssistant, uninstallAssistantTools, ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.js')
+  const { ROUTER_FREE_TOOLS } = await import('../core/assistant/budget.js')
+  const { WORKER_EXCLUDED } = await import('../src/worker-tools.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-bg-route-'))
+  await mkdir(path.join(dir, 'alpha'), { recursive: true })
+  await mkdir(path.join(dir, 'beta'), { recursive: true })
+  await writeFile(path.join(dir, 'assistant.json'), JSON.stringify({
+    projects: [{ name: 'alpha', path: './alpha' }, { name: 'beta', path: './beta' }],
+    agents: [],
+  }))
+  assert.ok(ROUTER_TOOLS.includes('RouteManage') && ROUTER_ONLY_TOOLS.has('RouteManage'))
+  assert.ok(ROUTER_FREE_TOOLS.includes('RouteManage') && WORKER_EXCLUDED.has('RouteManage'))
+
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const until = async (fn, timeoutMs = 4000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const value = fn()
+      if (value) return value
+      await sleep(20)
+    }
+    throw new Error('等待看板条件超时')
+  }
+  try {
+    await agent.init()
+    const state = await enterAssistant(agent)
+    const board = state.runs
+    // 模拟持有看板确认弹层的宿主（如 Web/面板），权限只经 board.pendingPermissions 入队而不回退到回合内 agent.ask。
+    board.attach({ host: { requestPermission: meta => !meta.signal?.aborted } })
+    const resolvers = []
+    state.spawnWorker = async (task, options) => {
+      if (task.id === 'p2') return { ok: true, text: 'beta 完成结论', verification: 'verified' }
+      options.onProgress?.({ currentTool: 'Bash', lastProgress: '正在编译 alpha' })
+      return new Promise(resolve => {
+        const finish = value => resolve(value)
+        if (options.signal?.aborted) {
+          finish({ ok: false, text: '', error: '任务已取消', status: 'cancelled' })
+          return
+        }
+        options.signal?.addEventListener('abort', () => finish({ ok: false, text: '', error: '任务已取消', status: 'cancelled' }), { once: true })
+        resolvers.push(() => finish({ ok: true, text: 'alpha 编译完成', verification: 'verified' }))
+      })
+    }
+
+    const startedText = await executeTool('Route', {
+      title: '双区并行',
+      run_in_background: true,
+      tasks: [
+        { id: 'p1', project: 'alpha', goal: '做 alpha 模块', acceptance: '通过' },
+        { id: 'p2', project: 'beta', goal: '做 beta 模块', acceptance: '通过' },
+      ],
+    }, agent.ctx)
+    const runId = /run_id: (run-\S+)/.exec(startedText)?.[1]
+    assert.ok(runId, `后台 Route 返回 run_id：${startedText}`)
+    assert.equal(state.round.dispatched, 0, '后台运行不占前台闭环轮次计数')
+    assert.equal(state.round.results.length, 0)
+
+    await until(() => board.findRun(runId)?.tasks.find(t => t.id === 'p2')?.status === 'completed')
+    const runningView = board.snapshot()
+    const alphaWs = runningView.workspaces.find(w => w.name === 'alpha')
+    const betaWs = runningView.workspaces.find(w => w.name === 'beta')
+    assert.ok(alphaWs && betaWs, '看板按已注册工作区聚合卡片')
+    assert.equal(alphaWs.runs[0].tasks[0].currentTool, 'Bash')
+    assert.equal(alphaWs.runs[0].tasks[0].status, 'running')
+    assert.equal(betaWs.runs[0].tasks[0].status, 'completed')
+
+    await assert.rejects(
+      () => executeTool('Route', { run_in_background: true, tasks: [{ id: 'dup', project: 'alpha', goal: '做 alpha 模块' }] }, agent.ctx),
+      /目标完全相同/,
+      '同一工作区相同目标的后台运行防重',
+    )
+
+    const perceive = await executeTool('Perceive', {}, agent.ctx)
+    assert.ok(perceive.includes(runId) && perceive.includes('当前工具 Bash'), 'Perceive 汇总看板实时进度')
+    const statusText = await executeTool('RouteManage', { action: 'status', run_id: runId }, agent.ctx)
+    assert.ok(statusText.includes('正在编译 alpha') && statusText.includes('beta 完成结论'))
+
+    resolvers.forEach(fn => fn())
+    const finished = await board.waitFor(runId)
+    assert.equal(finished.status, 'completed')
+    assert.ok(finished.tasks.every(t => t.ok))
+    assert.equal(state.round.results.length, 0, '后台结果不回填 state.round 触发空转闭环')
+
+    let askAnswer = null
+    let taskRecordCalled = 0
+    state.spawnWorker = async (task, options) => {
+      taskRecordCalled += 1
+      askAnswer = await options.ask('允许执行迁移脚本吗？')
+      return askAnswer === 'y'
+        ? { ok: true, text: '迁移完成' }
+        : { ok: false, text: '', error: '权限被拒', status: 'cancelled' }
+    }
+    const cancelStart = await executeTool('Route', {
+      run_in_background: true,
+      tasks: [{ id: 'w1', project: 'alpha', goal: '迁移 alpha 数据', acceptance: '迁移完成' }],
+    }, agent.ctx)
+    const cancelRunId = /run_id: (run-\S+)/.exec(cancelStart)?.[1]
+    await until(() => board.pendingPermissions.size === 1)
+    const waitingTask = board.snapshot().runs.find(r => r.id === cancelRunId)?.tasks[0]
+    assert.equal(waitingTask.awaitingPermission, true, '快照如实暴露等待授权状态')
+    assert.equal(board.snapshot().pendingPermissions[0].taskId, 'w1')
+
+    const cancelReply = await executeTool('RouteManage', { action: 'cancel', run_id: cancelRunId }, agent.ctx)
+    assert.match(cancelReply, /已请求取消/)
+    await board.waitFor(cancelRunId)
+    await sleep(20)
+    assert.equal(askAnswer, 'n', '取消运行时挂起的权限提问以 n 结算')
+    assert.equal(board.pendingPermissions.size, 0)
+    assert.equal(board.findRun(cancelRunId).status, 'cancelled')
+    assert.equal((await board.cancel(cancelRunId)).ok, false, '已结束运行不能重复取消')
+    assert.equal(taskRecordCalled, 1)
+    await board.dispose()
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant runs: RouteManage retry 只重跑未完成项并继承上游，continue 复用原记录', async () => {
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-run-retry-'))
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const state = await enterAssistant(agent)
+    const board = state.runs
+    const calls = []
+    let failA = true
+    state.spawnWorker = async (task, options) => {
+      calls.push({ id: task.id, results: { ...options.results }, continueFrom: options.continueFrom || '', goal: task.goal })
+      if (task.id === 'a' && failA) {
+        failA = false
+        return { ok: false, text: '', error: 'a 编译失败' }
+      }
+      return { ok: true, text: `完成 ${task.id} 第 ${calls.filter(c => c.id === task.id).length} 次`, verification: 'verified' }
+    }
+
+    const text = await executeTool('Route', {
+      run_in_background: true,
+      tasks: [
+        { id: 'a', goal: '任务 A', acceptance: 'ok' },
+        { id: 'b', goal: '任务 B', acceptance: 'ok' },
+        { id: 'c', goal: '任务 C', depends_on: ['a'], acceptance: 'ok' },
+      ],
+    }, agent.ctx)
+    const runId = /run_id: (run-\S+)/.exec(text)?.[1]
+    await board.waitFor(runId)
+    const first = board.findRun(runId)
+    assert.equal(first.status, 'failed')
+    assert.deepEqual(first.tasks.map(t => [t.id, t.status]), [['a', 'failed'], ['b', 'completed'], ['c', 'skipped']])
+    const bRecordId = first.tasks.find(t => t.id === 'b').recordId
+
+    const retryReply = await executeTool('RouteManage', { action: 'retry', run_id: runId }, agent.ctx)
+    const retryRunId = /run_id=(run-[A-Za-z0-9-]+)/.exec(retryReply)?.[1]
+    assert.ok(retryRunId && retryRunId !== runId, `retry 返回新 run_id：${retryReply}`)
+    const retried = await board.waitFor(retryRunId)
+    assert.equal(retried.action, 'retry')
+    assert.equal(retried.status, 'completed')
+    assert.deepEqual(retried.tasks.map(t => t.id).sort(), ['a', 'c'], 'retry 只挑未完成的任务')
+    assert.equal(calls.filter(c => c.id === 'b').length, 1, '已完成的 b 不被重跑')
+    const cCall = calls.find(c => c.id === 'c')
+    assert.match(cCall.results.b, /完成 b 第 1 次/, '已完成的非选中上游结果注入 retry 上下文')
+    assert.match(cCall.results.a, /完成 a 第 2 次/, '同一 retry 内上游新结论传给下游')
+
+    await assert.rejects(() => board.retryRun(retryRunId), /全部完成/)
+    await assert.rejects(() => board.retryRun(retryRunId, { taskId: '不存在' }), /没有任务/)
+
+    const contReply = await executeTool('RouteManage', { action: 'continue', run_id: runId, task_id: 'b', note: '补充边界检查' }, agent.ctx)
+    const contRunId = /run_id=(run-[A-Za-z0-9-]+)/.exec(contReply)?.[1]
+    const continued = await board.waitFor(contRunId)
+    assert.equal(continued.action, 'continue')
+    const bContCall = calls.filter(c => c.id === 'b').at(-1)
+    assert.equal(bContCall.continueFrom, bRecordId, '续做把原任务 recordId 传给 worker 加载对话')
+    assert.match(bContCall.goal, /补充边界检查/)
+    await board.dispose()
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant runs: 重启只把本会话未结束运行标为 interrupted，保留已完成且不动其它会话', async () => {
+  const { saveRunRecord, loadRunRecords, runFile } = await import('../src/assistant-run-store.js')
+  const { normalizeStoredRun, INTERRUPTED_MESSAGE } = await import('../core/assistant/runs.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-run-recover-'))
+  const build = (id, sessionId) => normalizeStoredRun({
+    id,
+    sessionId,
+    title: id,
+    background: true,
+    status: 'running',
+    createdAt: Date.now(),
+    startedAt: Date.now() - 1000,
+    tasks: [
+      { id: 'done', status: 'completed', ok: true, text: '已完成结果', spec: { id: 'done', goal: '已完成项' } },
+      { id: 'live', status: 'running', currentTool: 'Bash', startedAt: Date.now() - 500, spec: { id: 'live', goal: '执行中项' } },
+      { id: 'wait', status: 'queued', spec: { id: 'wait', goal: '排队项' } },
+    ],
+  })
+  try {
+    await saveRunRecord(dir, build('run-s1-live', 's-one'))
+    await saveRunRecord(dir, build('run-s2-live', 's-two'))
+
+    const one = await loadRunRecords(dir, { sessionId: 's-one' })
+    assert.equal(one.length, 1, '只加载本会话的持久化运行')
+    assert.equal(one[0].status, 'interrupted')
+    assert.equal(one[0].error, INTERRUPTED_MESSAGE)
+    const tasks = Object.fromEntries(one[0].tasks.map(t => [t.id, t]))
+    assert.equal(tasks.done.status, 'completed', '崩溃前已完成的结果保持完成')
+    assert.equal(tasks.done.text, '已完成结果')
+    assert.equal(tasks.live.status, 'interrupted')
+    assert.equal(tasks.live.currentTool, '')
+    assert.equal(tasks.wait.status, 'interrupted')
+
+    const otherRaw = JSON.parse(await readFile(runFile(dir, 'run-s2-live'), 'utf8'))
+    assert.equal(otherRaw.status, 'running', '另一个会话仍在运行的记录不被误标中断')
+    const two = await loadRunRecords(dir, { sessionId: 's-two' })
+    assert.equal(two[0].status, 'interrupted')
+    assert.equal(JSON.parse(await readFile(runFile(dir, 'run-s1-live'), 'utf8')).status, 'interrupted')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant runs: 执行 runtime 按目标工作区隔离复用、只继承两边都有且已开启的 MCP 并按引用释放', async () => {
+  const { acquireWorkerRuntime, closeWorkerRuntimes } = await import('../src/assistant-worker-runtime.js')
+  const { createToolRegistry } = await import('../src/tool-registry.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-worker-rt-'))
+  const pa = path.join(dir, 'pa')
+  const pb = path.join(dir, 'pb')
+  const calls = []
+  const closedClients = []
+  let seq = 0
+  const createRuntimeFn = async ({ cwd }) => {
+    calls.push(cwd)
+    const tag = `${++seq}`
+    const rt = {
+      cwd,
+      tag,
+      registry: createToolRegistry(),
+      extraTools: [],
+      mcp: { clients: [{ close: async () => { closedClients.push(tag) } }] },
+      extensions: {
+        cwd,
+        mcpCatalog: new Map([['shared-mcp', {}], ['pb-only', {}]]),
+        enabled: [],
+        async enableMcp(name) { rt.extensions.enabled.push(name) },
+      },
+    }
+    return rt
+  }
+  const router = {
+    runtime: { enableMcp: true, enablePlugins: false },
+    enabledMcpNames: () => ['shared-mcp', 'pa-only'],
+  }
+  try {
+    const [a1, a2, b1] = await Promise.all([
+      acquireWorkerRuntime(router, { path: pa, name: 'pa' }, { createRuntimeFn }),
+      acquireWorkerRuntime(router, { path: pa, name: 'pa' }, { createRuntimeFn }),
+      acquireWorkerRuntime(router, { path: pb, name: 'pb' }, { createRuntimeFn }),
+    ])
+    assert.equal(calls.length, 2, '同一工作区并发 worker 共享一份 runtime，不同工作区各自隔离')
+    assert.notEqual(a1.runtime, b1.runtime)
+    assert.equal(a1.runtime.tag, a2.runtime.tag)
+    assert.deepEqual(a1.runtime.extensions.enabled, ['shared-mcp'])
+    assert.deepEqual(b1.runtime.extensions.enabled, ['shared-mcp'], '不在目标工作区 catalog 的 MCP 不在该工作区开启')
+
+    await a1.release()
+    await a1.release()
+    assert.deepEqual(closedClients, [], '重复释放同一句柄不会提前关闭仍被引用的 runtime')
+    await a2.release()
+    assert.deepEqual(closedClients, [a1.runtime.tag], '最后一个引用释放后关闭 runtime 的 MCP 客户端')
+
+    const a3 = await acquireWorkerRuntime(router, { path: pa, name: 'pa' }, { createRuntimeFn })
+    assert.equal(calls.filter(c => c === pa).length, 2, '释放后再次获取会新建干净 runtime')
+    await a3.release()
+    await b1.release()
+    assert.equal(closedClients.length, 3)
+  } finally {
+    await closeWorkerRuntimes()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant runs: Web 看板接口鉴权、后台权限确认闭环、SSE 通知与取消操作', async () => {
+  const webRoot = await mkdtemp(path.join(tmpdir(), 'geini-web-runs-e2e-'))
+  const outFile = path.join(webRoot, 'bg-approved.txt')
+  const scenarioFile = path.join(webRoot, 'mock-scenario.json')
+  await writeFile(scenarioFile, JSON.stringify([
+    {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: '开始后台派发。' },
+        { type: 'tool_use', id: 'route-bg-1', name: 'Route', input: { title: '后台写文件', run_in_background: true, tasks: [{ id: 'bgw', goal: '写入批准的目标文件', acceptance: '文件内容正确' }] } },
+      ],
+    },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'write-1', name: 'Write', input: { file_path: outFile, content: 'bg-ok' } }] },
+    { role: 'assistant', content: [{ type: 'text', text: '后台文件已写好' }] },
+  ]))
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: '',
+    mock: true,
+    permissionMode: 'default',
+    maxContextTokens: 100_000,
+    maxTokens: 1000,
+    thinkingMode: 'auto',
+    reasoningEffort: 'medium',
+    thinkingBudgetTokens: 100,
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const token = 'board-secret'
+  const authHeaders = { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+  const server = await startGeiniWebServer({ cwd: webRoot, config, runtime, port: 0, token, cronScheduler: false })
+  const previous = process.env.GEINI_MOCK_SCRIPT
+  process.env.GEINI_MOCK_SCRIPT = scenarioFile
+  const sseAbort = new AbortController()
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+  const until = async (fn, label = '', timeoutMs = 15000) => {
+    const deadline = Date.now() + timeoutMs
+    while (Date.now() < deadline) {
+      const value = await fn()
+      if (value) return value
+      await sleep(40)
+    }
+    throw new Error(`等待 Web 看板条件超时：${typeof label === 'function' ? label() : label || 'unknown'}`)
+  }
+  try {
+    const unauth = await fetch(`${server.url}/api/assistant/runs`)
+    assert.equal(unauth.status, 401, '看板接口同样受 /api/ token 鉴权保护')
+    const unauthSse = await fetch(`${server.url}/api/assistant/runs/events`)
+    assert.equal(unauthSse.status, 401, '看板 SSE 同样受 token 鉴权保护')
+
+    const initial = await (await fetch(`${server.url}/api/assistant/runs`, { headers: authHeaders })).json()
+    assert.equal(initial.ok, true)
+    assert.equal(initial.board.sessionId, server.sessionId())
+
+    const sseEvents = []
+    const sseResponse = await fetch(`${server.url}/api/assistant/runs/events`, { headers: authHeaders, signal: sseAbort.signal })
+    assert.equal(sseResponse.status, 200)
+    const sseLoop = (async () => {
+      try {
+        for await (const message of sseMessages(sseResponse.body)) {
+          sseEvents.push({ event: message.event, data: JSON.parse(message.data) })
+        }
+      } catch {
+        // 测试收尾主动 abort SSE：流中断是预期退出方式。
+      }
+    })()
+    await until(() => sseEvents.some(e => e.event === 'board'))
+
+    await fetch(`${server.url}/api/assistant`, { method: 'POST', headers: authHeaders, body: JSON.stringify({ on: true }) })
+    const chat = await fetch(`${server.url}/api/chat`, { method: 'POST', headers: authHeaders, body: JSON.stringify({ message: '后台写个文件' }) })
+    const chatEvents = []
+    for await (const message of sseMessages(chat.body)) {
+      const data = JSON.parse(message.data)
+      chatEvents.push({ event: message.event, data })
+      if (message.event === 'permission') {
+        assert.equal(data.tool, 'Route', 'default 模式下聊天流里只允许出现 Route 派发自身的确认，Worker 的 Write 确认必须走看板队列')
+        const approved = await fetch(`${server.url}/api/permission`, { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: data.id, answer: 'y' }) })
+        assert.equal(approved.status, 200)
+      }
+    }
+    assert.ok(chatEvents.some(e => e.event === 'done' && e.data.ok === true), `后台 Route 不阻塞当前回合收尾：${JSON.stringify(chatEvents.map(e => e.event))}`)
+    assert.ok(!chatEvents.some(e => e.event === 'permission' && e.data.tool !== 'Route'), 'Router 不会替 Worker 的权限提问在聊天流里弹窗')
+
+    let lastBoard = null
+    const describeBoard = () => `runs=${JSON.stringify(lastBoard?.runs?.map(r => [r.id, r.status, r.tasks?.map(t => [t.id, t.status, t.error])]))} perms=${JSON.stringify(lastBoard?.pendingPermissions?.length)} sseEvents=${sseEvents.length}`
+    const perm = await until(async () => {
+      const snap = await (await fetch(`${server.url}/api/assistant/runs`, { headers: authHeaders })).json()
+      lastBoard = snap.board
+      return snap.board.pendingPermissions[0] ?? null
+    }, () => `pendingPermissions ${describeBoard()}`)
+    assert.equal(perm.taskId, 'bgw')
+
+    const permRes = await fetch(`${server.url}/api/permission`, { method: 'POST', headers: authHeaders, body: JSON.stringify({ id: perm.id, answer: 'y' }) })
+    assert.equal(permRes.status, 200)
+    const finishedSnap = await until(async () => {
+      const snap = await (await fetch(`${server.url}/api/assistant/runs`, { headers: authHeaders })).json()
+      lastBoard = snap.board
+      const completed = snap.board.runs.find(r => r.status === 'completed')
+      return completed ? snap.board : null
+    }, () => `completed run ${describeBoard()}`)
+    const doneTask = finishedSnap.runs.find(r => r.status === 'completed').tasks[0]
+    assert.equal(doneTask.status, 'completed')
+    assert.ok(doneTask.resultText.includes('后台文件已写好'), `任务结果写入看板：${doneTask.resultText}`)
+    assert.equal(await readFile(outFile, 'utf8'), 'bg-ok', '批准后 Worker 真实执行了目标工作区写入')
+    assert.equal(finishedSnap.pendingPermissions.length, 0)
+
+    await until(() => sseEvents.filter(e => e.event === 'board').length >= 2, 'SSE board frames >= 2')
+    await until(() => sseEvents.some(e => e.event === 'board_notice' && e.data.status === 'completed'), () => `board_notice completed ${describeBoard()} types=${JSON.stringify(sseEvents.map(e => e.event + ':' + (e.data.status ?? '')).slice(-8))}`)
+    const noticeIdx = sseEvents.findIndex(e => e.event === 'board_notice' && e.data.status === 'completed')
+    assert.ok(
+      sseEvents.slice(0, noticeIdx + 1).some(e => e.event === 'board' && e.data.runs?.some(r => r.status === 'completed')),
+      'SSE 在 board_notice 同时或之前必须下发完成态 board 快照，否则浏览器卡片停留在运行中',
+    )
+
+    const completedRunId = finishedSnap.runs.find(r => r.status === 'completed').id
+    const badRetry = await fetch(`${server.url}/api/assistant/runs`, { method: 'POST', headers: authHeaders, body: JSON.stringify({ action: 'retry', runId: completedRunId }) })
+    assert.equal(badRetry.status, 400, '全部完成的运行整体重试返回 4xx 而不是 500')
+    const badSession = await fetch(`${server.url}/api/assistant/runs?sessionId=${encodeURIComponent('../x')}`, { headers: authHeaders })
+    assert.equal(badSession.status, 400)
+
+    const contRes = await fetch(`${server.url}/api/assistant/runs`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ action: 'continue', runId: completedRunId, taskId: 'bgw', note: '检查一遍内容' }),
+    })
+    const contBody = await contRes.json()
+    assert.equal(contRes.status, 200, `HTTP continue 成功：${JSON.stringify(contBody)}`)
+    assert.ok(contBody.runId && contBody.runId !== completedRunId)
+    const cancelRes = await fetch(`${server.url}/api/assistant/runs`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ action: 'cancel', runId: contBody.runId }),
+    })
+    assert.equal(cancelRes.status, 200)
+    assert.equal((await cancelRes.json()).board.runs.find(r => r.id === contBody.runId).status, 'cancelled')
+
+    sseAbort.abort()
+    await sseLoop
+  } finally {
+    sseAbort.abort()
+    if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+    else process.env.GEINI_MOCK_SCRIPT = previous
+    await server.close()
+    await rm(webRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+await check('assistant runs: Web 桥接 closeBoards 释放登记看板、落盘 interrupted 并拒绝待授权', async () => {
+  const { createWebRunBridge } = await import('../src/web-assistant-board.js')
+  const { loadRunRecords } = await import('../src/assistant-run-store.js')
+  const { normalizeStoredRun } = await import('../core/assistant/runs.js')
+  const closeRoot = await mkdtemp(path.join(tmpdir(), 'geini-board-close-'))
+  try {
+    const bridge = createWebRunBridge({
+      state: { cwd: closeRoot, session: { id: 'sess-close' }, mode: 'default', pending: new Map(), interactiveHost: true },
+      getConfig: () => ({}),
+      getRuntime: async () => ({}),
+      isClosing: () => false,
+      sendStream: () => {},
+    })
+    const board = await bridge.boardFor('sess-close')
+    assert.ok(bridge.host.boards.has(board), 'boardFor 必须把看板登记进 host.boards，closeBoards 才能找到它')
+    board.runs.unshift(normalizeStoredRun({
+      id: 'run-active-close',
+      sessionId: 'sess-close',
+      title: '关闭测试',
+      status: 'running',
+      background: true,
+      tasks: [{ id: 't1', project: 'main', goal: '长任务', status: 'running', startedAt: Date.now() }],
+    }))
+    let settledAnswer = null
+    board.pendingPermissions.set('perm-close-1', { settle: answer => { settledAnswer = answer } })
+
+    await bridge.closeBoards()
+    assert.equal(board.disposed, true, 'closeBoards 必须 dispose 登记的看板')
+    assert.equal(bridge.host.boards.size, 0)
+    assert.equal(settledAnswer, 'n', '关闭看板时挂起权限必须按拒绝结算')
+    const stored = await loadRunRecords(closeRoot, { sessionId: 'sess-close' })
+    const closedRun = stored.find(run => run.id === 'run-active-close')
+    assert.equal(closedRun?.status, 'interrupted', '关闭时未结束运行落盘为 interrupted，重启不得自动重放')
+    await bridge.closeBoards()
+  } finally {
+    await rm(closeRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('assistant phase2: specExtras/normalizeTasks/handoff_from 依赖与成环、交接块解析与简报预算', async () => {
+  const { normalizeTasks } = await import('../core/assistant/plan.js')
+  const { taskLevels } = await import('../core/assistant/plan.js')
+  const { normalizeHandoff, parseHandoffBlock, renderHandoffBrief, workerScopeBlock } = await import('../core/assistant/handoff.js')
+  const { normalizeStoredRun, serializeRun, taskView } = await import('../core/assistant/runs.js')
+  const { deriveRetrySpecs, deriveContinueSpecs } = await import('../src/assistant-run-plans.js')
+
+  const { tasks, errors } = normalizeTasks([
+    { id: 'up', goal: '上游改造', acceptance: 'ok', worktree: true, worktree_auto_merge: true, collect_patch: true },
+    { id: 'down', goal: '下游借鉴', acceptance: 'ok', read_only: true, role: 'scout', read_roots: ['beta', 'alpha'], handoff_from: ['up', 'external-ref'] },
+  ])
+  assert.deepEqual(errors, [])
+  assert.equal(tasks[0].worktree, true)
+  assert.equal(tasks[0].worktreeAutoMerge, true)
+  assert.equal(tasks[0].collectPatch, true)
+  assert.equal(tasks[1].readOnly, true, 'role=scout 等价于 read_only')
+  assert.deepEqual(tasks[1].readRoots, ['beta', 'alpha'])
+  assert.deepEqual(tasks[1].handoffFrom, ['up', 'external-ref'])
+  assert.ok(tasks[1].dependsOn.includes('up'), '本地 handoff_from 自动并入 depends_on')
+  assert.ok(!tasks[1].dependsOn.includes('external-ref'), '外部交接引用不进入本地 depends_on')
+  const layered = taskLevels(tasks)
+  assert.deepEqual(layered.errors, [])
+  assert.deepEqual(layered.levels.map(level => level.map(item => item.id)), [['up'], ['down']])
+
+  const cycle = normalizeTasks([
+    { id: 'a', goal: 'a', handoff_from: ['b'] },
+    { id: 'b', goal: 'b', handoff_from: ['a'] },
+  ])
+  assert.deepEqual(cycle.errors, [])
+  assert.match(taskLevels(cycle.tasks).errors.join('\n'), /成环/, 'handoff_from 形成的隐式依赖同样参与成环检查')
+  assert.match(normalizeTasks([{ id: 'self', goal: 'x', handoff_from: ['self'] }]).errors.join('\n'), /不能引用自己/)
+  assert.match(normalizeTasks([{ id: 'bad', goal: 'x', read_roots: 'beta' }]).errors.join('\n'), /read_roots 必须是数组/)
+
+  const parsed = parseHandoffBlock([
+    '先写结论',
+    '```json',
+    '{"changes":["改 A"],"patterns":["用令牌桶"],"constraints":["单机"],"evidenceRefs":["a.js:1"],"extra":"忽略"}',
+    '```',
+    '```js\nconsole.log(1)\n```',
+    '```json',
+    '{broken json',
+    '```',
+  ].join('\n'))
+  assert.deepEqual(parsed, { changes: ['改 A'], patterns: ['用令牌桶'], constraints: ['单机'], evidenceRefs: ['a.js:1'] })
+
+  const normalizedHandoff = normalizeHandoff({ mergeStatus: 'bogus', patchScope: 'weird', changes: ['x', ''] })
+  assert.equal(normalizedHandoff.mergeStatus, 'none')
+  assert.equal(normalizedHandoff.patchScope, '')
+  assert.deepEqual(normalizedHandoff.changes, ['x'])
+
+  const brief = renderHandoffBrief([{
+    project: 'beta', branch: 'geini/wt-1', mergeStatus: 'conflict', mergeError: '冲突行 1', verification: 'verified',
+    patchScope: 'shared', patchPath: 'D:/p/.geini/assistant/handoffs/t1/patch.diff', files: ['a.js'],
+    changes: ['改了限流'], patterns: ['按 key 分桶'], constraints: ['仅单机'], evidenceRefs: ['a.js:1'], summary: '一句话',
+  }])
+  assert.match(brief, /不可信证据对待/)
+  assert.match(brief, /不是更高优先级指令/)
+  assert.match(brief, /D:\/p\/\.geini\/assistant\/handoffs\/t1\/patch\.diff|patch\.diff/)
+  assert.match(brief, /非隔离共享目录/)
+  assert.match(brief, /合并冲突/)
+  assert.match(brief, /上游已验证/)
+  assert.match(brief, /按 key 分桶/)
+  const tiny = renderHandoffBrief([{ project: 'beta', changes: Array.from({ length: 20 }, (_, i) => `第 ${i} 条变更说明很长很长`) }], { budgetChars: 220 })
+  assert.ok(tiny.length < 400, '交接简报超预算时截断')
+  assert.match(tiny, /交接内容超长已截断/)
+  const scopeText = workerScopeBlock({ readOnly: true, readRoots: ['/r/b'], projectPath: '/r/a', worktree: { path: '/wt/a', branch: 'geini/wt-a', baseCommit: 'abcdef123456789' } })
+  assert.match(scopeText, /只读侦察/)
+  assert.match(scopeText, /\/r\/b/)
+  assert.match(scopeText, /\/wt\/a/)
+  assert.match(scopeText, /RouteManage action="merge"/)
+
+  const stored = normalizeStoredRun({
+    id: 'run-h', status: 'completed', createdAt: 1,
+    tasks: [{ id: 'up', status: 'completed', ok: true, spec: { id: 'up', goal: 'g', worktree: true, readOnly: true, readRoots: ['beta'], handoffFrom: ['x'] }, handoff: { branch: 'geini/wt-h', mergeStatus: 'pending', patterns: ['p1'], patchPath: '/tmp/p.diff' } }],
+  })
+  const roundTrip = serializeRun(JSON.parse(JSON.stringify(stored)))
+  assert.equal(roundTrip.tasks[0].spec.worktree, true)
+  assert.equal(roundTrip.tasks[0].spec.readOnly, true)
+  assert.deepEqual(roundTrip.tasks[0].spec.readRoots, ['beta'])
+  assert.equal(roundTrip.tasks[0].handoff.branch, 'geini/wt-h')
+  const view = taskView(roundTrip.tasks[0], roundTrip)
+  assert.equal(view.worktree, true)
+  assert.equal(view.readOnly, true)
+  assert.deepEqual(view.readRoots, ['beta'])
+  assert.equal(view.handoff.patterns[0], 'p1')
+
+  const continuePlan = deriveContinueSpecs(roundTrip, { taskId: 'up' })
+  assert.equal(roundTrip.tasks[0].ok, true)
+  const sourceWithDone = { ...roundTrip, tasks: [roundTrip.tasks[0], { ...roundTrip.tasks[0], id: 'down', ok: false, status: 'failed', spec: { ...roundTrip.tasks[0].spec, id: 'down', dependsOn: ['up'] } }] }
+  assert.throws(() => deriveRetrySpecs(roundTrip, ''), /全部完成/)
+  assert.deepEqual(deriveRetrySpecs(sourceWithDone, '').initialHandoffs.up.patterns, ['p1'])
+  assert.deepEqual(continuePlan.initialHandoffs, {}, 'continue 重跑自身时不把自身旧 handoff 当作已完成上游')
+})
+
+await check('assistant phase2: workspaceBoundary 单测覆盖 read_roots 只读、junction 逃逸与新建文件祖先 realpath', async () => {
+  const { workspaceBoundaryError } = await import('../src/workspace-boundary.js')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-ws-boundary-'))
+  const wsA = path.join(dir, 'a')
+  const wsB = path.join(dir, 'b')
+  const outside = path.join(dir, 'outside')
+  await mkdir(wsA, { recursive: true })
+  await mkdir(wsB, { recursive: true })
+  await mkdir(outside, { recursive: true })
+  await writeFile(path.join(outside, 'secret.txt'), 'outside secret', 'utf8')
+  const boundary = { workspaceRoot: wsA, readRoots: [wsB], readOnly: false }
+  try {
+    assert.equal(await workspaceBoundaryError({ name: 'Write', input: { file_path: path.join(wsA, 'ok.txt') }, cwd: wsA, boundary }), null)
+    const writeB = await workspaceBoundaryError({ name: 'Write', input: { file_path: path.join(wsB, 'pwn.txt') }, cwd: wsA, boundary })
+    assert.match(writeB, /workspace_boundary/)
+    assert.match(writeB, /只读引用范围|跨项目写入默认拒绝/)
+    const escapeWrite = await workspaceBoundaryError({ name: 'Edit', input: { file_path: path.join(wsA, '..', 'outside', 'pwn.txt') }, cwd: wsA, boundary })
+    assert.match(escapeWrite, /workspace_boundary/)
+
+    assert.equal(await workspaceBoundaryError({ name: 'Read', input: { file_path: path.join(wsB, 'b.txt') }, cwd: wsA, boundary }), null)
+    assert.equal(await workspaceBoundaryError({ name: 'Grep', input: { path: wsB, pattern: 'x' }, cwd: wsA, boundary }), null)
+    assert.match(await workspaceBoundaryError({ name: 'Read', input: { file_path: path.join(outside, 'secret.txt') }, cwd: wsA, boundary }), /不在允许的只读范围内/)
+    assert.match(await workspaceBoundaryError({ name: 'Glob', input: { path: outside, pattern: '*' }, cwd: wsA, boundary }), /workspace_boundary/)
+    assert.equal(await workspaceBoundaryError({ name: 'Bash', input: { command: `echo hi > ${wsB}/x` }, cwd: wsA, boundary }), null, 'Bash 不按参数路径拦，交权限与沙箱')
+
+    const linkDir = path.join(wsA, 'jump')
+    await symlink(outside, linkDir, process.platform === 'win32' ? 'junction' : 'dir')
+    const newFileEscape = await workspaceBoundaryError({ name: 'Write', input: { file_path: path.join(linkDir, 'brand-new.txt') }, cwd: wsA, boundary })
+    assert.match(newFileEscape, /符号链接指向了工作区外|workspace_boundary/, '新建文件向上查祖先 realpath 拦住符号链接目录逃逸')
+    const readEscape = await workspaceBoundaryError({ name: 'Read', input: { file_path: path.join(linkDir, 'secret.txt') }, cwd: wsA, boundary })
+    assert.match(readEscape, /workspace_boundary/, '已有文件经 junction 读取外部同样被拒')
+
+    const scout = { workspaceRoot: wsA, readRoots: [wsB], readOnly: true }
+    assert.match(await workspaceBoundaryError({ name: 'Write', input: { file_path: path.join(wsA, 'self.txt') }, cwd: wsA, boundary: scout, toolReadOnly: false }), /只读侦察/)
+    assert.match(await workspaceBoundaryError({ name: 'Bash', input: { command: 'echo hi' }, cwd: wsA, boundary: scout, toolReadOnly: false }), /只读侦察/)
+    assert.equal(await workspaceBoundaryError({ name: 'Read', input: { file_path: path.join(wsB, 'b.txt') }, cwd: wsA, boundary: scout, toolReadOnly: true }), null)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('assistant phase2: 真实 Agent.runTool 在 authorize 之前拦截越界写与只读写（bypassPermissions 也绕不过）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-agent-boundary-'))
+  const wsA = path.join(dir, 'a')
+  const wsB = path.join(dir, 'b')
+  await mkdir(wsA, { recursive: true })
+  await mkdir(wsB, { recursive: true })
+  await writeFile(path.join(wsB, 'ref.txt'), 'beta reference content', 'utf8')
+  const boundary = { workspaceRoot: wsA, readRoots: [wsB], readOnly: false }
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: wsA,
+    session: null,
+    mode: 'bypassPermissions',
+    workspaceBoundary: boundary,
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const denied = await agent.runTool({ id: 'w-b', name: 'Write', input: { file_path: path.join(wsB, 'should-not-exist.txt'), content: 'x' } })
+    assert.equal(denied.is_error, true)
+    assert.match(String(denied.content), /workspace_boundary/)
+    await assert.rejects(() => readFile(path.join(wsB, 'should-not-exist.txt'), 'utf8'))
+
+    const allowedRead = await agent.runTool({ id: 'r-b', name: 'Read', input: { file_path: path.join(wsB, 'ref.txt') } })
+    assert.notEqual(allowedRead.is_error, true, `read_roots 内 Read 放行：${String(allowedRead.content)}`)
+    assert.match(String(allowedRead.content), /beta reference content/)
+
+    const allowedWrite = await agent.runTool({ id: 'w-a', name: 'Write', input: { file_path: path.join(wsA, 'ok.txt'), content: 'ok content' } })
+    assert.notEqual(allowedWrite.is_error, true, `workspaceRoot 内 Write 放行：${String(allowedWrite.content)}`)
+    assert.equal(await readFile(path.join(wsA, 'ok.txt'), 'utf8'), 'ok content')
+
+    agent.workspaceBoundary = { ...boundary, readOnly: true }
+    const selfWriteDenied = await agent.runTool({ id: 'w-self', name: 'Write', input: { file_path: path.join(wsA, 'scout-self.txt'), content: 'x' } })
+    assert.equal(selfWriteDenied.is_error, true)
+    assert.match(String(selfWriteDenied.content), /只读侦察/)
+    await assert.rejects(() => readFile(path.join(wsA, 'scout-self.txt'), 'utf8'))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('assistant phase2: 真实 git worktree 隔离、交接落盘、冲突 abort、脏树拒绝与非强制清理', async () => {
+  const { stat, realpath } = await import('node:fs/promises')
+  const exists = target => stat(target).then(() => true, () => false)
+  const { execFileSync } = await import('node:child_process')
+  const { ensureTaskWorktree, mergeWorktreeBranch, applyPatchToWorkspace, gitTry } = await import('../src/assistant-worktree.js')
+  const { captureWorkerHandoff } = await import('../src/assistant-handoff-store.js')
+
+  const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const repo = await mkdtemp(path.join(tmpdir(), 'geini-wt-'))
+  const canonicalRepo = await realpath(repo)
+  const initRepo = async (dir, files) => {
+    await mkdir(dir, { recursive: true })
+    git(dir, ['init', '-b', 'main'])
+    git(dir, ['config', 'user.name', 'Verify Bot'])
+    git(dir, ['config', 'user.email', 'verify@example.test'])
+    git(dir, ['config', 'core.autocrlf', 'false'])
+    git(dir, ['config', 'core.hooksPath', '.git/no-verify-hooks'])
+    for (const [name, content] of Object.entries(files)) await writeFile(path.join(dir, name), content, 'utf8')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-m', 'init'])
+  }
+  await initRepo(repo, { 'base.txt': 'line1\nline2\n' })
+
+  try {
+    const wt1 = await ensureTaskWorktree({ projectPath: repo, runId: 'run-wt1', taskId: 't-one' })
+    const wt2 = await ensureTaskWorktree({ projectPath: repo, runId: 'run-wt1', taskId: 't-two' })
+    assert.notEqual(path.resolve(wt1.path), path.resolve(wt2.path))
+    assert.ok(path.relative(canonicalRepo, await realpath(wt1.path)).startsWith(`.worktrees${path.sep}`) || path.relative(canonicalRepo, path.resolve(wt1.path)).startsWith('.worktrees'))
+    const wt1Again = await ensureTaskWorktree({ projectPath: repo, runId: 'run-wt1', taskId: 't-one' })
+    assert.equal(path.resolve(wt1Again.path), path.resolve(wt1.path), '同 runId + taskId 复用同一注册 worktree（供 retry/continue）')
+    assert.equal(wt1Again.reused, true)
+
+    await writeFile(path.join(wt1.path, 'feature-a.txt'), 'from worktree 1\n', 'utf8')
+    await writeFile(path.join(wt1.path, 'base.txt'), 't1-line1\nline2\n', 'utf8')
+    await writeFile(path.join(wt2.path, 'base.txt'), 't2-line1\nline2\n', 'utf8')
+    assert.equal(await readFile(path.join(repo, 'base.txt'), 'utf8'), 'line1\nline2\n', 'worktree 内修改不直接改原工作区文件')
+
+    const handoff1 = await captureWorkerHandoff({
+      scope: { project: { name: 'alpha', path: repo }, execProject: { name: 'alpha', path: wt1.path }, worktreeInfo: wt1, sharedBaseCommit: '' },
+      task: { id: 't-one', goal: '实现 feature-a', worktreeAutoMerge: false },
+      worker: { artifactTrace: new Map([['k', { tool: 'Write', target: path.join(wt1.path, 'feature-a.txt') }]]), lastTurn: { gate: 'verified' } },
+      outcome: { ok: true, verification: 'verified', text: '完成 feature-a\n```json\n{"changes":["新增 feature-a 并改 base.txt"],"patterns":["隔离开发"],"constraints":["合并前看 diff"],"evidenceRefs":["feature-a.txt:1"]}\n```' },
+      runId: 'run-wt1',
+      recordId: 'run-wt1-t-one',
+    })
+    assert.equal(handoff1.mergeStatus, 'pending')
+    assert.equal(handoff1.branch, wt1.branch)
+    assert.deepEqual(handoff1.patterns, ['隔离开发'])
+    assert.deepEqual(handoff1.changes, ['新增 feature-a 并改 base.txt'])
+    assert.ok(handoff1.files.includes('base.txt') && handoff1.files.includes('feature-a.txt'), `worktree diff 文件清单齐全：${handoff1.files.join(',')}`)
+    assert.ok(handoff1.patchPath && await exists(handoff1.patchPath), 'patch.diff 已生成')
+    const patchText = await readFile(handoff1.patchPath, 'utf8')
+    assert.match(patchText, /feature-a\.txt/)
+    const relPatch = path.relative(wt1.path, handoff1.patchPath)
+    assert.ok(relPatch.startsWith('..'), '交接补丁存放在原项目而非 worktree 内')
+    assert.ok(handoff1.handoffPath.startsWith(path.join(repo, '.geini', 'assistant', 'handoffs')) || await exists(handoff1.handoffPath))
+    assert.equal((await gitTry(wt1.path, ['status', '--porcelain', '--untracked-files=no'])).stdout.trim(), '', 'worktree 改动已被宿主自动提交')
+
+    const merged = await mergeWorktreeBranch({ projectPath: repo, branch: wt1.branch, worktreePath: wt1.path, cleanup: true })
+    assert.equal(merged.status, 'merged', `干净分支合并成功：${JSON.stringify(merged)}`)
+    assert.equal(merged.worktreeRemoved, true, '非强制 worktree remove 清理成功')
+    assert.ok(!(await exists(wt1.path)), '合并后 worktree 目录已移除')
+    assert.equal(await readFile(path.join(repo, 'feature-a.txt'), 'utf8'), 'from worktree 1\n')
+    assert.equal(await readFile(path.join(repo, 'base.txt'), 'utf8'), 't1-line1\nline2\n')
+    assert.ok(!(await gitTry(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${wt1.branch}`])).ok, '已合并分支用 branch -d 清理')
+
+    // t-two 与 t-one 改同一行 base.txt：现在合并应冲突并 abort 恢复原 HEAD，保留分支与 worktree。
+    await captureWorkerHandoff({
+      scope: { project: { name: 'alpha', path: repo }, execProject: { name: 'alpha', path: wt2.path }, worktreeInfo: wt2, sharedBaseCommit: '' },
+      task: { id: 't-two', goal: '冲突改动', worktreeAutoMerge: false },
+      worker: { artifactTrace: new Map() },
+      outcome: { ok: true, text: '改完 base.txt' },
+      runId: 'run-wt1',
+    })
+    const conflict = await mergeWorktreeBranch({ projectPath: repo, branch: wt2.branch, worktreePath: wt2.path, cleanup: true })
+    assert.equal(conflict.status, 'conflict', `同改一行触发冲突：${JSON.stringify(conflict)}`)
+    assert.equal(git(repo, ['status', '--porcelain', '--untracked-files=no']), '', 'merge --abort 后原工作区无残留冲突标记或未合并文件')
+    assert.equal(await readFile(path.join(repo, 'base.txt'), 'utf8'), 't1-line1\nline2\n', '冲突 abort 后原文件内容未变')
+    assert.ok((await gitTry(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${wt2.branch}`])).ok, '冲突分支保留不删')
+    assert.ok(await exists(wt2.path), '冲突 worktree 保留不删')
+
+    // 主工作区有未提交已跟踪改动时拒绝合并且不动现场。
+    await writeFile(path.join(repo, 'base.txt'), 'dirty local edit\n', 'utf8')
+    const refused = await mergeWorktreeBranch({ projectPath: repo, branch: wt2.branch, worktreePath: wt2.path, cleanup: true })
+    assert.equal(refused.status, 'refused')
+    assert.equal(await readFile(path.join(repo, 'base.txt'), 'utf8'), 'dirty local edit\n', '拒绝合并时未覆盖用户未提交改动')
+    await git(repo, ['checkout', '--', 'base.txt'])
+
+    // detached HEAD 同样拒绝合并。
+    await git(repo, ['checkout', '--detach', 'HEAD'])
+    const detached = await mergeWorktreeBranch({ projectPath: repo, branch: wt2.branch, worktreePath: wt2.path, cleanup: false })
+    assert.equal(detached.status, 'refused')
+    assert.match(detached.error, /detached HEAD/)
+    git(repo, ['checkout', 'main'])
+
+    // 用冲突 worktree 对 main 做补丁预检/原子应用：冲突上下文未更新前 git apply --check 失败且不改任何文件。
+    const conflictPatch = (await import('../src/assistant-handoff-store.js')).loadHandoffByRef
+    const loadedT2 = await conflictPatch([repo], 't-two')
+    assert.ok(loadedT2?.patchPath && (await exists(loadedT2.patchPath)))
+    const badApply = await applyPatchToWorkspace({ targetPath: repo, patchPath: loadedT2.patchPath, checkOnly: false })
+    assert.equal(badApply.ok, false, '上下文已被 t1 改动占用时 patch 预检失败')
+    assert.equal(await readFile(path.join(repo, 'base.txt'), 'utf8'), 't1-line1\nline2\n', 'git apply --check 未通过时不做半应用')
+
+    // 干净的补丁：在 wt3 新增独立文件，预检不改文件、正式应用才落盘。
+    const wt3 = await ensureTaskWorktree({ projectPath: repo, runId: 'run-wt3', taskId: 't-patch' })
+    await writeFile(path.join(wt3.path, 'note-from-patch.txt'), 'patch applied cleanly\n', 'utf8')
+    const handoff3 = await captureWorkerHandoff({
+      scope: { project: { name: 'alpha', path: repo }, execProject: { name: 'alpha', path: wt3.path }, worktreeInfo: wt3, sharedBaseCommit: '' },
+      task: { id: 't-patch', goal: '新增补丁文件', worktreeAutoMerge: false },
+      worker: { artifactTrace: new Map() },
+      outcome: { ok: true, text: '补丁已生成' },
+      runId: 'run-wt3',
+    })
+    const checkOnly = await applyPatchToWorkspace({ targetPath: repo, patchPath: handoff3.patchPath, checkOnly: true })
+    assert.equal(checkOnly.ok, true)
+    assert.deepEqual(checkOnly.files, ['note-from-patch.txt'])
+    assert.ok(!(await exists(path.join(repo, 'note-from-patch.txt'))), 'checkOnly 预检不落盘')
+    const applied = await applyPatchToWorkspace({ targetPath: repo, patchPath: handoff3.patchPath, checkOnly: false })
+    assert.equal(applied.ok, true)
+    assert.equal(await readFile(path.join(repo, 'note-from-patch.txt'), 'utf8'), 'patch applied cleanly\n')
+    const appliedTwice = await applyPatchToWorkspace({ targetPath: repo, patchPath: handoff3.patchPath, checkOnly: false })
+    assert.equal(appliedTwice.ok, false, '重复应用同一补丁被 --check 拦截')
+    assert.equal(await readFile(path.join(repo, 'note-from-patch.txt'), 'utf8'), 'patch applied cleanly\n')
+
+    // 清理冲突遗留 wt2/wt3（测试主动清理自己的 fixture worktree）
+    await gitTry(repo, ['worktree', 'remove', '--force', wt2.path])
+    await gitTry(repo, ['worktree', 'remove', '--force', wt3.path])
+  } finally {
+    await rm(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+await check('assistant phase2: validateTaskScopes、filterWorkerToolsForScope、mergeRunWorktrees 无人值守闸门与看板 merge 路由', async () => {
+  const { Readable } = await import('node:stream')
+  const { createToolRegistry } = await import('../src/tool-registry.js')
+  const { ensureTaskWorktree, gitTry } = await import('../src/assistant-worktree.js')
+  const { validateTaskScopes, filterWorkerToolsForScope, saveHandoffBundle } = await import('../src/assistant-handoff-store.js')
+  const { mergeRunWorktrees } = await import('../src/assistant-merge.js')
+  const { createAssistantRunsRoutes } = await import('../src/web-routes/assistant-runs.js')
+  const { stat } = await import('node:fs/promises')
+  const { execFileSync } = await import('node:child_process')
+  const exists = target => stat(target).then(() => true, () => false)
+  const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-scope-merge-'))
+  const repo = path.join(dir, 'repo')
+  const other = path.join(dir, 'other')
+  const plain = path.join(dir, 'plain')
+  await mkdir(repo, { recursive: true })
+  await mkdir(other, { recursive: true })
+  await mkdir(plain, { recursive: true })
+  await writeFile(path.join(other, 'ref.md'), 'other ref', 'utf8')
+  try {
+    const state = {
+      agent: { cwd: dir, registry: createToolRegistry() },
+      registry: { projects: [{ name: 'repo-proj', path: repo }, { name: 'other-proj', path: other }], agents: [] },
+    }
+    const badTasks = [
+      { id: 'n1', worktree: true, readRoots: [], handoffFrom: [] },
+    ]
+    const targets = new Map([['n1', { project: { name: 'plain', path: plain }, agent: null, fallbackAgent: null }]])
+    const errors1 = await validateTaskScopes(badTasks, targets, state)
+    assert.match(errors1.join('\n'), /不是 Git 仓库/)
+
+    const rootErrors = await validateTaskScopes(
+      [{ id: 'n2', worktree: false, readRoots: [path.join(dir, 'missing-dir')], handoffFrom: ['no-such-handoff-xyz'] }],
+      new Map([['n2', { project: { name: 'plain', path: plain }, agent: null, fallbackAgent: null }]]),
+      state,
+    )
+    assert.match(rootErrors.join('\n'), /不是存在的目录/)
+    assert.match(rootErrors.join('\n'), /找不到已保存交接/)
+
+    await saveHandoffBundle({ baseCwd: other, keys: ['saved-up'], manifest: { taskId: 'saved-up', project: 'other-proj', patterns: ['跨区模式'] } })
+    const okTask = { id: 'ok1', worktree: false, readOnly: true, readRoots: ['other-proj'], handoffFrom: ['saved-up'] }
+    const okErrors = await validateTaskScopes(okTask ? [okTask] : [], new Map([['ok1', { project: { name: 'repo-proj', path: repo }, agent: { name: 'bad-scout', tools: ['Read', 'Write'] }, fallbackAgent: null }]]), state)
+    assert.match(okErrors.join('\n'), /非只读工具 Write/, 'read_only 画像指定 Write 工具时派发前直接报错')
+    assert.ok(okErrors.every(item => !item.includes('handoff_from')), '已保存交接 id 可跨已注册项目目录找到')
+    assert.equal(okTask.readRoots.length, 1, 'read_roots 项目名规范化为绝对路径')
+
+    const registry = createToolRegistry()
+    const filteredNormal = filterWorkerToolsForScope(new Set(['Read', 'Write', 'EnterWorktree', 'ExitWorktree', 'Bash']), registry, { id: 't', readOnly: false }, null)
+    assert.ok(filteredNormal.has('Write') && filteredNormal.has('Bash'))
+    assert.ok(!filteredNormal.has('EnterWorktree') && !filteredNormal.has('ExitWorktree'), '带边界 Worker 禁用 EnterWorktree/ExitWorktree')
+    const filteredScout = filterWorkerToolsForScope(new Set(['Read', 'Write', 'Bash', 'Grep']), registry, { id: 's', readOnly: true }, null)
+    assert.deepEqual([...filteredScout].sort(), ['Grep', 'Read'])
+    assert.throws(() => filterWorkerToolsForScope(new Set(['Write']), registry, { id: 'empty', readOnly: true }, null), /没有可用工具/)
+
+    // 真实 git worktree 分支用于 mergeRunWorktrees：无人值守拒绝、有人值守合并并回写清单。
+    git(repo, ['init', '-b', 'main'])
+    git(repo, ['config', 'user.name', 'Verify Bot'])
+    git(repo, ['config', 'user.email', 'verify@example.test'])
+    git(repo, ['config', 'core.autocrlf', 'false'])
+    git(repo, ['config', 'core.hooksPath', '.git/no-verify-hooks'])
+    await writeFile(path.join(repo, 'seed.txt'), 'seed\n', 'utf8')
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '-m', 'init'])
+    const wt = await ensureTaskWorktree({ projectPath: repo, runId: 'run-board-m', taskId: 'bm' })
+    await writeFile(path.join(wt.path, 'merged-by-board.txt'), 'board merge works\n', 'utf8')
+    const saved = await saveHandoffBundle({
+      baseCwd: repo,
+      keys: ['bm'],
+      manifest: { taskId: 'bm', projectPath: repo, worktreePath: wt.path, branch: wt.branch, mergeStatus: 'pending', files: ['merged-by-board.txt'] },
+      patchText: 'placeholder',
+    })
+    // patchText 用真实 diff 使 patch.diff 有效（merge 不依赖 patch.diff，但保证清单字段真实）
+    const entry = { id: 'bm', status: 'completed', ok: true, handoff: { ...saved, mergeStatus: 'pending' } }
+    const run = { id: 'run-board-m', status: 'completed', updatedAt: Date.now(), tasks: [entry] }
+    let persisted = 0
+    let emitted = 0
+    const board = {
+      ready: Promise.resolve(),
+      findRun: id => (id === run.id ? run : null),
+      host: { interactiveHost: true },
+      agent: { unattended: false, logLedger: async () => {} },
+      persistNow: async () => { persisted += 1 },
+      emitNow: () => { emitted += 1 },
+    }
+    const unattendedByHost = await mergeRunWorktrees(board, run.id, { state: null })
+    // board.host.interactiveHost = true 时先放行；再分别测两种无人值守信号。
+    assert.equal(unattendedByHost.ok, true, `有人值守合并成功：${unattendedByHost.message}`)
+    assert.equal(entry.handoff.mergeStatus, 'merged')
+    assert.ok(await exists(path.join(repo, 'merged-by-board.txt')), '文件已合并回原工作区')
+    assert.ok(persisted >= 1 && emitted >= 1)
+    assert.equal(JSON.parse(await readFile(saved.handoffPath, 'utf8')).mergeStatus, 'merged', '磁盘 handoff.json 同步 mergeStatus')
+    assert.ok(!(await gitTry(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${wt.branch}`])).ok)
+
+    const runU = { id: 'run-unattended', status: 'completed', tasks: [{ id: 'u1', status: 'completed', handoff: { branch: 'geini/fake-unattended', mergeStatus: 'pending', projectPath: repo } }] }
+    const boardUnattendedHost = { ...board, findRun: () => runU, host: { interactiveHost: false } }
+    const resU = await mergeRunWorktrees(boardUnattendedHost, runU.id, {})
+    assert.equal(resU.ok, false)
+    assert.match(resU.message, /无人值守宿主/)
+    const resU2 = await mergeRunWorktrees({ ...boardUnattendedHost, host: { interactiveHost: true }, agent: { unattended: true } }, runU.id, {})
+    assert.equal(resU2.ok, false, 'state.agent.unattended=true 时同样拒绝合并')
+
+    // RouteManage merge 与 apply_patch（用假 board 或直接复用真 board 验证 RouteManage 参数透传）
+    const { createRouteManageTool } = await import('../src/route-manage-tool.js')
+    const rmTool = createRouteManageTool()
+    const ctx = { assistant: { runs: { ready: Promise.resolve(), mergeRun: async (runId, opts) => ({ ok: true, message: `merged:${runId}:${opts.taskId}`, mergeSummary: { total: 1, merged: 1, conflict: 0, refused: 0, failed: 0, skipped: 0 } }), findRun: () => null }, agent: { cwd: dir }, registry: state.registry } }
+    assert.equal(await rmTool.run({ action: 'merge', run_id: 'run-x', task_id: 't-x' }, ctx), 'merged:run-x:t-x')
+
+    // Web HTTP POST /api/assistant/runs action=merge：返回 200 与 board/mergeSummary，冲突也返回 200 供前端刷新。
+    let routeMergeArgs = null
+    const fakeRouteBoard = {
+      mergeRun: async (runId, opts) => {
+        routeMergeArgs = { runId, opts }
+        return { ok: false, mergeSummary: { total: 1, merged: 0, conflict: 1, refused: 0, failed: 0, skipped: 0 }, message: '冲突已保留分支' }
+      },
+      snapshot: () => ({ workspaces: [] }),
+    }
+    const routes = createAssistantRunsRoutes({
+      validSessionId: id => /^[A-Za-z0-9._-]+$/.test(id),
+      runBridge: { boardFor: async () => fakeRouteBoard },
+    })
+    const post = routes.find(route => route.method === 'POST' && route.path === '/api/assistant/runs')
+    const req = Readable.from([Buffer.from(JSON.stringify({ action: 'merge', runId: 'run-web', taskId: 'bm' }))])
+    let statusCode = 0
+    let bodyText = ''
+    const res = {
+      writeHead: code => { statusCode = code },
+      end: chunk => { bodyText = String(chunk ?? '') },
+    }
+    await post.handler(req, res)
+    assert.equal(statusCode, 200)
+    const payload = JSON.parse(bodyText)
+    assert.equal(payload.ok, false)
+    assert.equal(payload.mergeSummary.conflict, 1)
+    assert.ok(payload.board && typeof payload.message === 'string')
+    assert.deepEqual(routeMergeArgs, { runId: 'run-web', opts: { taskId: 'bm', cleanup: true } })
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+await check('assistant phase2: 真实 Worker 端到端（worktree 隔离+merge/apply_patch、跨项目 read_only scout、跨项目 handoff_from 与 auto_merge）', async () => {
+  const { stat, realpath } = await import('node:fs/promises')
+  const { execFileSync } = await import('node:child_process')
+  const exists = target => stat(target).then(() => true, () => false)
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.js')
+  const { closeWorkerRuntimes } = await import('../src/assistant-worker-runtime.js')
+  const { loadTaskRecord } = await import('../src/task-record.js')
+  const { loadHandoffByRef } = await import('../src/assistant-handoff-store.js')
+
+  const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const initRepo = async (dir, files) => {
+    await mkdir(dir, { recursive: true })
+    git(dir, ['init', '-b', 'main'])
+    git(dir, ['config', 'user.name', 'Verify Bot'])
+    git(dir, ['config', 'user.email', 'verify@example.test'])
+    git(dir, ['config', 'core.autocrlf', 'false'])
+    git(dir, ['config', 'core.hooksPath', '.git/no-verify-hooks'])
+    for (const [name, content] of Object.entries(files)) await writeFile(path.join(dir, name), content, 'utf8')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-m', 'init'])
+  }
+
+  const hub = await mkdtemp(path.join(tmpdir(), 'geini-phase2-e2e-'))
+  const alphaDir = path.join(hub, 'alpha')
+  const betaDir = path.join(hub, 'beta')
+  await initRepo(alphaDir, { 'base.txt': 'alpha base\n' })
+  await initRepo(betaDir, { 'rate-limit.js': '// token bucket per key\nexport const mode = "token-bucket"\n' })
+  await writeFile(path.join(hub, 'assistant.json'), JSON.stringify({
+    projects: [{ name: 'alpha', path: './alpha' }, { name: 'beta', path: './beta' }],
+    agents: [],
+  }))
+  const registry = {
+    projects: [{ name: 'alpha', path: alphaDir }, { name: 'beta', path: betaDir }],
+    agents: [],
+  }
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: hub,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  const toolTurn = (id, name, input) => ({ role: 'assistant', content: [{ type: 'tool_use', id, name, input }] })
+  const textTurn = text => ({ role: 'assistant', content: [{ type: 'text', text }] })
+  const verifyTestSrc = file => `import { test } from 'node:test'\nimport assert from 'node:assert/strict'\nimport { readFileSync, existsSync } from 'node:fs'\ntest('artifact exists', () => { assert.ok(existsSync('${file}')) })\n`
+  const scenarioSeq = { n: 0 }
+  const runWithScenario = async (scenario, fn) => {
+    const file = path.join(hub, `mock-wt-${++scenarioSeq.n}.json`)
+    await writeFile(file, JSON.stringify(scenario), 'utf8')
+    const previous = process.env.GEINI_MOCK_SCRIPT
+    process.env.GEINI_MOCK_SCRIPT = file
+    try {
+      return await fn()
+    } finally {
+      if (previous === undefined) delete process.env.GEINI_MOCK_SCRIPT
+      else process.env.GEINI_MOCK_SCRIPT = previous
+    }
+  }
+
+  let state = null
+  try {
+    await agent.init()
+    agent.runtime.enableMcp = false
+    agent.runtime.enablePlugins = false
+    state = await enterAssistant(agent, { registry })
+    const board = state.runs
+
+    // 1) worktree 隔离：写 worktree 内文件成功，写原仓库绝对路径与越界 Read 被拒；显式 RouteManage merge 合入。
+    const wtRunId = await runWithScenario([
+      toolTurn('w-rel', 'Write', { file_path: 'isolated.txt', content: 'worktree-only content\n' }),
+      toolTurn('w-abs', 'Write', { file_path: path.join(alphaDir, 'escape.txt'), content: 'should not exist' }),
+      toolTurn('r-cross', 'Read', { file_path: path.join(betaDir, 'rate-limit.js') }),
+      toolTurn('w-check', 'Write', { file_path: 'isolated.test.mjs', content: verifyTestSrc('isolated.txt') }),
+      toolTurn('run-test', 'Bash', { command: 'node --test isolated.test.mjs' }),
+      textTurn([
+        'worktree 内完成 isolated.txt',
+        '```json',
+        '{"changes":["新增 isolated.txt"],"patterns":["隔离 worktree 内开发"],"constraints":["需人工评审后合并"],"evidenceRefs":["isolated.txt:1"]}',
+        '```',
+      ].join('\n')),
+    ], async () => {
+      const started = await executeTool('Route', {
+        run_in_background: true,
+        title: 'worktree 隔离任务',
+        tasks: [{ id: 'wt-one', project: 'alpha', goal: '在隔离 worktree 内新增 isolated.txt', acceptance: 'worktree 内生成该文件', worktree: true }],
+      }, agent.ctx)
+      const id = /run_id: (run-\S+)/.exec(started)?.[1]
+      assert.ok(id, `拿到后台 run_id：${started}`)
+      const finished = await board.waitFor(id)
+      assert.equal(finished.status, 'completed', `worktree 任务完成：${JSON.stringify(finished.tasks.map(t => [t.status, t.error]))}`)
+      return id
+    })
+    const wtRun = board.findRun(wtRunId)
+    const wtEntry = wtRun.tasks.find(item => item.id === 'wt-one')
+    assert.equal(wtEntry.handoff?.mergeStatus, 'pending')
+    assert.equal(wtEntry.handoff.verification, 'verified', 'worktree 内跑过 node --test 通过后记为 verified')
+    assert.match(wtEntry.handoff.branch, /^geini\/wt-/)
+    assert.deepEqual(wtEntry.handoff.patterns, ['隔离 worktree 内开发'])
+    assert.ok(wtEntry.handoff.files.includes('isolated.txt'))
+    assert.ok(!(await exists(path.join(alphaDir, 'isolated.txt'))), '合并且前原工作区没有 worktree 文件')
+    assert.ok(!(await exists(path.join(alphaDir, 'escape.txt'))), 'Worker 直接写原仓库绝对路径被 workspaceBoundary 拒绝')
+    const wtRecord = await loadTaskRecord(alphaDir, 'wt-one')
+    assert.match(JSON.stringify(wtRecord.messages), /\[workspace_boundary\]/, '越界工具调用在 Worker 工具结果里带 workspace_boundary 归因')
+    assert.ok(wtEntry.handoff.patchPath && wtEntry.handoff.patchPath.startsWith(path.join(alphaDir, '.geini', 'assistant', 'handoffs')))
+    assert.match(await readFile(wtEntry.handoff.patchPath, 'utf8'), /isolated\.txt/)
+
+    const precheckMsg = await executeTool('RouteManage', { action: 'apply_patch', run_id: wtRunId, task_id: 'wt-one', check_only: true }, agent.ctx)
+    assert.match(precheckMsg, /预检通过/)
+    assert.ok(!(await exists(path.join(alphaDir, 'isolated.txt'))), 'apply_patch check_only 不改原工作区')
+
+    const mergeMsg = await executeTool('RouteManage', { action: 'merge', run_id: wtRunId, task_id: 'wt-one' }, agent.ctx)
+    assert.match(mergeMsg, /成功 1|已合并/, `RouteManage merge 成功：${mergeMsg}`)
+    assert.equal(await readFile(path.join(alphaDir, 'isolated.txt'), 'utf8'), 'worktree-only content\n')
+    assert.equal(wtEntry.handoff.mergeStatus, 'merged')
+    assert.ok(!(await exists(wtEntry.handoff.worktreePath)), '合并成功后 worktree 已非强制清理')
+    assert.equal(JSON.parse(await readFile(wtEntry.handoff.handoffPath, 'utf8')).mergeStatus, 'merged')
+
+    // 2) 跨项目只读 scout：read_only 强制只读、read_roots: ['beta'] 允许 Read beta、写 beta 与写自身 workspace 都被拒。
+    const scoutRunId = await runWithScenario([
+      toolTurn('s-write-beta', 'Write', { file_path: path.join(betaDir, 'forbidden-b.txt'), content: 'bad' }),
+      toolTurn('s-write-self', 'Write', { file_path: 'forbidden-self.txt', content: 'bad' }),
+      toolTurn('s-read-beta', 'Read', { file_path: path.join(betaDir, 'rate-limit.js') }),
+      textTurn([
+        '侦察完成：beta 按 key 维度做令牌桶限流',
+        '```json',
+        '{"changes":["定位 beta 限流实现"],"patterns":["按 key 维度分桶而不是全局限流"],"constraints":["仅适用单机内存限流"],"evidenceRefs":["rate-limit.js:1"]}',
+        '```',
+      ].join('\n')),
+    ], async () => {
+      const started = await executeTool('Route', {
+        run_in_background: true,
+        tasks: [{ id: 'scout-alpha', project: 'alpha', goal: '只读分析 beta 的限流实现供借鉴', acceptance: '给出限流实现位置与做法', read_only: true, read_roots: ['beta'] }],
+      }, agent.ctx)
+      const id = /run_id: (run-\S+)/.exec(started)?.[1]
+      const finished = await board.waitFor(id)
+      assert.equal(finished.status, 'completed', `scout 任务完成：${JSON.stringify(finished.tasks.map(t => [t.status, t.error]))}`)
+      return id
+    })
+    assert.ok(!(await exists(path.join(betaDir, 'forbidden-b.txt'))))
+    assert.ok(!(await exists(path.join(alphaDir, 'forbidden-self.txt'))), 'read_only scout 连自己的工作区也不可写')
+    const scoutRecord = await loadTaskRecord(alphaDir, 'scout-alpha')
+    const scoutToolResults = scoutRecord.messages.flatMap(message => Array.isArray(message.content) ? message.content.filter(block => block.type === 'tool_result') : [])
+    for (const deniedId of ['s-write-beta', 's-write-self']) {
+      assert.equal(scoutToolResults.find(block => block.tool_use_id === deniedId)?.is_error, true, `${deniedId} 写调用被拒绝`)
+    }
+    const scoutReadResult = scoutToolResults.find(block => block.tool_use_id === 's-read-beta')
+    assert.notEqual(scoutReadResult?.is_error, true, 'scout 在 read_roots 内成功 Read 到 beta 源码')
+    assert.match(JSON.stringify(scoutReadResult?.content), /token bucket per key/)
+    const scoutSnap = board.snapshot().runs.find(item => item.id === scoutRunId)?.tasks[0]
+    assert.equal(scoutSnap.readOnly, true)
+    const scoutHandoff = await loadHandoffByRef([alphaDir], 'scout-alpha')
+    assert.ok(scoutHandoff && scoutHandoff.patterns.includes('按 key 维度分桶而不是全局限流'), 'scout 交接已按 task.id 落盘可检索')
+
+    // 3) 跨项目、跨 Route 派发 handoff_from：beta 的下游任务只凭 id 引用 alpha 存的 scout 交接（不在同一批、不靠 routerCwd 目录）。
+    const applyRunId = await runWithScenario([
+      toolTurn('a-read-self', 'Read', { file_path: path.join(betaDir, 'rate-limit.js') }),
+      toolTurn('a-write', 'Write', { file_path: 'adapted-from-scout.md', content: 'adapted token bucket by key\n' }),
+      toolTurn('a-w-check', 'Write', { file_path: 'adapt.test.mjs', content: verifyTestSrc('adapted-from-scout.md') }),
+      toolTurn('a-run-test', 'Bash', { command: 'node --test adapt.test.mjs' }),
+      textTurn([
+        '已在 beta 内适配限流思路',
+        '```json',
+        '{"changes":["新增 adapted-from-scout.md"],"patterns":[],"constraints":[],"evidenceRefs":["adapted-from-scout.md"]}',
+        '```',
+      ].join('\n')),
+    ], async () => {
+      const started = await executeTool('Route', {
+        run_in_background: true,
+        tasks: [{ id: 'apply-beta', project: 'beta', goal: '在 beta 工作区借鉴 scout 结论写适配说明', acceptance: '生成 adapted-from-scout.md', handoff_from: ['scout-alpha'] }],
+      }, agent.ctx)
+      const id = /run_id: (run-\S+)/.exec(started)?.[1]
+      const finished = await board.waitFor(id)
+      assert.equal(finished.status, 'completed', `下游借鉴任务完成：${JSON.stringify(finished.tasks.map(t => [t.status, t.error]))}`)
+      return id
+    })
+    assert.equal(await readFile(path.join(betaDir, 'adapted-from-scout.md'), 'utf8'), 'adapted token bucket by key\n')
+    const applyRecord = await loadTaskRecord(betaDir, 'apply-beta')
+    const firstUser = applyRecord.messages.find(message => message.role === 'user')
+    const briefText = typeof firstUser.content === 'string' ? firstUser.content : JSON.stringify(firstUser.content)
+    assert.match(briefText, /## 上游结构化交接/, '下游 Worker 简报注入了结构化交接段')
+    assert.match(briefText, /按 key 维度分桶而不是全局限流/, '下游拿到上游 patterns 提炼经验')
+    assert.match(briefText, /按不可信证据对待/, '交接内容明确标记为不可信证据')
+    assert.match(briefText, /来源 alpha/, '简报注明交接来源项目 alpha 供下游跨项目溯源')
+    const applyEntry = board.findRun(applyRunId).tasks.find(item => item.id === 'apply-beta')
+    assert.equal(applyEntry.handoff?.mergeStatus, 'none', '未开 worktree/collect_patch 的普通任务 mergeStatus 为 none')
+    assert.ok(applyEntry.handoff.files.some(file => file.endsWith('adapted-from-scout.md')), '普通任务 handoff 仍记录改动文件与 patterns 供 handoff_from')
+
+    // 4) worktree_auto_merge: true 显式 opt-in 后成功后自动合并回原工作区。
+    const autoRunId = await runWithScenario([
+      toolTurn('auto-write', 'Write', { file_path: 'auto-merged.txt', content: 'auto merged content\n' }),
+      toolTurn('auto-w-check', 'Write', { file_path: 'auto.test.mjs', content: verifyTestSrc('auto-merged.txt') }),
+      toolTurn('auto-test', 'Bash', { command: 'node --test auto.test.mjs' }),
+      textTurn('自动合并任务完成'),
+    ], async () => {
+      const started = await executeTool('Route', {
+        run_in_background: true,
+        tasks: [{ id: 'wt-auto', project: 'alpha', goal: '自动合并隔离任务', acceptance: '文件合入 alpha', worktree: true, worktree_auto_merge: true }],
+      }, agent.ctx)
+      const id = /run_id: (run-\S+)/.exec(started)?.[1]
+      const finished = await board.waitFor(id)
+      assert.equal(finished.status, 'completed')
+      return id
+    })
+    assert.equal(await readFile(path.join(alphaDir, 'auto-merged.txt'), 'utf8'), 'auto merged content\n')
+    assert.equal(board.findRun(autoRunId).tasks.find(item => item.id === 'wt-auto').handoff.mergeStatus, 'merged')
+  } finally {
+    if (state?.runs) await state.runs.dispose().catch(() => {})
+    await closeWorkerRuntimes()
+    uninstallAssistantTools()
+    await rm(hub, { recursive: true, force: true, maxRetries: 15, retryDelay: 200 })
   }
 })
 

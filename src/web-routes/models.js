@@ -40,6 +40,7 @@ export function createModelsRoutes(api) {
             maxContextTokens: api.liveConfig.maxContextTokens,
             maxTokens: api.liveConfig.maxTokens,
             thinking: thinkingLevel(api.liveConfig),
+            thinkingBudgetTokens: Number(api.liveConfig.thinkingBudgetTokens) > 0 ? api.liveConfig.thinkingBudgetTokens : null,
             pricing: modelPricing(api.liveConfig),
           },
         })

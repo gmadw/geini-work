@@ -1,5 +1,6 @@
 
 import { mapWithLimit } from '../parallel.js'
+import { specExtras } from './handoff.js'
 
 export { mapWithLimit }
 
@@ -46,6 +47,7 @@ export function normalizeTask(raw, index, { defaultProject = '', defaultAgent = 
     timeoutMs: Number.isFinite(Number(raw.timeout_ms ?? raw.timeoutMs)) && Number(raw.timeout_ms ?? raw.timeoutMs) > 0
       ? Math.floor(Number(raw.timeout_ms ?? raw.timeoutMs))
       : 0,
+    ...specExtras(raw),
   }
 }
 
@@ -79,8 +81,22 @@ export function normalizeTasks(input, options = {}) {
     tasks.push(task)
   })
 
+  list.forEach((raw, index) => {
+    for (const field of ['read_roots', 'handoff_from']) {
+      const value = raw?.[field] ?? raw?.[field === 'read_roots' ? 'readRoots' : 'handoffFrom']
+      if (value !== undefined && value !== null && !Array.isArray(value)) {
+        errors.push(`第 ${index + 1} 个任务的 ${field} 必须是数组`)
+      }
+    }
+  })
+
   const ids = new Set(tasks.map(task => task.id))
   for (const task of tasks) {
+    // handoff_from 引用本次任务时自动形成依赖：保证上游交接先落盘再读，且成环检查同样覆盖这条边。
+    for (const ref of task.handoffFrom) {
+      if (ref === task.id) errors.push(`任务 "${task.id}" 的 handoff_from 不能引用自己`)
+      else if (ids.has(ref) && !task.dependsOn.includes(ref)) task.dependsOn.push(ref)
+    }
     for (const dependency of task.dependsOn) {
       if (dependency === task.id) errors.push(`任务 "${task.id}" 不能依赖自己`)
       else if (!ids.has(dependency)) errors.push(`任务 "${task.id}" 依赖的 "${dependency}" 不在这次派发里`)
