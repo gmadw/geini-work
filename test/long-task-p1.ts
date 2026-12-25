@@ -125,7 +125,7 @@ await check('workspace snapshot reports degradation instead of silently returnin
 await check('sidecar WAL recovers a real process crash and clears after the repaired commit', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-real-crash-wal-'))
   const script = path.join(dir, 'crash-wal.mjs')
-  const sessionUrl = new URL('../src/session.js', import.meta.url).href
+  const sessionUrl = new URL('../src/session.ts', import.meta.url).href
   const done = { type: 'tool_result', tool_use_id: 'crash-done', content: '崩溃前已完成', is_error: false }
   await writeFile(script, `import { Session } from ${JSON.stringify(sessionUrl)}
 const session = new Session(process.argv[2], { id: 'real-crash-wal' })

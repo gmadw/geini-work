@@ -35,7 +35,7 @@ export class PermissionError extends Error {
   }
 }
 
-export function decide({ toolName, input, mode, readOnly, isReadOnlyTool, guard }) {
+export function decide({ toolName, input, mode, readOnly, isReadOnlyTool, guard }: any) {
   // 安全守卫的 deny 是终态，先于权限模式判定：模式只回答"要不要问人"，
   // 不回答"能不能越过守卫"。顺序反了，bypassPermissions 就成了危险命令的开关。
   if (guard?.action === 'deny') {
@@ -76,7 +76,7 @@ export function decide({ toolName, input, mode, readOnly, isReadOnlyTool, guard 
   return { allowed: null, prompt }
 }
 
-export async function authorize({ toolName, input, mode, ask, readOnly, isReadOnlyTool, guard }) {
+export async function authorize({ toolName, input, mode, ask, readOnly, isReadOnlyTool, guard }: any) {
   const verdict = decide({ toolName, input, mode, readOnly, isReadOnlyTool, guard })
   if (verdict.allowed === true) return true
   if (verdict.allowed === false) throw new PermissionError(verdict.reason, { blockedBy: verdict.blockedBy })

@@ -56,7 +56,7 @@ export function openFile(file, { platform = process.platform, run = spawn, timeo
   const target = String(file ?? '').trim()
   if (!target) return Promise.resolve({ ok: false, error: '文件路径为空' })
   const spec = fileCommand(target, platform)
-  return new Promise(resolve => {
+  return new Promise<any>(resolve => {
     let timer: any = 0
     let settled = false
     const finish = result => {

@@ -53,7 +53,7 @@ export function parseFrontmatter(text) {
   const raw = text.slice(3, end).trim()
   const bodyStart = text.indexOf('\n', end + 1)
   const body = bodyStart === -1 ? '' : text.slice(bodyStart + 1)
-  const data = {}
+  const data: any = {}
   const lines = raw.split('\n')
   for (let index = 0; index < lines.length; index += 1) {
     const match = lines[index].match(/^([\w-]+):\s*(.*)$/)
@@ -191,7 +191,7 @@ export function createSkillTool(skills) {
       },
       required: ['name'],
     },
-    run: async input => {
+    run: async (input, _context?) => {
       const skill = skills.get(input.name)
       if (!skill) {
         const available = [...skills.keys()].join(', ') || '(none)'

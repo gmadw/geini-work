@@ -34,7 +34,7 @@ export function createClient(config, { scenario }: any = {}) {
     mock,
     provider,
     setScenario: nextScenario => mockBackend?.setScenario(nextScenario),
-    async createMessage({ system, messages, tools, signal }) {
+    async createMessage({ system, messages, tools, signal }: any) {
       if (mock) return mockBackend.call(config)
       if (provider === 'openai') return callChatCompletions(config, { system, messages, tools }, { signal })
       if (provider === 'responses') return callResponses(config, { system, messages, tools }, { signal })
@@ -42,7 +42,7 @@ export function createClient(config, { scenario }: any = {}) {
       if (provider === 'zai-agent') return callZaiAgent(config, { system, messages, tools }, { signal })
       return callAnthropic(config, { system, messages, tools }, signal)
     },
-    async createMessageStream({ system, messages, tools, onDelta, signal }) {
+    async createMessageStream({ system, messages, tools, onDelta, signal }: any) {
       if (mock) return mockBackend.callStream(config, onDelta)
       if (provider === 'openai') return callChatCompletionsStream(config, { system, messages, tools }, onDelta, { signal })
       if (provider === 'responses') return callResponsesStream(config, { system, messages, tools }, onDelta, { signal })

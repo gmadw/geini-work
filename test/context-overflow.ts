@@ -93,7 +93,7 @@ await check('provider context overflow compacts, retries and still executes the 
   agent.client.createMessageStream = async ({ messages }) => {
     calls += 1
     if (calls === 1) {
-      const error = new Error('OpenAI-compatible API 400: context length exceeded')
+      const error: any = new Error('OpenAI-compatible API 400: context length exceeded')
       error.body = { error: { code: 'context_length_exceeded' } }
       throw error
     }

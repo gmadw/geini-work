@@ -1885,7 +1885,7 @@ export class Agent {
     }
   }
 
-  async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false, role = 'worker', append = false, background = false, timeoutMs: requestedTimeout, agent: profileName = '', model = '' }) {
+  async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false, role = 'worker', append = false, background = false, timeoutMs: requestedTimeout = undefined, agent: profileName = '', model = '' }) {
     this.throwIfAborted()
     const label = String(description ?? '').trim()
     if (!label) throw new Error('子代理需要 description：它同时是 append 的句柄')

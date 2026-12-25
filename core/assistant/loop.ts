@@ -14,7 +14,7 @@ function normalizeCycles(value) {
   return Number.isFinite(cycles) && cycles >= 1 ? Math.floor(cycles) : DEFAULT_MAX_CYCLES
 }
 
-export function createCycle({ goal = '', maxCycles = DEFAULT_MAX_CYCLES }: any = {}) {
+export function createCycle({ goal = '', maxCycles = DEFAULT_MAX_CYCLES }: any = {}): any {
   return {
     goal: String(goal ?? ''),
     previousGoal: '',
@@ -181,7 +181,7 @@ export function serializeCycle(cycle) {
 
 // 还原时一律走 createCycle 兜底：会话文件可能被截断或来自旧版本，
 // 缺字段的闭环照常能用，而不是把半个对象当成完整状态。
-export function restoreCycle(raw) {
+export function restoreCycle(raw): any {
   if (!raw || typeof raw !== 'object') return null
   const cycle = createCycle({ goal: raw.goal ?? '', maxCycles: raw.maxCycles })
   cycle.previousGoal = String(raw.previousGoal ?? '')

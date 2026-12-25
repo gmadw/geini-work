@@ -182,7 +182,7 @@ export function createAcpServer({
   port = 0,
   token = null,
   agentName = 'geini',
-}) {
+}: any) {
   // HTTP 服务的 ask 恒为 'n'：高权限模式会让它变成无审批的远程执行面，必须在启动前拒掉。
   // 这里刻意不接任何授权开关：token 持有者不等于操作者，远程面一旦自动批准，
   // 泄露一个 token 就等于交出整台机器的任意命令执行。

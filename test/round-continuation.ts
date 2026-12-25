@@ -231,7 +231,7 @@ await check('ledger-shaped run continues after 40 model calls and 59 tool calls'
     if (call === 21) return todo(true)
     if (call === 22) return todo(false)
     if (call <= 41) {
-      const content = [bash(call)]
+      const content: any[] = [bash(call)]
       // 前 19 轮各多一个工具：前 40 次模型调用正好对应账本中的 59 次工具调用。
       if (call <= 19) content.push(bash(`${call}-extra`))
       if (call === 41) {

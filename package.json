@@ -27,11 +27,11 @@
   "scripts": {
     "start": "node start.ts",
     "web": "node bin/geini.ts web",
-    "verify": "node test/verify.js && node test/context-overflow.js && node test/assistant-routing.js && node test/round-continuation.js && node test/long-task-p0.js && node test/long-task-p1.js && node test/shell-compat.js && node test/model-provider-keys.js",
+    "verify": "node test/verify.ts && node test/context-overflow.ts && node test/assistant-routing.ts && node test/round-continuation.ts && node test/long-task-p0.ts && node test/long-task-p1.ts && node test/shell-compat.ts && node test/model-provider-keys.ts",
     "arch": "node scripts/arch-check.ts",
     "memory:eval": "node scripts/memory-eval.ts",
     "memory:mirror": "node scripts/memory-mirror.ts",
-    "bench": "node test/bench.mjs",
+    "bench": "node test/bench.ts",
     "bench:long-task": "node scripts/long-task-quality.ts --out docs/long-task-quality.md",
     "dep-health": "node scripts/dep-health.ts",
     "insights": "node scripts/insights-report.ts",

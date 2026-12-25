@@ -806,7 +806,7 @@ function compactMemoryLine(result) {
   return `${label}：${result.before} → ${result.after} 条，备份 ${backup}`
 }
 
-export async function runMemoryCommand(opts, write = chunk => process.stdout.write(chunk)) {
+export async function runMemoryCommand(opts, write: any = chunk => process.stdout.write(chunk)) {
   const { addMemory, compactMemory, loadGlobalMemory, loadProjectMemory, removeMemory, searchMemory } = await import('./memory.ts')
   const cwd = opts.cwd ? opts.cwd : process.cwd()
   const action = opts._[1] ?? 'list'

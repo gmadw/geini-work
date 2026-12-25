@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import assert from 'node:assert/strict'
 
 import { TEST_HOME } from './fixtures/temp-home.mjs'
-import { createChecker, matchesFilter, parseFilter } from './harness.mjs'
+import { createChecker, matchesFilter, parseFilter } from './harness.ts'
 
 import { executeTool, toolDefinitions, registerTool, TOOL_BY_NAME, createToolRegistry } from '../src/tools.ts'
 import { decide, assertModeForHost, parseUnattendedGrant, allowsUnattendedMode, formatUnattendedNotice } from '../src/permissions.ts'
@@ -1013,7 +1013,7 @@ await check('mcp: connect, list and call stdio server', async () => {
 })
 
 await check('mcp: stdio 默认环境白名单隔离密钥，支持显式 env、envAllowlist 与 inheritEnv 开关', async () => {
-  const pure = buildMcpChildEnv(
+  const pure: any = buildMcpChildEnv(
     { PATH: '/usr/bin', HOME: '/home/u', MY_SECRET: 'top-secret', EXTRA_CFG: '/cfg' },
     { env: { EXTRA_CFG: '/override', REF_SECRET: '{env:MY_SECRET}', MISSING_REF: '{env:NOT_EXIST}' } },
     'linux',
@@ -1025,7 +1025,7 @@ await check('mcp: stdio 默认环境白名单隔离密钥，支持显式 env、e
   assert.equal(pure.EXTRA_CFG, '/override', '显式 env 字面量优先')
   assert.equal('REF_SECRET' in pure, true)
 
-  const winEnv = buildMcpChildEnv(
+  const winEnv: any = buildMcpChildEnv(
     { Path: 'C:\\Windows', SECRET_TOKEN: 's' },
     { env: { path: 'D:\\custom' }, envAllowlist: ['SECRET_TOKEN'] },
     'win32',
@@ -1116,7 +1116,7 @@ await check('mcp: 项目级 ./mcp 目录发现内置服务器，清单可覆盖/
     await writeFile(path.join(dir, 'mcp', 'Not A Name.mjs'), '// 非法名字\n')
     await writeFile(path.join(dir, 'mcp', 'notes.txt'), 'ignored\n')
 
-    const discovered = await loadProjectMcpServers(dir)
+    const discovered: any = await loadProjectMcpServers(dir)
     assert.deepEqual(Object.keys(discovered).sort(), ['alpha', 'beta'], '只认顶层 .mjs，且跳过下划线与非法名字')
     assert.equal(discovered.alpha.command, process.execPath, '用当前 node 拉起，不依赖 PATH 里的 node')
     assert.deepEqual(discovered.alpha.args, [path.join(dir, 'mcp', 'alpha.mjs')])
@@ -1132,7 +1132,7 @@ await check('mcp: 项目级 ./mcp 目录发现内置服务器，清单可覆盖/
         },
       }),
     )
-    const merged = await loadProjectMcpServers(dir)
+    const merged: any = await loadProjectMcpServers(dir)
     assert.deepEqual(Object.keys(merged).sort(), ['alpha', 'gamma'], 'disabled 条目被剔除')
     assert.deepEqual(merged.alpha.env, { TOKEN: 'x' }, '清单覆盖自动发现的字段')
     assert.equal(merged.alpha.command, process.execPath, '未覆盖的字段保留')
@@ -1183,7 +1183,7 @@ await check('mcp: 内置只读服务器握手，且工具真实可用', async ()
     }
 
     const call = async (name, args = {}) => {
-      const tool = tools.find(item => item.name === name)
+      const tool: any = tools.find(item => item.name === name)
       assert.ok(tool, `缺少工具 ${name}`)
       return tool.run(args)
     }
@@ -1235,7 +1235,7 @@ await check('mcp: 内置 memory 服务器读写 memory-mcp.jsonl，兼容 server
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-memory-'))
   const file = path.join(dir, 'memory-mcp.jsonl')
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
-  const discovered = await loadProjectMcpServers(path.join(import.meta.dirname, '..'))
+  const discovered: any = await loadProjectMcpServers(path.join(import.meta.dirname, '..'))
   assert.equal(discovered.memory?.args?.[0], path.join(mcpDir, 'memory.mts'), 'memory.mts 会被当作内置服务器发现')
   assert.match(discovered.memory?.description ?? '', /记忆图谱/)
   const server = {
@@ -1446,13 +1446,13 @@ await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回�
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
   const rpc = spawnMcpRpc(path.join(mcpDir, 'memory.mts'), { MEMORY_FILE_PATH: file })
   const callTool = async (name, args = {}) => {
-    const response = await rpc.request('tools/call', { name, arguments: args })
+    const response: any = await rpc.request('tools/call', { name, arguments: args })
     assert.equal(response.error, undefined, `${name} 不应返回协议错误`)
     return response.result
   }
   const updates = () => rpc.messages.filter(item => item.method === 'notifications/resources/updated')
   try {
-    const init = await rpc.request('initialize', {
+    const init: any = await rpc.request('initialize', {
       protocolVersion: '2025-06-18',
       capabilities: {},
       clientInfo: { name: 'verify', version: '0' },
@@ -1460,7 +1460,7 @@ await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回�
     assert.deepEqual(init.result.capabilities, { tools: {}, resources: { subscribe: true } }, '声明资源与订阅能力')
     assert.equal(init.result.serverInfo.name, 'memory')
 
-    const listed = await rpc.request('resources/list')
+    const listed: any = await rpc.request('resources/list')
     assert.deepEqual(listed.result.resources, [{
       uri: 'memory://knowledge-graph',
       name: 'knowledge-graph',
@@ -1469,15 +1469,15 @@ await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回�
       mimeType: 'application/json',
     }])
 
-    const readEmpty = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
+    const readEmpty: any = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
     assert.equal(readEmpty.result.contents.length, 1)
     assert.equal(readEmpty.result.contents[0].uri, 'memory://knowledge-graph')
     assert.equal(readEmpty.result.contents[0].mimeType, 'application/json')
     assert.deepEqual(JSON.parse(readEmpty.result.contents[0].text), { entities: [], relations: [] })
 
-    const readMissing = await rpc.request('resources/read', { uri: 'memory://missing' })
+    const readMissing: any = await rpc.request('resources/read', { uri: 'memory://missing' })
     assert.equal(readMissing.error?.code, -32002, '未知资源返回 Resource not found')
-    const readNoUri = await rpc.request('resources/read', {})
+    const readNoUri: any = await rpc.request('resources/read', {})
     assert.equal(readNoUri.error?.code, -32602)
 
     const createdBeforeSubscribe = await callTool('create_entities', {
@@ -1486,11 +1486,11 @@ await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回�
     assert.equal(createdBeforeSubscribe.isError, undefined)
     assert.equal(updates().length, 0, '未订阅时不推送资源更新')
 
-    const subscribed = await rpc.request('resources/subscribe', { uri: 'memory://knowledge-graph' })
+    const subscribed: any = await rpc.request('resources/subscribe', { uri: 'memory://knowledge-graph' })
     assert.deepEqual(subscribed.result, {})
-    const subscribeMissing = await rpc.request('resources/subscribe', { uri: 'memory://missing' })
+    const subscribeMissing: any = await rpc.request('resources/subscribe', { uri: 'memory://missing' })
     assert.equal(subscribeMissing.error?.code, -32002)
-    const subscribeNoUri = await rpc.request('resources/subscribe', {})
+    const subscribeNoUri: any = await rpc.request('resources/subscribe', {})
     assert.equal(subscribeNoUri.error?.code, -32602)
 
     await callTool('create_entities', {
@@ -1501,7 +1501,7 @@ await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回�
     assert.equal(updates()[0].id, undefined)
     assert.equal(updates()[0].jsonrpc, '2.0')
 
-    const readAfterCreate = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
+    const readAfterCreate: any = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
     assert.deepEqual(JSON.parse(readAfterCreate.result.contents[0].text).entities.map(entity => entity.name), ['geini', 'memory'])
 
     await callTool('create_entities', {
@@ -1541,13 +1541,13 @@ await check('mcp: memory 服务器暴露 knowledge-graph 资源，读取返回�
     await callTool('delete_entities', { entityNames: ['memory'] })
     assert.equal(updates().length, 9, 'delete_entities 成功后通知')
 
-    const readFinal = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
+    const readFinal: any = await rpc.request('resources/read', { uri: 'memory://knowledge-graph' })
     assert.deepEqual(JSON.parse(readFinal.result.contents[0].text), {
       entities: [{ name: 'geini', entityType: 'project', observations: ['支持 MCP resources'] }],
       relations: [],
     }, '资源读取始终返回最新完整图谱')
 
-    const unsubscribed = await rpc.request('resources/unsubscribe', { uri: 'memory://knowledge-graph' })
+    const unsubscribed: any = await rpc.request('resources/unsubscribe', { uri: 'memory://knowledge-graph' })
     assert.deepEqual(unsubscribed.result, {})
     await callTool('create_entities', {
       entities: [{ name: 'after-unsubscribe', entityType: 'test', observations: [] }],
@@ -1592,15 +1592,15 @@ await check('mcp: 资源能力按需声明，未声明订阅的资源与无资�
 
   const probe = spawnMcpRpc(staticServer)
   try {
-    const init = await probe.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
+    const init: any = await probe.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
     assert.deepEqual(init.result.capabilities, { tools: {}, resources: {} }, '有资源但不支持订阅时只声明 resources')
-    const listed = await probe.request('resources/list')
+    const listed: any = await probe.request('resources/list')
     assert.deepEqual(listed.result.resources, [{ uri: 'probe://static', name: 'static', description: '静态资源', mimeType: 'text/plain' }])
-    const read = await probe.request('resources/read', { uri: 'probe://static' })
+    const read: any = await probe.request('resources/read', { uri: 'probe://static' })
     assert.deepEqual(read.result, { contents: [{ uri: 'probe://static', mimeType: 'text/plain', text: 'hello' }] })
-    const subscribe = await probe.request('resources/subscribe', { uri: 'probe://static' })
+    const subscribe: any = await probe.request('resources/subscribe', { uri: 'probe://static' })
     assert.equal(subscribe.error?.code, -32601, '未启用订阅时 subscribe 按 method not found 拒绝')
-    const unsubscribe = await probe.request('resources/unsubscribe', { uri: 'probe://static' })
+    const unsubscribe: any = await probe.request('resources/unsubscribe', { uri: 'probe://static' })
     assert.equal(unsubscribe.error?.code, -32601)
   } finally {
     await probe.close()
@@ -1608,23 +1608,23 @@ await check('mcp: 资源能力按需声明，未声明订阅的资源与无资�
 
   const mixed = spawnMcpRpc(mixedServer)
   try {
-    const init = await mixed.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
+    const init: any = await mixed.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
     assert.deepEqual(init.result.capabilities, { tools: {}, resources: { subscribe: true } })
-    const listed = await mixed.request('resources/list')
+    const listed: any = await mixed.request('resources/list')
     assert.deepEqual(listed.result.resources, [
       { uri: 'probe://static', name: 'static', mimeType: 'text/plain' },
       { uri: 'probe://live', name: 'live', mimeType: 'application/json' },
     ], 'defineResource 未写 description 时不列该字段，mimeType 默认 text/plain')
-    const read = await mixed.request('resources/read', { uri: 'probe://live' })
+    const read: any = await mixed.request('resources/read', { uri: 'probe://live' })
     assert.deepEqual(JSON.parse(read.result.contents[0].text), { ok: true }, '对象返回值序列化为 JSON')
-    const notSubscribable = await mixed.request('resources/subscribe', { uri: 'probe://static' })
+    const notSubscribable: any = await mixed.request('resources/subscribe', { uri: 'probe://static' })
     assert.equal(notSubscribable.error?.code, -32602, '未声明 subscribable 的资源拒绝订阅')
     assert.match(notSubscribable.error.message, /not subscribable/)
-    const subscribed = await mixed.request('resources/subscribe', { uri: 'probe://live' })
+    const subscribed: any = await mixed.request('resources/subscribe', { uri: 'probe://live' })
     assert.deepEqual(subscribed.result, {})
-    const unsubscribed = await mixed.request('resources/unsubscribe', { uri: 'probe://live' })
+    const unsubscribed: any = await mixed.request('resources/unsubscribe', { uri: 'probe://live' })
     assert.deepEqual(unsubscribed.result, {})
-    const unsubscribeMissing = await mixed.request('resources/unsubscribe', { uri: 'probe://missing' })
+    const unsubscribeMissing: any = await mixed.request('resources/unsubscribe', { uri: 'probe://missing' })
     assert.equal(unsubscribeMissing.error?.code, -32002)
   } finally {
     await mixed.close()
@@ -1632,9 +1632,9 @@ await check('mcp: 资源能力按需声明，未声明订阅的资源与无资�
 
   const plain = spawnMcpRpc(path.join(mcpDir, 'text.mts'))
   try {
-    const init = await plain.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
+    const init: any = await plain.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
     assert.deepEqual(init.result.capabilities, { tools: {} }, '没有资源的服务器不声明 resources 能力')
-    const listed = await plain.request('resources/list')
+    const listed: any = await plain.request('resources/list')
     assert.equal(listed.error?.code, -32601, '没有资源的服务器 resources/list 仍是 method not found')
   } finally {
     await plain.close()
@@ -1648,14 +1648,14 @@ await check('mcp: memory 工具元数据与 structuredContent 对齐官方 serve
   const mcpDir = path.join(import.meta.dirname, '..', 'mcp')
   const rpc = spawnMcpRpc(path.join(mcpDir, 'memory.mts'), { MEMORY_FILE_PATH: file })
   const callTool = async (name, args = {}) => {
-    const response = await rpc.request('tools/call', { name, arguments: args })
+    const response: any = await rpc.request('tools/call', { name, arguments: args })
     assert.equal(response.error, undefined, `${name} 不应返回协议错误`)
     return response.result
   }
   try {
     await rpc.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'verify', version: '0' } })
-    const listed = await rpc.request('tools/list')
-    const byName = new Map(listed.result.tools.map(tool => [tool.name, tool]))
+    const listed: any = await rpc.request('tools/list')
+    const byName: any = new Map(listed.result.tools.map(tool => [tool.name, tool]))
     const titles = {
       create_entities: 'Create Entities',
       create_relations: 'Create Relations',
@@ -2740,7 +2740,7 @@ await check('mcp: project file comments and cached catalog feed descriptions', a
     await writeFile(path.join(dir, 'mcp', 'alpha.mjs'), '// alpha tools: read/write\nimport x from "node:fs"\n')
     await writeFile(path.join(dir, 'mcp', 'beta.mjs'), 'import x from "node:fs"\n')
 
-    const servers = await loadProjectMcpServers(dir)
+    const servers: any = await loadProjectMcpServers(dir)
     assert.equal(servers.alpha.description, 'alpha tools: read/write')
     assert.equal(servers.beta.description, undefined)
     assert.equal(firstCommentLine('//  desc here\n'), 'desc here')
@@ -2816,7 +2816,7 @@ await check('plugins: manifest merges skills, hooks, mcp, commands', async () =>
   assert.ok(plugin.commands.hello)
 })
 
-async function writePluginDir(dir, { name, version, description = '', skill = false, extra = {} } = {}) {
+async function writePluginDir(dir, { name, version, description = '', skill = false, extra = {} }: any = {}) {
   await mkdir(dir, { recursive: true })
   await writeFile(path.join(dir, 'plugin.json'), JSON.stringify({ name, version, description, ...extra }, null, 2))
   if (skill) {
@@ -3787,7 +3787,7 @@ await check('compact: summarizes older turns and keeps recent', async () => {
 
 await check('compact: tail is kept by token budget, not a fixed message count', async () => {
   const build = count => {
-    const messages = []
+    const messages: any[] = []
     for (let i = 0; i < count; i += 1) {
       messages.push({ role: 'user', content: `u${i} ${'x'.repeat(400)}` })
       messages.push({ role: 'assistant', content: [{ type: 'text', text: `a${i} ${'y'.repeat(400)}` }] })
@@ -3804,7 +3804,7 @@ await check('compact: tail is kept by token budget, not a fixed message count', 
 })
 
 await check('compact: an existing summary becomes an anchor and is never re-summarized', async () => {
-  const messages = [{ role: 'user', content: '[Earlier conversation summary]\n锚：已确认用方案 A' }]
+  const messages: any[] = [{ role: 'user', content: '[Earlier conversation summary]\n锚：已确认用方案 A' }]
   for (let i = 0; i < 20; i += 1) {
     messages.push({ role: 'user', content: `u${i} ${'x'.repeat(400)}` })
     messages.push({ role: 'assistant', content: [{ type: 'text', text: `a${i} ${'y'.repeat(400)}` }] })
@@ -5145,7 +5145,7 @@ await check('usage recovery: an expired quota record only resumes usage_limited 
 })
 
 await check('cron: the busy queue keeps one entry and measures its TTL from the first request', () => {
-  const job = { id: 'q' }
+  const job: any = { id: 'q' }
   const t0 = 1_000_000
   assert.equal(enqueuePendingRun(job, t0).replaced, false)
   assert.equal(job.pendingRun.requestedAt, t0)
@@ -5404,7 +5404,7 @@ await check('budget: the tree ledger caps parallel children by root remaining', 
   // 验证“根剩余为 0 时拒绝 spawn”，而不是假设子代理零消耗。
   agent.budgetLedger.used = agent.budgetLedger.limit
   assert.equal(agent.childBudget().blocked, true)
-  const treeBreach = agent.budgetBreach(Date.now())
+  const treeBreach: any = agent.budgetBreach(Date.now())
   assert.equal(treeBreach.scope, 'tree')
   assert.equal(treeBreach.used, 1000)
   await assert.rejects(
@@ -5496,7 +5496,7 @@ await check('compact: user messages are kept verbatim while the summary covers t
   assert.equal(isUserIntentMessage(stateBlock), false, '宿主状态块不是用户原话')
   assert.equal(isUserIntentMessage(background), false, '后台回注不是用户原话')
 
-  const messages = [original, continuation]
+  const messages: any[] = [original, continuation]
   for (let index = 0; index < 24; index += 1) {
     messages.push({ role: 'assistant', content: [{ type: 'text', text: `a${index} ${'y'.repeat(400)}` }] })
     if (index === 2) messages.push(constraint)
@@ -5749,27 +5749,27 @@ await check('compact: a ready speculative summary is adopted only when its prefi
     }
 
     const first = await build()
-    const started = await first.agent.maybeCompact()
+    const started: any = await first.agent.maybeCompact()
     assert.equal(started.speculative, 'started', '65% 区间应先启动预生成')
     await new Promise(resolve => setTimeout(resolve, 0))
     assert.ok(first.agent.speculativeCompaction?.ready, 'mock 摘要应已就绪')
     assert.equal(first.agent.speculativeCompaction.messagesVersion.length, 64, '版本用前缀哈希，不是布尔/时间戳')
     first.agent.lastInputTotal = 7_000
     first.agent.lastInputMessageTokens = messagesTokens(first.agent.messages)
-    const adopted = await first.agent.maybeCompact()
+    const adopted: any = await first.agent.maybeCompact()
     assert.equal(adopted.compacted, true)
     assert.equal(adopted.speculative, true, '版本未变应直接采用，不再等摘要请求')
     assert.equal(first.agent.lastInputTotal, 0, '采用后真实样本也要归零')
     assert.ok(first.events.some(event => event.event === 'compaction_speculative_adopt'))
 
     const second = await build()
-    const pending = await second.agent.maybeCompact()
+    const pending: any = await second.agent.maybeCompact()
     assert.equal(pending.speculative, 'started')
     await new Promise(resolve => setTimeout(resolve, 0))
     second.agent.messages[0].content += ' 被用户改写了'
     second.agent.lastInputTotal = 7_000
     second.agent.lastInputMessageTokens = messagesTokens(second.agent.messages)
-    const fallback = await second.agent.maybeCompact()
+    const fallback: any = await second.agent.maybeCompact()
     assert.equal(fallback.compacted, true)
     assert.notEqual(fallback.speculative, true, '前缀版本变了不能采用旧摘要')
     assert.ok(
@@ -5918,7 +5918,7 @@ await check('agent: compaction summary carries host-generated sections plus the 
       agent.messages.push({ role: index % 2 === 0 ? 'user' : 'assistant', content: `m${index} ${'x'.repeat(400)}` })
     }
 
-    const result = await agent.maybeCompact({ force: true })
+    const result: any = await agent.maybeCompact({ force: true })
     assert.equal(result.compacted, true)
     const summary = result.messages[0].content
     assert.match(summary, /## 改过的文件/, '工件轨迹由宿主生成，不靠模型摘要')
@@ -6293,7 +6293,7 @@ await check('agent: open todos are recited at the tail of each round and survive
     assert.match(String(results[1].content), /\[待办\] 未完成 1 项（已完成 1 项）/, '复诵必须落在上下文近端')
     assert.match(String(results[1].content), /第二步/)
 
-    const compacted = await agent.maybeCompact({ force: true })
+    const compacted: any = await agent.maybeCompact({ force: true })
     assert.equal(compacted.compacted, true)
     assert.match(compacted.messages[0].content, /## 当前待办/, '压缩后的摘要必须带回待办')
     assert.match(compacted.messages[0].content, /第二步/)
@@ -8275,7 +8275,7 @@ await check('session: latest compact keeps checkpoint metadata and refuses a cor
     grants: { mode: 'default', unattended: false, unattendedGrant: [] },
   })
   assert.equal(view.messages.length, 2, '最新 compact 之后的消息仍要接上')
-  assert.deepEqual(view.messages.checkpoint, view.checkpoint, '恢复消息数组要带给 Agent 的压缩基线')
+  assert.deepEqual((view.messages as any).checkpoint, view.checkpoint, '恢复消息数组要带给 Agent 的压缩基线')
 
   // 更早的 compact 损坏不应阻止使用后面有效的最新快照；最新快照损坏才拒绝。
   const oldBadId = 'compact-old-bad'
@@ -8376,9 +8376,9 @@ await check('worktree: dirty worktrees are not force-deleted by default', async 
 
 await check('mcp: HTTP requests time out instead of hanging', async () => {
   const server = http.createServer(() => {})
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   try {
-    const client = new McpHttpClient({ name: 'hang', url: `http://127.0.0.1:${server.address().port}` })
+    const client = new McpHttpClient({ name: 'hang', url: `http://127.0.0.1:${(server.address() as any).port}` })
     await assert.rejects(() => client.request('ping', {}, 50), /timed out/)
   } finally {
     server.closeAllConnections?.()
@@ -8443,7 +8443,7 @@ await check('cli: --mock works without model credentials', async () => {
 
 await check('acp: server exposes health, agent card and runs', async () => {
   const runtime = await createRuntime({ cwd: root, enableMcp: false })
-  const server = await createAcpServer({
+  const server: any = await createAcpServer({
     cwd: root,
     config: { model: 'mock', mock: true },
     runtime,
@@ -8471,7 +8471,7 @@ await check('acp: server exposes health, agent card and runs', async () => {
 
 await check('acp: bearer token is enforced', async () => {
   const runtime = await createRuntime({ cwd: root, enableMcp: false })
-  const server = await createAcpServer({
+  const server: any = await createAcpServer({
     cwd: root,
     config: { model: 'mock', mock: true },
     runtime,
@@ -8492,7 +8492,7 @@ await check('acp: bearer token is enforced', async () => {
 
 await check('acp: SSE stream yields updates then completed', async () => {
   const runtime = await createRuntime({ cwd: root, enableMcp: false })
-  const server = await createAcpServer({
+  const server: any = await createAcpServer({
     cwd: root,
     config: { model: 'mock', mock: true },
     runtime,
@@ -8513,7 +8513,7 @@ await check('acp: SSE stream yields updates then completed', async () => {
 
 await check('acp: empty input is rejected with 400', async () => {
   const runtime = await createRuntime({ cwd: root, enableMcp: false })
-  const server = await createAcpServer({
+  const server: any = await createAcpServer({
     cwd: root,
     config: { model: 'mock', mock: true },
     runtime,
@@ -8839,11 +8839,11 @@ function acpChild({ cwd, env = {}, args = [] }) {
 await check('acp stdio: initialize and session/new', async () => {
   const client = acpChild({ cwd: root })
   try {
-    const init = await client.request('initialize', { protocolVersion: 1, clientCapabilities: {} })
+    const init: any = await client.request('initialize', { protocolVersion: 1, clientCapabilities: {} })
     assert.equal(init.result.protocolVersion, 1)
     assert.equal(init.result.agentInfo.name, 'geini')
 
-    const created = await client.request('session/new', { cwd: root })
+    const created: any = await client.request('session/new', { cwd: root })
     assert.match(created.result.sessionId, /^sess_/)
   } finally {
     await client.close()
@@ -8854,9 +8854,9 @@ await check('acp stdio: session/prompt streams updates then ends', async () => {
   const client = acpChild({ cwd: root })
   try {
     await client.request('initialize', { protocolVersion: 1 })
-    const created = await client.request('session/new', { cwd: root })
+    const created: any = await client.request('session/new', { cwd: root })
 
-    const done = await client.request('session/prompt', {
+    const done: any = await client.request('session/prompt', {
       sessionId: created.result.sessionId,
       prompt: [{ type: 'text', text: 'inspect the workspace' }],
     })
@@ -8878,7 +8878,7 @@ await check('acp stdio: tool_call notifications carry kind', async () => {
   const client = acpChild({ cwd: root })
   try {
     await client.request('initialize', { protocolVersion: 1 })
-    const created = await client.request('session/new', { cwd: root })
+    const created: any = await client.request('session/new', { cwd: root })
     await client.request('session/prompt', {
       sessionId: created.result.sessionId,
       prompt: [{ type: 'text', text: 'go' }],
@@ -8900,7 +8900,7 @@ await check('acp stdio: unsupported method returns -32601', async () => {
   const client = acpChild({ cwd: root })
   try {
     await client.request('initialize', { protocolVersion: 1 })
-    const response = await client.request('session/load', { sessionId: 'missing' })
+    const response: any = await client.request('session/load', { sessionId: 'missing' })
     assert.equal(response.error.code, -32601)
   } finally {
     await client.close()
@@ -8929,7 +8929,7 @@ await check('acp stdio: permission requested, rejection blocks the write', async
 
   try {
     await client.request('initialize', { protocolVersion: 1 })
-    const created = await client.request('session/new', { cwd: root })
+    const created: any = await client.request('session/new', { cwd: root })
     await client.request('session/prompt', {
       sessionId: created.result.sessionId,
       prompt: [{ type: 'text', text: 'write it' }],
@@ -9176,7 +9176,7 @@ await check('memory: compaction backs up and keeps pins under the cap', async ()
   await addMemory(dir, 'old pinned note #pin', { date: '2020-01-01' })
 
   const before = (await loadProjectMemory(dir)).length
-  const result = await compactMemory(dir, {
+  const result: any = await compactMemory(dir, {
     maxEntries: 3,
     retentionDays: 180,
     now: Date.parse('2026-06-01T00:00:00Z'),
@@ -9205,7 +9205,7 @@ await check('memory: compaction covers both scopes and skips healthy files', asy
       await addMemory(dir, `project ${index}`, { date: `2026-02-0${index + 1}` })
       await addMemory(dir, `global ${index}`, { date: `2026-02-0${index + 1}`, scope: 'global' })
     }
-    const result = await compactMemory(dir, { scope: 'all', maxEntries: 2, now: 0 })
+    const result: any = await compactMemory(dir, { scope: 'all', maxEntries: 2, now: 0 })
     assert.equal(result.results.length, 2)
     assert.deepEqual(result.results.map(item => item.scope), ['project', 'global'])
     for (const item of result.results) {
@@ -9216,7 +9216,7 @@ await check('memory: compaction covers both scopes and skips healthy files', asy
     assert.equal((await loadProjectMemory(dir)).length, 2)
     assert.equal((await loadGlobalMemory()).length, 2)
 
-    const quiet = await compactMemory(dir, { scope: 'all', maxEntries: 10, now: 0 })
+    const quiet: any = await compactMemory(dir, { scope: 'all', maxEntries: 10, now: 0 })
     assert.equal(quiet.changed, false)
     assert.ok(quiet.results.every(item => item.changed === false && item.backup === null))
 
@@ -9243,7 +9243,7 @@ await check('memory: compaction defaults to now and skips no-op plans', async ()
   const implicitFile = projectMemoryFile(implicitDir)
   await mkdir(path.dirname(implicitFile), { recursive: true })
   await writeFile(implicitFile, oldText)
-  const expired = await compactMemory(implicitDir, { retentionDays: 180, maxEntries: 1000 })
+  const expired: any = await compactMemory(implicitDir, { retentionDays: 180, maxEntries: 1000 })
   assert.equal(expired.changed, true)
   assert.equal(expired.after, 0)
   assert.ok(existsSync(expired.backup))
@@ -9255,7 +9255,7 @@ await check('memory: compaction defaults to now and skips no-op plans', async ()
   const explicitFile = projectMemoryFile(explicitDir)
   await mkdir(path.dirname(explicitFile), { recursive: true })
   await writeFile(explicitFile, oldText)
-  const kept = await compactMemory(explicitDir, { retentionDays: 180, maxEntries: 1000, now: 0 })
+  const kept: any = await compactMemory(explicitDir, { retentionDays: 180, maxEntries: 1000, now: 0 })
   assert.equal(kept.changed, false, 'now: 0 must skip expiry and leave the no-op plan unwritten')
   assert.equal(kept.backup, null)
   assert.match(await readFile(explicitFile, 'utf8'), /old unpinned note/)
@@ -9643,7 +9643,7 @@ await check('tui: slash opens command suggestions and accepts them', () => {
   filtered.commands = commandList()
   for (const char of '/mo') reduceTuiKey(filtered, char)
   assert.deepEqual(filtered.suggestions.map(command => command.name), ['mode', 'model', 'models'])
-  const selected = reduceTuiKey(filtered, '\r')
+  const selected: any = reduceTuiKey(filtered, '\r')
   assert.equal(selected.type, 'submit')
   assert.equal(selected.value, '/mode')
 
@@ -10063,7 +10063,7 @@ await check('tui: /mode argument completion offers and completes the modes', () 
 
   for (const char of 'pl') reduceTuiKey(state, char)
   assert.deepEqual(state.suggestions.map(item => item.value), ['plan'])
-  const submitted = reduceTuiKey(state, '\r')
+  const submitted: any = reduceTuiKey(state, '\r')
   assert.equal(submitted.type, 'submit')
   assert.equal(submitted.value, '/mode plan', '参数阶段回车提交完整命令')
 })
@@ -10437,7 +10437,7 @@ await check('/copy: the conversation flattens to readable plain text', () => {  
   assert.equal(lastAssistantText({ messages: [] }), '')
 })
 
-async function withFakeTui(fn, options = {}) {
+async function withFakeTui(fn, options: any = {}) {
   const { EventEmitter } = await import('node:events')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-tui-'))
   const stdin = new EventEmitter()
@@ -10810,7 +10810,7 @@ await check('tui: Termux fullscreen uses mouse mode by default and Alt+← enter
 })
 
 await check('tui: touch mode maps arrow swipes to scrolling instead of input history', () => {
-  const state = createTuiState()
+  const state: any = createTuiState()
   state.width = 40
   state.height = 14
   appendTuiTranscript(state, Array.from({ length: 60 }, (_, i) => `line ${i}`).join('\n'))
@@ -10956,7 +10956,7 @@ await check('clipboard: falls back to the next tool when one is missing', async 
   const attempts = []
   const fakeSpawn = command => {
     attempts.push(command)
-    const child = new EventEmitter()
+    const child: any = new EventEmitter()
     child.stdin = { on() {}, end() {} }
     setImmediate(() => (command === 'wl-copy' ? child.emit('error', new Error('ENOENT')) : child.emit('close', 0)))
     return child
@@ -10966,7 +10966,7 @@ await check('clipboard: falls back to the next tool when one is missing', async 
   assert.deepEqual(attempts, ['wl-copy', 'xclip'], '按顺序回退')
 
   const failing = command => {
-    const child = new EventEmitter()
+    const child: any = new EventEmitter()
     child.stdin = { on() {}, end() {} }
     setImmediate(() => child.emit('error', new Error('ENOENT')))
     return child
@@ -10979,7 +10979,7 @@ await check('clipboard: falls back to the next tool when one is missing', async 
   const winAttempts = []
   const winSpawn = command => {
     winAttempts.push(command)
-    const child = new EventEmitter()
+    const child: any = new EventEmitter()
     child.stdin = { on() {}, end() {} }
     setImmediate(() => child.emit('close', 0))
     return child
@@ -12223,7 +12223,7 @@ await check('web: 代码块右上角有复制按钮，点了把原文写进剪�
     const block = fragment.querySelector('.code-block')
     assert.ok(block, '代码块要有外框')
     assert.equal(block.getAttribute('data-lang'), 'js')
-    const button = block.querySelector('.code-head').querySelector('.code-copy')
+    const button: any = block.querySelector('.code-head').querySelector('.code-copy')
     assert.ok(button, '右上角要有复制按钮')
     assert.equal(button.textContent, '复制')
 
@@ -12243,7 +12243,7 @@ await check('web: 思维导图与其他图共用外框，复制/导出 SVG/PNG �
     const frame = fragment.querySelector('.mermaid-frame')
     assert.ok(frame, '导图要有统一外框')
     assert.equal(frame.getAttribute('data-type'), 'mindmap')
-    const button = frame.querySelector('.mermaid-head').querySelector('.mermaid-export')
+    const button: any = frame.querySelector('.mermaid-head').querySelector('.mermaid-export')
     assert.ok(button, '右上角要有导出按钮')
     assert.equal(button.textContent, '导出 SVG')
 
@@ -12256,13 +12256,13 @@ await check('web: 思维导图与其他图共用外框，复制/导出 SVG/PNG �
     assert.match(source, /主题/)
     assert.match(source, /分支A/)
 
-    const copy = frame.querySelector('.mermaid-copy')
+    const copy: any = frame.querySelector('.mermaid-copy')
     assert.ok(copy, '导图也要能复制源码')
     copy.click()
     await new Promise(resolve => setTimeout(resolve, 0))
     assert.match(dom.copied[0], /^root\(\(主题\)\)/, '复制的是原始 mermaid 源码')
 
-    const png = frame.querySelector('.mermaid-png')
+    const png: any = frame.querySelector('.mermaid-png')
     assert.equal(png.textContent, '导出 PNG')
     png.click()
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -12817,7 +12817,7 @@ await check('web ui: 手机软键盘弹出时页面按可视视口缩到键盘�
     }
   }
   const frames = []
-  const viewport = makeTarget()
+  const viewport: any = makeTarget()
   viewport.height = 800
   viewport.offsetTop = 0
   viewport.scale = 1
@@ -13174,17 +13174,17 @@ await check('web router: exact routes win over patterns and duplicate paths fail
 
 await check('web: auto port fallback moves to the next free port, explicit port stays strict', async () => {
   const blocker = net.createServer()
-  await new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     blocker.once('error', reject)
     blocker.listen(0, '127.0.0.1', resolve)
   })
-  const busyPort = blocker.address().port
+  const busyPort = (blocker.address() as any).port
   const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
   const config = { model: 'm', provider: 'anthropic', baseUrl: 'http://x', mock: true, permissionMode: 'default', maxContextTokens: 1000 }
   try {
     await assert.rejects(
       startGeiniWebServer({ cwd: root, config, runtime, port: busyPort }),
-      error => error?.code === 'EADDRINUSE',
+      (error: any) => error?.code === 'EADDRINUSE',
       '没有开启自动顺延时，占用端口必须照旧报错',
     )
     const server = await startGeiniWebServer({ cwd: root, config, runtime, port: busyPort, fallbackPorts: true })
@@ -13788,7 +13788,7 @@ await check('/models: picker 切换运行时配置、持久化并从下一轮使
       pricing: { input: 1, currency: 'cny' },
     }, { file })
 
-    const config = {
+    const config: any = {
       provider: 'openai',
       baseUrl: 'https://old.example.com',
       model: 'old',
@@ -15590,7 +15590,7 @@ await check('web ui: ACP panel lists, upserts and removes runners', async () => 
   const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
   const config = { provider: 'anthropic', baseUrl: 'http://127.0.0.1:1', model: 'm', apiKey: 'k', mock: true }
   const server = await startGeiniWebServer({ cwd: root, config, runtime, port: 0 })
-  const call = async (method, body) => {
+  const call = async (method, body = undefined) => {
     const response = await fetch(`${server.url}/api/acp`, {
       method,
       headers: { 'content-type': 'application/json' },
@@ -17963,7 +17963,7 @@ await check('install: posix launcher is a symlink to the repo script', async () 
     const launcher = path.join(repo, 'geini')
     await writeFile(launcher, '#!/bin/sh\nexec node "$0" "$@"\n')
     const created = []
-    const result = await installLauncher({
+    const result: any = await installLauncher({
       repoRoot: repo,
       entry: path.join(repo, 'bin', 'geini.ts'),
       platform: 'linux',
@@ -17990,7 +17990,7 @@ await check('install: the symlink points back at the repo launcher (posix)', asy
   try {
     const launcher = path.join(repo, 'geini')
     await writeFile(launcher, '#!/bin/sh\nexec node "$0" "$@"\n')
-    const result = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.ts'), platform: 'linux', dir: bin })
+    const result: any = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.ts'), platform: 'linux', dir: bin })
     assert.equal(await readlink(result.linkPath), launcher)
     const again = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.ts'), platform: 'linux', dir: bin })
     assert.equal(again.action, 'unchanged', 'installing twice must not rewrite the link')
@@ -18007,7 +18007,7 @@ await check('install: current-platform launcher is written once and stays idempo
     const entry = path.join(repo, 'bin', 'geini.ts')
     const platform = process.platform
     const node = process.execPath
-    const result = await installLauncher({ repoRoot: repo, entry, platform, dir: bin, node })
+    const result: any = await installLauncher({ repoRoot: repo, entry, platform, dir: bin, node })
     assert.equal(result.ok, true)
     assert.equal(result.action, 'created')
     assert.equal(result.kind, platform === 'win32' ? 'cmd' : 'sh')
@@ -18033,7 +18033,7 @@ await check('install: posix without a launcher script falls back to a sh shim', 
   const bin = await mkdtemp(path.join(tmpdir(), 'geini-bin-'))
   try {
     const entry = path.join(repo, 'bin', 'geini.ts')
-    const result = await installLauncher({ repoRoot: repo, entry, platform: 'linux', dir: bin, node: '/usr/bin/node' })
+    const result: any = await installLauncher({ repoRoot: repo, entry, platform: 'linux', dir: bin, node: '/usr/bin/node' })
     assert.equal(result.kind, 'sh')
     const text = await readFile(result.linkPath, 'utf8')
     assert.equal(text, `#!/bin/sh\n# geini launcher shim - generated by geini start.js, do not edit\nexec "/usr/bin/node" "${entry}" "$@"\n`)
@@ -18049,7 +18049,7 @@ await check('install: a foreign file at the target is left alone', async () => {
   try {
     const linkPath = path.join(bin, 'geini.cmd')
     await writeFile(linkPath, 'not ours\n')
-    const result = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.ts'), platform: 'win32', dir: bin })
+    const result: any = await installLauncher({ repoRoot: repo, entry: path.join(repo, 'bin', 'geini.ts'), platform: 'win32', dir: bin })
     assert.equal(result.ok, false)
     assert.equal(result.reason, 'occupied')
     assert.equal(await readFile(linkPath, 'utf8'), 'not ours\n', 'we never clobber someone else\'s file')
@@ -18129,7 +18129,7 @@ await check('browser: openFile reports missing handlers instead of pretending su
   const badChild = spawnChild()
   const bad = openFile('/tmp/demo.zzz', { platform: 'linux', run: () => badChild })
   badChild.emit('close', 1)
-  const failed = await bad
+  const failed: any = await bad
   assert.equal(failed.ok, false)
   assert.match(failed.error, /没有默认程序/, 'a non-zero opener exit means no default application')
 
@@ -18491,8 +18491,8 @@ await check('anthropic: prompt caching puts breakpoints on the stable prefix onl
   assert.equal(body.tools[0].cache_control, undefined, '前面的工具不重复打断点')
   assert.deepEqual(body.messages[2].content[0].cache_control, { type: 'ephemeral' }, '断点跟着最后一条消息走')
   assert.equal(body.messages[0].content, 'hi', '更早的消息保持原样')
-  assert.equal(messages[2].content[0].cache_control, undefined, '不能改写 agent 持有的原消息')
-  assert.equal(tools[1].cache_control, undefined, '不能改写原工具定义')
+  assert.equal((messages[2].content[0] as any).cache_control, undefined, '不能改写 agent 持有的原消息')
+  assert.equal((tools[1] as any).cache_control, undefined, '不能改写原工具定义')
 
   assert.equal(shouldCachePrompt({ baseUrl: 'https://gateway.example.com/v1' }), false, '非官方网关默认不打')
   assert.equal(shouldCachePrompt({ baseUrl: 'https://api.anthropic.com', promptCaching: 'off' }), false)
@@ -18540,8 +18540,8 @@ await check('anthropic: 网关拒绝 cache_control 时自动去断点重试并�
       }))
     })
   })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const baseUrl = `http://127.0.0.1:${server.address().port}`
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const baseUrl = `http://127.0.0.1:${(server.address() as any).port}`
   const payload = { system: 'sys', messages: [{ role: 'user', content: 'hi' }], tools: [] }
   try {
     const config = { provider: 'anthropic', apiKey: 'test-key', baseUrl, model: 'gw-model', promptCaching: 'on', maxTokens: 64 }
@@ -18585,10 +18585,10 @@ await check('anthropic: 流式请求同样享受去断点降级', async () => {
       res.end()
     })
   })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const config = {
     provider: 'anthropic', apiKey: 'test-key',
-    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    baseUrl: `http://127.0.0.1:${(server.address() as any).port}`,
     model: 'gw-model', promptCaching: 'on', maxTokens: 64,
   }
   try {
@@ -18691,7 +18691,7 @@ await check('ledger: compaction reports the messages it evicted', async () => {
         content: `message ${index} `.repeat(24),
       })
     }
-    const result = await agent.maybeCompact({ force: true })
+    const result: any = await agent.maybeCompact({ force: true })
     assert.equal(result.compacted, true)
     assert.ok(result.evicted.length > 0)
 
@@ -18949,7 +18949,7 @@ await check('characterization: a blocked prompt opens no turn', async () => {
     ledgerSink: (event, data) => events.push({ event, ...data }),
   })
   await agent.init()
-  agent.fireHooks = async () => ({ blocked: true, reason: 'blocked by characterization' })
+  agent.fireHooks = (async () => ({ blocked: true, reason: 'blocked by characterization' })) as any
   const result = await agent.send('blocked prompt')
   assert.deepEqual(result, { blocked: true, reason: 'blocked by characterization' })
   assert.equal(events.length, 0, '被钩子拒绝的请求不能产生 turn_start 或任何账本事件')
@@ -20128,7 +20128,7 @@ await check('memory: 压缩把过期条目移入冷层，recall 仍能检索到'
     await addMemory(dir, 'phone-camera 走 UDP 8002 广播发现设备', { date: '2026-12-01' })
 
     // 上限压到 1 条强制压缩：最新的一条留热层，另一条必须进冷层而不是消失。
-    const result = await compactMemory(dir, { scope: 'project', maxEntries: 1 })
+    const result: any = await compactMemory(dir, { scope: 'project', maxEntries: 1 })
     assert.equal(result.after, 1)
     assert.equal(result.archived, 1)
     assert.ok(existsSync(result.coldFile), '冷层文件已创建')
@@ -20304,7 +20304,7 @@ await check('builtin hooks: explicit remember writes the right scope once', asyn
   await rm(globalFile, { force: true })
   try {
     const config = { memoryAutoWrite: true }
-    const project = await runBuiltinHooks(
+    const project: any = await runBuiltinHooks(
       'UserPromptSubmit',
       { prompt: '记住：这个项目用 node test/verify.js 验证' },
       { cwd: dir, config },
@@ -20313,7 +20313,7 @@ await check('builtin hooks: explicit remember writes the right scope once', asyn
     assert.deepEqual(project.write, { scope: 'project', index: 1, chars: '这个项目用 node test/verify.js 验证'.length })
     assert.equal((await loadProjectMemory(dir))[0].text, '这个项目用 node test/verify.js 验证')
 
-    const global = await runBuiltinHooks(
+    const global: any = await runBuiltinHooks(
       'UserPromptSubmit',
       { prompt: '记住：全局偏好用中文回答' },
       { cwd: dir, config },
@@ -20322,7 +20322,7 @@ await check('builtin hooks: explicit remember writes the right scope once', asyn
     assert.equal(global.write.scope, 'global')
     assert.equal((await loadGlobalMemory())[0].text, '偏好用中文回答')
 
-    const english = await runBuiltinHooks(
+    const english: any = await runBuiltinHooks(
       'UserPromptSubmit',
       { prompt: 'remember: prefer pnpm' },
       { cwd: dir, config },
@@ -20332,12 +20332,12 @@ await check('builtin hooks: explicit remember writes the right scope once', asyn
 
     for (const prompt of ['记得跑测试', '你还记得上次那个 bug 吗？']) {
       const before = (await loadMemory(dir)).length
-      const result = await runBuiltinHooks('UserPromptSubmit', { prompt }, { cwd: dir, config })
+      const result: any = await runBuiltinHooks('UserPromptSubmit', { prompt }, { cwd: dir, config })
       assert.equal(result.context, '')
       assert.equal((await loadMemory(dir)).length, before)
     }
 
-    const secret = await runBuiltinHooks(
+    const secret: any = await runBuiltinHooks(
       'UserPromptSubmit',
       { prompt: '记住：sk-abcdefghijklmnopqrstuvwxyz' },
       { cwd: dir, config },
@@ -20346,7 +20346,7 @@ await check('builtin hooks: explicit remember writes the right scope once', asyn
     assert.equal(secret.skipped?.reason, 'secret')
     assert.equal((await loadProjectMemory(dir)).length, 2)
 
-    const duplicate = await runBuiltinHooks(
+    const duplicate: any = await runBuiltinHooks(
       'UserPromptSubmit',
       { prompt: '记住：这个项目用 node test/verify.js 验证' },
       { cwd: dir, config },
@@ -20354,14 +20354,14 @@ await check('builtin hooks: explicit remember writes the right scope once', asyn
     assert.match(duplicate.context, /已有等价记忆（项目 #1）/)
     assert.equal(duplicate.write, undefined)
 
-    const globalDuplicate = await runBuiltinHooks(
+    const globalDuplicate: any = await runBuiltinHooks(
       'UserPromptSubmit',
       { prompt: 'remember: 全局偏好用中文回答' },
       { cwd: dir, config },
     )
     assert.match(globalDuplicate.context, /已有等价记忆（全局 #1）/)
 
-    const off = await runBuiltinHooks(
+    const off: any = await runBuiltinHooks(
       'UserPromptSubmit',
       { prompt: '记住：关闭开关后不要写入' },
       { cwd: dir, config: { memoryAutoWrite: false } },
@@ -20381,20 +20381,20 @@ await check('builtin hooks: Stop compacts only above the cap', async () => {
   try {
     await addMemory(dir, 'one')
     await addMemory(dir, 'two')
-    const calm = await runBuiltinHooks('Stop', {}, { cwd: dir, config: { memoryMaxEntries: 10 } })
+    const calm: any = await runBuiltinHooks('Stop', {}, { cwd: dir, config: { memoryMaxEntries: 10 } })
     assert.deepEqual(calm.compacted, [])
     const before = await readdir(path.dirname(projectMemoryFile(dir)))
     assert.ok(!before.some(name => name.startsWith('memory.md.bak-')))
 
     await addMemory(dir, 'three')
-    const compacted = await runBuiltinHooks('Stop', {}, { cwd: dir, config: { memoryMaxEntries: 2 } })
+    const compacted: any = await runBuiltinHooks('Stop', {}, { cwd: dir, config: { memoryMaxEntries: 2 } })
     assert.equal(compacted.compacted.length, 1)
     assert.equal(compacted.compacted[0].scope, 'project')
     assert.equal(compacted.compacted[0].after, 2)
     const after = await readdir(path.dirname(projectMemoryFile(dir)))
     assert.ok(after.some(name => name.startsWith('memory.md.bak-')))
 
-    const off = await runBuiltinHooks(
+    const off: any = await runBuiltinHooks(
       'Stop',
       {},
       { cwd: dir, config: { memoryAutoCompact: false, memoryMaxEntries: 1 } },
@@ -20451,7 +20451,7 @@ await check('guard: inline code is inspected for destructive APIs, with a docume
 })
 
 await check('builtin hooks: PreToolUse guard runs before external hooks', async () => {
-  const deny = await runBuiltinHooks(
+  const deny: any = await runBuiltinHooks(
     'PreToolUse',
     { event: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'rm -rf node_modules' } },
     { cwd: process.cwd(), config: {} },
@@ -20459,7 +20459,7 @@ await check('builtin hooks: PreToolUse guard runs before external hooks', async 
   assert.equal(deny.blocked, true)
   assert.match(deny.reason, /内置安全守卫/)
 
-  const ask = await runBuiltinHooks(
+  const ask: any = await runBuiltinHooks(
     'PreToolUse',
     { event: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'git reset --hard' } },
     { cwd: process.cwd(), config: {} },
@@ -20644,7 +20644,7 @@ await check('provenance: every request fragment traces back to a session event',
 })
 
 await check('replay: a recorded session reproduces its transcript', async () => {
-  const { runReplay } = await import('./session-replay.js')
+  const { runReplay } = await import('./session-replay.ts')
   const snapshot = await runReplay()
   assert.match(snapshot.transcript, /^user: /)
   assert.deepEqual(snapshot.toolCalls, ['Glob', 'Read'])
@@ -21164,11 +21164,11 @@ await check('project profile: detects node and java commands from manifests', as
 
 await check('ports: check, find free port and list listeners', async () => {
   const server = net.createServer()
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  const livePort = server.address().port
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const livePort = (server.address() as any).port
   let listedWhileOpen = []
   try {
-    const opened = await checkPort({ port: livePort, timeoutMs: 2000 })
+    const opened: any = await checkPort({ port: livePort, timeoutMs: 2000 })
     assert.equal(opened.open, true)
     listedWhileOpen = await listListeningPorts()
     assert.ok(
@@ -21178,7 +21178,7 @@ await check('ports: check, find free port and list listeners', async () => {
   } finally {
     await new Promise(resolve => server.close(resolve))
   }
-  const closed = await checkPort({ port: livePort, timeoutMs: 300 })
+  const closed: any = await checkPort({ port: livePort, timeoutMs: 300 })
   assert.equal(closed.open, false)
 
   const freePort = await findFreePort()
@@ -21389,7 +21389,7 @@ const questionInput = {
 }
 
 const questionOf = input => {
-  const result = normalizeQuestion(input)
+  const result: any = normalizeQuestion(input)
   assert.equal(result.ok, true, `合法提问不该被拒：${result.reason ?? ''} ${result.hint ?? ''}`)
   return result.question
 }
@@ -21411,7 +21411,7 @@ await check('question: 校验拒绝越界选项数、推荐项数量、重复标
   assert.equal(OTHER_OPTION.label, '其他（自己输入）', '三个宿主共用同一份「其他」文案')
 
   const rejected = (input, reason) => {
-    const result = normalizeQuestion(input)
+    const result: any = normalizeQuestion(input)
     assert.equal(result.ok, false)
     assert.equal(result.reason, reason)
     assert.ok(result.hint, '拒绝时必须写清怎么改')
@@ -21475,7 +21475,7 @@ await check('question: label 结尾的「推荐」会识别成推荐项并从名
     [{ label: 'A（推荐）', recommended: false }, { label: 'B' }],
     [{ label: 'A（推荐）' }, { label: 'B（推荐）' }],
   ]) {
-    const result = normalizeQuestion({ question: 'q', options })
+    const result: any = normalizeQuestion({ question: 'q', options })
     assert.equal(result.ok, false)
     assert.equal(result.reason, 'recommended_count')
   }
@@ -21502,7 +21502,7 @@ await check('question: 答案归一化成四种形态并渲染成给模型的文
   assert.match(renderQuestionResult(question, free), /两个都要，先 Vite/)
 
   assert.deepEqual(normalizeAnswer(question, { kind: 'other', text: '  自己写  ' }), { kind: 'other', text: '自己写' })
-  const long = normalizeAnswer(question, { kind: 'other', text: 'x'.repeat(QUESTION_LIMITS.maxOtherChars + 50) })
+  const long: any = normalizeAnswer(question, { kind: 'other', text: 'x'.repeat(QUESTION_LIMITS.maxOtherChars + 50) })
   assert.equal(long.kind, 'other')
   assert.ok(long.text.length <= QUESTION_LIMITS.maxOtherChars, '超长自定义答案按上限截断而不是丢掉')
 
@@ -21529,7 +21529,7 @@ await check('question: 答案归一化成四种形态并渲染成给模型的文
 await check('question: Web 提交体拒绝越界序号、空文本与未知 kind', () => {
   const question = questionOf(questionInput)
   const rejected = (body, reason) => {
-    const result = normalizeQuestionAnswer(body, question)
+    const result: any = normalizeQuestionAnswer(body, question)
     assert.equal(result.ok, false)
     assert.equal(result.reason, reason)
     assert.ok(result.hint)
@@ -22005,7 +22005,7 @@ const questionWebPost = (server, route, body) =>
   })
 
 // 起一台带 mock 场景的 web server 并发起一次 /api/chat，返回 { server, chat, restore }。
-async function startQuestionWeb(scenario = questionWebScenario) {
+async function startQuestionWeb(scenario: any = questionWebScenario) {
   const webRoot = await mkdtemp(path.join(tmpdir(), 'geini-web-question-'))
   const scenarioFile = path.join(webRoot, 'scenario.json')
   await writeFile(scenarioFile, JSON.stringify(scenario))
@@ -22037,10 +22037,10 @@ async function startQuestionWeb(scenario = questionWebScenario) {
 await check('web question: 事件名已登记，越界序号与空文本被内核拒绝', () => {
   assert.equal(questionWebEvents.QUESTION, 'question')
   const question = questionOf(questionInput)
-  const outOfRange = normalizeQuestionAnswer({ kind: 'option', index: 9 }, question)
+  const outOfRange: any = normalizeQuestionAnswer({ kind: 'option', index: 9 }, question)
   assert.equal(outOfRange.ok, false)
   assert.equal(outOfRange.reason, 'index_out_of_range')
-  const emptyText = normalizeQuestionAnswer({ kind: 'other', text: '   ' }, question)
+  const emptyText: any = normalizeQuestionAnswer({ kind: 'other', text: '   ' }, question)
   assert.equal(emptyText.ok, false)
   assert.equal(emptyText.reason, 'empty_text')
 })
@@ -22291,8 +22291,8 @@ await check('acp stdio: 提问真的落到 session/request_permission，选项�
 
   try {
     await client.request('initialize', { protocolVersion: 1 })
-    const created = await client.request('session/new', { cwd: dir })
-    const done = await client.request('session/prompt', {
+    const created: any = await client.request('session/new', { cwd: dir })
+    const done: any = await client.request('session/prompt', {
       sessionId: created.result.sessionId,
       prompt: [{ type: 'text', text: '问用户用哪个构建工具' }],
     })
@@ -22683,7 +22683,7 @@ await check('assistant: Space 工具覆盖建/读/写/冲突，且只装在 Rout
     assert.match(await tool.run({ action: 'write', space: '发布检查', sections: { 最新进展: '脚本就位' }, revision }, ctx), /已写入/)
     await assert.rejects(
       () => tool.run({ action: 'write', space: '发布检查', sections: { 最新进展: '覆盖' }, revision: 'stale' }, ctx),
-      error => {
+      (error: any) => {
         assert.match(error.message, /SPACE_CONTEXT_CONFLICT/)
         assert.match(error.message, /脚本就位/, '冲突要把当前内容带回去')
         return true
@@ -23888,7 +23888,7 @@ await check('assistant: geini assistant -p 走一次性 Router，不挂起等待
   const scenarioFile = path.join(dir, 'scenario.json')
   await writeFile(scenarioFile, JSON.stringify([{ role: 'assistant', content: [{ type: 'text', text: '助理已收到' }] }]))
   try {
-    const result = await new Promise(resolve => {
+    const result: any = await new Promise(resolve => {
       const child = spawn(
         process.execPath,
         [
@@ -24593,21 +24593,21 @@ await check('permissions: acp stdio refuses elevated modes at startup, on sessio
         child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`)
       })
     try {
-      const elevated = await request(1, 'session/new', { cwd: base, modeId: 'bypassPermissions' })
+      const elevated: any = await request(1, 'session/new', { cwd: base, modeId: 'bypassPermissions' })
       assert.ok(elevated.error, '客户端请求高权限模式必须被拒')
       assert.match(elevated.error.message, /无人值守/)
 
-      const created = await request(2, 'session/new', { cwd: base })
+      const created: any = await request(2, 'session/new', { cwd: base })
       assert.ok(created.result?.sessionId, `默认模式应当能建会话：${JSON.stringify(created).slice(0, 200)}`)
 
-      const switched = await request(3, 'session/set_mode', {
+      const switched: any = await request(3, 'session/set_mode', {
         sessionId: created.result.sessionId,
         modeId: 'acceptEdits',
       })
       assert.ok(switched.error, 'set_mode 也不能抬高权限面')
       assert.match(switched.error.message, /无人值守/)
 
-      const narrowed = await request(4, 'session/set_mode', {
+      const narrowed: any = await request(4, 'session/set_mode', {
         sessionId: created.result.sessionId,
         modeId: 'plan',
       })
@@ -25159,7 +25159,7 @@ await check('web: mermaid 围栏渲染成带导出/复制按钮的图框', async
     const figure = frame.querySelector('.mermaid')
     assert.match(figure.getAttribute('data-svg'), /<svg xmlns=/, 'SVG 原文要挂在 data-svg 上（测试环境没有 DOMParser）')
 
-    const exportButton = frame.querySelector('.mermaid-export')
+    const exportButton: any = frame.querySelector('.mermaid-export')
     assert.equal(exportButton.textContent, '导出 SVG')
     exportButton.click()
     assert.equal(dom.anchors.length, 1, '导出走 <a download>')
@@ -25167,12 +25167,12 @@ await check('web: mermaid 围栏渲染成带导出/复制按钮的图框', async
     const exported = await dom.downloads[0].blob.text()
     assert.match(exported, /开始/)
 
-    const copyButton = frame.querySelector('.mermaid-copy')
+    const copyButton: any = frame.querySelector('.mermaid-copy')
     copyButton.click()
     await new Promise(resolve => setTimeout(resolve, 0))
     assert.match(dom.copied[0], /^flowchart TD/, '复制的是 mermaid 源码')
 
-    const pngButton = frame.querySelector('.mermaid-png')
+    const pngButton: any = frame.querySelector('.mermaid-png')
     assert.equal(pngButton.textContent, '导出 PNG')
     pngButton.click()
     await new Promise(resolve => setTimeout(resolve, 0))
@@ -26204,7 +26204,7 @@ await check('agent: 长会话周期性重申目标，验收标准落到环境验
     assert.equal((await ledgerOf(quiet)).some(event => event.event === 'goal_restate'), false, '间隔不足时不重申')
 
     // 压缩摘要要把目标一起带走：否则压缩一次，目标就彻底沉底。
-    const compacted = await drift.maybeCompact({ force: true })
+    const compacted: any = await drift.maybeCompact({ force: true })
     assert.equal(compacted.compacted, true)
     assert.match(compacted.messages[0].content, /## 会话目标/)
     assert.match(compacted.messages[0].content, /把登录流程改成 OAuth/)
@@ -26991,12 +26991,12 @@ await check('core: 并发调度按依赖提前启动下游，不做整层栅栏�
   await new Promise(resolve => setTimeout(resolve, 5))
   assert.ok(started.includes('a') && started.includes('b'), 'a 完成后 b 立刻启动，不等同批的 slow')
   releaseSlow()
-  const results = await pending
+  const results: any = await pending
   assert.deepEqual(results.map(item => item.id), ['slow', 'a', 'b'], '结果按输入顺序返回')
 
   const ran = []
   const skipped = []
-  const settled = await runTaskGraph(
+  const settled: any = await runTaskGraph(
     [
       { id: 'a', dependsOn: [] },
       { id: 'b', dependsOn: ['a'] },
@@ -27698,8 +27698,8 @@ await check('mcp: 工具清单缓存按配置签名与 TTL 生效，单服务器
 
     const http = await import('node:http')
     const server = http.createServer(() => {})
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-    const port = server.address().port
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const port = (server.address() as any).port
     try {
       const started = Date.now()
       const timed = await connectServers(
@@ -27863,7 +27863,7 @@ await check('model probe: Anthropic 地址自动尝试根路径与 Bearer 鉴权
 await check('providers: OpenCode 网关自动携带 x-opencode-session 与会话头，海外预设地址正确', async () => {
   const { providerHeaders } = await import('../core/api-url.ts')
   assert.deepEqual(providerHeaders('https://api.deepseek.com/anthropic'), {})
-  const headers = providerHeaders({ baseUrl: 'https://opencode.ai/inference/go/openai/v1', apiKey: 'sk-op' })
+  const headers: any = providerHeaders({ baseUrl: 'https://opencode.ai/inference/go/openai/v1', apiKey: 'sk-op' })
   assert.match(headers['x-opencode-session'], /\S+/)
   assert.equal(headers.authorization, 'Bearer sk-op')
 
@@ -28197,7 +28197,7 @@ await check('voice: TUI/REPL 的 /mic 与 /read 命令行为', async () => {
   const { CONFIG_FILE: configFile } = await import('../src/config.ts')
   const before = await readFile(configFile, 'utf8').catch(() => null)
   const output = []
-  const base = {
+  const base: any = {
     agent: { session: { id: 's-voice' }, mode: 'default', config: {}, cwd: process.cwd() },
     session: { id: 's-voice' },
     config: { voice: { provider: 'siliconflow' } },
@@ -28233,7 +28233,7 @@ await check('voice: TUI/REPL 的 /mic 与 /read 命令行为', async () => {
 
 await check('voice: TTS 流式 WAV 的哨兵长度字段会被修正为实际字节数', async () => {
   const { repairWavHeader } = await import('../src/voice.ts')
-  const build = ({ riff, data } = {}) => {
+  const build = ({ riff, data }: any = {}) => {
     const pcm = Buffer.alloc(320, 3)
     const wav = Buffer.alloc(44 + pcm.length)
     wav.write('RIFF', 0, 'ascii')
@@ -28327,9 +28327,9 @@ await check('voice: 安卓 Termux 录音选择 termux-microphone-record 并使�
       else res.end(JSON.stringify({ output: { text: '安卓语音' } }))
     })
   })
-  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
   try {
-    const port = upstream.address().port
+    const port = (upstream.address() as any).port
     const audio = Buffer.alloc(256, 1)
     const openai = await transcribeAudio(audio, {
       format: 'm4a',
@@ -28359,7 +28359,7 @@ await check('voice: 安卓 Termux 录音异步启动、-q 收尾并返回 m4a �
   const root = await mkdtemp(path.join(tmpdir(), 'geini-mic-test-'))
   const find = name => (name === 'termux-microphone-record' ? '/bin/termux-microphone-record' : null)
   const makeChild = () => {
-    const child = new EventEmitter()
+    const child: any = new EventEmitter()
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
     child.exitCode = null
@@ -28375,7 +28375,7 @@ await check('voice: 安卓 Termux 录音异步启动、-q 收尾并返回 m4a �
     let outFile = null
     const spawnImpl = (cmd, args) => {
       calls.push({ cmd, args })
-      const child = makeChild()
+      const child: any = makeChild()
       setImmediate(async () => {
         if (args[0] === '-q') {
           if (outFile) await writeFile(outFile, Buffer.alloc(1024, 7))
@@ -28417,7 +28417,7 @@ await check('voice: 安卓 Termux 录音异步启动、-q 收尾并返回 m4a �
     let cancelFile = null
     const cancelSpawn = (cmd, args) => {
       cancelCalls.push({ cmd, args })
-      const child = makeChild()
+      const child: any = makeChild()
       setImmediate(async () => {
         if (args[0] === '-q') {
           if (cancelFile) await writeFile(cancelFile, Buffer.alloc(512, 3))
@@ -28439,7 +28439,7 @@ await check('voice: 安卓 Termux 录音异步启动、-q 收尾并返回 m4a �
 
     // 启动失败（例如只装了 termux-api 包却没装 Termux:API 应用）要点名怎么补。
     const failSpawn = () => {
-      const child = makeChild()
+      const child: any = makeChild()
       setImmediate(() => {
         child.stderr.emit('data', Buffer.from('Termux:API app not installed\n'))
         child.exitCode = 1
@@ -28518,7 +28518,7 @@ await check('voice: 安卓播放 play-audio 启动失败时回退到 termux-medi
   const calls = []
   let infoCount = 0
   const makeChild = () => {
-    const child = new EventEmitter()
+    const child: any = new EventEmitter()
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
     child.exitCode = null
@@ -28530,7 +28530,7 @@ await check('voice: 安卓播放 play-audio 启动失败时回退到 termux-medi
   }
   const spawnImpl = (cmd, args) => {
     calls.push({ cmd, args })
-    const child = makeChild()
+    const child: any = makeChild()
     if (cmd === '/bin/play-audio') {
       // play-audio 立即失败（比如缺依赖或格式不支持），应回退到 termux-media-player。
       setImmediate(() => {
@@ -28580,7 +28580,7 @@ await check('voice: 安卓 Termux 播放异步开始、info 轮询到结束并�
   await writeFile(file, Buffer.alloc(1024, 0))
   const find = name => (name === 'termux-media-player' ? '/bin/termux-media-player' : null)
   const makeChild = () => {
-    const child = new EventEmitter()
+    const child: any = new EventEmitter()
     child.stdout = new EventEmitter()
     child.stderr = new EventEmitter()
     child.exitCode = null
@@ -28595,7 +28595,7 @@ await check('voice: 安卓 Termux 播放异步开始、info 轮询到结束并�
     let infoCount = 0
     const spawnImpl = (cmd, args) => {
       calls.push({ cmd, args })
-      const child = makeChild()
+      const child: any = makeChild()
       setImmediate(() => {
         if (args[0] === 'play') {
           child.stdout.emit('data', Buffer.from('Now Playing: speech.wav\n'))
@@ -28632,7 +28632,7 @@ await check('voice: 安卓 Termux 播放异步开始、info 轮询到结束并�
     const stopCalls = []
     const stopSpawn = (cmd, args) => {
       stopCalls.push({ cmd, args })
-      const child = makeChild()
+      const child: any = makeChild()
       setImmediate(() => {
         if (args[0] === 'info') child.stdout.emit('data', Buffer.from('Status: Playing\n'))
         child.exitCode = 0
@@ -28658,7 +28658,7 @@ await check('voice: 安卓 Termux 播放异步开始、info 轮询到结束并�
 
     // 启动失败把 Termux:API 的原因带出来，并清理临时文件。
     const failSpawn = () => {
-      const child = makeChild()
+      const child: any = makeChild()
       setImmediate(() => {
         child.stderr.emit('data', Buffer.from('Prepare failed.: status=0x1\n'))
         child.exitCode = 1
@@ -28739,8 +28739,8 @@ await check('voice: Web 语音端点保存配置，并走 OpenAI 与百炼两套
       res.end(JSON.stringify({ error: { message: 'not found' } }))
     })
   })
-  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
-  const upUrl = `http://127.0.0.1:${upstream.address().port}`
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  const upUrl = `http://127.0.0.1:${(upstream.address() as any).port}`
   const webRoot = await mkdtemp(path.join(tmpdir(), 'geini-voice-web-'))
   const config = {
     provider: 'anthropic',
@@ -29138,7 +29138,7 @@ await check('mcp stdio: structuredContent 透传、ping 服务端请求响应、
 
     // 工具定义必须把 ctx.signal 透传给 callTool：预取消的 signal 直接 AbortError，不发出请求。
     const preAborted = tools.find(tool => tool.name === 'mcp__p3s__slow')
-    await assert.rejects(() => preAborted.run({}, { signal: AbortSignal.abort(new Error('ctx signal test')) }), error => error?.name === 'AbortError')
+    await assert.rejects(() => preAborted.run({}, { signal: AbortSignal.abort(new Error('ctx signal test')) }), (error: any) => error?.name === 'AbortError')
     assert.equal(client.pending.size, 0)
 
     // 外部 signal 取消（等价 agent.abort() 透传 ctx.signal）
@@ -29146,7 +29146,7 @@ await check('mcp stdio: structuredContent 透传、ping 服务端请求响应、
     const cancelId = client.nextId
     const slowPromise = client.callTool('slow', {}, { signal: abortController.signal })
     setTimeout(() => abortController.abort(new Error('user cancelled test')), 40)
-    await assert.rejects(() => slowPromise, error => error?.name === 'AbortError')
+    await assert.rejects(() => slowPromise, (error: any) => error?.name === 'AbortError')
     await waitUntilPhase3(async () => (await readMarker()).includes(`cancel:${cancelId}:user cancelled test`))
     assert.equal(client.pending.size, 0, '取消后 pending 立即清理')
 
@@ -29192,7 +29192,7 @@ await check('mcp http: structuredContent、GET SSE 与流内 list_changed 通知
     const abortReqId = client.nextId
     const pending = client.callTool('slow', {}, { signal: abortController.signal })
     setTimeout(() => abortController.abort(), 60)
-    await assert.rejects(() => pending, error => error?.name === 'AbortError')
+    await assert.rejects(() => pending, (error: any) => error?.name === 'AbortError')
     await waitUntilPhase3(() => server.state.cancellations.some(item => item.requestId === abortReqId))
     await waitUntilPhase3(() => server.state.closedAborts >= 1, 4_000)
 
@@ -29495,8 +29495,8 @@ await check('otel: 默认关闭不静默外发、不导出 prompt/input 原文�
         res.end('{}')
       })
     })
-    await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve))
-    const endpointBase = `http://127.0.0.1:${httpServer.address().port}`
+    await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve))
+    const endpointBase = `http://127.0.0.1:${(httpServer.address() as any).port}`
     await writeFile(path.join(dir, 'note.txt'), 'file body FILE_SECRET_4455')
     const agent = new Agent({
       config: {
@@ -29603,7 +29603,7 @@ await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻�
   {
     // 无浏览器环境：用最小 DOM 节点验证 data-i18n-scope 的语境翻译与切回中文的恢复。
     const prevDocument = globalThis.document
-    globalThis.document = {}
+    globalThis.document = {} as any
     try {
       const scoped = { getAttribute: name => (name === 'data-i18n-scope' ? 'thinking' : null) }
       const span = {
@@ -29615,7 +29615,7 @@ await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻�
       }
       const textNode = { nodeType: 3, nodeValue: '关闭', parentElement: span }
       span.childNodes = [textNode]
-      webI18n.localizeDom(span)
+      webI18n.localizeDom(span as any)
       assert.equal(textNode.nodeValue, 'Off', 'data-i18n-scope="thinking" 下「关闭」译作 Off')
       webI18n.applyWebLanguage('zh', { root: span, persist: false })
       assert.equal(textNode.nodeValue, '关闭', '切回中文恢复原文')
@@ -30006,7 +30006,7 @@ await check('assistant runs: Web 看板接口鉴权、后台权限确认闭环�
   process.env.GEINI_MOCK_SCRIPT = scenarioFile
   const sseAbort = new AbortController()
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-  const until = async (fn, label = '', timeoutMs = 15000) => {
+  const until = async (fn, label: any = '', timeoutMs = 15000) => {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       const value = await fn()
@@ -30346,14 +30346,14 @@ await check('assistant phase2: 真实 git worktree 隔离、交接落盘、冲�
   const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
   const repo = await mkdtemp(path.join(tmpdir(), 'geini-wt-'))
   const canonicalRepo = await realpath(repo)
-  const initRepo = async (dir, files) => {
+  const initRepo = async (dir, files: any) => {
     await mkdir(dir, { recursive: true })
     git(dir, ['init', '-b', 'main'])
     git(dir, ['config', 'user.name', 'Verify Bot'])
     git(dir, ['config', 'user.email', 'verify@example.test'])
     git(dir, ['config', 'core.autocrlf', 'false'])
     git(dir, ['config', 'core.hooksPath', '.git/no-verify-hooks'])
-    for (const [name, content] of Object.entries(files)) await writeFile(path.join(dir, name), content, 'utf8')
+    for (const [name, content] of (Object.entries(files) as [string, any][])) await writeFile(path.join(dir, name), content, 'utf8')
     git(dir, ['add', '-A'])
     git(dir, ['commit', '-m', 'init'])
   }
@@ -30597,7 +30597,7 @@ await check('assistant phase2: validateTaskScopes、filterWorkerToolsForScope、
       writeHead: code => { statusCode = code },
       end: chunk => { bodyText = String(chunk ?? '') },
     }
-    await post.handler(req, res)
+    await post.handler(req, res, {} as any)
     assert.equal(statusCode, 200)
     const payload = JSON.parse(bodyText)
     assert.equal(payload.ok, false)
@@ -30619,14 +30619,14 @@ await check('assistant phase2: 真实 Worker 端到端（worktree 隔离+merge/a
   const { loadHandoffByRef } = await import('../src/assistant-handoff-store.ts')
 
   const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
-  const initRepo = async (dir, files) => {
+  const initRepo = async (dir, files: any) => {
     await mkdir(dir, { recursive: true })
     git(dir, ['init', '-b', 'main'])
     git(dir, ['config', 'user.name', 'Verify Bot'])
     git(dir, ['config', 'user.email', 'verify@example.test'])
     git(dir, ['config', 'core.autocrlf', 'false'])
     git(dir, ['config', 'core.hooksPath', '.git/no-verify-hooks'])
-    for (const [name, content] of Object.entries(files)) await writeFile(path.join(dir, name), content, 'utf8')
+    for (const [name, content] of (Object.entries(files) as [string, any][])) await writeFile(path.join(dir, name), content, 'utf8')
     git(dir, ['add', '-A'])
     git(dir, ['commit', '-m', 'init'])
   }

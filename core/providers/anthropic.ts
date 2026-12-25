@@ -177,7 +177,7 @@ async function sendMessages(config: any, { payload, stream, headers, signal }) {
   return retry
 }
 
-export async function callAnthropic(config: any, payload, signal) {
+export async function callAnthropic(config: any, payload, signal = undefined) {
   requireKey(config)
   const response = await sendMessages(config, { payload, stream: false, headers: requestHeaders(config), signal })
   if (!response.ok) {
@@ -277,7 +277,7 @@ function createAssembler(onDelta) {
   }
 }
 
-export async function callAnthropicStream(config: any, payload, onDelta, signal) {
+export async function callAnthropicStream(config: any, payload, onDelta = undefined, signal = undefined) {
   requireKey(config)
   const response = await sendMessages(config, {
     payload,

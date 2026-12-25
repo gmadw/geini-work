@@ -16,7 +16,7 @@ function parseToolArguments(text) {
   }
 }
 
-export function toChatMessages(messages, system) {
+export function toChatMessages(messages, system?) {
   const out = []
   if (system) out.push({ role: 'system', content: system })
 

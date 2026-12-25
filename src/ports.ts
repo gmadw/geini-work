@@ -23,7 +23,7 @@ export function checkPort({ host = '127.0.0.1', port, timeoutMs = 3000 }: any = 
 }
 
 export function findFreePort({ host = '127.0.0.1' }: any = {}) {
-  return new Promise((resolve, reject) => {
+  return new Promise<number>((resolve, reject) => {
     const server = net.createServer()
     server.unref()
     server.once('error', reject)

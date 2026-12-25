@@ -34,7 +34,7 @@ export const BUILTIN_COMMANDS = [
   { name: 'exit', args: '', description: 'quit' },
 ]
 
-export function commandList(runtime) {
+export function commandList(runtime?) {
   const custom = Object.entries((runtime?.commands ?? {}) as Record<string, any>).map(([name, command]) => ({
     name,
     args: '',

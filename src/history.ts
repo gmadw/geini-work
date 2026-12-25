@@ -121,7 +121,7 @@ export async function resolveProject({ id, path: rawPath }: any = {}, cwd) {
   return projectDir
 }
 
-export async function sessionAction({ id, action, title }, { cwd }) {
+export async function sessionAction({ id, action, title }: any, { cwd }) {
   assertSessionId(String(id ?? ''))
   const found = await Session.findWorkspace(String(id), { currentCwd: cwd })
   if (!found) throw new Error(`找不到会话 ${id}`)
@@ -147,7 +147,7 @@ export async function sessionAction({ id, action, title }, { cwd }) {
   return { id, projectDir, action, ...(await historySnapshot({ cwd })) }
 }
 
-export async function workspaceAction({ id, path: target, action, pinned }, { cwd }) {
+export async function workspaceAction({ id, path: target, action, pinned }: any, { cwd }) {
   const projectDir = await resolveProject({ id, path: target }, cwd)
   const workspace = await readWorkspace(projectDir)
   const affectsCurrent = samePath(workspace, cwd)

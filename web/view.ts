@@ -305,7 +305,7 @@ function turnApi(node, content, options: any = {}) {
   }
 }
 
-export function createAssistantTurn(options) {
+export function createAssistantTurn(options?) {
   const node = document.createElement('div')
   node.className = 'msg assistant'
 

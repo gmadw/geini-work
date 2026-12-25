@@ -16,7 +16,7 @@ function textBlockType(role) {
   return role === 'assistant' ? 'output_text' : 'input_text'
 }
 
-export function toResponsesInput(messages, system) {
+export function toResponsesInput(messages, system?) {
   const input = []
 
   for (const message of messages) {

@@ -4,7 +4,7 @@
 
 import { fileURLToPath } from 'node:url'
 
-const TAIL_HELPER = fileURLToPath(new URL('./tail-stdin.js', import.meta.url))
+const TAIL_HELPER = fileURLToPath(new URL('./tail-stdin.ts', import.meta.url))
 
 function tailCommand(count) {
   return `| "${process.execPath}" "${TAIL_HELPER}" ${count}`

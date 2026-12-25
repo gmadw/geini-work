@@ -59,7 +59,7 @@ async function withWorkerScenario(scenario, run) {
   }
 }
 
-function assistant(content, stopReason) {
+function assistant(content, stopReason = undefined) {
   return {
     role: 'assistant',
     content,

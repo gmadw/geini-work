@@ -128,7 +128,7 @@ await check('switching the main provider without a new key clears the old provid
 
 await check('provider switch clears the browser key field', async () => {
   // 直接读取项目源码，避免启动完整浏览器；这里验证切换分支本身的明确清空行为。
-  const providerSource = await readFile(new URL('../web/provider.js', import.meta.url), 'utf8')
+  const providerSource = await readFile(new URL('../web/provider.ts', import.meta.url), 'utf8')
   const body = providerSource.match(/function onTypeChange\(\) \{([\s\S]*?)\n  \}/)?.[1] ?? ''
   assert.match(body, /els\.apiKey\.value = ''/)
 })

@@ -47,7 +47,7 @@ function deriveInherited(source, picked) {
   return { initialInherited, initialHandoffs }
 }
 
-export function deriveRetrySpecs(source, taskId = '') {
+export function deriveRetrySpecs(source, taskId = ''): any {
   const picked = pickSourceTasks(source, taskId)
   const ids = new Set(picked.map(entry => entry.id))
   return {

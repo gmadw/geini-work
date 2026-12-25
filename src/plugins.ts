@@ -29,11 +29,11 @@ export async function loadPlugins() {
     throw error
   }
 
-  const plugins = []
-  const extraSkillDirs = []
-  const hooks = {}
-  const mcpServers = {}
-  const commands = {}
+  const plugins: any[] = []
+  const extraSkillDirs: any[] = []
+  const hooks: any = {}
+  const mcpServers: any = {}
+  const commands: any = {}
 
   for (const entry of entries) {
     if (!(await isDirectoryEntry(dir, entry))) continue
