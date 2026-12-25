@@ -2,11 +2,11 @@
 // 模型面板：左页是已登记的模型（web/model-registry.js），右页是添加/编辑一条。
 // 只依赖宿主注入的 api / onChanged，DOM 与事件都留在本模块内，app.js 不再膨胀。
 // 长度、思考强度、单价这些「调优参数」在 provider-tuning.js。
-import { showToast } from './view.js'
-import { createTuning } from './provider-tuning.js'
-import { PROVIDER_LABELS, createModelRegistry } from './model-registry.js'
-import { createBaseUrlMenu, DEFAULT_BASE_URLS, rewireUrl } from './base-url-menu.js'
-import { displayNameFor } from './model-name.js'
+import { showToast } from './view.ts'
+import { createTuning } from './provider-tuning.ts'
+import { PROVIDER_LABELS, createModelRegistry } from './model-registry.ts'
+import { createBaseUrlMenu, DEFAULT_BASE_URLS, rewireUrl } from './base-url-menu.ts'
+import { displayNameFor } from './model-name.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -57,7 +57,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
   }
   const VOICE_MISSING = { baseUrl: '接口地址', apiKey: 'API Key', asrModel: 'ASR 模型', ttsModel: 'TTS 模型', ttsVoice: 'TTS 音色' }
   let voiceInfo = null
-  let voicePresets = {}
+  let voicePresets: any = {}
 
   const tuning = createTuning()
   const registry = createModelRegistry({
@@ -76,7 +76,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
   })
 
   let defaults = { ...DEFAULT_BASE_URLS }
-  let configInfo = {}
+  let configInfo: any = {}
   let detected = []
   let tab = 'list'
   // 显示名称是我们替用户填的（还没被人手改过）时，换模型可以继续跟着改；人手写过的就不动。
@@ -112,7 +112,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     els.status.className = `provider-status${kind ? ` is-${kind}` : ''}`
   }
 
-  function switchTab(next, { focus = false } = {}) {
+  function switchTab(next, { focus = false }: any = {}) {
     urlMenu.close()
     // 时间菜单是 fixed 浮层，表单收起来不会跟着消失，切页前先收。
     tuning.closeMenus()
@@ -184,7 +184,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
 
   async function saveVoice() {
     if (!voice.provider) return
-    const body = {
+    const body: any = {
       provider: voice.provider.value,
       baseUrl: voice.baseUrl.value.trim(),
       asrModel: voice.asrModel.value.trim(),
@@ -262,7 +262,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     resetDetected()
   }
 
-  async function open(options = {}) {
+  async function open(options: any = {}) {
     const initial = options?.tab === 'voice' ? 'voice' : 'list'
     els.panel.classList.remove('hidden')
     els.model.setAttribute('aria-expanded', 'true')
@@ -288,7 +288,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     els.tabList.focus()
   }
 
-  function close({ focus = true } = {}) {
+  function close({ focus = true }: any = {}) {
     urlMenu.close()
     tuning.closeMenus()
     els.panel.classList.add('hidden')

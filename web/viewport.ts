@@ -13,10 +13,10 @@ export function viewportBox(win) {
   }
 }
 
-export function createViewportSync({ win = window, doc = document, onChange } = {}) {
+export function createViewportSync({ win = window, doc = document, onChange }: any = {}) {
   const root = doc?.documentElement
   if (!root) return () => {}
-  let pending = 0
+  let pending: any = 0
   const apply = () => {
     pending = 0
     const box = viewportBox(win)

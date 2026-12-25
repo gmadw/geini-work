@@ -2,7 +2,7 @@
 // 输入坞左边那两颗切换按钮：当前模型与思考强度。
 // 按钮上就是当前值，点开是一张自绘列表（与权限模式同一套行：名称 + 一句边界说明 + 勾选）。
 // 切换写回配置，下一轮生效；模型列表每次打开都现读，终端里改过 models.json 也看得见。
-import { icon, showToast } from './view.js'
+import { icon, showToast } from './view.ts'
 import { THINKING_HINTS, THINKING_LABELS, THINKING_LEVELS } from '/core/model-registry.ts'
 
 const $ = selector => document.querySelector(selector)
@@ -36,7 +36,7 @@ function buildOption({ value, name, hint, selected, mono = false }) {
 function createSwitch({ button, menu, onPick, render, beforeOpen = () => {} }) {
   const isOpen = () => !menu.classList.contains('hidden')
 
-  function close({ focus = false } = {}) {
+  function close({ focus = false }: any = {}) {
     if (!isOpen()) return
     menu.classList.add('hidden')
     button.setAttribute('aria-expanded', 'false')
@@ -95,14 +95,14 @@ function createSwitch({ button, menu, onPick, render, beforeOpen = () => {} }) {
     close({ focus: true })
     onPick(option.dataset.value)
   })
-  document.addEventListener('mousedown', event => {
+  document.addEventListener('mousedown', (event: any) => {
     if (isOpen() && !event.target.closest('.dock-switch-field')) close()
   })
 
   return { close, isOpen }
 }
 
-export function createDockSwitch({ api, onChanged, onAdvisorChanged = () => {} }) {
+export function createDockSwitch({ api, onChanged, onAdvisorChanged = () => {} }: any) {
   const els = {
     toggleButton: $('#dock-switch-toggle'),
     toggleLabel: $('#dock-switch-toggle-label'),
@@ -261,7 +261,7 @@ export function createDockSwitch({ api, onChanged, onAdvisorChanged = () => {} }
     },
   })
 
-  function setAdvisor(info = {}) {
+  function setAdvisor(info: any = {}) {
     advisor = {
       enabled: info.enabled === true,
       modelName: info.modelName ?? advisor.modelName ?? '',

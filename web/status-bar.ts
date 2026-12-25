@@ -1,7 +1,7 @@
 // 中间栏底部的状态栏：上下文占比（悬停看拆分）、输入 / 输出词元、缓存命中率、总费用。
 // 数字全部来自服务端账本的合计；还没有 usage 时显示「—」，绝不把未知画成 0。
 import { cacheHitRate, compactTokens, contextBreakdown, inputTotalOf } from '/core/ledger.ts'
-import { formatCost } from './format.js'
+import { formatCost } from './format.ts'
 
 const $ = selector => document.querySelector(selector)
 const DASH = '—'
@@ -20,7 +20,7 @@ export function createStatusBar() {
   const tip = $('#status-tip')
   const contextCell = $('#status-context-cell')
   const advisorCell = $('#status-advisor-cell')
-  let usage = {}
+  let usage: any = {}
   let advisorTimer = null
   let advisorHideTimer = null
   let advisorStartedAt = 0
@@ -47,7 +47,7 @@ export function createStatusBar() {
       row.className = 'status-tip-row'
       const name = document.createElement('span')
       name.className = 'status-tip-label'
-      name.textContent = label
+      name.textContent = String(label)
       const value = document.createElement('span')
       value.className = 'status-tip-value'
       const count = document.createElement('span')
@@ -79,7 +79,7 @@ export function createStatusBar() {
     advisorHideTimer = null
   }
 
-  function setAdvisor(event = {}) {
+  function setAdvisor(event: any = {}) {
     if (!advisorCell || !cells.advisor) return
     clearAdvisorTimer()
     if (event.phase === 'start') {

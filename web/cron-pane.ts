@@ -1,7 +1,7 @@
 
 // 右栏「定时任务」页：两个创建入口 + 已排期列表（每行可编辑、可删除）。
-import { icon, showToast } from './view.js'
-import { formatSchedule, jobState, shortDate, shortNext } from './cron-format.js'
+import { icon, showToast } from './view.ts'
+import { formatSchedule, jobState, shortDate, shortNext } from './cron-format.ts'
 
 const $ = selector => document.querySelector(selector)
 // 删除不可撤销：第一次点击只是把手，3 秒内再点一次才真删。

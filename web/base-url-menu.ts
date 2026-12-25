@@ -1,6 +1,6 @@
 // 接口地址右侧的厂商预设：点箭头展开，只列当前 API 类型能直连的 BASE URL。
 // 列表放在 fixed 浮层里，因为表单自己在 .pane-body 里滚动，绝对定位会被裁掉。
-import { icon } from './view.js'
+import { icon } from './view.ts'
 
 export const BASE_URL_GROUPS = [
   {
@@ -379,7 +379,7 @@ export function createBaseUrlMenu({ button, anchor = null, menu, protocol, curre
     menu.style.top = `${top}px`
   }
 
-  function close({ focus = false } = {}) {
+  function close({ focus = false }: any = {}) {
     if (!isOpen()) return
     menu.classList.add('hidden')
     button.setAttribute('aria-expanded', 'false')

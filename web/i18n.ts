@@ -11,14 +11,14 @@ import {
   translatePhrase,
 } from '../core/i18n.ts'
 
-import { WEB_PHRASES } from './i18n-zh-en.js'
-import { WEB_PHRASES_2 } from './i18n-zh-en-2.js'
-import { WEB_APP_PHRASES } from './i18n-app.js'
-import { WEB_APP_PHRASES_2 } from './i18n-app-2.js'
-import { WEB_EXTRA_PHRASES } from './i18n-extra.js'
-import { WEB_EXTRA_PHRASES_2 } from './i18n-extra-2.js'
-import { WEB_TIMELINE_PHRASES } from './i18n-timeline.js'
-import { WEB_WORKSPACE_PHRASES } from './i18n-workspaces.js'
+import { WEB_PHRASES } from './i18n-zh-en.ts'
+import { WEB_PHRASES_2 } from './i18n-zh-en-2.ts'
+import { WEB_APP_PHRASES } from './i18n-app.ts'
+import { WEB_APP_PHRASES_2 } from './i18n-app-2.ts'
+import { WEB_EXTRA_PHRASES } from './i18n-extra.ts'
+import { WEB_EXTRA_PHRASES_2 } from './i18n-extra-2.ts'
+import { WEB_TIMELINE_PHRASES } from './i18n-timeline.ts'
+import { WEB_WORKSPACE_PHRASES } from './i18n-workspaces.ts'
 registerPhrases(WEB_PHRASES)
 registerPhrases(WEB_WORKSPACE_PHRASES)
 registerPhrases(WEB_PHRASES_2)
@@ -27,7 +27,7 @@ registerPhrases(WEB_APP_PHRASES_2)
 registerPhrases(WEB_EXTRA_PHRASES)
 registerPhrases(WEB_EXTRA_PHRASES_2)
 registerPhrases(WEB_TIMELINE_PHRASES)
-import { translateEnglishCore, translateWebText } from './i18n-patterns.js'
+import { translateEnglishCore, translateWebText } from './i18n-patterns.ts'
 
 export { translateWebText }
 
@@ -180,7 +180,7 @@ function handleRecords(records) {
   }
 }
 
-export function initWebI18n({ root = document.body } = {}) {
+export function initWebI18n({ root = document.body }: any = {}) {
   const stored = parseLanguage(localStorage.getItem(STORAGE_KEY))
   if (stored) setLanguage(stored)
   localizeDom(root)
@@ -197,7 +197,7 @@ export function initWebI18n({ root = document.body } = {}) {
   return getLanguage()
 }
 
-export function applyWebLanguage(language, { root = document.body, persist = true } = {}) {
+export function applyWebLanguage(language, { root = document.body, persist = true }: any = {}) {
   const parsed = parseLanguage(language)
   if (!parsed) return getLanguage()
   setLanguage(parsed)

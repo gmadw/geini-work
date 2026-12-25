@@ -1,8 +1,8 @@
 // 右栏「工作区」看板控制器：维护 EventSource 实时订阅、看板动作 API 与本地交互状态。
 // DOM 渲染在 workspace-board-view.js；文案统一用 t() 生成，不依赖文本节点替换。
 import { t } from '../core/i18n.ts'
-import { icon, showToast } from './view.js'
-import { captureFocusState, labelOf, paintBadge, renderBoard, summaryText } from './workspace-board-view.js'
+import { icon, showToast } from './view.ts'
+import { captureFocusState, labelOf, paintBadge, renderBoard, summaryText } from './workspace-board-view.ts'
 
 const RUN_KEYS = { queued: '排队中', running: '运行中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断' }
 const SAFE_ID = /^[A-Za-z0-9._-]+$/
@@ -142,7 +142,7 @@ export function createWorkspaceBoard({ root, api, getSessionId }) {
     onToggleContinue(key) {
       ui.continueKey = ui.continueKey === key ? '' : key
       renderBoard(els, snap, ui, actions)
-      if (ui.continueKey) listBox.querySelector('.ws-input')?.focus()
+      if (ui.continueKey) (listBox.querySelector('.ws-input') as any)?.focus()
     },
   }
 
@@ -176,7 +176,7 @@ export function createWorkspaceBoard({ root, api, getSessionId }) {
     if (changed && active) refresh({ manual: false })
   }
 
-  async function refresh({ manual = false } = {}) {
+  async function refresh({ manual = false }: any = {}) {
     const seq = ++reqSeq
     const restoreRefreshFocus = document.activeElement === refreshBtn
     refreshBtn.disabled = true

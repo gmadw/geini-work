@@ -2,7 +2,7 @@
 import { sseMessages } from '/core/sse.ts'
 import { WEB_EVENTS as E } from '/core/protocol.ts'
 import { commandPrompt, parseCommand } from '/core/commands.ts'
-import { toolLabel } from './format.js'
+import { toolLabel } from './format.ts'
 import {
   copyText,
   createAgentTurn,
@@ -16,21 +16,21 @@ import {
   renderSessions,
   setSpeakButton,
   showToast,
-} from './view.js'
-import { MicRecorder } from './voice.js'
-import { createSidePanel } from './panel.js'
-import { createQuestionCard } from './question.js'
-import { createProviderPanel } from './provider.js'
-import { createAcpPanel } from './acp.js'
-import { createCronModal } from './cron-modal.js'
-import { createDockSwitch } from './dock-switch.js'
-import { createHeadClusters } from './head-clusters.js'
-import { createStatusBar } from './status-bar.js'
-import { isLongPaste, normalizePastedDocument, pasteDocumentName } from './paste-doc.js'
-import { createViewportSync } from './viewport.js'
-import { initTheme, flipTheme } from './theme.js'
+} from './view.ts'
+import { MicRecorder } from './voice.ts'
+import { createSidePanel } from './panel.ts'
+import { createQuestionCard } from './question.ts'
+import { createProviderPanel } from './provider.ts'
+import { createAcpPanel } from './acp.ts'
+import { createCronModal } from './cron-modal.ts'
+import { createDockSwitch } from './dock-switch.ts'
+import { createHeadClusters } from './head-clusters.ts'
+import { createStatusBar } from './status-bar.ts'
+import { isLongPaste, normalizePastedDocument, pasteDocumentName } from './paste-doc.ts'
+import { createViewportSync } from './viewport.ts'
+import { initTheme, flipTheme } from './theme.ts'
 import { getLanguage, parseLanguage } from '/core/i18n.ts'
-import { applyWebLanguage, initWebI18n, localizeDom, translateWebText } from './i18n.js'
+import { applyWebLanguage, initWebI18n, localizeDom, translateWebText } from './i18n.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -120,7 +120,7 @@ languageToggle: $('#language-toggle'),
   qnavCount: $('#qnav-count'),
 }
 
-const state = {
+const state: any = {
   busy: false,
   connected: false,
   ready: false,
@@ -299,7 +299,7 @@ const questionCard = createQuestionCard({
 
 // 模型面板与输入坞那两颗切换按钮改的都是服务端配置：这里只负责把结果画回按钮。
 // 顶栏那枚胶囊只写「模型设置」，当前用的是哪个模型交给输入坞那两颗按钮去显示。
-function paintModel(info = {}) {
+function paintModel(info: any = {}) {
   state.model = info.model ?? state.model
   state.modelName = info.modelName ?? state.modelName
   if (info.thinking) state.thinking = info.thinking
@@ -310,7 +310,7 @@ function paintModel(info = {}) {
   if (info.maxContextTokens !== undefined) statusBar.setLimit(info.maxContextTokens)
 }
 
-function paintAdvisor(info = {}) {
+function paintAdvisor(info: any = {}) {
   dockSwitch.setAdvisor(info)
 }
 
@@ -352,14 +352,14 @@ function setMicUi(mode = 'idle', label = '') {
   }
 }
 
-function paintVoice(info = {}) {
+function paintVoice(info: any = {}) {
   if (!info || typeof info !== 'object') return
   state.voice = info
   if (els.mic && !mic.recorder && !state.transcribing) setMicUi('idle')
 }
 
 // 浏览器端录音会话；recorder 非空即正在录，上限秒数来自配置（1–60）。
-const mic = { recorder: null, since: 0, timer: 0, limit: 10000 }
+const mic: any = { recorder: null, since: 0, timer: 0, limit: 10000 }
 
 function stopMicClock() {
   if (mic.timer) clearInterval(mic.timer)
@@ -582,7 +582,7 @@ const statusBar = createStatusBar()
 
 // 输入坞的两组动作（模型/思考/顾问、插队/停止）：收不收折由 CSS 的容器查询按输入坞宽度决定，
 // 这里只管点开的那张卡片。宽输入坞下卡片根节点是 display: contents，开合状态不参与布局。
-const dockClusters = [...document.querySelectorAll('.dock-cluster')].map(group => {
+const dockClusters = [...(document.querySelectorAll('.dock-cluster') as any)].map((group: any) => {
   const toggle = group.querySelector('.dock-cluster-toggle')
   const tray = group.querySelector('.dock-cluster-tray')
 
@@ -600,7 +600,7 @@ const dockClusters = [...document.querySelectorAll('.dock-cluster')].map(group =
 
   toggle.addEventListener('click', () => (group.dataset.open === 'true' ? close() : open()))
   // 卡片是浮层：Tab 走出去就收起。点在卡片空白处（焦点落到 body）不算走出去。
-  tray.addEventListener('focusout', event => {
+  tray.addEventListener('focusout', (event: any) => {
     if (!event.relatedTarget || group.contains(event.relatedTarget)) return
     close()
   })
@@ -614,7 +614,7 @@ function closeDockClusters() {
   for (const cluster of dockClusters) cluster.close()
 }
 
-document.addEventListener('mousedown', event => {
+document.addEventListener('mousedown', (event: any) => {
   if (event.target.closest('.dock-cluster')) return
   closeDockClusters()
 })
@@ -622,7 +622,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') closeDockClusters()
 })
 // 插队与停止只在这一轮运行里有意义：点完就收起，别把卡片留在正文上方。
-runCluster?.tray.addEventListener('click', event => {
+runCluster?.tray.addEventListener('click', (event: any) => {
   if (event.target.closest('.btn')) runCluster.close()
 })
 
@@ -637,7 +637,7 @@ if (dockBox && dockClusters.length) {
 
 // 会话标题下面那行是工作区路径，点一下用系统文件管理器打开它。
 // 归档、断连这类「显示的不是当前工作区」的状态下按钮保持禁用。
-function paintWorkspacePath(text, { actionable = true } = {}) {
+function paintWorkspacePath(text, { actionable = true }: any = {}) {
   els.sessionSub.textContent = text
   const canOpen = actionable && Boolean(state.cwd)
   els.threadPath.disabled = !canOpen
@@ -670,13 +670,13 @@ function readToken() {
 }
 
 function headers(json = false) {
-  const out = {}
+  const out: any = {}
   if (json) out['content-type'] = 'application/json'
   if (state.token) out.authorization = `Bearer ${state.token}`
   return out
 }
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body }: any = {}) {
   const response = await fetch(path, {
     method,
     headers: headers(body !== undefined),
@@ -699,7 +699,7 @@ async function extensions() {
   }
 }
 
-async function toggleExtension(type, name, enabled, { selected = false, description = '', tools = 0 } = {}) {
+async function toggleExtension(type, name, enabled, { selected = false, description = '', tools = 0 }: any = {}) {
   const payload = await api('/api/extensions', {
     method: 'POST',
     body: { type, name, enabled, selected: enabled && selected },
@@ -779,7 +779,7 @@ function taskOf(id = state.sessionId) {
 }
 
 // 记下某个会话的任务状态；只有它正好是当前这一页时才动输入区。
-function markTask(id, running, extra = {}) {
+function markTask(id, running, extra: any = {}) {
   if (!id) return null
   const task = { ...(state.tasks.get(id) ?? {}), ...extra, id, running }
   state.tasks.set(id, task)
@@ -804,7 +804,7 @@ function syncTaskList(list) {
   if (running.size > 0) scheduleTaskWatch()
 }
 
-let taskWatch = 0
+let taskWatch: any = 0
 
 // 后台任务结束、或别的浏览器开了任务时，侧边栏要自己跟上。
 function scheduleTaskWatch() {
@@ -878,7 +878,7 @@ function toggleSidebar(force) {
   syncOverlay()
 }
 
-function togglePanel(force) {
+function togglePanel(force?) {
   const open = force ?? (roomy()
     ? els.shell.classList.contains('no-panel')
     : !els.shell.classList.contains('panel-open'))
@@ -909,7 +909,7 @@ function readRails() {
     stored = JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? 'null')
   } catch {
   }
-  const out = {}
+  const out: any = {}
   for (const [name, spec] of Object.entries(RAILS)) {
     const raw = stored?.[name]
     const value = typeof raw === 'number' ? Math.round(raw) : NaN
@@ -936,7 +936,7 @@ function fitRails() {
   }
 }
 
-function paintRails({ persist = false } = {}) {
+function paintRails({ persist = false }: any = {}) {
   const fit = fitRails()
   for (const [name, spec] of Object.entries(RAILS)) {
     els.shell.style.setProperty(spec.track, `${fit[name]}px`)
@@ -1024,7 +1024,7 @@ function scrollToBottom(force = false) {
 
 els.jumpLatest.addEventListener('click', () => scrollToBottom(true))
 
-function questionNodes() {
+function questionNodes(): any[] {
   return Array.from(els.log.querySelectorAll('.msg.user'))
 }
 
@@ -1034,7 +1034,7 @@ function questionText(node) {
 }
 
 function jumpToQuestion(index) {
-  const node = questionNodes()[index]
+  const node: any = questionNodes()[index]
   if (!node) return
   const top = els.log.scrollTop + node.getBoundingClientRect().top - els.log.getBoundingClientRect().top - 24
   els.log.scrollTo({ top: Math.max(0, top), behavior: 'smooth' })
@@ -1108,7 +1108,7 @@ function scheduleQnavPaint() {
   })
 }
 
-function clearLog({ keepProgress = false } = {}) {
+function clearLog({ keepProgress = false }: any = {}) {
   els.log.replaceChildren()
   state.turn = null
   state.openToolHost = null
@@ -1574,7 +1574,7 @@ function failedToolIds(messages) {
   return failed
 }
 
-function renderMessages(messages, { keepProgress = false, timeline = [], produced = [], turns = [] } = {}) {
+function renderMessages(messages, { keepProgress = false, timeline = [], produced = [], turns = [] }: any = {}) {
   // 切会话/重建时间线时上一段朗读已经不再对应页面内容，先停掉。
   stopSpeaking()
   clearLog({ keepProgress })
@@ -2100,7 +2100,7 @@ function openModeMenu() {
   current?.focus()
 }
 
-function closeModeMenu({ focus = false } = {}) {
+function closeModeMenu({ focus = false }: any = {}) {
   if (!modeMenuOpen()) return
   els.modeMenu.classList.add('hidden')
   els.mode.setAttribute('aria-expanded', 'false')
@@ -2282,7 +2282,7 @@ function assistantNote(info) {
   })
 }
 
-async function toggleAssistant(force) {
+async function toggleAssistant(force?) {
   const next = typeof force === 'boolean' ? force : !state.assistant
   try {
     assistantNote(absorbRegistry(await api('/api/assistant', { method: 'POST', body: { on: next } })))
@@ -2292,7 +2292,7 @@ async function toggleAssistant(force) {
   }
 }
 
-async function toggleAssistantAutonomy(force) {
+async function toggleAssistantAutonomy(force?) {
   const next = typeof force === 'boolean' ? force : !state.assistantAutonomy
   try {
     assistantNote(absorbRegistry(await api('/api/assistant', { method: 'POST', body: { autonomy: next } })))
@@ -2615,7 +2615,7 @@ function setAttachTarget(target) {
   resetAttachSize()
 }
 
-function closeAttach({ focus = false } = {}) {
+function closeAttach({ focus = false }: any = {}) {
   if (!state.attachOpen) return
   const target = state.attachTarget
   state.attachOpen = false
@@ -2630,7 +2630,7 @@ function closeAttach({ focus = false } = {}) {
   }
 }
 
-async function openAttach(panel, { target = 'chat' } = {}) {
+async function openAttach(panel?, { target = 'chat' }: any = {}) {
   if (state.busy && target !== 'cron') return
   closePalette()
   setAttachTarget(target)
@@ -2653,7 +2653,7 @@ async function openAttach(panel, { target = 'chat' } = {}) {
   else loadAttachData({ silent: true })
 }
 
-async function loadAttachData({ silent = false, force = false } = {}) {
+async function loadAttachData({ silent = false, force = false }: any = {}) {
   if (state.attachLoading && !force) return
   const token = ++state.attachRequest
   if (!silent) {
@@ -2689,14 +2689,14 @@ function activateAttachPanel(kind) {
   if (kind === 'recall') ensureRecall()
 }
 
-function attachNode(tag, className, text) {
+function attachNode(tag, className, text?) {
   const node = document.createElement(tag)
   if (className) node.className = className
   if (text !== undefined) node.textContent = text
   return node
 }
 
-function attachPanelHead(title, note) {
+function attachPanelHead(title, note?) {
   const head = attachNode('div', 'attach-panel-head')
   head.append(attachNode('span', 'attach-panel-title', title))
   if (note) head.append(attachNode('span', 'attach-panel-note', note))
@@ -3021,7 +3021,7 @@ async function loadRecall(target) {
 }
 
 // 读一份会话：服务端把它写进本次会话上下文，这里只把结果说清楚。
-async function readSessionArchive(path, name) {
+async function readSessionArchive(path, name?) {
   if (state.recallBusy) return null
   state.recallBusy = true
   state.recallError = ''
@@ -4228,7 +4228,7 @@ async function runCommand(raw) {
   }
 }
 
-async function changeDirectory(path, { keep = false } = {}) {
+async function changeDirectory(path, { keep = false }: any = {}) {
   if (!keep) detachStream()
   try {
     const result = await api('/api/cwd', { method: 'POST', body: { path, keep } })
@@ -4443,7 +4443,7 @@ async function handleHistoryAction(dataset) {
     'workspace-delete': 'delete',
     'workspace-new-task': 'new-task',
   }
-  const body = sessionRoutes[action] ? { id } : { path: path || undefined, id: path ? undefined : id }
+  const body: any = sessionRoutes[action] ? { id } : { path: path || undefined, id: path ? undefined : id }
   if (action === 'session-rename') {
     const current = findHistorySession(id)?.title ?? ''
     const name = window.prompt('新的会话标题', current)
@@ -4793,7 +4793,7 @@ els.input.addEventListener('keydown', event => {
   }
 })
 
-document.addEventListener('mousedown', event => {
+document.addEventListener('mousedown', (event: any) => {
   if (
     state.attachOpen &&
     !event.target.closest('#attach') &&
@@ -4816,7 +4816,7 @@ document.addEventListener('keydown', event => {
     return
   }
   if (event.key === '/' && !meta && !event.altKey && !event.isComposing) {
-    const active = document.activeElement
+    const active: any = document.activeElement
     const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
     if (!typing && els.workspace.classList.contains('hidden') && !providerPanel.isOpen() && !acpPanel.isOpen() && !cronModal.isOpen() && !modeMenuOpen() && !dockSwitch.menuOpen() && !state.busy) {
       event.preventDefault()

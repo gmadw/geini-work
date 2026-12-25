@@ -12,6 +12,7 @@
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": true,
+    "paths": { "/core/*": ["./core/*"] },
     "skipLibCheck": true
   },
   "include": [

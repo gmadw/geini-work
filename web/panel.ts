@@ -1,10 +1,10 @@
 // 右侧检视栏：上方是产出文件，下方在「技能 / MCP」与文件预览之间切换。
 // 工具事件与当前目录由 app.js 转交进来，这里只负责这一栏自己的 DOM 与状态。
-import { icon, showToast } from './view.js'
-import { createProgressView } from './progress-view.js'
-import { highlight, languageOf } from './highlight.js'
-import { createCronPane } from './cron-pane.js'
-import { createWorkspaceBoard } from './workspace-board.js'
+import { icon, showToast } from './view.ts'
+import { createProgressView } from './progress-view.ts'
+import { highlight, languageOf } from './highlight.ts'
+import { createCronPane } from './cron-pane.ts'
+import { createWorkspaceBoard } from './workspace-board.ts'
 
 const WRITE_TOOLS = new Set(['Write', 'Edit'])
 const TOOL_LABELS = { Write: '写入', Edit: '编辑' }
@@ -51,7 +51,7 @@ function writeRatio(value) {
   }
 }
 
-function node(tag, className, text) {
+function node(tag, className, text?) {
   const element = document.createElement(tag)
   if (className) element.className = className
   if (text !== undefined) element.textContent = text
@@ -186,7 +186,7 @@ export function createSidePanel({
   })
   const workspaceBoard = createWorkspaceBoard({ root, api, getSessionId })
 
-  function setTab(next, { focus = false } = {}) {
+  function setTab(next, { focus = false }: any = {}) {
     tab = TABS.includes(next) ? next : 'output'
     root.dataset.tab = tab
     for (const name of TABS) {
@@ -275,7 +275,7 @@ export function createSidePanel({
 
   // full = 服务端给的是整份清单（临时文件与被删掉的文件已经不在里面）：
   // 本地也要跟着消失，否则只做过增量的右栏会一直挂着那一行。
-  function mergeFiles(list, { full = false } = {}) {
+  function mergeFiles(list, { full = false }: any = {}) {
     if (!Array.isArray(list)) return
     let changed = false
     if (full) {
@@ -444,7 +444,7 @@ export function createSidePanel({
     }
   }
 
-  function extensionRow({ name, desc, on = false, error = false, type }) {
+  function extensionRow({ name, desc, on = false, error = false, type }: any) {
     const item = node('li', `ext-row${on ? ' is-on' : ''}${error ? ' is-error' : ''}`)
     item.title = desc ? `${name} · ${desc}` : name
     const text = node('span', 'ext-text')
@@ -649,7 +649,7 @@ export function createSidePanel({
     const menu = node('div', 'ext-pick-menu')
     menu.setAttribute('role', 'menu')
     for (const [label, mode] of [['选择文件夹…', 'folder'], ['选择 .zip 文件…', 'zip']]) {
-      const item = node('button', 'ext-pick-item', label)
+      const item: any = node('button', 'ext-pick-item', label)
       item.type = 'button'
       item.setAttribute('role', 'menuitem')
       item.addEventListener('click', event => {
@@ -698,14 +698,14 @@ export function createSidePanel({
   async function collectEntry(entry, prefix, out) {
     if (out.length >= 800) throw new Error('文件太多（上限 800 个）')
     if (entry.isFile) {
-      const file = await new Promise((resolve, reject) => entry.file(resolve, reject))
+      const file: any = await new Promise((resolve, reject) => entry.file(resolve, reject))
       out.push({ path: `${prefix}${entry.name}`, file })
       return
     }
     if (!entry.isDirectory) return
     const reader = entry.createReader()
     for (;;) {
-      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject))
+      const batch: any = await new Promise((resolve, reject) => reader.readEntries(resolve, reject))
       if (!batch.length) break
       for (const child of batch) await collectEntry(child, `${prefix}${entry.name}/`, out)
     }
@@ -742,7 +742,7 @@ export function createSidePanel({
   function wirePickers() {
     for (const input of [els.addPickDir, els.addPickFile]) {
       input?.addEventListener('change', () => {
-        const picked = Array.from(input.files ?? [])
+        const picked: any[] = Array.from(input.files ?? [])
         if (!picked.length) {
           setAddStatus('没有选择来源。')
           return
@@ -755,16 +755,16 @@ export function createSidePanel({
   async function acceptDrop(transfer) {
     if (state.addBusy || !transfer || state.addTab !== 'skill') return
     try {
-      const files = []
-      const entries = []
-      for (const item of Array.from(transfer.items ?? [])) {
+      const files: any[] = []
+      const entries: any[] = []
+      for (const item of Array.from(transfer.items ?? []) as any[]) {
         const entry = typeof item.webkitGetAsEntry === 'function' ? item.webkitGetAsEntry() : null
         if (entry) entries.push(entry)
       }
       if (entries.length) {
         for (const entry of entries) await collectEntry(entry, '', files)
       } else {
-        for (const file of Array.from(transfer.files ?? [])) {
+        for (const file of Array.from(transfer.files ?? []) as any[]) {
           files.push({ path: file.webkitRelativePath || file.name, file })
         }
       }
@@ -980,7 +980,7 @@ export function createSidePanel({
     })
   }
 
-  async function loadExtensions({ silent = false } = {}) {
+  async function loadExtensions({ silent = false }: any = {}) {
     if (state.extLoading && !silent) return
     const token = ++state.extRequest
     if (!silent) {
@@ -1165,7 +1165,7 @@ export function createSidePanel({
       )
     })
     document.addEventListener('click', event => {
-      if (!event.target.closest?.('.ext-pick-menu, .ext-field-btn')) closePickMenu()
+      if (!(event.target as any).closest?.('.ext-pick-menu, .ext-field-btn')) closePickMenu()
     })
     document.addEventListener('keydown', event => {
       if (event.key === 'Escape') closePickMenu()

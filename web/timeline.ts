@@ -1,7 +1,7 @@
 
 import { getLanguage } from '/core/i18n.ts'
-import { initWebI18n, translateWebText } from './i18n.js'
-import { bytes, chip, count, duration, el, money, renderTurns, short, usageText } from './timeline-view.js'
+import { initWebI18n, translateWebText } from './i18n.ts'
+import { bytes, chip, count, duration, el, money, renderTurns, short, usageText } from './timeline-view.ts'
 
 initWebI18n()
 document.documentElement.lang = getLanguage() === 'en' ? 'en' : 'zh-CN'
@@ -13,7 +13,7 @@ const token = params.get('token') ?? ''
 
 const state = { data: null, mode: 'turns', turn: 'all', query: '', onlyErrors: false }
 
-const els = {
+const els: any = {
   title: document.querySelector('#title'),
   sub: document.querySelector('#sub'),
   totals: document.querySelector('#totals'),

@@ -23,7 +23,7 @@ function translateList(raw) {
 
 // 模型面板的思考请求说明：档位 + 实际发送参数（随模型族变化，用规则表翻）。
 const THINKING_NOTE_HEAD = /^(默认|关闭|低|中|高|最高)：(.*)。$/
-const THINKING_NOTE_RULES = [
+const THINKING_NOTE_RULES: any[] = [
   [/^不发思考参数，按模型默认$/, 'send no thinking parameters; use the model default'],
   [/^该模型始终交错思考，不支持思考开关、档位或预算$/, 'this model always uses interleaved thinking and accepts no thinking toggle, effort, or budget'],
   [/^发送 thinking\.type=disabled$/, 'send thinking.type=disabled'],
@@ -41,7 +41,7 @@ const THINKING_NOTE_RULES = [
   [/^reasoning_effort=(.+)（官方不公开 token 预算）$/, 'reasoning_effort=$1 (official token budgets are not published)'],
 ]
 
-const THINKING_FOLD_RULES = [
+const THINKING_FOLD_RULES: any[] = [
   [/^该模型最高支持 (.+?)，按 (.+?) 发送 · /, (_, max, effort) => `this model tops out at ${max}; sending ${effort} · `],
   [/^未识别该模型的更高档位，按 (.+?) 保守发送 · /, (_, effort) => `no higher effort is confirmed for this model; conservatively sending ${effort} · `],
   [/^该模型把(.)档映射为 (.+?)，按 (.+?) 发送 · /, (_, level, effort, sent) => `this model folds the ${translateThinkingLevel(level)} level to ${effort}; sending ${sent} · `],

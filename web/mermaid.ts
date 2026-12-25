@@ -3,8 +3,8 @@
 
 import { TYPE_LABELS, mermaidSvg } from '../core/mermaid/index.ts'
 import { LIGHT } from '../core/mermaid/palette.ts'
-import { copyButton, pngButton, svgButton } from './block-actions.js'
-import { pngName, svgName } from './raster.js'
+import { copyButton, pngButton, svgButton } from './block-actions.ts'
+import { pngName, svgName } from './raster.ts'
 
 // 流式期间每个 chunk 都会重画整条消息；同一段源码只生成一次 SVG。
 const svgCache = new Map()

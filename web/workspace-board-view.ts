@@ -261,13 +261,13 @@ function workspaceCard(ws, ui, actions) {
 export function captureFocusState(els, node = document.activeElement) {
   const active = node
   if (!active || (!els.listBox.contains(active) && !els.permsBox.contains(active))) return null
-  const scope = active.closest('[data-ws-key]')
+  const scope: any = active.closest('[data-ws-key]')
   if (!scope) return null
   const selector = active.tagName === 'SUMMARY' ? 'summary' : active.tagName === 'INPUT' ? 'input' : 'button'
   const inContinue = Boolean(active.closest('.ws-continue'))
   const text = inContinue ? t('续做') : active.textContent
   const siblings = [...scope.querySelectorAll(selector)]
-  const runScope = scope.dataset.wsKey.startsWith('t:') ? scope.closest('.ws-run') : scope
+  const runScope: any = scope.dataset.wsKey.startsWith('t:') ? scope.closest('.ws-run') : scope
   return { key: scope.dataset.wsKey, runKey: runScope?.dataset.wsKey || scope.dataset.wsKey, selector, text, index: siblings.indexOf(active) }
 }
 

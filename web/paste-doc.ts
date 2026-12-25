@@ -15,7 +15,7 @@ export function normalizePastedDocument(raw) {
   }
 }
 
-export function isLongPaste(raw, { maxChars = PASTE_DOC_CHARS, maxLines = PASTE_DOC_LINES } = {}) {
+export function isLongPaste(raw, { maxChars = PASTE_DOC_CHARS, maxLines = PASTE_DOC_LINES }: any = {}) {
   const normalized = String(raw ?? '').replace(/\r\n?/g, '\n')
   if (!normalized.trim()) return false
   if (normalized.length > maxChars) return true

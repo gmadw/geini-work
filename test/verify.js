@@ -59,14 +59,14 @@ import {
 } from '../src/web-dates.ts'
 import { startWebServer } from './fixtures/web-server.mjs'
 import { createWebRouter } from '../src/web-router.ts'
-import { splitRow, parseTable, fenceTokens, renderProse, formatCost, formatRate, stampTime } from '../web/format.js'
-import { createAssistantTurn, setSpeakButton } from '../web/view.js'
-import { createViewportSync, viewportBox } from '../web/viewport.js'
+import { splitRow, parseTable, fenceTokens, renderProse, formatCost, formatRate, stampTime } from '../web/format.ts'
+import { createAssistantTurn, setSpeakButton } from '../web/view.ts'
+import { createViewportSync, viewportBox } from '../web/viewport.ts'
 import { isMindmapSource, layoutMindmap, mindmapFileName, mindmapSvg, parseMindmap } from '../core/mermaid/mindmap.ts'
 import { MERMAID_TYPES, mermaidAscii, mermaidSvg, parseMermaid } from '../core/mermaid/index.ts'
 import { installDom } from './fixtures/dom-stub.mjs'
-import { pngName, svgName, svgSize } from '../web/raster.js'
-import { highlight, languageFromLabel, languageOf } from '../web/highlight.js'
+import { pngName, svgName, svgSize } from '../web/raster.ts'
+import { highlight, languageFromLabel, languageOf } from '../web/highlight.ts'
 import {
   connectServers,
   McpHttpClient,
@@ -12776,13 +12776,13 @@ await check('web ui: 手机软键盘弹出时页面按可视视口缩到键盘�
   const [html, css, app] = await Promise.all([
     readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
-    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
   ])
   assert.match(html, /<meta name="viewport" content="[^"]*interactive-widget=resizes-content/, '让 Android 浏览器把布局视口缩到键盘上方')
   const shell = css.slice(css.indexOf('.shell {'), css.indexOf('.shell.no-sidebar'))
   assert.match(shell, /height: var\(--app-height, 100dvh\);/, '壳高度跟可视视口变量走，没有变量时退回 100dvh')
   assert.match(shell, /margin-top: var\(--app-top, 0px\);/, '可视视口上移时壳跟着上移')
-  assert.match(app, /from '\.\/viewport\.js'/)
+  assert.match(app, /from '\.\/viewport\.ts'/)
   assert.match(app, /createViewportSync\(\{ onChange: onViewportChange \}\)/)
   assert.match(app, /visualViewport\?\.height/, '输入框最大高度按可视视口算，不按整屏算')
   assert.match(app, /if \(wasNearBottom\) scrollToBottom\(true\)/, '缩高前原本贴底的话继续贴底')
@@ -13082,8 +13082,8 @@ await check('web ui: page and chat headers do not wait for runtime warm-up', asy
     const page = await (await fetch(`${server.url}/`)).text()
     assert.match(page, /id="palette"/, 'the composer ships the preview list')
     assert.match(page, /id="slash-hint"/, 'the composer ships a visible way into the palette')
-    assert.match(page, /src="\/app\.js\?v=/, 'asset urls carry a build stamp')
-    const stamped = /src="(\/app\.js\?v=[^"]+)"/.exec(page)?.[1]
+    assert.match(page, /src="\/app\.ts\?v=/, 'asset urls carry a build stamp')
+    const stamped = /src="(\/app\.ts\?v=[^"]+)"/.exec(page)?.[1]
     const asset = await fetch(`${server.url}${stamped}`)
     assert.equal(asset.status, 200, 'a stamped asset url still resolves')
 
@@ -14342,7 +14342,7 @@ await check('web ui: /api/cron 编辑与删除任务，列表行带编辑与删�
     const left = (await (await fetch(`${server.url}/api/cron`)).json()).jobs.map(job => job.id).sort()
     assert.deepEqual(left, ['builtin', bound.job.id].sort())
 
-    const pane = await readFile(new URL('../web/cron-pane.js', import.meta.url), 'utf8')
+    const pane = await readFile(new URL('../web/cron-pane.ts', import.meta.url), 'utf8')
     const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
     assert.match(pane, /cron-tools/, '列表行要有动作浮层')
     assert.match(pane, /method: 'DELETE'/, '删除走 DELETE /api/cron')
@@ -14453,7 +14453,7 @@ await check('web ui: 非 loopback web 不内置调度器，避免 token 持有�
 })
 
 await check('web: 定时任务的状态判定（已执行 / 未执行 / 已过期）', async () => {
-  const { jobState, LATE_GRACE_MS } = await import('../web/cron-format.js')
+  const { jobState, LATE_GRACE_MS } = await import('../web/cron-format.ts')
   const now = Date.now()
   const base = { enabled: true, nextRun: now + 3_600_000, lastRun: null, lastStatus: '' }
 
@@ -14488,27 +14488,27 @@ await check('web: 定时任务的状态判定（已执行 / 未执行 / 已过�
 await check('web ui: 定时任务的三颗下拉与两处时间用同一套菜单，过期行能补跑', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
-  const modal = await readFile(new URL('../web/cron-modal.js', import.meta.url), 'utf8')
-  const pane = await readFile(new URL('../web/cron-pane.js', import.meta.url), 'utf8')
-  const selectMenu = await readFile(new URL('../web/select-menu.js', import.meta.url), 'utf8')
-  const timeMenu = await readFile(new URL('../web/time-menu.js', import.meta.url), 'utf8')
-  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
-  const panel = await readFile(new URL('../web/panel.js', import.meta.url), 'utf8')
+  const modal = await readFile(new URL('../web/cron-modal.ts', import.meta.url), 'utf8')
+  const pane = await readFile(new URL('../web/cron-pane.ts', import.meta.url), 'utf8')
+  const selectMenu = await readFile(new URL('../web/select-menu.ts', import.meta.url), 'utf8')
+  const timeMenu = await readFile(new URL('../web/time-menu.ts', import.meta.url), 'utf8')
+  const app = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+  const panel = await readFile(new URL('../web/panel.ts', import.meta.url), 'utf8')
 
   assert.match(html, /id="cron-kind-field"[^>]*class="[^"]*pick-field/, '触发方式是自绘下拉')
   assert.match(html, /id="cron-anchor-field"[^>]*class="[^"]*pick-field/, '第几天 / 星期几也是')
   assert.match(html, /id="cron-deadline-mode-field"[^>]*class="[^"]*pick-field/, '截止日期的下拉同样')
   assert.doesNotMatch(html, /<select id="cron-/, '弹窗里不再有原生下拉')
 
-  assert.match(modal, /from '\.\/select-menu\.js'/, '三颗下拉用同一个组件')
+  assert.match(modal, /from '\.\/select-menu\.ts'/, '三颗下拉用同一个组件')
   assert.match(modal, /createSelectField\(\{\s*root: els\.kindField/, '触发方式接的是它')
   assert.match(modal, /createSelectField\(\{ root: els\.anchorField/, '第几天接的是它')
   assert.match(modal, /root: els\.deadlineModeField/, '截止日期接的是它')
   assert.match(modal, /kindPicker\.value = kind[\s\S]{0,300}?syncKind\(\{ anchor \}\)/, '编辑时把任务里的排期原样填回')
 
   // 两种菜单共用一颗按钮、一张卡与同一套定位：风格不是抄出来的，是同一份实现。
-  assert.match(selectMenu, /from '\.\/menu-place\.js'/, '下拉沿用时间菜单的定位')
-  assert.match(timeMenu, /from '\.\/menu-place\.js'/, '时间菜单自己也不再各写一份')
+  assert.match(selectMenu, /from '\.\/menu-place\.ts'/, '下拉沿用时间菜单的定位')
+  assert.match(timeMenu, /from '\.\/menu-place\.ts'/, '时间菜单自己也不再各写一份')
   assert.match(selectMenu, /'time-trigger pick-trigger'/, '下拉的按钮就是时间按钮')
   assert.match(selectMenu, /'time-menu pick-menu hidden'/, '表体就是时间菜单那张卡')
   assert.match(css, /\.pick-cell \{/, '选项有自己的一行行样式')
@@ -14923,7 +14923,7 @@ await check('cron: TUI/REPL 内置调度器执行到点任务并通知摘要，�
 })
 
 await check('web: 时间菜单的时分换算', async () => {
-  const { normalizeClock, shiftClock } = await import('../web/time-menu.js')
+  const { normalizeClock, shiftClock } = await import('../web/time-menu.ts')
   assert.equal(normalizeClock('09:07'), '09:07', '终端里建的任意分钟原样保留')
   assert.equal(normalizeClock('9:07', '00:00'), '00:00', '不合法的写法回落到兜底值')
   assert.equal(normalizeClock(undefined, '18:00'), '18:00')
@@ -14935,9 +14935,9 @@ await check('web: 时间菜单的时分换算', async () => {
 await check('web ui: 空闲时段可以加多段，两处时间用同一张时分菜单', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
-  const tuning = await readFile(new URL('../web/provider-tuning.js', import.meta.url), 'utf8')
-  const cron = await readFile(new URL('../web/cron-modal.js', import.meta.url), 'utf8')
-  const menu = await readFile(new URL('../web/time-menu.js', import.meta.url), 'utf8')
+  const tuning = await readFile(new URL('../web/provider-tuning.ts', import.meta.url), 'utf8')
+  const cron = await readFile(new URL('../web/cron-modal.ts', import.meta.url), 'utf8')
+  const menu = await readFile(new URL('../web/time-menu.ts', import.meta.url), 'utf8')
 
   assert.match(html, /id="provider-offpeak-slots"/, '空闲时段是一组可以增删的段落')
   assert.match(html, /id="provider-offpeak-add"[^>]*>[\s\S]{0,120}?添加时段/, '面板上有「添加时段」')
@@ -14947,8 +14947,8 @@ await check('web ui: 空闲时段可以加多段，两处时间用同一张时�
   assert.match(html, /id="cron-deadline-time-field"[^>]*class="[^"]*time-field/, '截止时间也是')
   assert.doesNotMatch(html, /id="cron-time"/, '运行时间不再是下拉框')
 
-  assert.match(tuning, /from '\.\/time-menu\.js'/, '空闲时段用公共时间菜单')
-  assert.match(cron, /from '\.\/time-menu\.js'/, '定时任务用同一份实现，不是各画一张')
+  assert.match(tuning, /from '\.\/time-menu\.ts'/, '空闲时段用公共时间菜单')
+  assert.match(cron, /from '\.\/time-menu\.ts'/, '定时任务用同一份实现，不是各画一张')
   assert.match(cron, /createTimeField\(\{ root: els\.timeField/, '新建与编辑共用这颗按钮')
   assert.match(tuning, /createTimeField\(\{/, '每段起止各是一颗时间按钮')
   assert.match(menu, /const HOURS = Array\.from\(\{ length: 24 \}/, '菜单是时分两列')
@@ -14961,8 +14961,8 @@ await check('web ui: 空闲时段可以加多段，两处时间用同一张时�
 
 await check('web ui: 顶栏是带齿轮的「模型设置」入口，输入坞在发送按钮左边有模型与思考强度两颗切换', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
-  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
-  const dock = await readFile(new URL('../web/dock-switch.js', import.meta.url), 'utf8')
+  const app = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+  const dock = await readFile(new URL('../web/dock-switch.ts', import.meta.url), 'utf8')
 
   assert.match(html, /<symbol id="i-gear"/, '顶栏那枚按钮前面的小齿轮要有自己的图标')
   assert.match(
@@ -15001,9 +15001,9 @@ await check('web ui: 思考强度为 effort 六档，预算仅对支持的模型
   const [html, css, tuning, thinkingControls, dock] = await Promise.all([
     readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
-    readFile(new URL('../web/provider-tuning.js', import.meta.url), 'utf8'),
-    readFile(new URL('../web/provider-thinking.js', import.meta.url), 'utf8'),
-    readFile(new URL('../web/dock-switch.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/provider-tuning.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/provider-thinking.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/dock-switch.ts', import.meta.url), 'utf8'),
   ])
   const start = html.indexOf('id="provider-thinking-body"')
   const thinking = html.slice(start, html.indexOf('</section>', start))
@@ -15021,7 +15021,7 @@ await check('web ui: 思考强度为 effort 六档，预算仅对支持的模型
 await check('web ui: 输入坞窄了把模型组与插队/停止组各收成一颗按钮，点开纵向展开', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
-  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
+  const app = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
 
   // 两组各自「一颗触发器 + 一张卡片」：模型/思考/顾问 归模型组，插队/停止 归运行组。
   const actions = html.slice(html.indexOf('class="dock-actions"'), html.indexOf('id="send"'))
@@ -15063,8 +15063,8 @@ await check('web ui: 顶栏右侧折成齿轮与助理两组图标入口，权�
   const [html, css, app, clusters] = await Promise.all([
     readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
-    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
-    readFile(new URL('../web/head-clusters.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/head-clusters.ts', import.meta.url), 'utf8'),
   ])
 
   const tools = html.slice(html.indexOf('class="head-tools"'), html.indexOf('id="panel-toggle"'))
@@ -15111,7 +15111,7 @@ await check('web ui: 顶栏右侧折成齿轮与助理两组图标入口，权�
   assert.doesNotMatch(css, /\.chip-toggle span \{ display: none; \}/, '窄屏也不再把列表文字藏掉')
 
   // 行为：同一时间只开一组，点别处 / 焦点离开 / Esc 收起，面板关了焦点回到组按钮。
-  assert.match(app, /import \{ createHeadClusters \} from '\.\/head-clusters\.js'/)
+  assert.match(app, /import \{ createHeadClusters \} from '\.\/head-clusters\.ts'/)
   assert.match(app, /const headClusters = createHeadClusters\(\)/, '顶栏两组交给 head-clusters 管')
   assert.match(app, /function paintHeadTools\(\)/, '收起后仍要画助理状态提示')
   assert.match(app, /function paintAssistant\(\) \{\n  paintHeadTools\(\)/, '助理变化时刷新路由图标按钮的当前状态')
@@ -15130,8 +15130,8 @@ await check('web ui: 右栏待办独立成标签排在产出左边，任务开�
   const [html, css, app, panel] = await Promise.all([
     readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
-    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
-    readFile(new URL('../web/panel.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/panel.ts', import.meta.url), 'utf8'),
   ])
 
   const tabs = html.slice(html.indexOf('class="panel-tabs"'), html.indexOf('id="timeline-open"'))
@@ -15161,7 +15161,7 @@ await check('web ui: 右栏待办独立成标签排在产出左边，任务开�
   assert.match(panel, /const index = \(TABS\.indexOf\(tab\) \+ delta \+ TABS\.length\) % TABS\.length/, '方向键在四个标签间循环')
   const appBusy = app.slice(app.indexOf('function setBusy(busy)'), app.indexOf('const INPUT_PLACEHOLDER'))
   assert.match(appBusy, /sidePanel\.setTaskRunning\(busy\)/, '任务忙碌状态变化驱动右栏自动切页')
-  const progress = await readFile(new URL('../web/progress-view.js', import.meta.url), 'utf8')
+  const progress = await readFile(new URL('../web/progress-view.ts', import.meta.url), 'utf8')
   assert.match(progress, /暂无待办/, '待办页空闲时给出空态说明')
 })
 
@@ -15169,11 +15169,11 @@ await check('web ui: 工作区看板标签、SSE 订阅、权限桥接、词典�
   const [html, css, panel, i18n, server, board, view] = await Promise.all([
     readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
-    readFile(new URL('../web/panel.js', import.meta.url), 'utf8'),
-    readFile(new URL('../web/i18n.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/panel.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/i18n.ts', import.meta.url), 'utf8'),
     readFile(new URL('../src/web-server.ts', import.meta.url), 'utf8'),
-    readFile(new URL('../web/workspace-board.js', import.meta.url), 'utf8'),
-    readFile(new URL('../web/workspace-board-view.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/workspace-board.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/workspace-board-view.ts', import.meta.url), 'utf8'),
   ])
   assert.match(html, /id="panel-tab-ws"[^>]*aria-controls="panel-ws">工作区/, '工作区标签指向 panel-ws')
   assert.match(html, /id="panel-ws"[^>]*role="tabpanel"[^>]*data-no-i18n/, '看板面板用 data-no-i18n 隔离 MutationObserver')
@@ -15183,7 +15183,7 @@ await check('web ui: 工作区看板标签、SSE 订阅、权限桥接、词典�
   assert.match(panel, /workspaceBoard\.setActive\(tab === 'ws'\)/, '切到工作区标签时激活 SSE 与轮询')
   assert.match(panel, /workspaceBoard\.repaint\(\)/, '语言切换时重绘看板文案')
   assert.match(i18n, /registerPhrases\(WEB_WORKSPACE_PHRASES\)/, '工作区词典注册进共享短语表')
-  for (const name of ['workspace-board.js', 'workspace-board-view.js', 'i18n-workspaces.js']) {
+  for (const name of ['workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts']) {
     assert.ok(server.includes(`'${name}'`), `staticStamp 包含 ${name}`)
   }
   assert.match(board, /new EventSource\(`\/api\/assistant\/runs\/events/, '通过 SSE 订阅看板快照')
@@ -15194,7 +15194,7 @@ await check('web ui: 工作区看板标签、SSE 订阅、权限桥接、词典�
   assert.match(view, /restoreFocus\(els, focusSaved\)/, '看板重绘后恢复焦点不丢到 body')
   assert.match(board, /captureFocusState\(els, button\)/, '按钮禁用前先捕获焦点描述符，异步合并后恢复焦点')
 
-  const { WEB_WORKSPACE_PHRASES } = await import('../web/i18n-workspaces.js')
+  const { WEB_WORKSPACE_PHRASES } = await import('../web/i18n-workspaces.ts')
   const { registerPhrases, setLanguage, t } = await import('../core/i18n.ts')
   registerPhrases(WEB_WORKSPACE_PHRASES)
   try {
@@ -15212,7 +15212,7 @@ await check('web ui: 顶栏可收起并留下恢复把手，上翻历史时对�
   const [html, css, app] = await Promise.all([
     readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
-    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
   ])
 
   // 顶栏：下沿正中一颗小把手，说明控制的是整条顶栏。
@@ -15244,11 +15244,11 @@ await check('web ui: 顶栏可收起并留下恢复把手，上翻历史时对�
 })
 
 await check('web ui: 对话坞过长粘贴转为待发送临时文档，不把输入框撑满', async () => {
-  const { isLongPaste, normalizePastedDocument, pasteDocumentName, PASTE_DOC_CHARS, PASTE_DOC_LINES } = await import('../web/paste-doc.js')
+  const { isLongPaste, normalizePastedDocument, pasteDocumentName, PASTE_DOC_CHARS, PASTE_DOC_LINES } = await import('../web/paste-doc.ts')
   const [html, css, app] = await Promise.all([
     readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
-    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
   ])
 
   assert.equal(isLongPaste('短文本'), false, '普通短文本留在输入框')
@@ -15266,7 +15266,7 @@ await check('web ui: 对话坞过长粘贴转为待发送临时文档，不把�
   assert.equal(pasteDocumentName(2), 'paste-2.md', '临时文档按顺序命名')
 
   assert.match(html, /<div id="attachments" class="attach-chips" aria-label="本条消息的附件与临时文档"><\/div>/, '现有附件条同时承载临时文档')
-  assert.match(app, /import \{ isLongPaste, normalizePastedDocument, pasteDocumentName \} from '\.\/paste-doc\.js'/, '对话坞使用同一套粘贴转文档规则')
+  assert.match(app, /import \{ isLongPaste, normalizePastedDocument, pasteDocumentName \} from '\.\/paste-doc\.ts'/, '对话坞使用同一套粘贴转文档规则')
   assert.match(app, /function handleInputPaste\(event\) \{[\s\S]{0,420}?event\.clipboardData\?\.getData\('text\/plain'\)[\s\S]{0,260}?isLongPaste\(raw\)[\s\S]{0,200}?event\.preventDefault\(\)/, '过长粘贴拦下默认插入，不把一大堆文本塞进输入框')
   assert.match(app, /els\.input\.addEventListener\('paste', handleInputPaste\)/, '粘贴事件只挂在对话坞输入框上')
   const pasteFn = app.slice(app.indexOf('async function savePastedDocument'), app.indexOf('function handleInputPaste'))
@@ -15282,8 +15282,8 @@ await check('web ui: 对话坞过长粘贴转为待发送临时文档，不把�
 })
 
 await check('web ui: 选完模型自动按模型名起显示名称，重名加序号', async () => {
-  const { displayNameFor } = await import('../web/model-name.js')
-  const provider = await readFile(new URL('../web/provider.js', import.meta.url), 'utf8')
+  const { displayNameFor } = await import('../web/model-name.ts')
+  const provider = await readFile(new URL('../web/provider.ts', import.meta.url), 'utf8')
 
   assert.equal(displayNameFor('qwen/qwen4-max'), 'qwen4-max', '取 ID 最后一段，不留提供商前缀')
   assert.equal(displayNameFor('anthropic/claude-opus-5'), 'claude-opus-5')
@@ -15304,8 +15304,8 @@ await check('web ui: 选完模型自动按模型名起显示名称，重名加�
 
 await check('web ui: 厂商预设按 API 类型一一对应，地址落在各自协议的端点上', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
-  const provider = await readFile(new URL('../web/provider.js', import.meta.url), 'utf8')
-  const { presetsFor, rewireUrl } = await import('../web/base-url-menu.js')
+  const provider = await readFile(new URL('../web/provider.ts', import.meta.url), 'utf8')
+  const { presetsFor, rewireUrl } = await import('../web/base-url-menu.ts')
 
   assert.match(
     html,
@@ -15547,10 +15547,10 @@ await check('web ui: 改动汇总框只占正文列 2/3，仍与正文左对齐'
 
 await check('web ui: 工具框默认收起，框眉与卡片行高各降 1/5', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
-  const view = await readFile(new URL('../web/view.js', import.meta.url), 'utf8')
+  const view = await readFile(new URL('../web/view.ts', import.meta.url), 'utf8')
   const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
-  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
-  const bar = await readFile(new URL('../web/status-bar.js', import.meta.url), 'utf8')
+  const app = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+  const bar = await readFile(new URL('../web/status-bar.ts', import.meta.url), 'utf8')
 
   const status = html.slice(html.indexOf('id="status"'), html.indexOf('</main>'))
   for (const [id, label] of [
@@ -15686,7 +15686,7 @@ await check('web ui: opening the workspace folder validates the target before sp
 
 await check('web ui: the sidebar row and the intro chip are the same "new workspace" entry', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
-  const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
+  const app = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
   assert.match(html, /id="workspace-open"[^>]*title="点击新建工作区"/, '侧栏那行要说明点击是新建工作区')
   assert.match(html, /id="intro-open"[\s\S]{0,200}title="点击新建工作区"/, '首屏路径小标签是同一动作')
   assert.match(app, /els\.workspaceOpen\.addEventListener\('click', openWorkspace\)/)
@@ -15695,7 +15695,7 @@ await check('web ui: the sidebar row and the intro chip are the same "new worksp
 
 await check('web ui: 添加技能的来源用浏览器原生文件框，不走服务端弹窗', async () => {
   const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
-  const panel = await readFile(new URL('../web/panel.js', import.meta.url), 'utf8')
+  const panel = await readFile(new URL('../web/panel.ts', import.meta.url), 'utf8')
   // 服务端进程没有前台窗口，从那里弹资源管理器用户看不到，还会把按钮禁用到超时。
   assert.match(html, /id="ext-pick-dir"[^>]*webkitdirectory/, '选文件夹要挂在 webkitdirectory 的 input 上')
   assert.match(html, /id="ext-pick-file"[^>]*accept="\.zip"/, '选压缩包只收 .zip')
@@ -17477,9 +17477,9 @@ await check('web ui: 待办跨轮可见——新一轮开局就带上一轮的�
     assert.equal(progress[0].live, true, '第一帧仍是运行中的帧')
 
     // 前端：没有在跑的任务时画清单，别把它当成“清空”。
-    const app = await readFile(new URL('../web/app.js', import.meta.url), 'utf8')
-    const view = await readFile(new URL('../web/progress-view.js', import.meta.url), 'utf8')
-    const panel = await readFile(new URL('../web/panel.js', import.meta.url), 'utf8')
+    const app = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+    const view = await readFile(new URL('../web/progress-view.ts', import.meta.url), 'utf8')
+    const panel = await readFile(new URL('../web/panel.ts', import.meta.url), 'utf8')
     assert.match(app, /if \(!liveTask\) sidePanel\.setPlan\(info\.todos\)/, '空闲时按会话清单重画右栏')
     assert.match(panel, /setPlan = todos => progressView\.setPlan\(todos\)/, '面板暴露 setPlan 给 app 接线')
     assert.match(view, /function setPlan\(todos\)/, '只带清单的快照单独走一条路')
@@ -17687,7 +17687,7 @@ await check('ledger: 上下文占比的四行拆分各算各的，缓存不重�
   assert.equal(contextBreakdown({ last: legacy, maxContextTokens: 1000 })[0].tokens, 300)
 })
 
-await check('web: 决策账本的费用也默认按人民币', async () => {  const { money } = await import('../web/timeline-view.js')
+await check('web: 决策账本的费用也默认按人民币', async () => {  const { money } = await import('../web/timeline-view.ts')
   assert.equal(money({ total: 0.0123 }), '¥0.0123', '没写币种就是人民币')
   assert.equal(money({ total: 0.0123, currency: 'USD' }), '$0.0123', '写明了就按写明的来')
   assert.equal(money({ total: 2, currency: 'XTS' }), '2.0000 XTS', '认不出的币种把单位写在后面')
@@ -27847,7 +27847,7 @@ await check('model probe: Anthropic 地址自动尝试根路径与 Bearer 鉴权
     /模型列表请求失败：HTTP 404/,
   )
 
-  const { presetsFor, rewireUrl } = await import('../web/base-url-menu.js')
+  const { presetsFor, rewireUrl } = await import('../web/base-url-menu.ts')
   const deepseekPreset = presetsFor('anthropic')
     .flatMap(group => group.items)
     .find(item => item.name === 'DeepSeek')
@@ -28089,7 +28089,7 @@ await check('voice: speechText 去掉 Markdown、代码块与链接目标并截�
 })
 
 await check('voice: 浏览器端 WAV 编码与降采样', async () => {
-  const { TARGET_RATE, downsample, encodeWav, mergeChunks } = await import('../web/voice.js')
+  const { TARGET_RATE, downsample, encodeWav, mergeChunks } = await import('../web/voice.ts')
   assert.equal(TARGET_RATE, 16000)
   const samples = new Float32Array([0, 1, -1, 0.5])
   const buffer = encodeWav(samples, 16000)
@@ -28162,8 +28162,8 @@ await check('web: 回答末尾的朗读按钮跟在复制之后、时间戳仍�
 await check('web: 语音界面、录音按钮与 /mic、/read 命令已接线', async () => {
   const [html, app, provider, css, repl] = await Promise.all([
     readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
-    readFile(new URL('../web/app.js', import.meta.url), 'utf8'),
-    readFile(new URL('../web/provider.js', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/provider.ts', import.meta.url), 'utf8'),
     readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
     readFile(new URL('../src/repl.ts', import.meta.url), 'utf8'),
   ])
@@ -28177,7 +28177,7 @@ await check('web: 语音界面、录音按钮与 /mic、/read 命令已接线', 
   assert.match(css, /\.dock-mic\.is-recording/)
   assert.match(css, /\.turn-meta-speak\s*\{/)
   assert.match(css, /\.msg-speak\s*\{/)
-  assert.match(app, /from '\.\/voice\.js'/)
+  assert.match(app, /from '\.\/voice\.ts'/)
   assert.match(app, /\/api\/voice\/transcribe/)
   assert.match(app, /\/api\/voice\/tts/)
   assert.match(app, /createAssistantTurn\(\{ onSpeak: speakAction \}\)/)
@@ -29541,7 +29541,7 @@ await check('otel: 默认关闭不静默外发、不导出 prompt/input 原文�
 
 await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻译', async () => {
   const i18n = await import('../core/i18n.ts')
-  const webI18n = await import('../web/i18n.js')
+  const webI18n = await import('../web/i18n.ts')
   assert.equal(i18n.parseLanguage('zh-CN'), 'zh')
   assert.equal(i18n.parseLanguage('en-US'), 'en')
   assert.equal(i18n.parseLanguage('xx'), null)
@@ -29598,7 +29598,7 @@ await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻�
   assert.match(i18nHtml, /id="dock-thinking"[\s\S]{0,300}?data-i18n-scope="thinking"/, '输入坞思考按钮按语境翻译「关闭」')
   assert.match(i18nHtml, /id="dock-thinking-menu"[^>]*data-i18n-scope="thinking"/, '输入坞思考菜单按语境翻译「关闭」')
   assert.match(i18nHtml, /id="provider-thinking-body"[^>]*data-i18n-scope="thinking"/, '模型设置思考强度分段按语境翻译「关闭」')
-  const modelRegistrySource = await readFile(new URL('../web/model-registry.js', import.meta.url), 'utf8')
+  const modelRegistrySource = await readFile(new URL('../web/model-registry.ts', import.meta.url), 'utf8')
   assert.match(modelRegistrySource, /function metaLine/, '模型列表元信息分段渲染，逐段翻译')
   {
     // 无浏览器环境：用最小 DOM 节点验证 data-i18n-scope 的语境翻译与切回中文的恢复。

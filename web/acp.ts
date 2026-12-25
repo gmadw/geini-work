@@ -1,6 +1,6 @@
 // ACP 协作面板：左页看已有的 runner，右页添一条（同名覆盖 = 编辑）。
 // 读写的是终端助手同一份 acp_runners.json，面板本身不缓存任何东西。
-import { icon, showToast } from './view.js'
+import { icon, showToast } from './view.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -41,14 +41,14 @@ export function createAcpPanel({ api }) {
 
   let runners = []
   let tab = 'list'
-  let removeTimer = 0
+  let removeTimer: ReturnType<typeof setTimeout> | undefined
 
   function setStatus(text, kind = '') {
     els.status.textContent = text
     els.status.className = `provider-status${kind ? ` is-${kind}` : ''}`
   }
 
-  function switchTab(next, { focus = false } = {}) {
+  function switchTab(next, { focus = false }: any = {}) {
     tab = next === 'add' ? 'add' : 'list'
     const onList = tab === 'list'
     els.tabList.setAttribute('aria-selected', String(onList))
@@ -180,7 +180,7 @@ export function createAcpPanel({ api }) {
     }, 3000)
   }
 
-  async function refresh({ silent = false } = {}) {
+  async function refresh({ silent = false }: any = {}) {
     const info = await api('/api/acp')
     runners = info.runners ?? []
     els.note.textContent = `写入 ${info.file.split(/[\\/]/).pop()}，与终端共用。`
@@ -211,7 +211,7 @@ export function createAcpPanel({ api }) {
     els.tabList.focus()
   }
 
-  function close({ focus = true } = {}) {
+  function close({ focus = true }: any = {}) {
     els.panel.classList.add('hidden')
     els.trigger.setAttribute('aria-expanded', 'false')
     if (!focus) return
@@ -240,7 +240,7 @@ export function createAcpPanel({ api }) {
   }
 
   function parseEnv(text) {
-    const env = {}
+    const env: any = {}
     for (const line of parseLines(text)) {
       const at = line.indexOf('=')
       if (at <= 0) throw new Error(`环境变量这一行看不懂：「${line}」，要写成 KEY=VALUE。`)

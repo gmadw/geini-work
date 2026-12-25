@@ -1,10 +1,10 @@
 // 顶栏右侧两组折叠工具：设置（ACP / 模型设置）与助理（助理 / 全权代理）。
 // 折叠只改 DOM 属性与类名：权限模式、助理状态仍由 app.js 维护，这里只管开合与无障碍属性。
 
-export function createHeadClusters({ onOpen = () => {}, onClose = () => {} } = {}) {
-  const groups = [...document.querySelectorAll('.head-cluster')].map(group => {
+export function createHeadClusters({ onOpen = () => {}, onClose = () => {} }: any = {}) {
+  const groups = [...(document.querySelectorAll('.head-cluster') as any)].map((group: any) => {
     const toggle = group.querySelector('.head-cluster-toggle')
-    const tray = group.querySelector('.head-cluster-tray')
+    const tray: any = group.querySelector('.head-cluster-tray')
     if (!toggle || !tray) return null
 
     function close() {
@@ -34,7 +34,7 @@ export function createHeadClusters({ onOpen = () => {}, onClose = () => {} } = {
       else open()
     })
     // 焦点移到组外就收起；点到卡片空白处时 relatedTarget 为空，不算离开。
-    tray.addEventListener('focusout', event => {
+    tray.addEventListener('focusout', (event: any) => {
       if (!event.relatedTarget || group.contains(event.relatedTarget)) return
       close()
     })
@@ -54,7 +54,7 @@ export function createHeadClusters({ onOpen = () => {}, onClose = () => {} } = {
     return closed
   }
 
-  document.addEventListener('mousedown', event => {
+  document.addEventListener('mousedown', (event: any) => {
     if (event.target.closest?.('.head-cluster')) return
     closeAll()
   })

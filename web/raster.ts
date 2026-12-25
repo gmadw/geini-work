@@ -44,7 +44,7 @@ export function downloadSvg(name, svg) {
   downloadBlob(name, new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }))
 }
 
-export function svgToPngBlob(svg, options = {}) {
+export function svgToPngBlob(svg, options: any = {}) {
   const size = options.size ?? svgSize(svg)
   const background = options.background ?? '#ffffff'
   const maxScale = options.scale ?? 2

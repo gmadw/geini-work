@@ -5,7 +5,7 @@
 const DEFAULT_TITLE = '需要你决定'
 const OTHER_LABEL = '其他（自己输入）'
 
-function el(tag, className, text) {
+function el(tag, className?, text?) {
   const node = document.createElement(tag)
   if (className) node.className = className
   if (text !== undefined) node.textContent = text
@@ -23,7 +23,7 @@ function isEditable(node) {
 
 // submit(body) 由 app.js 提供：它统一带 token 头并 POST /api/question，卡片不自己发请求。
 // onError(message) 用来把提交失败说到对话里；卡片本身不弹提示，避免两种报错并存。
-export function createQuestionCard({ root, submit, onError = () => {} }) {
+export function createQuestionCard({ root, submit, onError = () => {} }: any) {
   let current = null
   let rows = []
   let active = 0

@@ -3,9 +3,9 @@
 // 思考强度是 effort 档位（默认 / 关闭 / 低 / 中 / 高 / 最高），与输入坞那颗按钮读同一份；
 // 数值预算只对支持的模型开放（Qwen / 旧版 Claude），不再按档位假定 8K/16K/32K。
 import { thinkingLevel } from '/core/model-registry.ts'
-import { createThinkingControls } from './provider-thinking.js'
-import { icon } from './view.js'
-import { createTimeField, shiftClock } from './time-menu.js'
+import { createThinkingControls } from './provider-thinking.ts'
+import { icon } from './view.ts'
+import { createTimeField, shiftClock } from './time-menu.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -276,7 +276,7 @@ export function createTuning() {
     return { ...pricing, offPeak: windows }
   }
 
-  function fill(info = {}) {
+  function fill(info: any = {}) {
     const defaultContext = Number(info.defaults?.maxContextTokens) || 1024000
     const defaultOutput = Number(info.defaults?.maxTokens) || 128000
     // placeholder 就是「留空会落到的默认值」，不再另写一行说明。
@@ -323,7 +323,7 @@ export function createTuning() {
     }
   }
 
-  function bind(options = {}) {
+  function bind(options: any = {}) {
     relayout = options.onRelayout ?? relayout
     thinking.bind()
     els.imagesToggle.addEventListener('click', () => setImages(!imagesOn()))

@@ -1,6 +1,6 @@
-import { highlight, languageFromLabel } from './highlight.js'
-import { copyText } from './clipboard.js'
-import { renderMermaid } from './mermaid.js'
+import { highlight, languageFromLabel } from './highlight.ts'
+import { copyText } from './clipboard.ts'
+import { renderMermaid } from './mermaid.ts'
 import { isMermaidSource } from '../core/mermaid/index.ts'
 
 const INLINE = /(`[^`]+`|\*\*[^*]+\*\*)/

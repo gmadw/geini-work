@@ -89,6 +89,16 @@ function formatFromMime(mime) {
 
 // 一次麦克风录音会话：start() → stop()（返回 { blob, format, mime }）或 cancel()。
 export class MicRecorder {
+  declare _stream: any
+  declare _ctx: any
+  declare _nodes: any
+  declare _chunks: any
+  declare _sampleRate: any
+  declare _startedAt: any
+  declare _mediaRecorder: any
+  declare _mediaChunks: any
+  declare _mediaMime: any
+
   constructor() {
     this._stream = null
     this._ctx = null
@@ -110,7 +120,7 @@ export class MicRecorder {
     })
     this._stream = stream
     this._startedAt = Date.now()
-    const AudioCtx = window.AudioContext || window.webkitAudioContext
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
     if (!AudioCtx) {
       for (const track of stream.getTracks?.() ?? []) {
         try {
@@ -197,7 +207,7 @@ export class MicRecorder {
   async stop() {
     const recorder = this._mediaRecorder
     if (recorder) {
-      await new Promise(resolve => {
+      await new Promise<void>(resolve => {
         let settled = false
         const finish = () => {
           if (settled) return

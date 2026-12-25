@@ -1,12 +1,12 @@
 // 下拉菜单：和时分菜单同一颗按钮、同一张卡、同一套定位，只是表体换成一行一个选项。
 // 定时任务的「触发方式 / 每月第几天 / 每周星期几 / 截止日期」都用它，
 // 浏览器原生 select 的弹层改不了样式，所以整颗换成自绘的。
-import { icon } from './view.js'
-import { placeMenu } from './menu-place.js'
+import { icon } from './view.ts'
+import { placeMenu } from './menu-place.ts'
 
 let uid = 0
 
-export function createSelectField({ root, label = '选择', value = '', options = [], onChange = () => {} }) {
+export function createSelectField({ root, label = '选择', value = '', options = [], onChange = () => {} }: any) {
   const menuId = `pick-menu-${(uid += 1)}`
   let items = []
   let current = ''
@@ -82,7 +82,7 @@ export function createSelectField({ root, label = '选择', value = '', options 
     placeMenu({ menu, trigger, lists: [list], rowHeight: 31, chrome: 14, minRows: 3, maxRows: 8 })
   }
 
-  function close({ focus = false } = {}) {
+  function close({ focus = false }: any = {}) {
     if (!opened) return
     opened = false
     menu.classList.add('hidden')
@@ -102,7 +102,7 @@ export function createSelectField({ root, label = '选择', value = '', options 
     cells[selectedIndex()]?.focus()
   }
 
-  function setValue(next, { silent = false } = {}) {
+  function setValue(next, { silent = false }: any = {}) {
     const text = String(next ?? '')
     // 不在选项里的值不改：宁可不显示，也不把调度悄悄换成第一项。
     if (!items.some(item => item.value === text)) return
@@ -155,7 +155,7 @@ export function createSelectField({ root, label = '选择', value = '', options 
   })
 
   menu.addEventListener('click', event => {
-    const cell = event.target.closest('.pick-cell')
+    const cell = (event.target as any).closest('.pick-cell')
     if (!cell) return
     setValue(cell.dataset.value)
     close({ focus: true })

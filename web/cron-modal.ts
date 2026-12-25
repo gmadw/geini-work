@@ -1,9 +1,9 @@
 
 // 「定时任务」居中弹窗：表单只负责收集一条任务，新建走 POST /api/cron，编辑走 PATCH。
-import { icon } from './view.js'
-import { INTERVALS, formatSchedule, pad } from './cron-format.js'
-import { createTimeField } from './time-menu.js'
-import { createSelectField } from './select-menu.js'
+import { icon } from './view.ts'
+import { INTERVALS, formatSchedule, pad } from './cron-format.ts'
+import { createTimeField } from './time-menu.ts'
+import { createSelectField } from './select-menu.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -147,7 +147,7 @@ export function createCronModal({
     onChange: () => syncDeadline(),
   })
 
-  function setStatus(text, { error = false } = {}) {
+  function setStatus(text, { error = false }: any = {}) {
     els.status.textContent = text
     els.status.classList.toggle('is-error', error)
   }
@@ -194,7 +194,7 @@ export function createCronModal({
     return options.length > 0
   }
 
-  function syncKind({ anchor = null } = {}) {
+  function syncKind({ anchor = null }: any = {}) {
     const kind = kindPicker.value
     const hasAnchor = fillAnchor(kind, anchor)
     els.date.classList.toggle('hidden', kind !== 'at')
@@ -410,7 +410,7 @@ export function createCronModal({
     els.submit.textContent = editing ? '保存中…' : '创建中…'
     setStatus('')
     try {
-      const body = {
+      const body: any = {
         name,
         schedule,
         prompt: buildPrompt(text),

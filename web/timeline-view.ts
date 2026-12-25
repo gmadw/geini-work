@@ -1,9 +1,9 @@
 
 import { inputTotalOf } from '../core/ledger.ts'
-import { translateWebText } from './i18n.js'
-import { CURRENCY_SIGNS, DEFAULT_CURRENCY } from './format.js'
+import { translateWebText } from './i18n.ts'
+import { CURRENCY_SIGNS, DEFAULT_CURRENCY } from './format.ts'
 
-export function el(tag, className, text) {
+export function el(tag, className?, text?) {
   const node = document.createElement(tag)
   if (className) node.className = className
   if (text !== undefined) node.textContent = text

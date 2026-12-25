@@ -1,8 +1,8 @@
 // 时间菜单：模型面板的空闲时段与定时任务的运行时间共用这一张，按钮与表体都只有一份实现，
 // 两处风格因此天然一致。表体是固定定位的浮层——它挂在会滚动的表单里，绝对定位会被裁掉。
 // 时分两列都能滚到任意分钟：终端里建在 09:07 的任务要原样回显，不能被 15 分钟刻度改掉。
-import { icon } from './view.js'
-import { placeMenu } from './menu-place.js'
+import { icon } from './view.ts'
+import { placeMenu } from './menu-place.ts'
 
 const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/
 const pad = value => String(value).padStart(2, '0')
@@ -24,7 +24,7 @@ export function shiftClock(value, minutes) {
   return `${pad(Math.floor(wrapped / 60))}:${pad(wrapped % 60)}`
 }
 
-export function createTimeField({ root, value = '00:00', label = '时间', onChange = () => {} }) {
+export function createTimeField({ root, value = '00:00', label = '时间', onChange = () => {} }: any) {
   let current = normalizeClock(value)
   let opened = false
   let openedAt = 0
@@ -131,7 +131,7 @@ export function createTimeField({ root, value = '00:00', label = '时间', onCha
     placeMenu({ menu, trigger, lists: [hours.list, minutes.list] })
   }
 
-  function close({ focus = false } = {}) {
+  function close({ focus = false }: any = {}) {
     if (!opened) return
     opened = false
     menu.classList.add('hidden')
@@ -191,7 +191,7 @@ export function createTimeField({ root, value = '00:00', label = '时间', onCha
   })
 
   menu.addEventListener('click', event => {
-    const cell = event.target.closest('.time-cell')
+    const cell = (event.target as any).closest('.time-cell')
     if (!cell) return
     const isHour = hours.cells.includes(cell)
     setPart(isHour ? 'hour' : 'minute', cell.dataset.value)
@@ -201,7 +201,7 @@ export function createTimeField({ root, value = '00:00', label = '时间', onCha
   })
 
   menu.addEventListener('keydown', event => {
-    const cell = event.target.closest('.time-cell')
+    const cell = (event.target as any).closest('.time-cell')
     const isHour = cell ? hours.cells.includes(cell) : false
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()

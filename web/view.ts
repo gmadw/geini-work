@@ -1,5 +1,5 @@
-import { renderProse, relativeTime, toolLabel, formatCost, formatRate, stampTime } from './format.js'
-import { copyText } from './clipboard.js'
+import { renderProse, relativeTime, toolLabel, formatCost, formatRate, stampTime } from './format.ts'
+import { copyText } from './clipboard.ts'
 
 export { toolLabel }
 
@@ -22,7 +22,7 @@ function copyButton(text, label, className = 'msg-copy', caption = '') {
   button.title = label
   button.setAttribute('aria-label', label)
   const paint = (name, wording = caption) => {
-    const parts = [icon(name)]
+    const parts: any[] = [icon(name)]
     if (caption) {
       const span = document.createElement('span')
       span.textContent = wording
@@ -61,7 +61,7 @@ export function setSpeakButton(button, state = 'idle') {
   const title = speaking ? '停止朗读' : loading ? '正在合成语音…' : '朗读这条回答'
   button.title = title
   button.setAttribute('aria-label', title)
-  const parts = [icon(speaking ? 'stop' : 'speaker')]
+  const parts: any[] = [icon(speaking ? 'stop' : 'speaker')]
   if (caption) {
     const span = document.createElement('span')
     span.textContent = speaking ? '停止' : loading ? '合成中' : '朗读'
@@ -71,7 +71,7 @@ export function setSpeakButton(button, state = 'idle') {
 }
 
 // 输出文本末尾的朗读按钮：点击时把当前正文交给宿主注入的 onSpeak(text, button)。
-function speakButton(getText, onSpeak, { className = 'msg-speak', caption = '' } = {}) {
+function speakButton(getText, onSpeak, { className = 'msg-speak', caption = '' }: any = {}) {
   const button = document.createElement('button')
   button.type = 'button'
   button.className = className
@@ -126,7 +126,7 @@ function createToolGroup() {
   body.className = 'tool-group-body'
   body.hidden = true
 
-  const toggle = open => {
+  const toggle = (open?) => {
     const next = open ?? node.dataset.open !== 'true'
     node.dataset.open = String(next)
     head.setAttribute('aria-expanded', String(next))
@@ -155,7 +155,7 @@ function createToolGroup() {
 
 // 正文与工具按事件顺序落进同一个内容列：文本出现就把前后工具切分到不同的框，
 // 连续的工具（无论名字是否相同）都收进同一个框。
-function turnApi(node, content, options = {}) {
+function turnApi(node, content, options: any = {}) {
   let text = ''
   let caret = null
   let metaRow = null
@@ -257,7 +257,7 @@ function turnApi(node, content, options = {}) {
         metaRow.className = 'turn-meta'
         content.append(metaRow)
       }
-      const parts = [copyButton(text, '复制这条回答', 'turn-meta-copy', '复制')]
+      const parts: any[] = [copyButton(text, '复制这条回答', 'turn-meta-copy', '复制')]
       if (speakAction) parts.push(speakAction('turn-meta-speak', '朗读'))
       const cell = (className, value, title) => {
         if (!value) return
@@ -355,7 +355,7 @@ export function createAgentTurn(source, options) {
   return turnApi(node, content, options)
 }
 
-export function createToolCard({ name, label, source }) {
+export function createToolCard({ name, label, source }: any) {
   const node = document.createElement('div')
   node.className = 'tool'
   node.dataset.state = 'run'
@@ -391,7 +391,7 @@ export function createToolCard({ name, label, source }) {
   const pre = document.createElement('pre')
   body.append(pre)
 
-  const toggle = open => {
+  const toggle = (open?) => {
     const next = open ?? head.getAttribute('aria-expanded') !== 'true'
     head.setAttribute('aria-expanded', String(next))
     body.hidden = !next
@@ -420,7 +420,7 @@ export function createToolCard({ name, label, source }) {
   }
 }
 
-function rowAction({ action, title, symbol, id, path }) {
+function rowAction({ action, title, symbol, id, path }: any) {
   const button = document.createElement('button')
   button.type = 'button'
   button.className = 'icon-btn row-btn'
@@ -547,7 +547,7 @@ export function renderSessions(container, history, {
   collapsed = new Set(),
   searchCollapsed = new Set(),
   showArchived = false,
-} = {}) {
+}: any = {}) {
   const needle = filter.trim().toLowerCase()
   const options = { activeId, collapsed, searchCollapsed, filter: needle }
   const matched = group => !needle || `${group.name} ${group.path ?? ''}`.toLowerCase().includes(needle)
@@ -633,7 +633,7 @@ export function renderPalette(list, items, index) {
 const FILE_TAGS = { Write: '写入', Edit: '编辑' }
 
 // 任务收尾的改动汇总：回答末尾一张带框清单，点一行用系统默认程序打开。
-export function createFileSummary(files, { onOpen } = {}) {
+export function createFileSummary(files, { onOpen }: any = {}) {
   const node = document.createElement('section')
   node.className = 'file-summary'
   node.setAttribute('aria-label', '本轮改动')
@@ -728,7 +728,7 @@ export function createNote({ title, lines = [], links = [] }) {  const node = do
   return node
 }
 
-let toastTimer = 0
+let toastTimer: any = 0
 
 export function showToast(text) {
   const node = document.querySelector('#toast')
