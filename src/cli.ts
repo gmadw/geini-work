@@ -90,6 +90,11 @@ Usage:
   geini memory review --accept <id>   write one reviewed lesson into memory
   geini memory review --reject <id>   suppress a lesson and stop injecting it
   geini memory history [--global] [--json]  list invalidated entries (what used to be true)
+  geini policy [list]          show the effective check-only guardrail rules (builtin + policy.json)
+  geini policy check "<text>" [--stage external|output] [--json]
+                               run the guardrail policy on one piece of content and report the verdict
+  geini dataset export [--session <id>] [--all] [--limit 20] [--max-chars 2000] [--out <file>] [--json]
+                               export redacted session trajectories as a JSONL evaluation dataset
   geini skill review [--json]  list skill drafts queued for human review (none installed yet)
   geini skill review --propose  scan sessions and queue new/improvement skill drafts offline
   geini skill review --accept <id> [--global]  run skill-review, then install/update the skill
@@ -198,6 +203,7 @@ export function parseArgs(argv) {
     '--turn', '--out', '--format', '--from', '--timeout',
     '--days', '--sessions', '--accept', '--reject', '--reopen', '--note',
     '--kind', '--session',
+    '--stage', '--limit', '--max-chars',
     '--question', '--chunk-tokens', '--parallel', '--max-chunks', '--only', '--ranges',
     '--allow-unattended', '--goal', '--goal-turns', '--goal-tokens', '--max-continues',
     '--advisor', '--notes', '--prerelease-id',
@@ -271,6 +277,9 @@ export function parseArgs(argv) {
       else if (arg === '--note') opts.note = value
       else if (arg === '--kind') opts.kind = value
       else if (arg === '--session') opts.session = value
+      else if (arg === '--stage') opts.stage = value
+      else if (arg === '--limit') opts.limit = Number(value)
+      else if (arg === '--max-chars') opts.maxChars = Number(value)
       else if (arg === '--question') opts.question = value
       else if (arg === '--chunk-tokens') opts.chunkTokens = Number(value)
       else if (arg === '--parallel') opts.parallel = Number(value)
@@ -1080,6 +1089,10 @@ export async function main(argv) {
   }
 
   if (sub === 'skill') return (await import('./skill-command.ts')).runSkillReviewCommand(opts)
+
+  if (sub === 'policy') return (await import('./policy-command.ts')).runPolicyCommand(opts)
+
+  if (sub === 'dataset') return (await import('./dataset-command.ts')).runDatasetCommand(opts)
 
   if (sub === 'insights') {
     const { runInsightsCommand } = await import('./insights.ts')

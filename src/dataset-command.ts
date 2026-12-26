@@ -1,0 +1,33 @@
+// `geini dataset export` 子命令：把历史会话轨迹脱敏导出为 JSONL 评测数据集。
+import path from 'node:path'
+import { renderDatasetSummary } from '../core/dataset.ts'
+import { exportTrajectories } from './dataset.ts'
+
+export async function runDatasetCommand(opts) {
+  const action = opts._[1] ?? 'export'
+  if (action !== 'export') throw new Error(`未知 dataset 子命令 "${action}"：目前只支持 export`)
+  const cwd = opts.cwd ? path.resolve(String(opts.cwd)) : process.cwd()
+  const limit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Math.floor(Number(opts.limit)) : 20
+  const maxChars = Number.isFinite(Number(opts.maxChars)) && Number(opts.maxChars) >= 200 ? Math.floor(Number(opts.maxChars)) : 2000
+  const sessionIds = opts.session ? [String(opts.session).trim()].filter(Boolean) : null
+  const exported = await exportTrajectories({
+    cwd,
+    out: opts.out ? String(opts.out) : undefined,
+    sessionIds,
+    all: opts.all === true,
+    limit,
+    maxChars,
+  })
+  if (opts.json) {
+    process.stdout.write(`${JSON.stringify({ out: exported.out, bytes: exported.bytes, ...exported.summary, errors: exported.errors }, null, 2)}\n`)
+    return 0
+  }
+  for (const line of exported.errors) process.stderr.write(`[dataset] 跳过 ${line}\n`)
+  process.stdout.write(`${renderDatasetSummary(exported.summary)}\n`)
+  if (!exported.summary.records) {
+    process.stderr.write('[dataset] 没有导出任何轨迹（检查 --session / --all / --cwd 是否有可读会话）\n')
+    return 1
+  }
+  process.stdout.write(`已写入：${exported.out}（${exported.bytes} 字节）\n`)
+  return 0
+}

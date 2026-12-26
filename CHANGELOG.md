@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+### Added
+- 声明式护栏策略层（check-only）：`core/policy.ts` + `src/policy.ts`，读取 `~/.geini/policy.json` 与 `<cwd>/.geini/policy.json`，在外部工具结果（`external`）与最终输出（`output`）两个阶段执行 `flag` / `redact` / `block`；内置外部内容提示注入规则与 `output.secret` 凭据脱敏（含 URL 查询参数凭据）；命中写账本 `policy_verdict`；新增 `geini policy [list]` 与 `geini policy check "<text>" [--stage external|output] [--json]`。
+- 可插拔 Bash 执行后端：`config.execution` 支持 `local`（默认）/ `docker` / `ssh`；新增 `core/exec-backend.ts`、`src/execution.ts`（`docker --version` / `ssh -V` 探测与缓存）；后端不可用时 fail-closed 拒绝 `Bash`（`blockedBy: "execution"`），`sandbox_verdict` 与 `GET /api/state` 带 `execution` 摘要；子代理继承父会话执行后端。
+- 轨迹→评测数据集导出：`core/dataset.ts` + `src/dataset.ts`，新增 `geini dataset export [--session <id>|--all] [--limit 20] [--max-chars 2000] [--out <file>] [--json]`，把会话账本按轮组装为脱敏 JSONL（路径/凭据/敏感键脱敏、长度截断、未闭合轮标 `incomplete`），输出统计摘要。
+- `src/agent/request-runner.ts` 流式文本增量在落终端前先过凭据脱敏。
+
+### Docs
+- README 新增「执行后端（execution）」「护栏策略（policy）」「轨迹数据集导出（dataset）」章节及「当前边界」补充。
+
 ## [3.2.0] - 2026-12-26
 
 ### Added

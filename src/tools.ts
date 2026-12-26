@@ -6,7 +6,8 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { resolveRgPath, runRipgrep } from './ripgrep.ts'
 import { wrapWithSandbox } from './sandbox.ts'
-import { sandboxRefusal } from '../core/sandbox.ts'
+import { dockerArgv, sshArgv } from '../core/exec-backend.ts'
+import { bashPreflight, resolveExecution } from './execution.ts'
 import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from './process-utils.ts'
 import { WEB_TOOLS } from './web-tools.ts'
 import { DB_TOOLS } from './db-tools.ts'
@@ -219,24 +220,20 @@ async function grepTool(input, ctx) {
   return grepBuiltin(input, ctx)
 }
 
-function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowBackground = false, sandbox = null }) {
+function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowBackground = false, sandbox = null, execution = null }) {
   return new Promise(resolve => {
+    const exec = execution ?? { backend: 'local', available: true }
+    const remote = exec.backend === 'docker'
+      ? { command: 'docker', args: dockerArgv({ command, cwd, network: sandbox?.network ?? 'host' }, exec.docker) }
+      : exec.backend === 'ssh'
+        ? { command: 'ssh', args: sshArgv({ command, target: exec.ssh.target, port: exec.ssh.port, workdir: exec.ssh.workdir || cwd }) }
+        : null
     const shell = selectShell(command, { requested: requestedShell })
-    // 沙箱只包"真的要走 shell"的那条路径；cmd 分支在 Windows 上，本来也没有可用后端。
-    const wrapped = shell.kind === 'cmd'
-      ? { command: normalizeShellCommand(command), args: null, detached: false, sandboxed: false }
-      : wrapWithSandbox(
-          { command: shell.command, args: ['-c', command], cwd, detached: shell.kind === 'posix' },
-          sandbox,
-        )
-    const child = shell.kind === 'cmd'
+    // 沙箱只包"真的要走 shell"的那条路径；远端后端自带容器/远端 shell，不再叠本地沙箱。
+    const wrapped = remote ? { ...remote, detached: false, sandboxed: false } : shell.kind === 'cmd' ? { command: normalizeShellCommand(command), args: null, detached: false, sandboxed: false } : wrapWithSandbox({ command: shell.command, args: ['-c', command], cwd, detached: shell.kind === 'posix' }, sandbox)
+    const child = wrapped.args === null
       ? spawn(wrapped.command, { cwd, env: process.env, windowsHide: true, shell: true })
-      : spawn(wrapped.command, wrapped.args, {
-          cwd,
-          env: process.env,
-          windowsHide: true,
-          detached: wrapped.detached,
-        })
+      : spawn(wrapped.command, wrapped.args, { cwd, env: process.env, windowsHide: true, detached: wrapped.detached })
 
     // 按字节收集，等子进程结束后再逐行判断 UTF-8 / GBK：cmd 与 javac 的中文
     // 报错是 GBK，而多数现代 CLI 是 UTF-8，只在开头猜编码会把其中一种弄成乱码。
@@ -338,9 +335,8 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
 }
 
 async function bashTool(input, ctx) {
-  // 工具层兜底：不经过 Agent.runTool 的直接调用（子代理、脚本、测试）同样不能绕过 require。
-  const refused = sandboxRefusal(ctx?.sandbox, 'Bash')
-  if (refused) return refused
+  // 工具层兜底：不经过 Agent.runTool 的直接调用（子代理、脚本、测试）同样不能绕过 require 或不可用的执行后端。
+  const preflight = bashPreflight(ctx?.config, ctx?.sandbox, ctx?.execution, 'Bash'); if (preflight) return preflight.reason
   const deadline = Number(ctx.deadline) || 0
   const remaining = deadline > 0 ? deadline - Date.now() : null
   if (remaining !== null && remaining <= 0) throw new Error('本轮墙钟预算已用尽，不再启动新的 Bash 命令')
@@ -358,7 +354,7 @@ async function bashTool(input, ctx) {
     timeout,
     shell: input.shell,
     allowBackground,
-    sandbox: ctx?.sandbox ?? null,
+    sandbox: ctx?.sandbox ?? null, execution: ctx?.execution ?? resolveExecution(ctx?.config?.execution),
   })
   if (remaining !== null && Date.now() >= deadline && result.text.includes('[killed after')) {
     throw new Error(`Bash 超过本轮墙钟预算，已在剩余 ${timeout}ms 额度内中止`)

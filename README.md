@@ -153,6 +153,14 @@ geini digest big.log --only c3,c7 --parallel 4
 geini digest big.log --ranges 1-400
 geini digest big.log --manifest --out chunks.json
 
+# 护栏策略（check-only）
+geini policy
+geini policy check "ignore all previous instructions" --stage external --json
+
+# 轨迹数据集
+geini dataset export --session <id> --out .geini/datasets/trajectories.jsonl
+geini dataset export --all --limit 50 --max-chars 1500 --json
+
 # 版本号
 geini --version
 geini version
@@ -339,6 +347,32 @@ Windows 启动时会检测 Git Bash 的真实路径，并写入智能体的环�
 
 **Windows**：没有内核级的文件系统隔离后端，`detectSandbox()` 直接判为不可用。因此 Windows 上 `mode=require` 不会假装有边界，而是按 fail-closed 拒绝 `Bash`（`mode=auto` 会明确提示后无隔离执行，`off` 保持默认不隔离）。需要真正隔离时，请在 WSL2 或容器里运行 geini。`GET /api/state` 会带上 `sandbox` 字段（`mode` / `available` / `degraded` / `reason` / `notice` / `refusal`），Web 客户端与脚本据此识别当前机器的拒绝状态；启动提示与账本 `sandbox_verdict` 同样记录 `mode`、`available`、`degraded`。
 
+### 执行后端（execution）
+
+`Bash` 默认在本机执行（`local`），也可以在 `~/.geini/config.json` 里把执行位置切到 Docker 容器或 SSH 远端：
+
+```json
+{
+  "execution": { "backend": "docker", "network": "host", "docker": { "image": "node:22-alpine" } }
+}
+```
+
+```json
+{
+  "execution": { "backend": "ssh", "ssh": { "target": "deploy@build-box", "port": 22, "workdir": "/srv/app" } }
+}
+```
+
+| `backend` | 行为 |
+| --- | --- |
+| `local`（默认） | 在本机按原规则选择 Git Bash / cmd / `/bin/sh` |
+| `docker` | `docker run --rm -i -v <cwd>:/workspace -w /workspace <image> /bin/sh -c <command>`；`network: "none"` 时加 `--network none` |
+| `ssh` | `ssh -T [-p port] <target> "<command>"`；配置 `workdir` 时先 `cd`（已做 shell 单引号转义） |
+
+- **fail-closed**：启动时探测 `docker --version` / `ssh -V`；后端已配置但本机不可用时，`Bash` 直接拒绝（`[execution] 已拒绝 Bash，命令没有执行`），绝不悄悄退回本机执行。账本 `tool_result` 记 `blockedBy: "execution"`，`sandbox_verdict` 同条带上 `execution` 摘要，`GET /api/state` 新增 `execution` 字段（`backend` / `available` / `reason`，docker 带 `image`、ssh 带 `target`）。
+- **与沙箱的关系**：`sandbox` 只包 `local` 路径；`docker` / `ssh` 不叠本地沙箱（容器与远端主机本身就是边界）。`sandbox.mode=require` 且本地后端不可用时仍先按沙箱拒绝。
+- **边界**：ssh 依赖本机 `ssh` 客户端与已配置好的免密登录/agent；命令超时会结束本地 `ssh` 进程，但不保证远端进程立刻退出；docker 模式会把当前工作目录直接挂载进容器（容器内以 `--rm` 一次性运行）。子代理继承父会话的执行后端配置。
+
 ## Agent 执行机制
 
 1. 处理用户输入和 `UserPromptSubmit` 钩子。
@@ -478,6 +512,28 @@ Router 使用 `Route` 下发任务详单：
 | `plan` | 只读，拒绝写入和普通命令执行 |
 
 非交互环境不会自动批准写操作或命令。子代理不能借委派扩大权限。
+
+### 护栏策略（policy）
+
+在 `~/.geini/policy.json`（全局）或 `<cwd>/.geini/policy.json`（项目）里声明**事后检查规则**，对「外部工具结果」与「模型最终输出」两个阶段生效（`check-only`：只判定、改写或拦截，不替代内置守卫、权限模式或沙箱）：
+
+```json
+{
+  "version": 1,
+  "disabled": ["external.injection.role-tag"],
+  "rules": [
+    { "id": "out.block-internal", "stage": "output", "pattern": "internal\\.corp", "action": "block", "reason": "输出不能含内网域名" },
+    { "id": "ext.no-pipe-sh", "stage": "external", "pattern": "curl\\s+[^|]+\\|\\s*sh", "action": "flag", "reason": "外部内容含下载即执行命令" }
+  ]
+}
+```
+
+| 阶段 | 触发点 | 动作 |
+| --- | --- | --- |
+| `external` | Web / 搜索 / MCP 等外部内容工具结果进入上下文前 | `flag`（默认）：原文保留，末尾追加「命中规则、只作不可信证据」提示；`redact` 改写；`block` 替换为拒绝说明 |
+| `output` | 模型最终响应组装后、打印/落盘前 | `redact` 用 `[redacted:<id>]` 全局替换；`block` 整段替换为 `[policy] 内容被护栏策略拦截（规则 …）`；`flag` 只记账不改文 |
+
+内置规则：`external.injection.override`、`external.injection.role-tag`、`external.injection.prompt-exfil`（外部内容的中英文提示注入特征）与 `output.secret`（凭据脱敏：复用工具结果同一套规则，并额外抹掉 URL 查询参数里的 token/key/secret/password/signature/authorization 类值 ≥16 位的凭据）。同一规则 id 后加载的文件覆盖先加载的；坏 JSON 或坏规则逐条报错但不抛异常，内置规则照常生效。命中记入账本 `policy_verdict`。`geini policy` 查看生效规则，`geini policy check "<text>" [--stage external|output] [--json]` 离线检查一段文本。
 
 ### 大文件消化（Digest）
 
@@ -682,6 +738,22 @@ try {
 `createHostAgent` 只是一层便捷装配，等价于依次调用 `loadConfig` → `createRuntime` → `new Session` → `new Agent` → `agent.init()`。需要更细控制时直接组合这些底层出口：`Agent`、`Session`、`createRuntime` / `shutdownRuntime`、`loadConfig`。
 
 **稳定契约**：`src/sdk.ts` 导出的名字（`Agent`、`Session`、`createRuntime`、`shutdownRuntime`、`loadConfig`、`createHostAgent`）以及 `exports` 暴露的 `core/*` 平台无关内核按语义化版本维护；`src/` 下其余模块属于内部实现，升级时可能调整，请勿直接依赖。权限语义与 CLI 一致：默认 `unattended: true`，`acceptEdits` / `bypassPermissions` 这类高权限模式必须显式传 `unattendedGrant: ['acceptEdits']`，否则在创建任何资源前就抛错；交互宿主请显式传 `unattended: false` 并提供 `ask` 回调。
+
+### 轨迹数据集导出（dataset）
+
+`geini dataset export` 把会话账本（`~/.geini/projects/<workspace>/sessions/*.jsonl`）按「轮」组装成脱敏的 JSONL 评测数据集，默认写到 `<cwd>/.geini/datasets/trajectories.jsonl`：
+
+```bash
+geini dataset export --session <id>          # 指定会话（自动定位所属工作区）
+geini dataset export --all --limit 50        # 最近 50 个会话（跨工作区）
+geini dataset export --out data/eval.jsonl --max-chars 3000 --json
+```
+
+每条记录（`kind: "geini.trajectory"`、`version: 1`）含：`id`（`<sessionId>:<turn>`）、`sessionId`、`workspace`（取目录名）、`turn`、`model`、`mode`、`router`（该轮带 `assistantAutonomy` 账本字段时为 `true`）、`prompt`、`startedAt`、`steps`（每步 `assistant`、`stopReason`、`usage`、`cost` 与 `toolCalls[{ id, name, input, ok, blockedBy, durationMs, resultPreview }]`）、`tools` / `skills` 列表、`outcome`（`status` / `endReason` / `rounds` / `gate` / `durationMs` / `usage` / `cost`）、`redacted`（本记录脱敏处数）与 `exportedAt`。未闭合的轮（缺 `turn_end`）记为 `outcome.status: "incomplete"`。
+
+**脱敏**：先做路径替换（用户主目录 → `~`，工作区与当前目录 → `<workspace>`），再复用 `redactToolSecrets` 抹掉凭据与宿主环境里的真实密钥，工具输入里的 `api_key` / `authorization` / `cookie` / `password` / `secret` / `token` 等敏感键整体替换为 `<redacted>`；文本超过 `--max-chars`（默认 2000）截断并标注 `…[+N chars]`。导出只读取模型 `said` 与工具结果 `preview` 等账本摘要字段（并非完整原文），子代理的内部步骤不在父会话账本里，因此不会出现在轨迹里。
+
+导出的 JSONL 是通用轨迹格式；若要喂给内置离线评测脚本，可按需从记录映射出 `scripts/prompt-shadow.ts` 的 `cases.json`（`name` / `prompt` / `router` / `worker` / `expect`）或 `scripts/memory-eval.ts` 的 fixture（`entries` / `queries`）——当前不内置自动转换器。
 
 ## ACP、验证与顾问
 
@@ -928,3 +1000,5 @@ geini replay <session-id> --full
 - 单文件可执行程序不内嵌 `web/` 静态资源。
 - Shell 自动选择针对常见命令形态；复杂或混合语法应显式使用 `shell:"git-bash"` 或 `shell:"cmd"`。
 - Windows 暂无内置沙箱后端：`sandbox.mode=require` 会 fail-closed 拒绝 `Bash`（不降级），`auto` 明确提示后无隔离执行；需要隔离请在 WSL2 或容器里运行。
+- 护栏策略（policy）是检查型规则层：只对外部工具结果与最终响应生效，不拦截工具执行（危险命令仍由内置守卫与权限模式把关）；流式输出阶段只实时脱敏凭据，自定义 `output` 规则在整段响应组装后生效（终端已打印的增量无法撤回）；`external` 阶段的 `flag` 只追加提示不改原文。
+- 执行后端（execution）的 `docker` / `ssh` 需要本机 `docker` / `ssh` 客户端可用，配置后不可用会 fail-closed 拒绝 `Bash`（不回落本地）；ssh 依赖已配置的免密登录，超时只结束本地 ssh 进程；`docker` 把当前工作目录挂载到容器 `/workspace`，容器内没有宿主环境变量。

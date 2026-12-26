@@ -73,11 +73,14 @@ import {
   resolvePricing,
   systemSectionStats,
 } from '../core/ledger.ts'
-import { matchNetworkCommand, sandboxRefusal, sandboxSummary } from '../core/sandbox.ts'
+import { matchNetworkCommand, sandboxSummary } from '../core/sandbox.ts'
+import { executionSummary } from '../core/exec-backend.ts'
 import { applyPostDecision, mergePreDecisions } from '../core/tool-pipeline.ts'
 import { announceSandbox, resolveSandbox } from './sandbox.ts'
+import { bashPreflight, resolveExecution } from './execution.ts'
 import { createTurnGates } from './agent/turn-gates.ts'
 import { createBoundedStream, runModelRequest } from './agent/request-runner.ts'
+import { applyOutputPolicy, applyToolPolicy } from './policy.ts'
 
 // maxRounds 是一个工作窗口的工具往返预算；有真实进展的窗口才允许自动接续。
 const MAX_ROUNDS = 40
@@ -244,6 +247,7 @@ export class Agent {
   declare artifactsDir: any
   declare registry: any
   declare sandbox: any
+  declare execution: any
   declare allowedTools: any
   declare role: any
   declare signal: any
@@ -349,7 +353,7 @@ export class Agent {
   declare lessonInjection: any
   declare subagentMeta: any
 
-  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null }: any) {
+  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, execution = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null }: any) {
     this.config = config
     this.workspaceBoundary = workspaceBoundary ? { ...workspaceBoundary } : null
     this.cwd = cwd
@@ -408,6 +412,8 @@ export class Agent {
     this.hooks = this.runtime.hooks ?? {}
     // 沙箱状态是"宿主的事实"：探测一次、每轮随 turn_start 落账，子代理继承父会话的同一份。
     this.sandbox = sandbox ?? resolveSandbox(config?.sandbox)
+    // Bash 执行后端（local / docker / ssh）：可用性探测结果随 agent 实例固定，子代理继承同一份。
+    this.execution = execution ?? resolveExecution(config?.execution)
     this.sandboxLogged = false
     this.client = createClient(config)
     this.rootCwd = cwd
@@ -430,6 +436,7 @@ export class Agent {
       signal: this.signal,
       // 工具执行时要知道"这次运行有没有沙箱、要不要包进去"；两者是同一份事实。
       sandbox: this.sandbox,
+      execution: this.execution,
       config,
       todos: [],
       // ToolSearch 必须知道当前会话能用哪些工具，否则会把子代理被收窄掉的 Task / Verify 定义漏出去。
@@ -1638,6 +1645,7 @@ export class Agent {
   createSubagentAgent({ config, mode, allowedTools, extraBlocks, collected, traceSink, tree }) {
     return new Agent({
       config,
+      execution: this.execution,
       cwd: this.cwd,
       output: text => collected.push(text),
       rawOutput: text => collected.push(text),
@@ -2318,6 +2326,7 @@ export class Agent {
     const tree = this.childBudget()
     const child = new Agent({
       config: tree.budget > 0 ? { ...this.config, turnTokenBudget: tree.budget } : this.config,
+      execution: this.execution,
       cwd: this.cwd,
       output: () => {},
       rawOutput: () => {},
@@ -3155,11 +3164,11 @@ export class Agent {
         return result
       }
 
-      // 助理工具轮次预算在这里拒调查类调用（派发/待办/记忆/提问照常）；sandbox.mode=require 无隔离时也先拒 Bash，不先问人也不降级。
-      // 拒绝也要给配对结果并说清"现在该派发"，否则 Router 只会换一个调查工具重试。
-      const budgetRefusal = (name === 'Bash' && sandboxRefusal(this.sandbox, name)) || this.toolBudget?.refuse?.(name, input)
+      // 助理工具轮次预算在这里拒调查类调用（派发/待办/记忆/提问照常）；sandbox.mode=require 无隔离或执行后端不可用时也先拒 Bash，不先问人也不降级。拒绝也要给配对结果并说清"现在该派发"。
+      const preflight = name === 'Bash' ? bashPreflight(this.config, this.sandbox, this.execution) : null
+      const budgetRefusal = preflight?.reason || this.toolBudget?.refuse?.(name, input)
       if (budgetRefusal) {
-        blockedBy = name === 'Bash' && this.sandbox?.mode === 'require' && this.sandbox?.available !== true ? 'sandbox' : 'round_budget'
+        blockedBy = preflight ? preflight.blockedBy : 'round_budget'
         result = { type: 'tool_result', tool_use_id: id, content: budgetRefusal, is_error: true }
         return result
       }
@@ -3182,12 +3191,7 @@ export class Agent {
 
       if (this.ctx.deadline && Date.now() >= this.ctx.deadline) {
         blockedBy = 'time_budget'
-        result = {
-          type: 'tool_result',
-          tool_use_id: id,
-          content: '[harness] 本轮墙钟预算已用尽，不再启动新的工具；请进入预算收尾。',
-          is_error: true,
-        }
+        result = { type: 'tool_result', tool_use_id: id, content: '[harness] 本轮墙钟预算已用尽，不再启动新的工具；请进入预算收尾。', is_error: true }
         return result
       }
 
@@ -3214,12 +3218,7 @@ export class Agent {
       }
       if (guard.blocked) {
         blockedBy = 'hook'
-        result = {
-          type: 'tool_result',
-          tool_use_id: id,
-          content: `Blocked by built-in guard: ${guard.reason}`,
-          is_error: true,
-        }
+        result = { type: 'tool_result', tool_use_id: id, content: `Blocked by built-in guard: ${guard.reason}`, is_error: true }
         return result
       }
 
@@ -3353,8 +3352,9 @@ export class Agent {
       if (bashExitCode !== null && bashExitCode !== 0) result.is_error = true
       if (result && typeof result.content === 'string') {
         const cleaned = sanitizeToolResult(name, result.content, this.refreshToolSecrets())
-        result.content = cleaned.content
-        secretRedacted = secretRedacted || cleaned.redacted
+        const guarded = applyToolPolicy(this.cwd, name, cleaned.content, { secrets: this.toolSecretValues })
+        result.content = guarded.content; if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'external', tool: name, action: guarded.action, hits: guarded.hits })
+        secretRedacted = secretRedacted || cleaned.redacted || guarded.hits.some(hit => hit.action === 'redact')
       }
 
       if (!this.signal.aborted) {
@@ -3908,7 +3908,7 @@ export class Agent {
     if (!this.sandboxLogged && this.session) {
       this.sandboxLogged = true
       await this.logLedger('sandbox_verdict', {
-        ...sandboxSummary(this.sandbox),
+        ...sandboxSummary(this.sandbox), execution: executionSummary(this.execution),
         degraded: this.sandbox?.degraded === true,
         source: this.sandbox?.source ?? 'config',
         reason: this.sandbox?.reason ?? '',
@@ -4085,7 +4085,7 @@ export class Agent {
         await this.maybeCompact({ tools })
         const requestStarted = Date.now()
         const request = await runModelRequest(this, { tools, rounds, roundWindow, windowRounds, turnStarted })
-        const response = request.response
+        let response = request.response
         const { requestMessageTokens, requestToolTokens, streamed } = request
         if (response?.budgetBreach) {
           budgetHit = response.budgetBreach
@@ -4104,19 +4104,17 @@ export class Agent {
         // 后台回注在 tool_use 配对未闭合前先排队（见 injectBackgroundNote）。置位必须在 push 之前，
         // 否则 completion 恰好落在 assistant 入列与 tool_result 入列之间时照样会插队。
         this.awaitingToolResults = (response.content ?? []).some(block => block.type === 'tool_use')
+        // 输出护栏（check-only）：先对组装好的文本执行声明式策略，再决定打印与落盘的内容。
+        const guarded = applyOutputPolicy(this.cwd, response.content, this.toolSecretValues)
+        if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'output', round: rounds, action: guarded.action, hits: guarded.hits }); if (guarded.changed) response = { ...response, content: guarded.content }
         const assistantMessage = { role: 'assistant', content: response.content }
         this.messages.push(assistantMessage)
         await this.session?.appendMessage(assistantMessage)
         this.throwIfAborted()
 
-        if (streamed) {
-          this.rawOutput('\n')
-        } else {
-          for (const block of response.content ?? []) {
-            if (block.type === 'text' && block.text?.trim()) {
-              this.print(`\n${block.text.trim()}`)
-            }
-          }
+        if (streamed) this.rawOutput('\n')
+        else for (const block of response.content ?? []) {
+          if (block.type === 'text' && block.text?.trim()) this.print(`\n${block.text.trim()}`)
         }
 
         const said = (response.content ?? [])

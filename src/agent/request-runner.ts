@@ -5,6 +5,7 @@ import { isContextOverflowError } from '../llm.ts'
 import { estimateTokens, messageTokens, messagesTokens, toolResultTokens } from '../compact.ts'
 import { usableBudget } from '../../core/budget.ts'
 import { preview } from '../../core/ledger.ts'
+import { redactToolSecrets } from '../../core/tool-output.ts'
 
 // 每次模型请求使用独立的 AbortController：预算超时不能污染父会话的取消信号，
 // 否则执行预算一撞墙，连最后的收尾请求也会被一起取消。
@@ -74,8 +75,11 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
         onDelta: delta => {
           if (agent.signal.aborted) return
           if (delta.type === 'text' && delta.text) {
+            // 流式增量先过凭据脱敏再落终端：持久化文本随后还会走完整的输出护栏，
+            // 但已经打到屏幕上的密钥收不回来，所以这里至少把单块内的凭据先抹掉。
+            const safe = redactToolSecrets(delta.text, agent.toolSecretValues ?? [])
             if (!streamed) agent.rawOutput('\n')
-            agent.rawOutput(delta.text)
+            agent.rawOutput(safe)
             streamed = true
           }
         },
