@@ -156,7 +156,7 @@ Options:
   --goal-continue          keep sending continuation turns while the goal stays active
                            (host-driven loop, default max 20 rounds, still bounded by budgets)
   --max-continues <n>      cap for --goal-continue / cron --goal-continue
-  --attach <file>          attach an image, audio or video file to -p (repeatable)
+  --attach <file>          attach an image, audio or video file to -p (repeatable; works in assistant mode too)
   --tui / --no-tui         enable/disable the terminal UI
   --fullscreen / -fs     alt-screen UI (own scrollbar, in-app selection);
                            default is document mode (terminal owns scrolling)
@@ -973,12 +973,8 @@ export async function main(argv) {
     else process.stdout.write(`${versionLine()}\n`)
     return 0
   }
-  if (opts.attachments?.length && (
-    !opts.print ||
-    opts.assistant ||
-    (opts._[0] && opts._[0] !== 'fork')
-  )) {
-    throw new Error('--attach 目前只能与普通 -p/--print 一起使用，助理路由与其他子命令暂不支持')
+  if (opts.attachments?.length && (!opts.print || (opts._[0] && !['fork', 'assistant'].includes(opts._[0])))) {
+    throw new Error('--attach 目前只能与 -p/--print（普通或助理模式）一起使用，其他子命令暂不支持')
   }
 
   if (opts.permissionMode && !MODES.includes(opts.permissionMode)) {

@@ -3,6 +3,7 @@
 import { openFile } from '../browser.ts'
 import { FolderLimitError, copyFolder, inspectFolder } from '../folder-import.ts'
 import { HttpError, readBytes, readJson, sendJson } from '../http-utils.ts'
+import { createBranchRoutes } from './branch.ts'
 import { addRecallRoot, browseRecall, injectRecall, readRecall, recallRootInfo, recallRoots, recentRecall, removeRecallRoot } from '../recall-source.ts'
 import { Session } from '../session.ts'
 import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises'
@@ -15,6 +16,7 @@ export function createWorkspaceRoutes(api) {
     sanitizeUploadName, securityHeaders, sessionSummaries, state,
   } = api
   return [
+    ...createBranchRoutes(api),
     {
       method: 'GET',
       path: '/api/fs',

@@ -1,6 +1,6 @@
 // Web 动态句子的正则翻译规则（带数字、模型名、路径的文案）。
 import { getLanguage, hasPhrase, translatePhrase } from '../core/i18n.ts'
-
+import { BRANCH_PATTERNS } from './i18n-branch.ts'
 const PRICE_NAMES_EN = { 输入价: 'input price', 输出价: 'output price', 缓存价: 'cache price' }
 const SLOT_EDGE_NAMES_EN = { 开始时间: 'start time', 结束时间: 'end time' }
 
@@ -266,6 +266,7 @@ export const WEB_PATTERNS = [
   [/^第 (\d+) 项$/, 'Option $1'],
   [/^已恢复 (\d+) 条消息$/, 'Restored $1 messages'],
   [/^（已附加 (\d+) 项）$/, '($1 attachments)'],
+  ...BRANCH_PATTERNS,
   [/^已排队，当前任务结束后自动发送$/, 'Queued; will send after the current task'],
   [/^已附加 (\d+) 项多媒体文件$/, '$1 multimodal files attached'],
   [/^多媒体附件：(.+)$/, 'Multimodal attachments: $1'],
@@ -318,7 +319,6 @@ export const WEB_PATTERNS = [
   [/^(\d+) 份会话(.*)$/, (_, count, rest) => `${count} chats${rest ? translateEnglishCore(rest) : ''}`],
   [/^(\d+) 条 · (.+)$/, '$1 · $2'],
 ]
-
 function applyPatterns(text) {
   const thinkingNote = translateThinkingNote(text)
   if (thinkingNote) return thinkingNote

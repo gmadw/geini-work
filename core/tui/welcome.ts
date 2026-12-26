@@ -35,9 +35,10 @@ function tipsFor(inner) {
     'Say what you want and how to verify it.',
     'Type /help for commands, /mode to pick a permission mode.',
     'Ctrl+G hands the mouse back to the terminal for selection.',
+    'Ctrl+V or /paste attaches a clipboard image to the next message.',
   ]
   if (inner >= 60) return all
-  if (inner >= 40) return [all[0], 'Type /help for commands.', 'Ctrl+G selects with the mouse.']
+  if (inner >= 40) return [all[0], 'Ctrl+V pastes a clipboard image.', 'Type /help for commands.']
   return ['Type /help for commands.']
 }
 
@@ -61,6 +62,14 @@ export function renderTuiWelcome(info: any = {}, width = 80, version = '', mode 
     { text: info.model ? ` · ${info.model}` : '', color: COLORS.model },
     { text: info.provider ? ` · ${info.provider}` : '', color: COLORS.provider },
   ], boxWidth))
+  if (info.cwd || info.branch) {
+    const workspace = [{ text: info.cwd ?? '', color: COLORS.cwd }]
+    if (info.branch) {
+      workspace.push({ text: ' · ', color: COLORS.border })
+      workspace.push({ text: info.branch, color: COLORS.branch })
+    }
+    rows.push(boxRow(workspace, boxWidth))
+  }
   rows.push(boxRow(plain(''), boxWidth))
   rows.push(boxRow(plain('Tips for getting started', COLORS.accent), boxWidth))
   for (const tip of tipsFor(inner)) {

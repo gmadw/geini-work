@@ -64,4 +64,16 @@ export const WEB_WORKSPACE_PHRASES = {
   '合并完成：成功 {merged}，冲突 {conflict}，未合并 {unmerged}，跳过 {skipped}':
     'Merge result: {merged} merged, {conflict} conflict(s), {unmerged} refused/failed, {skipped} skipped',
   '没有可合并的 worktree 分支': 'No mergeable worktree branches',
+  // 顶栏 git 分支按钮与新建分支浮层
+  '新建分支': 'New branch',
+  'Git 分支': 'Git branch',
+  '当前分支': 'Current branch',
+  '基于当前分支创建并切换': 'Create and switch from the current branch',
+  '例如 feat/login': 'e.g. feat/login',
+  '新分支名称': 'New branch name',
+  '创建并切换': 'Create & switch',
+  '已创建并切换': 'Created and switched',
+  '输入 /branch <新分支名> 创建并切换': 'Type /branch <new branch name> to create and switch',
+  '当前工作区不是 Git 仓库': 'This workspace is not a Git repository',
+  '查看当前分支或创建新分支': 'Show the current branch or create a new branch',
 }

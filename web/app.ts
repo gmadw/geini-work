@@ -25,8 +25,10 @@ import { createAcpPanel } from './acp.ts'
 import { createCronModal } from './cron-modal.ts'
 import { createDockSwitch } from './dock-switch.ts'
 import { createHeadClusters } from './head-clusters.ts'
+import { createThreadBar } from './thread-bar.ts'
 import { createStatusBar } from './status-bar.ts'
 import { isLongPaste, normalizePastedDocument, pasteDocumentName } from './paste-doc.ts'
+import { clipboardImageFiles, IMAGE_FILE_RE, queuePastedImages } from './paste-image.ts'
 import { createViewportSync } from './viewport.ts'
 import { initTheme, flipTheme } from './theme.ts'
 import { getLanguage, parseLanguage } from '/core/i18n.ts'
@@ -60,8 +62,6 @@ const els = {
   archivedToggle: $('#archived-toggle'),
   archivedCount: $('#archived-count'),
   sessionTitle: $('#session-title'),
-  sessionSub: $('#session-sub'),
-  threadPath: $('#thread-path'),
   mode: $('#mode'),
   modeLabel: $('#mode-label'),
   modeMenu: $('#mode-menu'),
@@ -565,6 +565,9 @@ const acpPanel = createAcpPanel({ api })
 // 顶栏右侧两组折叠工具：设置（ACP / 模型设置）与助理（助理 / 全权代理）。
 const headClusters = createHeadClusters()
 
+// 顶栏工作区栏：目录按钮（打开工作区）与紧挨着的 git 分支按钮 / 新建分支浮层。
+const threadBar = createThreadBar({ api, showToast, addNote, addError, shortPath, getCwd: () => state.cwd })
+
 // 顶栏下沿的小把手：收起后按钮留在内容顶部，点一下恢复顶栏。
 function setHeadHidden(hidden) {
   els.threadPane.classList.toggle('is-head-hidden', hidden)
@@ -634,28 +637,6 @@ if (dockBox && dockClusters.length) {
     closeDockClusters()
   }).observe(dockBox)
 }
-
-// 会话标题下面那行是工作区路径，点一下用系统文件管理器打开它。
-// 归档、断连这类「显示的不是当前工作区」的状态下按钮保持禁用。
-function paintWorkspacePath(text, { actionable = true }: any = {}) {
-  els.sessionSub.textContent = text
-  const canOpen = actionable && Boolean(state.cwd)
-  els.threadPath.disabled = !canOpen
-  els.threadPath.title = canOpen ? `在文件管理器中打开 ${state.cwd}` : ''
-}
-
-els.threadPath.addEventListener('click', async () => {
-  if (!state.cwd) return
-  els.threadPath.disabled = true
-  try {
-    const result = await api('/api/open-workspace', { method: 'POST' })
-    showToast(`已打开 ${shortPath(result.path ?? state.cwd)}`)
-  } catch (error) {
-    addError(`打开工作区失败：${error.message}`)
-  } finally {
-    els.threadPath.disabled = !state.cwd
-  }
-})
 
 function readToken() {
   const url = new URL(location.href)
@@ -1919,6 +1900,7 @@ function handleEvent(event, data) {
       hidePermission()
       questionCard.hide()
       paintQueue([])
+      void threadBar.refreshBranch()
       break
     default:
       addLog(`${event}: ${JSON.stringify(data)}`)
@@ -1971,7 +1953,8 @@ function setFacts(info) {
   }
   state.cwd = info.cwd ?? ''
   state.sessionId = info.sessionId ?? state.sessionId
-  paintWorkspacePath(state.cwd || '工作目录未知', { actionable: Boolean(state.cwd) })
+  threadBar.paintPath(state.cwd || '工作目录未知', { actionable: Boolean(state.cwd) })
+  threadBar.paintBranch(info.branch)
   els.introCwd.textContent = state.cwd || '—'
   els.workspaceLabel.textContent = shortPath(state.cwd) || '新建工作区'
   els.workspaceLabel.parentElement.title = state.cwd ? `点击新建工作区 · ${state.cwd}` : '点击新建工作区'
@@ -2169,7 +2152,7 @@ async function refreshState() {
     state.connected = false
     refreshIdleBadge()
     addError(`无法连接 geini 主机：${error.message}`)
-    if (!state.cwd) paintWorkspacePath('未连接本地主机', { actionable: false })
+    if (!state.cwd) threadBar.paintPath('未连接本地主机', { actionable: false })
   }
 }
 
@@ -2341,6 +2324,7 @@ const COMMAND_LABELS = {
   todos: '查看当前任务清单',
   compact: '立刻压缩上下文',
   cd: '切换工作目录',
+  branch: '查看当前分支或创建新分支',
   worktree: '进入或离开 worktree',
   skills: '选择要加载的 Skill',
   memory: '列出长期记忆',
@@ -3650,7 +3634,7 @@ function paintAttachmentChips(container, items, target) {
             ? '会话'
             : item.kind === 'paste'
               ? '临时文档'
-              : '文件'
+              : IMAGE_FILE_RE.test(item.name || '') ? '图片' : '文件'
     chip.append(icon(iconName))
     chip.append(attachNode('span', 'attach-chip-kind', kindName))
     if (item.kind === 'folder') {
@@ -3726,7 +3710,7 @@ function attachmentSummary() {
                 ? '会话'
                 : item.kind === 'paste'
                   ? '临时文档'
-                  : '文件'
+                  : IMAGE_FILE_RE.test(item.name || '') ? '图片' : '文件'
       } ${item.name}`,
     )
     .join(' · ')
@@ -3787,6 +3771,12 @@ async function savePastedDocument(raw, seq) {
 
 function handleInputPaste(event) {
   if (state.readOnly) return
+  const images = clipboardImageFiles(event.clipboardData)
+  if (images.length) {
+    event.preventDefault()
+    queuePastedImages(images, { state, headers, addAttachment, showToast })
+    return
+  }
   const raw = event.clipboardData?.getData('text/plain') ?? ''
   if (!isLongPaste(raw)) return
   event.preventDefault()
@@ -3873,6 +3863,8 @@ async function runCommand(raw) {
       }
       await changeDirectory(arg, { keep: true })
       return
+    case 'branch':
+      return await threadBar.command(arg)
     case 'mode': {
       if (!arg) {
         addNote({
@@ -4396,7 +4388,7 @@ async function viewArchived(id) {
     sidePanel.mergeFiles(record.files, { full: true })
     state.sessionTitle = `归档 · ${record.title || id}`
     els.sessionTitle.textContent = state.sessionTitle
-    paintWorkspacePath(record.cwd || '工作区未知', { actionable: false })
+    threadBar.paintPath(record.cwd || '工作区未知', { actionable: false })
     paintSessions()
   } catch (error) {
     addError(`读取归档记录失败：${error.message}`)
@@ -4474,7 +4466,7 @@ async function handleHistoryAction(dataset) {
     if (action === 'session-restore' || action === 'workspace-restore') {
       setReadOnly(false)
       state.sessionTitle = ''
-      paintWorkspacePath(state.cwd || '工作目录未知', { actionable: Boolean(state.cwd) })
+      threadBar.paintPath(state.cwd || '工作目录未知', { actionable: Boolean(state.cwd) })
       paintSessions()
     }
     if (action === 'session-archive') showToast('会话已归档，完整记录已保留')
@@ -4818,7 +4810,7 @@ document.addEventListener('keydown', event => {
   if (event.key === '/' && !meta && !event.altKey && !event.isComposing) {
     const active: any = document.activeElement
     const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
-    if (!typing && els.workspace.classList.contains('hidden') && !providerPanel.isOpen() && !acpPanel.isOpen() && !cronModal.isOpen() && !modeMenuOpen() && !dockSwitch.menuOpen() && !state.busy) {
+    if (!typing && !threadBar.isOpen() && els.workspace.classList.contains('hidden') && !providerPanel.isOpen() && !acpPanel.isOpen() && !cronModal.isOpen() && !modeMenuOpen() && !dockSwitch.menuOpen() && !state.busy) {
       event.preventDefault()
       els.input.value = '/'
       resizeInput()
@@ -4922,6 +4914,7 @@ setInterval(async () => {
         repaintLanguageDependents()
       }
       syncTaskList(info.tasks)
+      if (info.branch) threadBar.paintBranch(info.branch)
       if (state.ready && !wasReady) sidePanel.loadExtensions({ silent: true })
     }
     refreshIdleBadge()

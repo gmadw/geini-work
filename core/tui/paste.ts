@@ -52,17 +52,29 @@ export function composeTuiMessage(input, docs = []) {
   return sections.join('\n\n')
 }
 
-// 输入坞里的待发送文档摘要：最多两行，其余折叠成计数。
-export function renderTuiPendingDocRows(state, width) {
+// 输入坞里的待发送附件摘要：临时文档与图片各最多两行，其余折叠成计数。
+export function renderTuiPendingRows(state, width) {
   const docs = state.pendingDocs ?? []
-  if (!docs.length) return []
+  const media = state.pendingMedia ?? []
   const limit = Math.max(1, width)
-  const shown = docs.slice(0, MAX_PENDING_DOC_ROWS)
-  const overflow = docs.length - shown.length
-  return shown.map((doc, index) => {
-    const extra = index === shown.length - 1 && overflow > 0 ? ` · 另有 ${overflow} 个` : ''
-    const hint = index === shown.length - 1 ? '  Enter 发送' : ''
+  const rows = []
+  const shownDocs = docs.slice(0, MAX_PENDING_DOC_ROWS)
+  const docOverflow = docs.length - shownDocs.length
+  shownDocs.forEach((doc, index) => {
+    const last = index === shownDocs.length - 1
+    const extra = last && docOverflow > 0 ? ` · 另有 ${docOverflow} 个` : ''
+    const hint = last && !media.length ? '  Enter 发送' : ''
     const text = `临时文档 ${index + 1}（待发送）· ${doc.name ?? 'paste'} · ${doc.lines ?? 1} 行${extra}${hint}`
-    return `${COLORS.accent}${clipTuiLine(text, limit)}${COLORS.reset}`
+    rows.push(`${COLORS.accent}${clipTuiLine(text, limit)}${COLORS.reset}`)
   })
+  const shownMedia = media.slice(0, MAX_PENDING_DOC_ROWS)
+  const mediaOverflow = media.length - shownMedia.length
+  shownMedia.forEach((item, index) => {
+    const last = index === shownMedia.length - 1
+    const extra = last && mediaOverflow > 0 ? ` · 另有 ${mediaOverflow} 张` : ''
+    const hint = last ? '  Enter 发送' : ''
+    const text = `图片 ${index + 1}（待发送）· ${item.name ?? 'pasted-image.png'}${extra}${hint}`
+    rows.push(`${COLORS.accent}${clipTuiLine(text, limit)}${COLORS.reset}`)
+  })
+  return rows
 }

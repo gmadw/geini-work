@@ -28,7 +28,7 @@ const ADVISOR_TEST_KEY = {
 import { createUsageMeter } from '../src/usage-meter.ts'
 import { Session } from '../src/session.ts'
 import { historySnapshot, sessionAction, workspaceAction } from '../src/history.ts'
-import { readState, writeState } from '../src/workspace-state.ts'
+import { readState, readWorkspace, writeState } from '../src/workspace-state.ts'
 import { geiniPath, projectStateDir, sessionsDir, loadConfig } from '../src/config.ts'
 import { loadSkills, createSkillTool, skillsIndex, parseFrontmatter, deriveDescription } from '../src/skills.ts'
 import { createExtensionRegistry, ExtensionRegistry } from '../src/extensions.ts'
@@ -261,6 +261,7 @@ import {
   renderTuiFrame,
   renderTuiDocument,
   documentRows,
+  renderTuiHeader,
   renderTuiWelcome,
   renderTuiWordmark,
   renderTuiProgressBlock,
@@ -306,6 +307,8 @@ import {
   tuiTabSpans,
 } from '../src/tui-tabs.ts'
 import { clipboardCandidates, copyToClipboard } from '../src/clipboard.ts'
+import { readClipboardImage } from '../src/clipboard-image.ts'
+import { createPastedDocumentStore, pasteImageIntoState, tuiUserEcho } from '../src/tui-paste.ts'
 import { handleReplCommand, formatSessionTime, clipTitle, clipText } from '../src/repl.ts'
 import {
   addRecallRoot,
@@ -6550,6 +6553,99 @@ await check('worktree: non-repo reports a clear error', async () => {
   await assert.rejects(() => createWorktree({ cwd: plain, name: 'x' }), /not a git repository/)
 })
 
+await check('git branch: read current branch, create a new branch, and report clear errors', async () => {
+  const { createGitBranch, readGitBranch } = await import('../src/git-branch.ts')
+  const home = await mkdtemp(path.join(tmpdir(), 'geini-branch-'))
+  try {
+    const repo = path.join(home, 'repo')
+    const plain = path.join(home, 'plain')
+    await mkdir(repo, { recursive: true })
+    await mkdir(plain, { recursive: true })
+
+    const notRepo = await readGitBranch(plain)
+    assert.equal(notRepo.repo, false)
+    assert.equal(notRepo.label, '')
+    assert.equal(notRepo.name, '')
+    await assert.rejects(() => createGitBranch(plain, 'feat'), /不是 Git 仓库/)
+
+    // 刚 init、尚无提交的仓库（unborn 分支）也要读出分支名。
+    execFileSync('git', ['init'], { cwd: repo })
+    const unborn = await readGitBranch(repo)
+    assert.equal(unborn.repo, true)
+    assert.ok(unborn.name.length > 0, 'unborn 分支也要读出名字')
+    assert.equal(unborn.detached, false)
+
+    const created = await createGitBranch(repo, 'feat/login')
+    assert.equal(created.name, 'feat/login')
+    assert.equal(created.label, 'feat/login')
+    assert.equal((await readGitBranch(repo)).name, 'feat/login', '新分支已切换到 HEAD')
+
+    await assert.rejects(() => createGitBranch(repo, 'feat/login'), /分支已存在/)
+    await assert.rejects(() => createGitBranch(repo, 'bad name'), /空白字符/)
+    await assert.rejects(() => createGitBranch(repo, '-dash'), /不能以 - 开头/)
+    await assert.rejects(() => createGitBranch(repo, 'a..b'), /分支名不合法/)
+    await assert.rejects(() => createGitBranch(repo, '   '), /请输入新分支名/)
+
+    // 游离 HEAD：没有分支名，退回 HEAD@短提交号，仍可基于它建新分支。
+    execFileSync('git', ['-c', 'user.email=t@t.t', '-c', 'user.name=t', 'commit', '--allow-empty', '-m', 'init'], { cwd: repo })
+    execFileSync('git', ['checkout', '--detach'], { cwd: repo })
+    const detached = await readGitBranch(repo)
+    assert.equal(detached.repo, true)
+    assert.equal(detached.name, '')
+    assert.equal(detached.detached, true)
+    assert.match(detached.label, /^HEAD@[0-9a-f]+$/)
+    const fromDetached = await createGitBranch(repo, 'feat/from-detached')
+    assert.equal(fromDetached.name, 'feat/from-detached')
+    assert.equal(fromDetached.detached, false)
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('/branch: bare lists the current branch, /branch <name> creates and switches', async () => {
+  const { handleReplCommand } = await import('../src/repl.ts')
+  const home = await mkdtemp(path.join(tmpdir(), 'geini-branch-cmd-'))
+  try {
+    const repo = path.join(home, 'repo')
+    await mkdir(repo, { recursive: true })
+    execFileSync('git', ['init'], { cwd: repo })
+
+    const lines = []
+    const base = { agent: { cwd: repo, ctx: {} }, output: text => lines.push(text) }
+    await handleReplCommand('/branch', base)
+    assert.match(lines.pop(), /当前分支：.+ · 用法：\/branch <新分支名>/)
+
+    await handleReplCommand('/branch feat/tui', base)
+    assert.match(lines.pop(), /已创建并切换到分支：feat\/tui/)
+
+    await handleReplCommand('/branch', base)
+    assert.match(lines.pop(), /当前分支：feat\/tui/)
+
+    await handleReplCommand('/branch feat/tui', base)
+    assert.match(lines.pop(), /分支已存在：feat\/tui/)
+
+    // 裸 /cd 带上分支名；非仓库仍只报 cwd。
+    lines.length = 0
+    await handleReplCommand('/cd', base)
+    assert.equal(lines.pop(), `cwd: ${repo} · 分支 feat/tui`)
+
+    const plain = path.join(home, 'plain')
+    await mkdir(plain, { recursive: true })
+    lines.length = 0
+    await handleReplCommand('/cd', { agent: { cwd: plain, ctx: {} }, output: text => lines.push(text) })
+    assert.equal(lines.pop(), `cwd: ${plain}`)
+    await handleReplCommand('/branch', { agent: { cwd: plain, ctx: {} }, output: text => lines.push(text) })
+    assert.match(lines.pop(), /当前工作区不是 Git 仓库/)
+
+    // 命令表里注册了 /branch（TUI 补全与 /help 都读这张表）。
+    const branch = commandList().find(command => command.name === 'branch')
+    assert.ok(branch, 'commandList 包含 branch')
+    assert.match(branch.description, /git branch/)
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('cron: schedules parse and compute next run', () => {
   const every = normalizeSchedule('every 2h')
   assert.equal(every.ms, 7_200_000)
@@ -10533,6 +10629,130 @@ await check('tui: 多行粘贴转成待发送临时文档，不截断第一行',
   assert.equal(state.pendingDocs.length, 0, '空输入时退格移除最后一个待发送文档')
 })
 
+await check('tui: 输入坞显示待发送图片，回显与退格移除都生效', () => {
+  const state: any = createTuiState()
+  state.width = 80
+  state.height = 24
+  assert.deepEqual(state.pendingMedia, [], '新会话没有待发送图片')
+  const image = { path: '/w/.geini/uploads/pasted-image-1.png', name: 'pasted-image-1.png', kind: 'image', mediaType: 'image/png', size: 1234 }
+  state.pendingMedia = [image]
+  const frame = renderTuiFrame(state, { model: 'm', provider: 'p', mode: 'default', cwd: '/w' })
+  assert.equal(frame.lines.length, 24, '全屏帧高不受待发送图片影响')
+  assert.ok(frame.lines.every(line => displayWidth(stripAnsi(line)) === 80), '每一行仍贴合终端宽度')
+  const rows = frame.lines.map(stripAnsi)
+  assert.ok(rows.some(line => line.includes('图片 1（待发送）· pasted-image-1.png')), '输入坞列出待发送图片')
+  assert.ok(rows.some(line => line.includes('Enter 发送')), '提示怎么发送')
+  const plan = renderTuiDocument(state, { model: 'm', provider: 'p' })
+  assert.ok(plan.footer.map(stripAnsi).some(line => line.includes('图片 1（待发送）· pasted-image-1.png')), '文档模式同样显示待发送图片')
+  assert.equal(tuiUserEcho('看看这张图', [image]), '看看这张图\n（已附加 1 张图片：pasted-image-1.png）')
+  assert.equal(tuiUserEcho('', [image]), '（已附加 1 张图片：pasted-image-1.png）')
+
+  const doc = { name: 'paste-1.md', path: '/tmp/paste-1.md', text: '内容', lines: 1 }
+  state.pendingDocs = [doc]
+  state.input = ''
+  state.cursor = 0
+  reduceTuiKey(state, '\x7f')
+  assert.equal(state.pendingMedia.length, 0, '空输入退格先移除最后一张图片')
+  assert.equal(state.pendingDocs.length, 1, '已有文档仍保留')
+  reduceTuiKey(state, '\x7f')
+  assert.equal(state.pendingDocs.length, 0, '再退格移除文档')
+})
+
+await check('clipboard-image: 跨平台读取剪贴板位图并写入工作区上传目录，空剪贴板不报错', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-clipboard-image-'))
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3])
+  try {
+    const commands: string[] = []
+    let savedPath = ''
+    const win = await readClipboardImage({
+      cwd: dir,
+      platform: 'win32',
+      now: Date.parse('2026-12-26T10:00:00.000Z'),
+      run: async (command, args, options) => {
+        commands.push(command)
+        assert.ok(args.includes('-STA'), 'PowerShell 以 STA 线程访问剪贴板')
+        savedPath = options.env.GEINI_CLIP_IMAGE_OUT
+        await writeFile(savedPath, png)
+        return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+      },
+    })
+    assert.equal(win.ok, true)
+    assert.equal(commands[0], 'powershell')
+    assert.equal(win.media.name, 'pasted-image-20261226100000000.png')
+    assert.equal(win.media.kind, 'image')
+    assert.equal(win.media.mediaType, 'image/png')
+    assert.equal(win.media.path, savedPath)
+    assert.ok(win.media.path.startsWith(path.join(dir, '.geini', 'uploads')), '保存到工作区上传目录')
+    assert.equal((await readFile(savedPath)).length, png.length)
+
+    const empty = await readClipboardImage({
+      cwd: dir,
+      platform: 'win32',
+      run: async () => ({ code: 3, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+    })
+    assert.deepEqual(empty, { ok: false, reason: 'empty' })
+
+    const fallback = await readClipboardImage({
+      cwd: dir,
+      platform: 'win32',
+      now: 0,
+      run: async (command, args, options) => {
+        if (command === 'powershell') return { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), notFound: true }
+        await writeFile(options.env.GEINI_CLIP_IMAGE_OUT, png)
+        return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }
+      },
+    })
+    assert.equal(fallback.ok, true, '没有 powershell 时退回 pwsh')
+
+    const linux = await readClipboardImage({
+      cwd: dir,
+      platform: 'linux',
+      now: 0,
+      run: async command => command === 'wl-paste'
+        ? { code: 0, stdout: png, stderr: Buffer.alloc(0) }
+        : { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), notFound: true },
+    })
+    assert.equal(linux.ok, true)
+    assert.equal((await readFile(linux.media.path)).equals(png), true, 'wl-paste 输出原样落盘')
+
+    const linuxEmpty = await readClipboardImage({
+      cwd: dir,
+      platform: 'linux',
+      run: async command => command === 'wl-paste'
+        ? { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('Nothing is copied\n') }
+        : { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from('Error: target image/png not available\n') },
+    })
+    assert.deepEqual(linuxEmpty, { ok: false, reason: 'empty' }, 'xclip 的 target not available 视为空剪贴板')
+
+    const macEmpty = await readClipboardImage({
+      cwd: dir,
+      platform: 'darwin',
+      run: async command => command === 'pngpaste'
+        ? { code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), notFound: true }
+        : { code: 0, stdout: Buffer.from('empty'), stderr: Buffer.alloc(0) },
+    })
+    assert.deepEqual(macEmpty, { ok: false, reason: 'empty' })
+
+    let draws = 0
+    assert.equal(typeof pasteImageIntoState, 'function')
+    const state: any = createTuiState()
+    await pasteImageIntoState(state, { cwd: dir, readImage: async () => ({ ok: true, media: { name: 'a.png', path: savedPath, kind: 'image', mediaType: 'image/png', size: 8 } }), requestDraw: () => { draws += 1 } })
+    assert.equal(state.pendingMedia.length, 1)
+    assert.equal(draws, 2, '读取中与附加后各触发一次重绘')
+    await pasteImageIntoState(state, { cwd: dir, readImage: async () => ({ ok: false, reason: 'empty' }), requestDraw: () => { draws += 1 } })
+    assert.match(state.status, /剪贴板里没有图片/)
+    assert.equal(state.pendingMedia.length, 1, '空剪贴板不改动已有附件')
+    const store = createPastedDocumentStore()
+    const doc = store.save('第一行\r\n第二行')
+    assert.equal(doc.name, 'paste-1.md')
+    assert.equal(doc.lines, 2)
+    assert.equal(await readFile(doc.path, 'utf8'), '第一行\n第二行\n')
+    store.cleanup()
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('tui: picker renders as a selectable list in the popup area', () => {
   const state = createTuiState()
   state.width = 60
@@ -10804,7 +11024,8 @@ await check('/copy: the conversation flattens to readable plain text', () => {  
 
 async function withFakeTui(fn, options: any = {}) {
   const { EventEmitter } = await import('node:events')
-  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tui-'))
+  const externalDir = options.dir ? String(options.dir) : ''
+  const dir = externalDir || (await mkdtemp(path.join(tmpdir(), 'geini-tui-')))
   const stdin = new EventEmitter()
   const stdinCalls = []
   Object.assign(stdin, {
@@ -10824,7 +11045,7 @@ async function withFakeTui(fn, options: any = {}) {
   const stdout = new EventEmitter()
   Object.assign(stdout, {
     isTTY: true,
-    columns: 80,
+    columns: options.columns ?? 80,
     rows: 24,
     write(chunk) {
       writes.push(String(chunk))
@@ -10854,7 +11075,7 @@ async function withFakeTui(fn, options: any = {}) {
     baseUrl: 'mock://',
     ...(options.config ?? {}),
   }
-  const run = runTui({ config, cwd: dir, runtime, fullscreen: options.fullscreen === true })
+  const run = runTui({ config, cwd: dir, runtime, fullscreen: options.fullscreen === true, ...(options.tui ?? {}) })
 
   try {
     await waitFor(() => stdin.listenerCount('data') > 0, 'the raw-mode session')
@@ -10864,7 +11085,7 @@ async function withFakeTui(fn, options: any = {}) {
     await Promise.race([run, new Promise(resolve => setTimeout(resolve, 1000))])
     Object.defineProperty(process, 'stdin', realIn)
     Object.defineProperty(process, 'stdout', realOut)
-    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    if (!externalDir) await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
 
@@ -10904,6 +11125,37 @@ await check('tui: 真实输入循环把多行粘贴存成临时文档，Enter �
   })
 })
 
+await check('tui: Ctrl+V 与 /paste 把剪贴板图片挂成待发送附件并随消息发送', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tui-image-'))
+  const imagePath = path.join(dir, 'shot.png')
+  await writeFile(imagePath, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  let reads = 0
+  const fakeReader = async () => {
+    reads += 1
+    return { ok: true, media: { path: imagePath, name: 'shot.png', kind: 'image', mediaType: 'image/png', size: 8 } }
+  }
+  try {
+    await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
+      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      stdin.emit('data', Buffer.from('\x16'))
+      await waitFor(() => textFrom(0).includes('图片 1（待发送）· shot.png'), 'Ctrl+V 后的待发送图片')
+      const beforeSend = writes.length
+      stdin.emit('data', Buffer.from('看看这张图\r'))
+      // mock 离线模式会拒绝媒体，正好证明图片已经随消息送进 Agent。
+      await waitFor(() => textFrom(beforeSend).includes('多媒体输入不能在 --mock 离线模式下运行'), '图片随消息发送')
+      assert.ok(!textFrom(beforeSend).includes('图片 1（待发送）'), '发送后清掉待发送图片')
+      assert.equal(reads, 1)
+
+      const beforeCommand = writes.length
+      stdin.emit('data', Buffer.from('/paste\r'))
+      await waitFor(() => textFrom(beforeCommand).includes('图片 1（待发送）· shot.png'), '/paste 命令附加图片')
+      assert.equal(reads, 2)
+    }, { dir, tui: { readClipboardImage: fakeReader } })
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('tui: /exit and /quit stop reading stdin so the process can exit', async () => {
   for (const command of ['/exit', '/quit']) {
     await withFakeTui(async ({ stdin, stdinCalls, textFrom, waitFor, run }) => {
@@ -10924,6 +11176,32 @@ await check('tui: /exit and /quit stop reading stdin so the process can exit', a
         `${command} 收尾时要关掉 raw mode 并 pause stdin`,
       )
     })
+  }
+})
+
+await check('tui: header and welcome show the git branch, and /branch creates and switches', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tui-branch-'))
+  execFileSync('git', ['init'], { cwd: dir })
+  const initial = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: dir }).toString().trim()
+  try {
+    await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
+      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      await waitFor(() => textFrom(0).includes(dir) && textFrom(0).includes(initial), 'workspace and branch in the header')
+      const from = writes.length
+      stdin.emit('data', Buffer.from('/branch feat/tui\r'))
+      await waitFor(() => textFrom(from).includes('已创建并切换到分支：feat/tui'), '/branch output')
+      await waitFor(() => textFrom(from).includes('feat/tui'), 'header refreshed with the new branch')
+      assert.equal(
+        execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: dir }).toString().trim(),
+        'feat/tui',
+        '/branch switches the workspace repository to the new branch',
+      )
+      const fromBare = writes.length
+      stdin.emit('data', Buffer.from('/branch\r'))
+      await waitFor(() => textFrom(fromBare).includes('当前分支：feat/tui'), 'bare /branch reports the current branch')
+    }, { fullscreen: true, dir, columns: 180 })
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
@@ -11949,18 +12227,40 @@ await check('tui: an unclosed fence streams as highlighted code until the block 
 
 await check('tui: the welcome card stays inside the terminal and shrinks when narrow', () => {
   for (const width of [100, 60, 34, 20, 8]) {
-    const rows = renderTuiWelcome({ model: 'm', provider: 'p', mode: 'default', cwd: '/w' }, width, '0.1.0')
+    const rows = renderTuiWelcome(
+      { model: 'm', provider: 'p', mode: 'default', cwd: '/w/project', branch: 'feat/a-very-long-branch-name' },
+      width,
+      '0.1.0',
+    )
     assert.ok(
       rows.every(row => displayWidth(stripAnsi(row)) <= width),
       `every welcome row fits in ${width} columns`,
     )
   }
+  const withBranch = renderTuiWelcome(
+    { model: 'm', provider: 'p', mode: 'default', cwd: '/w/project', branch: 'main' },
+    100,
+    '0.1.0',
+  ).map(stripAnsi)
+  assert.ok(withBranch.some(row => row.includes('/w/project') && row.includes('main')), 'the card shows the workspace and branch')
   const wide = renderTuiWelcome({ model: 'm', provider: 'p' }, 100, '0.1.0').map(stripAnsi)
   assert.ok(wide.some(row => row.includes('█')), 'the wordmark is drawn on a wide terminal')
   assert.ok(wide.some(row => row.includes('Tips for getting started')), 'the card carries startup tips')
   assert.ok(wide.some(row => /^\s*╭─+╮\s*$/.test(row) || /^\s*╭─+╮$/.test(row)), 'the card has a top border')
   const narrow = renderTuiWelcome({ model: 'm' }, 20, '0.1.0').map(stripAnsi)
   assert.ok(!narrow.some(row => row.includes('█')), 'narrow terminals skip the block letters')
+})
+
+await check('tui: the header shows the workspace directory and git branch', () => {
+  const withBranch = stripAnsi(renderTuiHeader({ model: 'm', provider: 'p', mode: 'default', cwd: '/w/project', branch: 'main' }, 160))
+  assert.match(withBranch, /\/w\/project · main/)
+  const withoutBranch = stripAnsi(renderTuiHeader({ model: 'm', provider: 'p', mode: 'default', cwd: '/w/project' }, 160))
+  assert.match(withoutBranch, /\/w\/project\s*$/, 'non-git workspaces keep the directory only')
+  // 窄终端裁切后不超过宽度，也不留下半截转义。
+  for (const width of [80, 40, 16]) {
+    const line = renderTuiHeader({ model: 'model-name', provider: 'provider', mode: 'default', cwd: '/w/a-very-long-project-name', branch: 'feat/branch' }, width)
+    assert.equal(displayWidth(stripAnsi(line)), width, `header stays exactly ${width} columns`)
+  }
 })
 
 await check('tui: the welcome card labels the mode it is running in', () => {
@@ -15694,6 +15994,37 @@ await check('web ui: 顶栏可收起并留下恢复把手，上翻历史时对�
   assert.match(app, /function clearLog[\s\S]{0,500}?syncJumpLatest\(\)/, '清空日志后隐藏按钮')
 })
 
+await check('web ui: 顶栏工作区目录右边是 git 分支按钮，点击展开新建分支浮层', async () => {
+  const [html, css, app, bar, server] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/thread-bar.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/web-server.ts', import.meta.url), 'utf8'),
+  ])
+  const meta = html.slice(html.indexOf('<div class="thread-meta">'), html.indexOf('<div class="head-tools">'))
+  assert.match(meta, /id="thread-path"[\s\S]{0,400}?id="thread-branch-wrap"[\s\S]{0,200}?id="thread-branch"/, '分支按钮紧挨在工作区目录按钮右边')
+  assert.match(meta, /id="thread-branch-name"/, '按钮里显示分支名')
+  assert.match(meta, /id="branch-pop"[\s\S]*id="branch-form"[\s\S]*id="branch-input"[\s\S]*id="branch-submit"/, '浮层里有分支名输入框与提交按钮')
+  assert.ok(meta.indexOf('id="thread-branch-wrap"') < meta.indexOf('id="branch-pop"'), '浮层挂在分支按钮容器里，Tab 走出容器即可收起')
+  assert.match(html, /<symbol id="i-branch" viewBox="0 0 24 24">/, '分支图标进了 sprite')
+  assert.match(css, /\.thread-branch-name \{[\s\S]{0,120}?font-family: var\(--mono\)/, '分支名按数据用等宽字')
+  assert.match(css, /\.branch-pop \{[\s\S]{0,120}?position: fixed;/, '浮层用 fixed 锚定视口，窄屏不溢出')
+  assert.match(bar, /function paintBranch\(branch\) \{[\s\S]{0,400}?classList\.toggle\('hidden', !label\)/, '非 git 仓库不显示分支按钮')
+  assert.match(bar, /function place\(\) \{[\s\S]{0,500}?Math\.max\(12, Math\.min\(/, '浮层位置按视口夹紧')
+  assert.match(bar, /async function onSubmit\(event\) \{[\s\S]{0,700}?api\('\/api\/branch', \{ method: 'POST', body: \{ name \} \}\)/, '提交走 /api/branch')
+  assert.match(bar, /form\.addEventListener\('submit', onSubmit\)/, '回车或点提交都走同一个入口')
+  assert.match(bar, /if \(event\.key !== 'Escape' \|\| !isOpen\(\)\) return[\s\S]{0,120}?close\(\{ focus: true \}\)/, 'Esc 关闭浮层并把焦点还给按钮')
+  assert.match(bar, /async function command\(rawArg\) \{[\s\S]{0,700}?api\('\/api\/branch', \{ method: 'POST', body: \{ name: wanted \} \}\)/, 'Web 对话里 /branch <名称> 也能创建分支')
+  assert.match(app, /createThreadBar\(\{ api, showToast, addNote, addError, shortPath, getCwd: \(\) => state\.cwd \}\)/, 'thread-bar 由 app 注入 api 与当前工作区')
+  assert.match(app, /case 'branch':\n      return await threadBar\.command\(arg\)/, '浏览器端 /branch 命令转给顶栏分支控制')
+  assert.match(app, /if \(info\.branch\) threadBar\.paintBranch\(info\.branch\)/, '定时状态轮询同步外部切分支')
+  assert.match(app, /paintQueue\(\[\]\)\n      void threadBar\.refreshBranch\(\)/, '任务收工后重读分支')
+  for (const name of ['thread-bar.ts', 'i18n-branch.ts']) {
+    assert.ok(server.includes(`'${name}'`), `staticStamp 包含 ${name}`)
+  }
+})
+
 await check('web ui: 对话坞过长粘贴转为待发送临时文档，不把输入框撑满', async () => {
   const { isLongPaste, normalizePastedDocument, pasteDocumentName, PASTE_DOC_CHARS, PASTE_DOC_LINES } = await import('../web/paste-doc.ts')
   const [html, css, app] = await Promise.all([
@@ -15730,6 +16061,86 @@ await check('web ui: 对话坞过长粘贴转为待发送临时文档，不把�
   assert.match(app, /临时文档「\$\{item\.name\}」已保存（\$\{item\.lines \?\? 1\} 行、\$\{item\.chars \?\? 0\} 字）：\$\{item\.rel \|\| item\.path\}[\s\S]{0,120}?请先读取该文档的完整内容/, '发送时把临时文档路径交给 agent 并提示先读原文')
   assert.match(app, /insertInputText\(raw\)[\s\S]{0,160}?临时文档保存失败/, '保存失败时把原文放回输入框，不丢粘贴内容')
   assert.match(css, /\.attach-chip-tag\.is-paste \{[\s\S]{0,120}?background: var\(--accent-soft\); color: var\(--accent\); \}/, '临时文档 tag 与既有附件区分开')
+})
+
+await check('web ui: 对话坞粘贴剪贴板图片转成附件，助理模式不再拒绝媒体', async () => {
+  const { clipboardImageFiles, pastedImageName, queuePastedImages, IMAGE_FILE_RE } = await import('../web/paste-image.ts')
+  const [app, server] = await Promise.all([
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/web-server.ts', import.meta.url), 'utf8'),
+  ])
+  const clipboardPng = { type: 'image/png', name: 'image.png', size: 4 }
+  const textItem = { kind: 'string', type: 'text/plain', getAsFile: () => null }
+  const fileItem = { kind: 'file', type: 'image/png', getAsFile: () => clipboardPng }
+  assert.deepEqual(clipboardImageFiles({ items: [textItem, fileItem], files: [] }), [clipboardPng], '从 items 取出粘贴的截图')
+  assert.deepEqual(clipboardImageFiles({ items: [textItem], files: [clipboardPng, { type: 'text/plain', name: 'a.txt' }] }), [clipboardPng], '退回 files 时只取图片')
+  assert.deepEqual(clipboardImageFiles({ items: [{ kind: 'file', type: 'image/svg+xml', getAsFile: () => ({ type: 'image/svg+xml', name: 'a.svg' }) }] }), [], '不支持的图片格式不硬塞成附件')
+  assert.equal(pastedImageName({ type: 'image/jpeg' }, 2), 'pasted-image-2.jpg')
+  assert.equal(pastedImageName({ type: 'image/png' }, 1), 'pasted-image-1.png')
+  assert.equal(pastedImageName({ type: '', name: 'shot.PNG' }, 3), 'pasted-image-3.png', '没有 MIME 时按文件名扩展名判断')
+  assert.equal(pastedImageName({ type: 'image/svg+xml', name: 'a.svg' }, 4), '')
+  assert.equal(IMAGE_FILE_RE.test('pasted-image-1.webp'), true)
+
+  const requests: any[] = []
+  const added: any[] = []
+  const toasts: string[] = []
+  const prevFetch = globalThis.fetch
+  globalThis.fetch = (async (url, init) => {
+    requests.push({ url, init })
+    if (requests.length === 1) {
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({
+          ok: true,
+          path: '/w/.geini/uploads/20261226-abcd-pasted-image-1.png',
+          rel: '.geini/uploads/20261226-abcd-pasted-image-1.png',
+          name: 'pasted-image-1.png',
+          size: 4,
+        }),
+      }
+    }
+    return { ok: false, status: 500, statusText: 'Internal Server Error', json: async () => ({ error: 'disk full' }) }
+  }) as any
+  try {
+    const state: any = { pasteUploads: 0, pasteChain: Promise.resolve() }
+    queuePastedImages([{ type: 'image/png', name: 'a.png', size: 4 }, { type: 'image/jpeg', name: 'b.jpg', size: 5 }], {
+      state,
+      headers: () => ({ authorization: 'Bearer token' }),
+      addAttachment: (item, target) => added.push({ item, target }),
+      showToast: text => toasts.push(text),
+    })
+    assert.equal(state.pasteUploads, 2, '上传期间发送要等待落定')
+    await state.pasteChain
+    assert.equal(state.pasteUploads, 0)
+    assert.equal(requests.length, 2)
+    assert.equal(requests[0].url, '/api/upload')
+    assert.equal(requests[0].init.headers['x-filename'], 'pasted-image-1.png')
+    assert.equal(requests[0].init.headers['content-type'], 'image/png')
+    assert.equal(requests[1].init.headers['x-filename'], 'pasted-image-2.jpg')
+    assert.equal(added.length, 1)
+    assert.deepEqual(added[0], {
+      item: {
+        kind: 'file',
+        name: 'pasted-image-1.png',
+        path: '/w/.geini/uploads/20261226-abcd-pasted-image-1.png',
+        rel: '.geini/uploads/20261226-abcd-pasted-image-1.png',
+        size: 4,
+      },
+      target: 'chat',
+    })
+    assert.equal(added[0].item.kind, 'file', '沿用文件附件链路，发送时自动进入 mediaAttachments')
+    assert.ok(toasts.some(text => text.includes('粘贴图片上传失败：disk full')))
+  } finally {
+    globalThis.fetch = prevFetch
+  }
+
+  assert.match(app, /import \{ clipboardImageFiles, IMAGE_FILE_RE, queuePastedImages \} from '\.\/paste-image\.ts'/, '对话坞引入图片粘贴模块')
+  assert.match(app, /const images = clipboardImageFiles\(event\.clipboardData\)[\s\S]{0,180}?event\.preventDefault\(\)[\s\S]{0,160}?queuePastedImages\(images, \{ state, headers, addAttachment, showToast \}\)/, '粘贴图片拦下默认插入并走上传附件链路')
+  assert.match(app, /IMAGE_FILE_RE\.test\(item\.name \|\| ''\) \? '图片' : '文件'/, '图片附件 chip 标明「图片」')
+  assert.doesNotMatch(server, /助理路由模式暂不支持多媒体输入/, 'Web 助理模式不再拒绝媒体输入')
+  assert.match(server, /runAssistantTurn\(agent, prompt, \{[\s\S]{0,240}?media: firstTurn \? media : \[\]/, 'Web 助理模式把首轮媒体传给 Router')
 })
 
 await check('web ui: 选完模型自动按模型名起显示名称，重名加序号', async () => {
@@ -17076,6 +17487,83 @@ await check('web ui: /cd switches the workspace and fresh sessions live there', 
   }
 })
 
+await check('web ui: /api/state and /api/branch expose the git branch and create new branches', async () => {
+  const repoRoot = await mkdtemp(path.join(tmpdir(), 'geini-web-branch-'))
+  const plainRoot = await mkdtemp(path.join(tmpdir(), 'geini-web-plain-'))
+  execFileSync('git', ['init'], { cwd: repoRoot })
+  const initial = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: repoRoot }).toString().trim()
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: '',
+    mock: true,
+    permissionMode: 'default',
+    maxContextTokens: 100_000,
+    maxTokens: 1000,
+    thinkingMode: 'auto',
+    reasoningEffort: 'medium',
+    thinkingBudgetTokens: 100,
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const server = await startGeiniWebServer({ cwd: repoRoot, config, runtime, port: 0 })
+  try {
+    const state = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(state.branch.repo, true)
+    assert.equal(state.branch.name, initial)
+    assert.equal(state.branch.label, initial)
+
+    const current = await (await fetch(`${server.url}/api/branch`)).json()
+    assert.equal(current.ok, true)
+    assert.equal(current.label, initial)
+
+    const meta = await (await fetch(`${server.url}/api/commands`)).json()
+    assert.equal(meta.commands.find(command => command.name === 'branch').web, true, '分支命令在 Web 端也可用')
+
+    const post = body =>
+      fetch(`${server.url}/api/branch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    const created = await post({ name: 'feat/web' })
+    assert.equal(created.status, 200)
+    const branch = await created.json()
+    assert.equal(branch.ok, true)
+    assert.equal(branch.label, 'feat/web')
+    assert.equal(
+      execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: repoRoot }).toString().trim(),
+      'feat/web',
+      'creating a branch checks it out in the workspace repository',
+    )
+    assert.equal((await (await fetch(`${server.url}/api/state`)).json()).branch.label, 'feat/web', '/api/state follows the new branch')
+
+    const duplicate = await post({ name: 'feat/web' })
+    assert.equal(duplicate.status, 400)
+    assert.match((await duplicate.json()).error, /分支已存在：feat\/web/)
+
+    const invalid = await post({ name: 'bad name' })
+    assert.equal(invalid.status, 400)
+    assert.match((await invalid.json()).error, /空白字符/)
+
+    // 切到非 git 工作区：顶栏不再显示分支，创建分支给出明确拒绝。
+    const switched = await fetch(`${server.url}/api/cwd`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: plainRoot, keep: true }),
+    })
+    assert.equal(switched.status, 200)
+    assert.equal((await (await fetch(`${server.url}/api/state`)).json()).branch.repo, false)
+    const notRepo = await post({ name: 'feat/x' })
+    assert.equal(notRepo.status, 400)
+    assert.match((await notRepo.json()).error, /不是 Git 仓库/)
+  } finally {
+    await server.close()
+    await rm(repoRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(plainRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('web ui: folder attachments link in place or copy into the workspace', async () => {
   const webRoot = await mkdtemp(path.join(tmpdir(), 'geini-web-folder-'))
   const srcRoot = await mkdtemp(path.join(tmpdir(), 'geini-src-folder-'))
@@ -17340,6 +17828,37 @@ await check('history: corrupted metadata falls back to empty without losing sess
     const snapshot = await historySnapshot({ cwd: dir })
     assert.equal(snapshot.sessions.filter(item => item.id === session.id).length, 1)
     assert.equal((await readState(projectStateDir(dir))).pinned, false)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('history: 单反斜杠写法的 workspace.json 不会把 Windows 路径 G:\\tmp 读成控制字符', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-workspace-raw-'))
+  try {
+    const cases: Array<[string, string]> = [
+      ['G:\\tmp', '{"workspace": "G:\\tmp", "updatedAt": "2026-12-26T16:58:00.000Z"}'],
+      ['G:\\agentout', '{"workspace": "G:\\agentout", "updatedAt": "2026-12-26T16:58:00.000Z"}'],
+      ['G:\\', '{"workspace": "G:\\", "updatedAt": "2026-12-26T16:58:00.000Z"}'],
+    ]
+    for (const [index, [expected, raw]] of cases.entries()) {
+      const projectDir = path.join(dir, String(index))
+      await mkdir(projectDir, { recursive: true })
+      const file = path.join(projectDir, 'workspace.json')
+      await writeFile(file, `${raw}\n`)
+      const workspace = await readWorkspace(projectDir)
+      assert.equal(workspace, expected, `读到真实路径 ${expected}`)
+      assert.equal(/[\x00-\x1f]/.test(workspace ?? ''), false, '路径里不能出现制表符等控制字符')
+      const healed = JSON.parse(await readFile(file, 'utf8'))
+      assert.equal(healed.workspace, expected, '损坏的 workspace.json 读取时顺手写成标准 JSON')
+      assert.equal(healed.updatedAt, '2026-12-26T16:58:00.000Z', '修复时保留原有更新时间')
+      if (expected === 'G:\\tmp') assert.equal(tabTitle(workspace, 1), 'tmp 1', 'TUI 标签用真实目录名 tmp')
+    }
+    // 已经是合法 JSON 的 Windows 路径照常读取，不会被改写。
+    const validDir = path.join(dir, 'valid')
+    await mkdir(validDir, { recursive: true })
+    await writeFile(path.join(validDir, 'workspace.json'), JSON.stringify({ workspace: 'G:\\tmp', updatedAt: '2026-12-26T16:58:00.000Z' }) + '\n')
+    assert.equal(await readWorkspace(validDir), 'G:\\tmp')
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
@@ -24838,6 +25357,73 @@ await check('assistant: 没跑完的闭环在下一条消息里接着跑，正�
   }
 })
 
+await check('assistant: Router 与普通轮次都能携带媒体，首轮入模且路由上下文列出附件路径', async () => {
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-media-'))
+  const media = [{ path: path.join(dir, '.geini', 'uploads', 'shot.png'), name: 'shot.png', size: 8, kind: 'image', mediaType: 'image/png' }]
+  const router = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await router.init()
+    await enterAssistant(router)
+    const sent: any[] = []
+    router.ctx.todos = [{ content: '看图', status: 'pending' }]
+    router.send = (async (prompt, options: any = {}) => {
+      sent.push({ prompt, options })
+      if (sent.length === 2) router.ctx.todos = []
+      return { ok: true }
+    }) as any
+    const stopped: any[] = []
+    await sendTurn(router, '看看这张图', { media, maxCycles: 2, onStop: payload => stopped.push(payload) })
+    assert.equal(sent.length, 2)
+    assert.deepEqual(sent[0].options.media, media, '第一轮把图片交给 Router 模型')
+    assert.match(sent[0].options.contextBlock, /## 本轮用户附件/)
+    assert.match(sent[0].options.contextBlock, /shot\.png/)
+    assert.match(sent[0].options.contextBlock, /ViewMedia/)
+    assert.deepEqual(sent[1].options.media, [], '后续轮次不重复发送图片')
+    assert.equal(sent[1].options.contextBlock, '', '后续轮次换成感知结果')
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+
+  const sent: any[] = []
+  const coder: any = {
+    role: 'coder',
+    goalObject: null,
+    lastTurn: { endReason: 'completed' },
+    breaker: { paused: false },
+    unattended: false,
+    unattendedGrant: [],
+    async logLedger() {},
+    async send(prompt, options) {
+      sent.push({ prompt, options })
+      coder.lastTurn = { endReason: 'completed' }
+      return { ok: true }
+    },
+  }
+  await sendTurn(coder, '看图', { media })
+  assert.deepEqual(sent[0].options.media, media, '普通模式 sendTurn 也把媒体交给 GoalRunner 首轮')
+
+  const [cli, assistantCli, prompt] = await Promise.all([
+    readFile(new URL('../src/cli.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/assistant-cli.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../core/assistant/prompt.ts', import.meta.url), 'utf8'),
+  ])
+  assert.match(cli, /!\['fork', 'assistant'\]\.includes\(opts\._\[0\]\)/, '--attach 与 assistant -p 组合不再被入口拦下')
+  assert.doesNotMatch(cli, /--attach 目前只能与普通 -p\/--print/, '旧的助理模式拒绝提示已移除')
+  assert.match(assistantCli, /runAssistantTurn\(agent, prompt, \{ media \}\)/, 'assistant -p 把 --attach 解析成媒体传给 Router')
+  assert.match(prompt, /## 用户发来的图片与媒体/)
+})
+
 await check('assistant: 没跑完的闭环落盘，换一个 Agent 恢复会话后接着跑', async () => {
   const { createCycle, recordRound, restoreCycle, serializeCycle } = await import('../core/assistant/loop.ts')
   const cycle = createCycle({ goal: 'g', maxCycles: 3 })
@@ -31064,6 +31650,12 @@ await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻�
     webI18n.translateWebText('千问 / 百炼 · 识别 qwen-audio-3.1-asr-flash · 合成 qwen-audio-3.1-tts-plus（longanhuan_v3.1） · 缺少：TTS 音色、接口地址'),
     'Qwen / Bailian · ASR qwen-audio-3.1-asr-flash · TTS qwen-audio-3.1-tts-plus (longanhuan_v3.1) · missing: TTS voice, Base URL',
   )
+  assert.equal(webI18n.translateWebText('新建分支'), 'New branch')
+  assert.equal(webI18n.translateWebText('创建并切换'), 'Create & switch')
+  assert.equal(webI18n.translateWebText('从 main 创建并切换'), 'Create and switch from main')
+  assert.equal(webI18n.translateWebText('已创建并切换到分支 feat/x'), 'Created and switched to branch feat/x')
+  assert.equal(webI18n.translateWebText('当前分支 main · 点击新建分支'), 'Current branch main · Click to create a branch')
+  assert.equal(webI18n.translateWebText('HEAD 游离在 1a2b3c4，点击新建分支'), 'Detached HEAD at 1a2b3c4, click to create a branch')
   const i18nHtml = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
   assert.match(i18nHtml, /id="dock-thinking"[\s\S]{0,300}?data-i18n-scope="thinking"/, '输入坞思考按钮按语境翻译「关闭」')
   assert.match(i18nHtml, /id="dock-thinking-menu"[^>]*data-i18n-scope="thinking"/, '输入坞思考菜单按语境翻译「关闭」')

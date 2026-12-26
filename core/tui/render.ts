@@ -40,6 +40,8 @@ export function createTuiState() {
     queued: [],
     // 多行粘贴生成的临时文档：等 Enter 与输入框文字一起发送。
     pendingDocs: [],
+    // 从剪贴板粘贴的图片：和输入框文字一起发送，最多 MAX_MEDIA_ATTACHMENTS 张。
+    pendingMedia: [],
     permission: null,
     question: null,
     status: '',

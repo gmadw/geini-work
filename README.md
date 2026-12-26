@@ -571,13 +571,14 @@ geini digest big.log --ranges 1-400                 # 或按行号范围选块
 
 默认 provider 为 `openai`。前三种协议都支持流式文本、工具参数累积、终止原因归一和断流检测。Responses 目前只覆盖 function calling，不使用 `previous_response_id`。
 
-Web 上传图片、音频或视频，或在 CLI 单次提问时使用可重复的 `--attach <file>`。普通会话也可以让只读 `ViewMedia` 工具载入工作区中的媒体文件。每条消息最多 5 个媒体文件、每个不超过 25 MiB。常见图片、音频和视频格式均可选；HEIC/HEIF、TIFF、AVIF、BMP 图片会由 ffmpeg 转成 JPEG。视频由本机 `ffmpeg` 每 2 秒抽帧（最多 12 帧），再作为图片发送；视频音轨暂不处理。音频由 OpenAI Chat Completions / Responses / DashScope 多模态协议传入，模型本身也必须支持音频输入；MP3/WAV 直接发送，其他已识别音频格式通过 ffmpeg 转成 WAV。Anthropic Messages 支持图片，不支持音频；不支持的协议会明确报错，不会退回成只传文件路径。`--mock` 离线模式不处理媒体。需要 ffmpeg 的场景请先安装并确保它在 `PATH` 中。多媒体目前不能在 Web 助理路由模式下使用，也不能排队或插话；等当前任务结束后直接发送。
+Web 上传图片、音频或视频，或在 CLI 单次提问时使用可重复的 `--attach <file>`。普通会话也可以让只读 `ViewMedia` 工具载入工作区中的媒体文件。每条消息最多 5 个媒体文件、每个不超过 25 MiB。常见图片、音频和视频格式均可选；HEIC/HEIF、TIFF、AVIF、BMP 图片会由 ffmpeg 转成 JPEG。视频由本机 `ffmpeg` 每 2 秒抽帧（最多 12 帧），再作为图片发送；视频音轨暂不处理。音频由 OpenAI Chat Completions / Responses / DashScope 多模态协议传入，模型本身也必须支持音频输入；MP3/WAV 直接发送，其他已识别音频格式通过 ffmpeg 转成 WAV。Anthropic Messages 支持图片，不支持音频；不支持的协议会明确报错，不会退回成只传文件路径。`--mock` 离线模式不处理媒体。需要 ffmpeg 的场景请先安装并确保它在 `PATH` 中。Web 输入框和 TUI 输入坞都可以直接粘贴剪贴板图片（TUI 用 `Ctrl+V` 或 `/paste`）；助理模式同样支持发送图片，路由会把附件路径写进上下文，便于派发的执行 Agent 用 `ViewMedia` 查看。多媒体仍不能排队或插话；等当前任务结束后直接发送。
 
 Agent 不需要用户上传也能看媒体：调用只读工具 `ViewMedia` 并给出工作区里的文件路径即可。工具只传回轻量引用，发送前由同一条管线编码成 base64 媒体块；视频抽帧、非标准图片转码和音频转 WAV 的规则与附件完全一致。`ViewMedia` 在 `default` / `plan` 模式下免确认。
 
 ```bash
 geini -p "描述这张图" --attach ./diagram.png
 geini -p "总结这段录音" --attach ./meeting.mp3
+geini assistant -p "描述这张图并派给合适的项目处理" --attach ./diagram.png
 ```
 
 ### Google Gemini（OpenAI 兼容）

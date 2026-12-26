@@ -20,6 +20,8 @@ import { createSkillTool } from './skills.ts'
 import { checkDirectory, resolveDirectory } from './workdir.ts'
 import { conversationText, lastAssistantText, transcriptText } from './transcript.ts'
 import { buildReport } from './ledger.ts'
+import { branchSuffix, runBranchCommand } from './repl-branch.ts'
+import { readAloud } from './repl-voice.ts'
 import { startInteractiveCron } from './cron-host.ts'
 import { goalSummary } from '../core/goal.ts'
 import { getLanguage, parseLanguage, setLanguage, t } from '../core/i18n.ts'
@@ -271,20 +273,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
   return done
 }
 
-// 自动朗读：把一段回复经 TTS 合成后在后台播放；失败只提示，不影响会话。
-async function readAloud(config, text, output) {
-  const spoken = String(text ?? '').trim()
-  if (!spoken) return
-  try {
-    const { speakTextAloud, speechText } = await import('./voice.ts')
-    if (!speechText(spoken)) return
-    await speakTextAloud(spoken, { config })
-  } catch (error) {
-    output?.(t('朗读失败：{error}', { error: error.message }))
-  }
-}
-
-export async function handleReplCommand(input, { agent, session, config, rl, output, runtime, choose, onResume, onWorkspaceSwitch, readText, applyConfig, insertInput }: any) {
+export async function handleReplCommand(input, { agent, session, config, rl, output, runtime, choose, onResume, onWorkspaceSwitch, readText, applyConfig, insertInput, pasteImage }: any) {
   const { name, arg } = parseCommand(input)
 
   switch (name) {
@@ -389,6 +378,13 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       }
       const result: any = await copyToClipboard(text)
       output(result.ok ? `copied ${text.length} chars to the clipboard (${result.command})` : `copy failed: ${result.reason}`)
+      return false
+    }
+
+    // /paste：把剪贴板里的图片附到下一条消息（TUI 输入坞显示待发送摘要）。
+    case 'paste': {
+      if (typeof pasteImage === 'function') await pasteImage()
+      else output(t('当前输入方式不支持粘贴图片：请在 TUI 中按 Ctrl+V，或在 Web 输入框直接粘贴。'))
       return false
     }
 
@@ -556,7 +552,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
     case 'cd': {
       if (!arg) {
         const suffix = agent.ctx.worktree ? ` (worktree ${agent.ctx.worktree.name})` : ''
-        output(`cwd: ${agent.cwd}${suffix}`)
+        output(`cwd: ${agent.cwd}${suffix}${await branchSuffix(agent.cwd)}`)
         return false
       }
       let dir
@@ -611,6 +607,9 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       if (modelNote) output(modelNote)
       return false
     }
+
+    case 'branch':
+      return runBranchCommand(arg, agent.cwd, output)
 
     case 'worktree': {
       const { createWorktree, removeWorktree } = await import('./worktree.ts')

@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { CONFIG_DIR } from './config.ts'
 import { listSpaces } from './spaces.ts'
+import { readWorkspace } from './workspace-state.ts'
 
 export const RECENT_BEGIN = '<!-- geini:profile:recent:begin -->'
 export const RECENT_END = '<!-- geini:profile:recent:end -->'
@@ -28,15 +29,6 @@ function shortHome(value) {
   const home = os.homedir()
   const text = String(value ?? '')
   return home && text.toLowerCase().startsWith(home.toLowerCase()) ? `~${text.slice(home.length)}` : text
-}
-
-async function readJson(file) {
-  try {
-    return JSON.parse(await readFile(file, 'utf8'))
-  } catch {
-    // 元数据缺失或损坏按“没有”处理：画像缺一行好过整个生成失败。
-    return null
-  }
 }
 
 async function exists(file) {
@@ -80,7 +72,7 @@ async function projectDirs(root) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
     const dir = path.join(root, entry.name)
-    const workspace = (await readJson(path.join(dir, 'workspace.json')))?.workspace ?? ''
+    const workspace = (await readWorkspace(dir)) ?? ''
     projects.push({ dir, workspace, files: await sessionFiles(path.join(dir, 'sessions')) })
   }
   return projects

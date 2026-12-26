@@ -99,6 +99,14 @@ registerPhrases({
   // TUI 状态与提示
   '已排队 {n} 条 · Ctrl+O 插队': '{n} queued · Ctrl+O interject',
   '已插队 · 将在下一轮模型请求前送达': 'Interjected · delivered before the next model request',
+  '正在读取剪贴板图片…': 'Reading image from clipboard…',
+  '剪贴板里没有图片（先截图或复制一张图片，再按 Ctrl+V）':
+    'No image on the clipboard (take a screenshot or copy an image, then press Ctrl+V)',
+  '读取剪贴板图片失败：{error}': 'Failed to read image from clipboard: {error}',
+  '每条消息最多附加 {n} 张图片': 'At most {n} images per message',
+  '已附加图片：{name} · 按 Enter 发送': 'Image attached: {name} · Press Enter to send',
+  '当前输入方式不支持粘贴图片：请在 TUI 中按 Ctrl+V，或在 Web 输入框直接粘贴。':
+    'This input mode cannot paste images; use Ctrl+V in the TUI or paste into the Web composer.',
   '最多 {n} 个任务同时运行，先等其中一个结束': 'At most {n} tasks can run at once; wait for one to finish',
   '已取消当前标签这一轮 · 下一次发送会重建 Agent':
     'Cancelled this turn in the current tab · the Agent will be rebuilt on next send',
@@ -207,4 +215,16 @@ registerPhrases({
   '当前界面语言：{lang} · 用法：/lang zh|en': 'Current interface language: {lang} · Usage: /lang zh|en',
   '未知语言：{value} · 用法：/lang zh|en': 'Unknown language: {value} · Usage: /lang zh|en',
   '切换语言失败：{error}': 'Failed to switch language: {error}',
+  '请输入新分支名': 'Enter a new branch name',
+  '分支名不能包含空白字符': 'Branch names cannot contain whitespace',
+  '分支名不能以 - 开头': 'Branch names cannot start with -',
+  '当前工作区不是 Git 仓库：请先在项目里运行 git init': 'This workspace is not a Git repository: run git init in the project first',
+  '分支名不合法：{name}': 'Invalid branch name: {name}',
+  '分支已存在：{name}': 'Branch already exists: {name}',
+  '创建分支失败：{error}': 'Failed to create branch: {error}',
+  '当前工作区不是 Git 仓库：{cwd}': 'This workspace is not a Git repository: {cwd}',
+  '当前分支：{branch} · 用法：/branch <新分支名>': 'Current branch: {branch} · Usage: /branch <new branch name>',
+  '已创建并切换到分支：{branch}': 'Created and switched to branch: {branch}',
+  '分支 {branch}': 'branch {branch}',
+  '当前工作区有任务在运行：等它结束再创建分支': 'A task is running in this workspace: wait for it to finish before creating a branch',
 })

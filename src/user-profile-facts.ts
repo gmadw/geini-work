@@ -6,6 +6,7 @@ import { CONFIG_DIR, CONFIG_FILE, geiniPath } from './config.ts'
 import { loadSkills } from './skills.ts'
 import { topEntries, usageFacts } from './user-profile-usage.ts'
 import { collectRecentActivity } from './user-profile-recent.ts'
+import { readWorkspace } from './workspace-state.ts'
 
 // 只采集“能测到的东西”：宿主、可执行工具、配置、工作区、会话记录。
 
@@ -204,7 +205,7 @@ async function projectFacts({ maxWorkspaces = 6 }: any = {}) {
   for (const entry of entries) {
     if (!entry.isDirectory()) continue
     const dir = path.join(root, entry.name)
-    const workspace = (await readJson(path.join(dir, 'workspace.json')))?.workspace ?? ''
+    const workspace = (await readWorkspace(dir)) ?? ''
     const files = await listSessionFiles(path.join(dir, 'sessions'))
     projects.push({ dir, workspace, files, newest: files.reduce((max, file) => Math.max(max, file.mtime), 0) })
   }

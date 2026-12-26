@@ -2,6 +2,7 @@ import { mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs
 import path from 'node:path'
 
 import { CONFIG_DIR, projectStateDir } from './config.ts'
+import { writeFileAtomic } from './fs-atomic.ts'
 
 const STATE_FILE = 'workspace-state.json'
 const WORKSPACE_FILE = 'workspace.json'
@@ -68,13 +69,99 @@ export async function updateState(projectDir, change) {
   return readState(projectDir)
 }
 
-export async function readWorkspace(projectDir) {
+// 宽松解码手写 JSON 字符串里的 Windows 路径：只认真正的转义（\\、\"、\/、\uXXXX），
+// 单反斜杠（\t、\n、\a…）按路径字符保留，避免 G:\tmp 被标准 JSON.parse 吃成制表符。
+function decodeLooseJsonPath(raw) {
+  let out = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (ch !== '\\') {
+      out += ch
+      continue
+    }
+    const next = raw[i + 1]
+    if (next === undefined) {
+      out += ch
+      continue
+    }
+    if (next === '\\' || next === '"' || next === '/') {
+      out += next
+      i += 1
+      continue
+    }
+    if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(raw.slice(i + 2, i + 6))) {
+      out += String.fromCharCode(parseInt(raw.slice(i + 2, i + 6), 16))
+      i += 5
+      continue
+    }
+    out += ch
+  }
+  return out
+}
+
+function workspaceFieldFromText(text) {
+  const marker = /"workspace"\s*:\s*"/.exec(text)
+  if (!marker) return null
+  // 引号后面紧跟字段分隔符（或文件结束）才算路径收尾；手写的未转义引号继续算作内容。
+  const closes = rest => /^\s*(?:[,}]|$)/.test(rest)
+  let raw = ''
+  for (let i = marker.index + marker[0].length; i < text.length; i += 1) {
+    const ch = text[i]
+    if (ch === '\\') {
+      const next = text[i + 1]
+      // `"G:\"`：末尾反斜杠与收尾引号相邻，原文里路径就是反斜杠结尾。
+      if (next === '"' && closes(text.slice(i + 2))) return decodeLooseJsonPath(`${raw}\\`)
+      raw += ch + (next ?? '')
+      i += 1
+      continue
+    }
+    if (ch === '"') {
+      if (closes(text.slice(i + 1))) return decodeLooseJsonPath(raw)
+      raw += ch
+      continue
+    }
+    raw += ch
+  }
+  return null
+}
+
+async function healWorkspaceFile(projectDir, workspace, text) {
+  const updatedAt = /"updatedAt"\s*:\s*"([^"]*)"/.exec(text)?.[1] || new Date().toISOString()
   try {
-    const raw = JSON.parse(await readFile(path.join(projectDir, WORKSPACE_FILE), 'utf8'))
-    return typeof raw?.workspace === 'string' && raw.workspace.trim() ? raw.workspace : null
+    await writeFileAtomic(path.join(projectDir, WORKSPACE_FILE), JSON.stringify({ workspace, updatedAt }) + '\n')
+  } catch {
+    // 只读或没有权限时不挡读取：本次返回已修正的路径，文件留给下次可写时再修。
+  }
+}
+
+export async function readWorkspace(projectDir) {
+  let text
+  try {
+    text = await readFile(path.join(projectDir, WORKSPACE_FILE), 'utf8')
   } catch {
     return null
   }
+  let workspace = null
+  let broken = false
+  try {
+    const raw = JSON.parse(text)
+    workspace = typeof raw?.workspace === 'string' && raw.workspace.trim() ? raw.workspace : null
+    // 手写/外部工具写出的 `"workspace": "G:\tmp"` 会让 JSON.parse 把 \t 变成控制字符：
+    // 路径里出现控制字符说明盘上是单反斜杠写法，改为从原文恢复真实路径。
+    if (workspace && /[\x00-\x1f]/.test(workspace)) {
+      workspace = null
+      broken = true
+    }
+  } catch {
+    broken = true
+  }
+  if (broken) {
+    workspace = workspaceFieldFromText(text)
+    if (workspace && /[\x00-\x1f]/.test(workspace)) workspace = null
+  }
+  if (!workspace) return null
+  if (broken) await healWorkspaceFile(projectDir, workspace, text)
+  return workspace
 }
 
 export function isProjectDir(projectDir) {

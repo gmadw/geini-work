@@ -32,7 +32,7 @@ function askOnce(question) {
   })
 }
 
-async function runOnce({ config, cwd, runtime, prompt, resume, allowUnattended }) {
+async function runOnce({ config, cwd, runtime, prompt, resume, allowUnattended, attachments }) {
   const interactive = isInteractiveHost()
   const unattendedGrant = parseUnattendedGrant(allowUnattended ?? [])
   const mode = assertModeForHost(config.permissionMode ?? 'default', {
@@ -58,9 +58,12 @@ async function runOnce({ config, cwd, runtime, prompt, resume, allowUnattended }
     ask: askOnce,
   })
   await agent.init()
+  const media = attachments?.length
+    ? await (await import('./media.ts')).mediaReferencesFromPaths(attachments, cwd)
+    : []
   if (resume) agent.restoreMessages(await Session.resumeMessages(cwd, resume))
   await enterAssistant(agent)
-  await runAssistantTurn(agent, prompt)
+  await runAssistantTurn(agent, prompt, { media })
   return 0
 }
 
@@ -82,6 +85,7 @@ export async function runAssistantCommand({ opts, buildConfig }) {
         prompt: opts.print,
         resume: opts.resume,
         allowUnattended: opts.allowUnattended,
+        attachments: opts.attachments,
       })
     }
     const role = 'router'

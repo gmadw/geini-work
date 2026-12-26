@@ -134,6 +134,9 @@ export function reduceTuiKey(state, key, now = Date.now()) {
       state.cursor--
       if (state.readText) closeSuggestions(state)
       else refreshSuggestions(state)
+    } else if (state.pendingMedia?.length) {
+      state.pendingMedia.pop()
+      refreshSuggestions(state)
     } else if (state.pendingDocs?.length) {
       state.pendingDocs.pop()
       refreshSuggestions(state)

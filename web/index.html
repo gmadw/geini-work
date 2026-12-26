@@ -30,6 +30,7 @@
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2.4"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
     <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 8a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><circle cx="6.5" cy="5" r="2.1"/><circle cx="6.5" cy="19" r="2.1"/><circle cx="17.5" cy="7" r="2.1"/><path d="M6.5 7.1v9.8M17.5 9.1a9 9 0 0 1-9 9H6.5"/></symbol>
     <symbol id="i-disk" viewBox="0 0 24 24"><rect x="3.6" y="5.8" width="16.8" height="12.4" rx="3"/><path d="M3.6 13.2h16.8M16.6 15.7h.2"/></symbol>
     <symbol id="i-skill" viewBox="0 0 24 24"><path d="M12 3.6 13.9 9l5.5 1.9-5.5 1.9L12 18.3l-1.9-5.5L4.6 10.9 10.1 9 12 3.6Z"/><path d="M18.6 16.2v3.2M17 17.8h3.2"/></symbol>
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 4v4M15 4v4M6.5 8h11v2.2a5.5 5.5 0 0 1-11 0V8ZM12 15.7V21"/></symbol>
@@ -122,10 +123,39 @@
         </button>
         <div class="thread-id">
           <h1 id="session-title">新会话</h1>
-          <button id="thread-path" class="thread-path" type="button" disabled>
-            <svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>
-            <span id="session-sub" class="thread-sub">正在读取工作区…</span>
-          </button>
+          <div class="thread-meta">
+            <button id="thread-path" class="thread-path" type="button" disabled>
+              <svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>
+              <span id="session-sub" class="thread-sub">正在读取工作区…</span>
+            </button>
+            <div id="thread-branch-wrap" class="thread-branch-wrap hidden">
+              <button id="thread-branch" class="thread-path thread-branch" type="button"
+                      aria-haspopup="dialog" aria-expanded="false" aria-controls="branch-pop"
+                      aria-label="当前分支" title="点击新建分支">
+                <svg class="ico" aria-hidden="true"><use href="#i-branch"/></svg>
+                <span id="thread-branch-name" class="thread-sub thread-branch-name"></span>
+                <svg class="ico branch-add" aria-hidden="true"><use href="#i-plus"/></svg>
+              </button>
+              <div id="branch-pop" class="branch-pop" role="dialog" aria-modal="false" aria-labelledby="branch-pop-title" hidden>
+                <div class="branch-pop-head">
+                  <h2 id="branch-pop-title" class="branch-pop-title">新建分支</h2>
+                  <button id="branch-pop-close" class="icon-btn" type="button" aria-label="关闭" title="关闭">
+                    <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+                  </button>
+                </div>
+                <p id="branch-note" class="branch-note">基于当前分支创建并切换</p>
+                <form id="branch-form" class="branch-form" novalidate>
+                  <input id="branch-input" class="branch-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+                         aria-label="新分支名称" placeholder="例如 feat/login">
+                  <p id="branch-error" class="branch-error" role="alert" hidden></p>
+                  <div class="branch-pop-actions">
+                    <button id="branch-cancel" class="btn quiet" type="button">取消</button>
+                    <button id="branch-submit" class="btn solid" type="submit">创建并切换</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="head-tools">
           <div id="head-config" class="head-cluster">

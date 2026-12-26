@@ -830,6 +830,76 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 .thread-path:disabled { cursor: default; }
 .thread-path:disabled .ico { opacity: .45; }
 
+/* 工作区目录右边紧跟着当前 git 分支：同款轻按钮，点击弹出新建分支浮层。 */
+.thread-meta {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  margin: 2px 0 0 -6px;
+}
+.thread-meta .thread-path { margin: 0; min-width: 0; }
+.thread-branch-wrap { flex: 0 1 auto; min-width: 0; }
+.thread-branch-name {
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: -.01em;
+}
+.thread-branch .branch-add {
+  width: 11px;
+  height: 11px;
+  opacity: .4;
+  transition: opacity .14s var(--ease);
+}
+.thread-branch:hover .branch-add,
+.thread-branch:focus-visible .branch-add,
+.thread-branch[aria-expanded="true"] .branch-add { opacity: 1; }
+.thread-branch[aria-expanded="true"] { background: var(--hover); }
+.thread-branch[aria-expanded="true"] .thread-sub { color: var(--ink-2); }
+
+/* 新建分支浮层：锚在分支按钮下方，位置由脚本按视口夹紧；沿用顶栏折叠托盘的纸面与阴影。 */
+.branch-pop {
+  position: fixed;
+  z-index: 46;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  padding: 12px 12px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+  box-shadow: var(--shadow-lift);
+  animation: fade .14s var(--ease);
+}
+.branch-pop[hidden] { display: none; }
+.branch-pop-head { display: flex; align-items: center; gap: 8px; }
+.branch-pop-title { flex: 1; font-size: 13px; font-weight: 650; }
+.branch-pop-head .icon-btn { width: 24px; height: 24px; }
+.branch-pop-head .icon-btn .ico { width: 13px; height: 13px; }
+.branch-note {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.branch-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.branch-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--rail);
+  font-family: var(--mono);
+  font-size: 12px;
+  transition: border-color .16s var(--ease), box-shadow .16s var(--ease);
+}
+.branch-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.branch-error { font-size: 11.5px; line-height: 1.5; color: var(--red); overflow-wrap: anywhere; }
+.branch-pop-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.branch-pop-actions .btn { height: 28px; padding: 0 11px; font-size: 12px; }
+
 .head-tools { display: flex; align-items: center; gap: 6px; flex: none; }
 .chip {
   display: inline-flex;

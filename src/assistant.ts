@@ -270,9 +270,24 @@ export async function toggleAssistant(agent, { on }: any = {}) {
   return { on: false, changed: true, text: '已回到普通模式。' }
 }
 
-export async function runAssistantTurn(agent, input, { maxCycles, onStop = null }: any = {}) {
+// Router 收到的媒体只在用户消息里可见；把路径整理成上下文，派给执行 Agent 时才能转交。
+function renderMediaBlock(media) {
+  const labels = { image: '图片', audio: '音频', video: '视频' }
+  const lines = media.map((item, index) => {
+    const label = labels[item.kind] ?? '媒体'
+    return `- ${label} ${index + 1}：${item.name}（${item.mediaType}）· 路径：${item.path}`
+  })
+  return [
+    '## 本轮用户附件',
+    '这些媒体随用户消息一起发来，你可以直接看到。执行 Agent 看不到本次对话和附件内容；需要它查看附件时，把对应路径写进 Route 任务的 files 或 context，并要求它用 ViewMedia 按路径载入。',
+    ...lines,
+  ].join('\n')
+}
+
+export async function runAssistantTurn(agent, input, { maxCycles, onStop = null, media = [] }: any = {}) {
   const state = agent.ctx.assistant
-  if (!state) return agent.send(input)
+  const attachments = Array.isArray(media) ? media : []
+  if (!state) return attachments.length ? agent.send(input, { media: attachments }) : agent.send(input)
 
   // 上一轮因为提问、停滞或轮次上限停下、待办却没清空时，接着跑同一个闭环：
   // 轮次、失败计数与历史都带过来，长任务不会因为用户多说一句话就从零开始。
@@ -285,6 +300,8 @@ export async function runAssistantTurn(agent, input, { maxCycles, onStop = null 
   state.pendingCycle = null
   state.cycle = cycle
   let next = input
+  // 媒体只跟第一轮用户消息一起入模；后续轮次用感知结果续跑，不重复发送同一张图片。
+  let nextMedia = attachments
   for (;;) {
     state.round = { dispatched: 0, results: [] }
     // 一轮里 Router 可能反复 Perceive：git 状态与记忆按项目缓存到本轮结束。
@@ -299,17 +316,21 @@ export async function runAssistantTurn(agent, input, { maxCycles, onStop = null 
     const sopNames = cycle.history.length === 0
       ? await listSops(agent.cwd).then(items => items.map(item => item.name)).catch(() => null)
       : undefined
-    const contextBlock = cycle.history.length === 0
-      ? renderStateBlock({
-          registry: state.registry,
-          todos: agent.ctx.todos,
-          spaces: spaceNames,
-          sops: sopNames,
-          pendingCycle: carried ? incoming : null,
-          runs: state.runs?.runs ?? [],
-        })
-      : ''
-    await agent.send(next, { contextBlock })
+    const contextBlock = [
+      cycle.history.length === 0
+        ? renderStateBlock({
+            registry: state.registry,
+            todos: agent.ctx.todos,
+            spaces: spaceNames,
+            sops: sopNames,
+            pendingCycle: carried ? incoming : null,
+            runs: state.runs?.runs ?? [],
+          })
+        : '',
+      nextMedia.length ? renderMediaBlock(nextMedia) : '',
+    ].filter(Boolean).join('\n\n')
+    await agent.send(next, { contextBlock, media: nextMedia })
+    nextMedia = []
     const open = openTodos(agent.ctx.todos).length
     recordRound(cycle, {
       dispatched: state.round.dispatched,
@@ -336,7 +357,13 @@ export async function runAssistantTurn(agent, input, { maxCycles, onStop = null 
 }
 
 export async function sendTurn(agent, input, options: any = {}) {
-  if (agent.role === 'router') return runAssistantTurn(agent, input)
+  if (agent.role === 'router') {
+    return runAssistantTurn(agent, input, {
+      maxCycles: options.maxCycles,
+      onStop: options.onStop,
+      media: options.media,
+    })
+  }
   // 目标一旦是 active，续跑就是会话能力，不再是 -p 专属：REPL / TUI 也走同一个 GoalRunner。
   // 即使本轮之前还没有目标，也先交给 Runner：模型可能在这一轮用 Goal 工具创建目标，
   // Runner 在首轮结束后会重新读取 goalObject，再决定要不要续跑。
@@ -350,8 +377,9 @@ export async function sendTurn(agent, input, options: any = {}) {
     }, input, {
       maxContinues: options.maxContinues,
       onContinue: options.onContinue,
+      media: options.media,
     })
     return result.outcome
   }
-  return agent.send(input)
+  return options.media?.length ? agent.send(input, { media: options.media }) : agent.send(input)
 }

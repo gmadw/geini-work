@@ -20,6 +20,7 @@ export const COLORS = {
   provider: '\x1b[38;5;109m',
   mode: '\x1b[38;5;180m',
   cwd: '\x1b[2;38;5;244m',
+  branch: '\x1b[38;5;108m',
   scroll: '\x1b[38;5;241m',
   reset: '\x1b[0m',
   // 代码 token：与 Web 预览的语义一一对应，但改用 256 色，兼容常见终端主题。

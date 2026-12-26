@@ -12,7 +12,7 @@ import { GUTTER, screenRows } from './rows.ts'
 import { renderTuiProgressLine, renderTuiHeaderWithProgress, renderTuiQueueRows } from './progress.ts'
 import { formatDuration } from './duration.ts'
 import { t } from '../i18n.ts'
-import { renderTuiPendingDocRows } from './paste.ts'
+import { renderTuiPendingRows } from './paste.ts'
 import { questionListHint, questionTypingHint, renderTuiQuestionRows } from './question.ts'
 import { renderTuiTabBar, tuiTabBarRows, tuiTabSpans } from './tabs.ts'
 
@@ -51,6 +51,10 @@ export function renderTuiHeader(info: any, width) {
     { text: ' · ', color: COLORS.border },
     { text: info.cwd ?? '', color: COLORS.cwd },
   ]
+  if (info.branch) {
+    segments.push({ text: ' · ', color: COLORS.border })
+    segments.push({ text: info.branch, color: COLORS.branch })
+  }
   const limit = Math.max(0, width)
   let used = 0
   let out = ''
@@ -211,7 +215,7 @@ export function tuiScrollbarLayout(state, now = 0) {
   const questionRows = state.question ? renderTuiQuestionRows(state, box.textWidth, Math.max(1, bodyRows - 1)) : []
   // 提问面板占满正文预算时不再挤排队行：面板优先，队列等面板收起来再显示。
   const queueRows = state.question ? [] : renderTuiQueueRows(state, box.textWidth)
-  const docRows = state.question ? [] : renderTuiPendingDocRows(state, box.textWidth)
+  const docRows = state.question ? [] : renderTuiPendingRows(state, box.textWidth)
   const picker = state.question ? null : state.picker
   const candidates = picker ? picker.items ?? [] : state.suggestOpen ? state.suggestions ?? [] : []
   const activeIndex = picker ? picker.index ?? 0 : state.suggestIndex ?? 0

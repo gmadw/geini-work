@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { Agent } from './agent.ts'
 import { applyAdvisorOption } from './advisor.ts'
@@ -13,6 +10,7 @@ import * as repl from './repl.ts'
 import { enterAssistant, sendTurn } from './assistant.ts'
 import { lastAssistantText, transcriptText } from './transcript.ts'
 import { commandList } from './commands.ts'
+import { bindLaneWorkspace, createBranchRefresher } from './tui-branch.ts'
 import { closeSuggestions } from './tui-suggest.ts'
 import { reduceTuiKey, parseKeys } from './tui-keys.ts'
 import { createTouchController, NATIVE_SCROLL_KEYS } from './tui-touch.ts'
@@ -27,7 +25,6 @@ import {
   diffTuiFrame,
   composeTuiMessage,
   looksLikeBareMultilinePaste,
-  normalizePastedText,
   renderTuiDocument,
   renderTuiFrame,
   renderTuiWelcome,
@@ -39,6 +36,7 @@ import { applyAwaiting, applyToolEnd, applyToolStart, applyTodos, applyTurnStart
 import { usageBadge } from '../core/ledger.ts'
 import { APP_VERSION as VERSION } from './version.ts'
 import { setLanguage, t } from '../core/i18n.ts'
+import { createPastedDocumentStore, pasteImageIntoState, tuiUserEcho } from './tui-paste.ts'
 
 export * from './tui-render.ts'
 export * from './tui-keys.ts'
@@ -47,7 +45,7 @@ export * from './tui-tabs.ts'
 const DRAW_INTERVAL_MS = 16
 const RESIZE_SETTLE_MS = 150
 
-export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen = false, role, advisor }: any) {
+export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen = false, role, advisor, readClipboardImage: clipboardReader }: any) {
   setLanguage(config.language ?? 'zh')
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error(t('runTui 需要交互式 TTY；管道或 CI 请用 --no-tui 走 runRepl。'))
@@ -160,6 +158,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       mode: lane.agent?.mode ?? lane.mode,
       // 跑着的一轮用 Agent 自己的 cwd（/cd 可能刚改过），空闲标签直接用共享 workspace。
       cwd: lane.state.busy && lane.agent ? lane.agent.cwd : lane.cwd,
+      branch: lane.branch ?? '',
       version: VERSION,
       progress: lane.state.progress,
       usage: lane.state.usage,
@@ -265,38 +264,15 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
   }
 
   // 多行粘贴落成临时文档：每段内容一个文件，等 Enter 和输入框文字一起发送。
-  let pasteDir = null
-  let pasteSeq = 0
-  const savePastedDocument = text => {
-    const normalized = normalizePastedText(text)
-    if (!pasteDir) pasteDir = mkdtempSync(join(tmpdir(), 'geini-paste-'))
-    pasteSeq += 1
-    const name = `paste-${pasteSeq}.md`
-    const docPath = join(pasteDir, name)
-    writeFileSync(docPath, normalized.endsWith('\n') ? normalized : `${normalized}\n`, 'utf8')
-    return {
-      id: `doc-${pasteSeq}`,
-      name,
-      path: docPath,
-      text: normalized,
-      lines: normalized.replace(/\n$/, '').split('\n').length,
-    }
-  }
+  const pastedDocuments = createPastedDocumentStore()
+  const savePastedDocument = text => pastedDocuments.save(text)
 
   let laneSeq = 0
 
   // 标签标题按工作区命名：同一工作区里的第 N 个标签叫 `工作区名 N`。
   // 序号按工作区单调递增（关掉旧标签不会把后面的标签重新编号）。
   const workspaceSeq = new Map()
-  function bindWorkspace(lane, nextCwd) {
-    const target = String(nextCwd || cwd)
-    if (lane.cwd === target && lane.ordinal) return
-    const ordinal = (workspaceSeq.get(target) ?? 0) + 1
-    workspaceSeq.set(target, ordinal)
-    lane.cwd = target
-    lane.ordinal = ordinal
-    lane.title = tabTitle(target, ordinal)
-  }
+  const bindWorkspace = (lane, nextCwd) => bindLaneWorkspace(lane, nextCwd, { cwd, workspaceSeq, tabTitle })
 
   function createLane({ resumeId = null, laneCwd = cwd, laneConfig = config, laneAdvisor = advisor }: any = {}) {
     const state: any = createTuiState()
@@ -321,6 +297,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       messages: [],
       mode,
       cwd: laneCwd,
+      branch: '',
       ordinal: 0,
       agent: null,
       initPromise: null,
@@ -486,7 +463,10 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       lane.session = agent.session ?? lane.session
       lane.config = agent.config ?? lane.config
       bindWorkspace(lane, agent.cwd)
+      void lane.refreshBranch()
     }
+
+    lane.refreshBranch = createBranchRefresher(lane, { requestDraw, isActive: () => !closed })
 
     lane.setSelectMode = enabled => {
       if (!fullscreen) return
@@ -614,6 +594,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       requestDraw(lane)
       return true
     }
+    // 剪贴板图片贴进待发送列表（Ctrl+V / /paste）；读取失败只更新状态栏。
+    lane.pasteImage = () => pasteImageIntoState(state, { cwd: lane.cwd, readImage: clipboardReader, requestDraw: () => requestDraw(lane), closed: () => closed || lane.closed })
     lane.remember = text => {
       if (text) state.history.push(text)
       state.history = state.history.slice(-100)
@@ -623,8 +605,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
 
     // 运行中提交默认进队列；Ctrl+O 走 submitInterject 直接送达正在跑的一轮。
     let queueSeq = 0
-    lane.queueMessage = value => {
-      state.queued.push({ id: `q${(queueSeq += 1)}`, text: value })
+    lane.queueMessage = (value, media = []) => {
+      state.queued.push({ id: `q${(queueSeq += 1)}`, text: value, media })
       state.status = t('已排队 {n} 条 · Ctrl+O 插队', { n: state.queued.length })
       requestDraw(lane)
     }
@@ -638,9 +620,9 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     }
 
     // 并行上限照搬 web：最多 4 个运行中任务。命令不受限（它不占运行位）。
-    lane.startOrBlock = value => {
+    lane.startOrBlock = (value, media = []) => {
       if (value.startsWith('/') || canStartTask(tabDescriptors())) {
-        lane.enqueue(value)
+        lane.enqueue(value, media)
         return true
       }
       state.input = value
@@ -651,7 +633,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       return false
     }
 
-    lane.enqueue = value => {
+    lane.enqueue = (value, media = []) => {
       lane.chain = lane.chain
         .then(async () => {
           if (closed || lane.closed) return
@@ -663,7 +645,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
           const agent = await lane.ensureAgent()
           if (closed || lane.closed) return
           if (state.busy) {
-            lane.append(`\n> ${value}\n`)
+            lane.append(`\n> ${tuiUserEcho(value, media)}\n`)
             // 每一轮开始都重新计时；排队自动接上的下一轮也走这里。
             applyTurnStart(lane.progress, Date.now())
             state.usage = ''
@@ -671,6 +653,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
             await sendTurn(agent, value, {
               hostName: 'tui',
               canContinue: () => state.queued.length === 0,
+              media,
             })
             // /read on：这一轮收尾后在后台合成并播放最后一段回复，不阻塞输入。
             if (lane.config.voice?.autoRead && !closed && !lane.closed && !lane.dead) {
@@ -702,6 +685,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
                 output: lane.output,
                 choose: lane.choose,
                 readText: lane.readText,
+                pasteImage: () => lane.pasteImage(),
                 applyConfig: patch => applyLaneConfigPatch(lane, patch),
                 // /mic 识别出的文字直接落进当前输入框：用户确认或修改后再按 Enter 发送。
                 insertInput: text => {
@@ -727,10 +711,11 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
           state.permission = null
           state.activeTools = []
           if (closed || lane.closed) return
+          void lane.refreshBranch()
           // 默认排队：这一轮收尾后，队首自动开始下一轮（命令也按输入原样执行）。
           const next = state.queued.shift()
           if (next) {
-            lane.enqueue(next.text)
+            lane.enqueue(next.text, next.media ?? [])
             return
           }
           requestDraw(lane, { force: true })
@@ -787,6 +772,11 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       const wasSelect = state.selectMode
       if (touch.shouldLeave(state, key)) lane.setSelectMode(false)
       if (!fullscreen && NATIVE_SCROLL_KEYS.has(key)) return
+      // Ctrl+V：把剪贴板里的图片放进待发送附件（纯文本仍由终端自己的粘贴通道送进来）。
+      if (key === '\x16') {
+        if (!state.question && !state.picker && !state.permission && !state.readText && !state.selectMode) void lane.pasteImage()
+        return
+      }
       // 全屏下 Esc 只取消当前标签正在跑的这一轮；文档模式保持原样（只收起补全）。
       if (
         key === '\x1b' &&
@@ -807,27 +797,36 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       if (key === '\x0f' && !state.question && !state.picker && !state.permission && !state.readText) {
         const caption = state.input.trim()
         const docs = state.pendingDocs ?? []
+        const media = state.pendingMedia ?? []
         const value = composeTuiMessage(caption, docs)
+        const isCommand = value.startsWith('/')
+        const outgoingMedia = isCommand ? [] : media
         state.input = ''
         state.cursor = 0
         state.pendingDocs = []
+        if (!isCommand) state.pendingMedia = []
         state.status = ''
         closeSuggestions(state)
-        if (value) {
+        if (value || media.length) {
           if (caption) lane.remember(caption)
-          if (state.busy && lane.submitInterject(value)) {
+          if (state.busy && !outgoingMedia.length && lane.submitInterject(value)) {
             // 已送达运行中的一轮
           } else if (state.busy) {
-            lane.queueMessage(value)
-          } else if (!lane.startOrBlock(value) && docs.length) {
-            // 并行上限挡下时把待发送文档和原文字放回输入框，不能把多行全文压回单行输入。
+            lane.queueMessage(value, outgoingMedia)
+          } else if (!lane.startOrBlock(value, outgoingMedia) && (docs.length || outgoingMedia.length)) {
+            // 并行上限挡下时把待发送文档、图片和原文字放回输入框，不能把多行全文压回单行输入。
             state.input = caption
             state.cursor = Array.from(caption).length
             state.pendingDocs = docs
+            state.pendingMedia = media
           }
         } else if (state.queued.length) {
           const item = state.queued.shift()
-          if (!lane.submitInterject(item.text)) lane.queueMessage(item.text)
+          if (!item.media?.length && lane.submitInterject(item.text)) {
+            // 已送达运行中的一轮
+          } else {
+            lane.queueMessage(item.text, item.media ?? [])
+          }
         }
         requestDraw(lane)
         return
@@ -872,6 +871,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       if (action?.type !== 'submit') return
       const caption = (action.value ?? state.input).trim()
       const docs = state.pendingDocs ?? []
+      const media = state.permission ? [] : state.pendingMedia ?? []
       const value = state.permission ? '' : composeTuiMessage(caption, docs)
       state.input = ''
       state.cursor = 0
@@ -887,17 +887,21 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
         // 确认之后重新计时，避免“等你确认”一直占着进度条。
         applyAwaiting(lane.progress, { waiting: false, at: Date.now() })
         lane.pace(progressSnapshot(lane.progress, Date.now()))
-      } else if (value) {
+      } else if (value || media.length) {
+        const isCommand = value.startsWith('/')
+        const outgoingMedia = isCommand ? [] : media
         state.pendingDocs = []
+        if (!isCommand) state.pendingMedia = []
         state.status = ''
         if (caption) lane.remember(caption)
         if (state.busy) {
           // 默认排队：等这一轮收尾后再自动发送，不打断当前任务。
-          lane.queueMessage(value)
-        } else if (!lane.startOrBlock(value) && docs.length) {
+          lane.queueMessage(value, outgoingMedia)
+        } else if (!lane.startOrBlock(value, outgoingMedia) && (docs.length || outgoingMedia.length)) {
           state.input = caption
           state.cursor = Array.from(caption).length
           state.pendingDocs = docs
+          state.pendingMedia = media
         }
       }
     }
@@ -951,6 +955,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       laneConfig: parent?.config ?? config,
       laneAdvisor: parent?.advisor ?? advisor,
     })
+    lane.branch = parent?.branch ?? ''
+    void lane.refreshBranch()
     const next = addTab(lanes, lane)
     lanes.splice(0, lanes.length, ...next.tabs)
     active = next.active
@@ -1098,6 +1104,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
   }
   if (resumeSessionId) first.agent.restoreMessages(await Session.resumeMessages(startCwd, resumeSessionId))
   first.capture(first.agent)
+  await first.refreshBranch()
   if (first.agent.messages.length > 0) first.append(`\n${transcriptText(first.agent.messages)}\n`)
 
   // TUI 开着时也充当定时任务宿主：到点的任务在后台用独立 Agent 执行，
@@ -1222,13 +1229,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     process.stdin.setRawMode(false)
     if (!stdinWasFlowing) process.stdin.pause()
     process.stdout.write('\x1b[?2004l')
-    if (pasteDir) {
-      try {
-        rmSync(pasteDir, { recursive: true, force: true })
-      } catch {
-        // 临时文档清理失败不应盖住退出流程；系统临时目录会自行回收。
-      }
-    }
+    pastedDocuments.cleanup()
     if (fullscreen) process.stdout.write('\x1b[0m\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l')
     else process.stdout.write('\x1b[0m\x1b[?25h\r\n')
   }
