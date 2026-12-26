@@ -1,6 +1,6 @@
 {
   "name": "geini work",
-  "version": "3.3.0",
+  "version": "3.3.1",
   "description": "A zero-dependency CLI and web coding agent: tool loop, permission gate, sessions, memory, skills/MCP, subagents and decision ledger.",
   "author": "gmadw",
   "license": "MIT",
