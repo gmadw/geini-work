@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-26
+
 ### Added
 - 质量门禁 `npm run gate`（`scripts/gate.ts`）：按 package.json 的 verify 链逐项执行，再跑 typecheck、导入说明符、架构检查、memory:eval、long-task-quality 与 prompt-shadow；支持 `--list` / `--only` / `--skip` / `--bail`。
 - 离线红队对抗集 `npm run redteam`（`test/redteam.ts`，7 项检查），并补齐 `core/guard.ts` 对「网络内容管道给 shell / iex」「base64 解码管道给解释器」的拒绝规则。
