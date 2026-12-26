@@ -7,6 +7,7 @@ import { ensureWorkspaceActive, historySnapshot, sessionAction, workspaceAction 
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
 import { normalizeKey } from '../produced-files.ts'
 import { Session } from '../session.ts'
+import { loadWorkspaceSubDirs } from '../workspace-roots.ts'
 import path from 'node:path'
 
 export function createSessionsRoutes(api) {
@@ -103,6 +104,7 @@ export function createSessionsRoutes(api) {
           const target = action === 'new-task' ? result.target : state.cwd
           await assertDirectory(target)
           state.cwd = target
+          state.subDirs = await loadWorkspaceSubDirs(target)
           state.session = new Session(target)
           state.messages = []
           state.checkpoint = null
@@ -124,6 +126,7 @@ export function createSessionsRoutes(api) {
           ok: true,
           ...result,
           cwd: state.cwd,
+          subDirs: state.subDirs ?? [],
           sessionId: state.session.id,
           sessionDir: state.session.dir,
         })
@@ -181,6 +184,7 @@ export function createSessionsRoutes(api) {
         }
         if (messages.length === 0 && !live?.busy) throw new HttpError(404, `session ${id} has no messages`)
         state.cwd = target
+        state.subDirs = await loadWorkspaceSubDirs(target)
         state.session = live ? live.session : new Session(target, { id })
         state.messages = messages
         state.checkpoint = checkpoint
@@ -198,6 +202,7 @@ export function createSessionsRoutes(api) {
           ok: true,
           sessionId: id,
           cwd: target,
+          subDirs: state.subDirs ?? [],
           previous,
           switched: !samePath(target, previous),
           running: live?.busy === true,

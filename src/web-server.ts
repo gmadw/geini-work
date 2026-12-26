@@ -8,6 +8,7 @@ import { stripTypescriptSource } from './ts-strip.ts'
 import { Agent } from './agent.ts'
 import { runGoalLoop } from './goal-loop.ts'
 import { Session } from './session.ts'
+import { loadWorkspaceSubDirs } from './workspace-roots.ts'
 import { HttpError, isLoopbackHost, readJson, sendJson } from './http-utils.ts'
 import { checkRequestBoundary, constantTimeEqual, createAuthThrottle } from '../core/web-security.ts'
 import { bearerToken } from './web-auth.ts'
@@ -303,7 +304,7 @@ function securityHeaders(file) {
 }
 
 async function staticStamp() {
-  const names = ['app.ts', 'i18n.ts', 'i18n-patterns.ts', 'i18n-zh-en.ts', 'i18n-zh-en-2.ts', 'i18n-app.ts', 'i18n-app-2.ts', 'i18n-extra.ts', 'i18n-extra-2.ts', 'i18n-timeline.ts', 'provider.ts', 'provider-tuning.ts', 'model-registry.ts', 'dock-switch.ts', 'acp.ts', 'panel.ts', 'cron-format.ts', 'cron-pane.ts', 'cron-modal.ts', 'workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts', 'thread-bar.ts', 'i18n-branch.ts', 'view.ts', 'format.ts', 'viewport.ts', 'theme.ts', 'style.css']
+  const names = ['app.ts', 'i18n.ts', 'i18n-patterns.ts', 'i18n-zh-en.ts', 'i18n-zh-en-2.ts', 'i18n-app.ts', 'i18n-app-2.ts', 'i18n-extra.ts', 'i18n-extra-2.ts', 'i18n-timeline.ts', 'provider.ts', 'provider-tuning.ts', 'model-registry.ts', 'dock-switch.ts', 'acp.ts', 'panel.ts', 'cron-format.ts', 'cron-pane.ts', 'cron-modal.ts', 'workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts', 'workspace-dialog.ts', 'workspace-subs-box.ts', 'workspace-dirs.ts', 'thread-bar.ts', 'i18n-branch.ts', 'view.ts', 'format.ts', 'viewport.ts', 'theme.ts', 'style.css']
   const parts = []
   for (const name of names) {
     // 迁移期兼容：清单里沿用 .js 名字，磁盘上已改名 .ts/.mts 时按新扩展名取戳记。
@@ -397,7 +398,7 @@ async function serveStatic(req, res, root, pathname, method) {
 function createState(cwd, config) {
   const session = new Session(cwd)
   return {
-    cwd,
+    cwd, subDirs: [],
     config,
     session,
     messages: [],
@@ -448,10 +449,10 @@ async function sessionTimeline(cwd, id) {
   }
 }
 
-function createTask({ id, cwd, session, messages, checkpoint = null, mode, prompt, files, advisorEnabled = false, config = null }) {
+function createTask({ id, cwd, session, messages, checkpoint = null, mode, prompt, files, advisorEnabled = false, config = null, subDirs = [] }) {
   return {
     id,
-    cwd,
+    cwd, subDirs,
     session,
     mode,
     prompt,
@@ -675,6 +676,7 @@ export async function startWebServer({
   )
 
   const state: any = createState(cwd, config)
+  state.subDirs = await loadWorkspaceSubDirs(cwd)
   // 内置定时调度器在监听成功后启动；先声明，让 /api/cron 能读到当前是否在跑。
   let scheduler = null
   // 手动补跑与调度器共用同一个执行器：授权闸门、会话续跑与预算只写一份。
@@ -1256,7 +1258,7 @@ export async function startWebServer({
 
     const task = createTask({
       id,
-      cwd: state.cwd,
+      cwd: state.cwd, subDirs: state.subDirs ?? [],
       session: state.session,
       messages: state.messages,
       checkpoint: state.checkpoint,
@@ -1297,7 +1299,7 @@ export async function startWebServer({
       const turnRuntime = await ready
       agent = new Agent({
         config: liveConfig,
-        cwd: task.cwd,
+        cwd: task.cwd, subDirs: task.subDirs ?? state.subDirs,
         session: task.session,
         runtime: turnRuntime,
         mode: task.mode,

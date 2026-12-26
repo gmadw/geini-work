@@ -1,6 +1,7 @@
 
 import { Agent } from './agent.ts'
 import { handleReplCommand } from './repl.ts'
+import { loadWorkspaceSubDirs } from './workspace-roots.ts'
 
 export const WEB_SERVER_COMMANDS = new Set([
   'todos',
@@ -21,7 +22,7 @@ export function isWebServerCommand(name) {
 export async function runWebCommand({ name, arg = '', config, runtime, state }) {
   const agent = new Agent({
     config,
-    cwd: state.cwd,
+    cwd: state.cwd, subDirs: state.subDirs ?? [],
     session: state.session,
     runtime,
     mode: state.mode,
@@ -51,6 +52,7 @@ export async function runWebCommand({ name, arg = '', config, runtime, state }) 
   state.messages = agent.messages
   state.mode = agent.mode
   state.cwd = agent.cwd
+  state.subDirs = await loadWorkspaceSubDirs(agent.cwd)
   state.advisor = agent.advisorEnabled === true
   return { lines, cwd: agent.cwd, mode: agent.mode, advisor: state.advisor }
 }

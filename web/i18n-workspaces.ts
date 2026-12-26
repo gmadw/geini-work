@@ -76,4 +76,64 @@ export const WEB_WORKSPACE_PHRASES = {
   '输入 /branch <新分支名> 创建并切换': 'Type /branch <new branch name> to create and switch',
   '当前工作区不是 Git 仓库': 'This workspace is not a Git repository',
   '查看当前分支或创建新分支': 'Show the current branch or create a new branch',
+  // 主项目目录 + 子项目目录工作区（弹窗、子目录区块与顶栏浮层，均走 t() 绘制）
+  '{count} 个': '{count}',
+  '{count} 个子目录': 'Subdirs: {count}',
+  '子目录 {count}': 'Subdirs {count}',
+  '子文件夹：{count}': 'Folders: {count}',
+  '{count} 个子目录 · 管理': '{count} subdirs · Manage',
+  '{name} 已添加为子目录': `${'{name}'} is already a subdirectory`,
+  '{name} 是当前主项目目录': `${'{name}'} is the primary directory`,
+  '主项目目录': 'Primary directory',
+  '主项目目录路径': 'Primary directory path',
+  '主目录与子目录': 'Primary & subdirectories',
+  '子目录列表': 'Subdirectory list',
+  '子目录可读可改，但不是默认产出位置；暂存后切换主项目目录不会丢失。':
+    'Subdirectories are readable and writable, not default output targets; staged ones stay selected when you change the primary directory.',
+  '子目录可读可改，但不是默认产出位置；移除子目录不会删除任何文件。':
+    'Subdirectories are readable and writable but not the default output location. Removing one never deletes files.',
+  '子目录（可选）': 'Subdirectories (optional)',
+  '尚未添加子目录：点上方目录右侧的 + 按钮添加，可一次选多个。':
+    'No subdirectories yet: click + on the right of folders above to add several at once.',
+  '已加入子目录：{path}': 'Added to subdirectories: {path}',
+  '已在子目录列表中：{path}': 'Already in subdirectories: {path}',
+  '已添加为子目录': 'Added as a subdirectory',
+  '已添加子目录，当前工作区共 {count} 个子目录': 'Subdirectory added ({count} total in workspace)',
+  '已添加的子目录': 'Added subdirectories',
+  '已移出子目录，文件保持不变': 'Subdirectory removed; files unchanged',
+  '已移出子目录：{path}': 'Removed subdirectory: {path}',
+  '已选子目录': 'Selected subdirectories',
+  '当前主项目目录，无需重复添加': 'This is already the primary directory',
+  '当前主项目目录：{path}（保持不变）': 'Primary directory: {path} (unchanged)',
+  '打开系统用户目录 (~)': 'Open system user home (~)',
+  '把 {name} 添加为子目录': 'Add {name} as a subdirectory',
+  '改动立即生效：子目录可读可改，产出仍默认落在主项目目录；不会移动或删除文件。':
+    'Changes apply immediately: subdirectories are readable and writable, while outputs still default to the primary directory. No files are moved or deleted.',
+  '最多添加 {max} 个子目录：请先移除不再需要的子目录': 'Up to {max} subdirectories allowed: remove unused ones first',
+  '查看、添加或移除当前工作区的子目录': 'View, add, or remove subdirectories of this workspace',
+  '正在处理…': 'Working…',
+  '浏览目录': 'Browse folders',
+  '添加为子目录（不进入该目录）': 'Add as subdirectory (without entering it)',
+  '添加子目录': 'Add subdirectory',
+  '添加当前浏览的目录为子目录': 'Add the currently browsed directory as a subdirectory',
+  '添加当前目录': 'Add current directory',
+  '用户目录': 'User home',
+  '移出子目录，不删除文件': 'Remove from workspace without deleting files',
+  '移除子目录 {path}': 'Remove subdirectory {path}',
+  '管理子目录：为当前工作区添加子目录': 'Manage subdirectories: add folders to this workspace',
+  '管理子目录：当前 {count} 个子目录，点击添加或移除':
+    'Manage subdirectories: {count} configured; click to add or remove',
+  '该目录就是当前主项目目录，无需添加为子目录':
+    'This folder is already the primary directory and does not need to be a subdirectory',
+  '该目录已在子目录中，无需重复添加': 'This folder is already in the subdirectories',
+  '还没有子目录。添加后，agent 可在这些目录读写。':
+    'No subdirectories yet. Once added, the agent can read and write in them.',
+  '还没有子目录。点目录行的 + 按钮，或点下方「添加当前目录」。':
+    'No subdirectories yet. Click + on a folder row above, or click "Add current directory" below.',
+  '这个目录下没有子目录，可直接添加当前目录': 'No subdirectories here; you can add this directory directly',
+  '这个目录下没有子目录，可直接选用当前目录': 'No subdirectories here; you can use this directory directly',
+  '这就是当前主项目目录，无需添加为子目录':
+    'This is the primary directory itself, so it cannot also be a subdirectory',
+  '默认工作目录；相对路径与新产出优先落在这里':
+    'Default working directory; relative paths and new outputs resolve here first',
 }

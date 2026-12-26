@@ -158,7 +158,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       mode: lane.agent?.mode ?? lane.mode,
       // 跑着的一轮用 Agent 自己的 cwd（/cd 可能刚改过），空闲标签直接用共享 workspace。
       cwd: lane.state.busy && lane.agent ? lane.agent.cwd : lane.cwd,
-      branch: lane.branch ?? '',
+      branch: lane.branch ?? '', subDirs: lane.agent?.subDirs ?? lane.subDirs ?? [],
       version: VERSION,
       progress: lane.state.progress,
       usage: lane.state.usage,
@@ -297,7 +297,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       messages: [],
       mode,
       cwd: laneCwd,
-      branch: '',
+      branch: '', subDirs: [],
       ordinal: 0,
       agent: null,
       initPromise: null,
@@ -461,7 +461,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       lane.messages = agent.messages
       lane.mode = agent.mode
       lane.session = agent.session ?? lane.session
-      lane.config = agent.config ?? lane.config
+      lane.config = agent.config ?? lane.config; lane.subDirs = agent.subDirs ?? lane.subDirs
       bindWorkspace(lane, agent.cwd)
       void lane.refreshBranch()
     }
@@ -955,7 +955,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       laneConfig: parent?.config ?? config,
       laneAdvisor: parent?.advisor ?? advisor,
     })
-    lane.branch = parent?.branch ?? ''
+    lane.branch = parent?.branch ?? ''; lane.subDirs = parent?.subDirs ?? []
     void lane.refreshBranch()
     const next = addTab(lanes, lane)
     lanes.splice(0, lanes.length, ...next.tabs)

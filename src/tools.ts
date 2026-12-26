@@ -25,6 +25,7 @@ import { mediaReferencesFromPaths } from './media.ts'
 import { headTailPreview } from '../core/tool-output.ts'
 import { formatLongBashOutput } from './bash-output.ts'
 import { initToolRegistry, TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions } from './tool-registry.ts'
+import { resolveWorkspaceReadPath, resolveWorkspaceWritePath, displayToolPath } from './workspace-roots.ts'
 
 export { TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions }
 
@@ -35,10 +36,6 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.geini', '.backup', 'dist', 
 
 function truncate(text, limit = MAX_OUTPUT) {
   return headTailPreview(text, limit).text
-}
-
-function resolvePath(cwd, p) {
-  return path.isAbsolute(p) ? p : path.resolve(cwd, p)
 }
 
 function globToRegExp(pattern) {
@@ -87,7 +84,7 @@ async function walk(root, onFile) {
 }
 
 async function readTool(input, ctx) {
-  const file = resolvePath(ctx.cwd, input.file_path)
+  const file = await resolveWorkspaceReadPath(ctx.cwd, ctx.subDirs, input.file_path)
   const offset = Math.max(0, Math.floor((input.offset ?? 1) - 1))
   const limit = Math.max(0, Math.floor(input.limit ?? READ_LINE_LIMIT))
   const selected = []
@@ -112,14 +109,14 @@ async function readTool(input, ctx) {
 }
 
 async function writeTool(input, ctx) {
-  const file = resolvePath(ctx.cwd, input.file_path)
+  const file = resolveWorkspaceWritePath(ctx.cwd, input.file_path)
   await mkdir(path.dirname(file), { recursive: true })
   await writeFile(file, input.content, 'utf8')
   return `Wrote ${input.content.length} bytes to ${file}`
 }
 
 async function editTool(input, ctx) {
-  const file = resolvePath(ctx.cwd, input.file_path)
+  const file = await resolveWorkspaceReadPath(ctx.cwd, ctx.subDirs, input.file_path)
   const { old_string: oldStr, new_string: newStr, replace_all: replaceAll } = input
   if (typeof oldStr !== 'string' || oldStr.length === 0) {
     throw new Error('old_string must be a non-empty string')
@@ -139,12 +136,12 @@ async function editTool(input, ctx) {
 }
 
 async function globTool(input, ctx) {
-  const root = resolvePath(ctx.cwd, input.path ?? '.')
+  const root = await resolveWorkspaceReadPath(ctx.cwd, ctx.subDirs, input.path ?? '.')
   const rootIsFile = (await stat(root)).isFile()
   const re = globToRegExp(input.pattern)
   const matches = []
   await walk(root, async file => {
-    const rel = path.relative(ctx.cwd, file).split(path.sep).join('/')
+    const rel = displayToolPath(ctx.cwd, file)
     const rootRel = rootIsFile ? path.basename(file) : path.relative(root, file).split(path.sep).join('/')
     if (re.test(rel) || re.test(rootRel)) matches.push(rel)
   })
@@ -154,7 +151,7 @@ async function globTool(input, ctx) {
 }
 
 async function grepBuiltin(input, ctx) {
-  const root = resolvePath(ctx.cwd, input.path ?? '.')
+  const root = await resolveWorkspaceReadPath(ctx.cwd, ctx.subDirs, input.path ?? '.')
   const rootIsFile = (await stat(root)).isFile()
   const flags = input['-i'] ? 'i' : ''
   const re = new RegExp(input.pattern, flags)
@@ -164,7 +161,7 @@ async function grepBuiltin(input, ctx) {
   const hits = []
 
   await walk(root, async file => {
-    const rel = path.relative(ctx.cwd, file).split(path.sep).join('/')
+    const rel = displayToolPath(ctx.cwd, file)
     // 文件作为 root 时 path.relative(root, file) 是空串，glob 过滤必须退回文件名本身。
     const rootRel = rootIsFile ? path.basename(file) : path.relative(root, file).split(path.sep).join('/')
     if (globRe && !globRe.test(rel) && !globRe.test(rootRel)) return
@@ -211,9 +208,13 @@ async function grepBuiltin(input, ctx) {
 
 async function grepTool(input, ctx) {
   const rgPath = await resolveRgPath()
-  if (rgPath && !(input.path !== undefined && input.glob)) {
+  const resolvedPath = input.path === undefined ? null : await resolveWorkspaceReadPath(ctx.cwd, ctx.subDirs, input.path)
+  const relToCwd = resolvedPath ? path.relative(ctx.cwd, resolvedPath) : ''
+  const useAbs = Boolean(resolvedPath && (relToCwd.startsWith('..') || path.isAbsolute(relToCwd)))
+  const target = useAbs ? { ...input, path: resolvedPath } : input
+  if (rgPath && !(target.path !== undefined && target.glob)) {
     try {
-      return await runRipgrep(input, { cwd: ctx.cwd, rgPath })
+      return await runRipgrep(target, { cwd: ctx.cwd, rgPath })
     } catch {
     }
   }
@@ -398,8 +399,9 @@ async function waitTool(input, ctx) {
 }
 
 async function viewMediaTool(input, ctx) {
-  const file = String(input?.file_path ?? '').trim()
-  if (!file) throw new Error('file_path 不能为空：请给出要查看的图片、视频或音频文件路径')
+  const raw = String(input?.file_path ?? '').trim()
+  if (!raw) throw new Error('file_path 不能为空：请给出要查看的图片、视频或音频文件路径')
+  const file = await resolveWorkspaceReadPath(ctx?.cwd ?? process.cwd(), ctx?.subDirs, raw)
   const refs = await mediaReferencesFromPaths([file], ctx?.cwd ?? process.cwd())
   const ref = refs[0]
   return mediaToolResult(
@@ -427,7 +429,7 @@ async function todoTool(input, ctx) {
 }
 
 async function projectProfileTool(input, ctx) {
-  const dir = resolvePath(ctx.cwd, input.path ?? '.')
+  const dir = await resolveWorkspaceReadPath(ctx.cwd, ctx.subDirs, input.path ?? '.')
   return (await projectProfile(dir)).text
 }
 

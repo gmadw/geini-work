@@ -227,4 +227,5 @@ registerPhrases({
   '已创建并切换到分支：{branch}': 'Created and switched to branch: {branch}',
   '分支 {branch}': 'branch {branch}',
   '当前工作区有任务在运行：等它结束再创建分支': 'A task is running in this workspace: wait for it to finish before creating a branch',
+  '子目录 {count}': 'Subdirs {count}',
 })

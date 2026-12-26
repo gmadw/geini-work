@@ -33,8 +33,12 @@ import { createViewportSync } from './viewport.ts'
 import { initTheme, flipTheme } from './theme.ts'
 import { getLanguage, parseLanguage } from '/core/i18n.ts'
 import { applyWebLanguage, initWebI18n, localizeDom, translateWebText } from './i18n.ts'
+import { createWorkspaceDialog } from './workspace-dialog.ts'
+import { createWorkspaceDirs } from './workspace-dirs.ts'
 
 const $ = selector => document.querySelector(selector)
+let workspaceDialog = null
+let workspaceDirs = null
 
 const els = {
   shell: $('#shell'),
@@ -206,6 +210,7 @@ const state: any = {
   dirRequest: 0,
   dirTimer: 0,
   workspaceDir: '',
+  subDirs: [],
   workspaceParent: '',
   // 从定时任务弹窗打开目录选择器时，存入等待结果的 resolve；null 表示普通新建工作区。
   workspacePicker: null,
@@ -1111,6 +1116,7 @@ function showIntro() {
   els.introCwd.textContent = state.cwd || '—'
   els.log.append(els.intro)
   els.intro.hidden = false
+  workspaceDirs?.paint()
 }
 
 function startTurn() {
@@ -1952,6 +1958,7 @@ function setFacts(info) {
     state.folderScan = null
   }
   state.cwd = info.cwd ?? ''
+  if (Array.isArray(info.subDirs)) state.subDirs = info.subDirs
   state.sessionId = info.sessionId ?? state.sessionId
   threadBar.paintPath(state.cwd || '工作目录未知', { actionable: Boolean(state.cwd) })
   threadBar.paintBranch(info.branch)
@@ -1959,6 +1966,7 @@ function setFacts(info) {
   els.workspaceLabel.textContent = shortPath(state.cwd) || '新建工作区'
   els.workspaceLabel.parentElement.title = state.cwd ? `点击新建工作区 · ${state.cwd}` : '点击新建工作区'
   els.panel.setAttribute('aria-label', `产出与扩展 · ${state.cwd || '未知目录'}`)
+  workspaceDirs?.paint()
 }
 
 function shortPath(value) {
@@ -2015,6 +2023,8 @@ function repaintLanguageDependents() {
   paintMode()
   sidePanel.repaint?.()
   localizeDom(document.body)
+  if (workspaceDialog?.isOpen()) workspaceDialog.paintLabels()
+  workspaceDirs?.paint()
 }
 
 async function setInterfaceLanguage(value) {
@@ -4220,11 +4230,13 @@ async function runCommand(raw) {
   }
 }
 
-async function changeDirectory(path, { keep = false }: any = {}) {
+async function changeDirectory(path, { keep = false, subDirs }: any = {}) {
   if (!keep) detachStream()
   try {
-    const result = await api('/api/cwd', { method: 'POST', body: { path, keep } })
+    const body: any = subDirs === undefined ? { path, keep } : { path, keep, subDirs }
+    const result = await api('/api/cwd', { method: 'POST', body })
     state.cwd = result.cwd ?? state.cwd
+    if (Array.isArray(result.subDirs)) state.subDirs = result.subDirs
     state.sessions = result.sessions ?? state.sessions
 
     if (keep) {
@@ -4249,114 +4261,34 @@ async function changeDirectory(path, { keep = false }: any = {}) {
   }
 }
 
-const normPath = value => String(value ?? '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+// 新建工作区（主目录 + 多个暂存子目录）与工作区创建后的子目录增删都走同一套目录浏览面板。
+// 定时任务弹窗的单目录选择复用 picker 模式，只回传路径、不切换当前会话。
+workspaceDialog = createWorkspaceDialog({
+  api,
+  state,
+  icon,
+  changeDirectory,
+  onExternalSync: () => workspaceDirs?.paint(),
+})
+workspaceDirs = createWorkspaceDirs({
+  api,
+  state,
+  icon,
+  showToast,
+  onOpenManager: () => workspaceDialog.openSubDirs(),
+  onChanged: () => workspaceDirs.paint(),
+})
 
-function resetWorkspaceMode() {
-  state.workspacePicker = null
-  els.workspace.classList.remove('is-picker')
-  els.workspaceTitle.textContent = '新建工作区'
-  els.workspaceGo.textContent = '在这里新建会话'
+function openWorkspace() {
+  workspaceDialog.openCreate()
 }
 
-async function openWorkspace() {
-  resetWorkspaceMode()
-  els.workspace.classList.remove('hidden')
-  syncOverlay()
-  await loadWorkspaceDir(state.cwd)
-  els.workspaceInput.focus()
-  els.workspaceInput.select()
-}
-
-// 定时任务弹窗选工作区目录：复用同一套目录浏览面板，确认后只回传路径，不切换当前会话。
 function openWorkspacePicker(initial) {
-  return new Promise(resolve => {
-    state.workspacePicker = resolve
-    els.workspaceTitle.textContent = '选择工作区目录'
-    els.workspaceGo.textContent = '选择这个目录'
-    els.workspace.classList.add('is-picker')
-    els.workspace.classList.remove('hidden')
-    syncOverlay()
-    loadWorkspaceDir(initial || state.cwd)
-    setTimeout(() => {
-      els.workspaceInput.focus()
-      els.workspaceInput.select()
-    }, 0)
-  })
+  return workspaceDialog.openPicker(initial)
 }
 
 function closeWorkspace(value = null) {
-  const picker = state.workspacePicker
-  els.workspace.classList.add('hidden')
-  resetWorkspaceMode()
-  syncOverlay()
-  if (picker) picker(value)
-  else if (value === null) els.workspaceOpen.focus()
-}
-
-async function loadWorkspaceDir(target) {
-  els.workspaceNote.textContent = '读取中…'
-  try {
-    const data = await api(`/api/fs?path=${encodeURIComponent(target || state.cwd)}`)
-    state.workspaceDir = data.path
-    state.workspaceParent = data.parent ?? ''
-    els.workspaceInput.value = data.path
-    els.workspaceUp.disabled = !data.parent
-    renderWorkspaceList(data)
-    const parts = [`${data.dirs.length} 个子目录`]
-    if (data.truncated) parts.push('只显示前 200 个')
-    els.workspaceNote.textContent = data.dirs.length ? parts.join(' · ') : '没有子目录，可以就在这里新建会话'
-  } catch (error) {
-    state.workspaceDir = ''
-    els.workspaceList.replaceChildren()
-    els.workspaceNote.textContent = error.message
-  }
-}
-
-function renderWorkspaceList(data) {
-  const list = els.workspaceList
-  list.replaceChildren()
-  const entries = [...(data.dirs ?? [])]
-  for (const root of data.roots ?? []) entries.push({ name: root, path: root })
-  if (!entries.length) {
-    const empty = document.createElement('li')
-    empty.className = 'workspace-empty'
-    empty.textContent = '这个目录下没有子目录'
-    list.append(empty)
-    return
-  }
-  for (const entry of entries) {
-    const item = document.createElement('li')
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.className = 'workspace-item'
-    button.title = entry.path
-    const name = document.createElement('span')
-    name.className = 'workspace-item-name'
-    name.textContent = entry.name
-    button.append(icon('folder'), name)
-    button.addEventListener('click', () => loadWorkspaceDir(entry.path))
-    item.append(button)
-    list.append(item)
-  }
-}
-
-async function chooseWorkspace() {
-  const target = els.workspaceInput.value.trim() || state.workspaceDir
-  if (!target) return
-  els.workspaceGo.disabled = true
-  try {
-    if (state.workspacePicker) {
-      const data = await api(`/api/fs?path=${encodeURIComponent(target)}`)
-      closeWorkspace(data.path)
-      return
-    }
-    await changeDirectory(target, { keep: false })
-    closeWorkspace(null)
-  } catch (error) {
-    els.workspaceNote.textContent = error.message
-  } finally {
-    els.workspaceGo.disabled = false
-  }
+  workspaceDialog.close(value)
 }
 
 function findHistorySession(id) {
@@ -4690,20 +4622,6 @@ els.attachPanel.addEventListener('click', event => {
   }
   if (event.target.closest('[data-folder-add]')) addFolder()
 })
-els.workspaceClose.addEventListener('click', () => closeWorkspace(null))
-els.workspaceCancel.addEventListener('click', () => closeWorkspace(null))
-els.workspaceGo.addEventListener('click', chooseWorkspace)
-els.workspace.addEventListener('click', event => {
-  if (event.target === els.workspace) closeWorkspace(null)
-})
-els.workspaceUp.addEventListener('click', () => loadWorkspaceDir(state.workspaceParent || state.cwd))
-els.workspaceHome.addEventListener('click', () => loadWorkspaceDir('~'))
-els.workspaceHere.addEventListener('click', () => loadWorkspaceDir(state.cwd))
-els.workspaceForm.addEventListener('submit', event => {
-  event.preventDefault()
-  loadWorkspaceDir(els.workspaceInput.value.trim() || state.cwd)
-})
-
 els.paletteList.addEventListener('mousedown', event => {
   const row = event.target.closest('.palette-item')
   if (!row) return

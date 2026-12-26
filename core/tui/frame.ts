@@ -55,6 +55,10 @@ export function renderTuiHeader(info: any, width) {
     segments.push({ text: ' · ', color: COLORS.border })
     segments.push({ text: info.branch, color: COLORS.branch })
   }
+  if (info.subDirs?.length) {
+    segments.push({ text: ' · ', color: COLORS.border })
+    segments.push({ text: t('子目录 {count}', { count: info.subDirs.length }), color: COLORS.cwd })
+  }
   const limit = Math.max(0, width)
   let used = 0
   let out = ''

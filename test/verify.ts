@@ -32887,6 +32887,567 @@ await check('assistant phase2: 真实 Worker 端到端（worktree 隔离+merge/a
   }
 })
 
+await check('workspace roots: 主目录与子目录提示块结构、规则与空列表零漂移', async () => {
+  const { buildWorkspacePromptBlocks, pathKeyOf, sameWorkspacePath, MAX_SUB_DIRS } = await import('../core/workspace-roots.ts')
+  assert.equal(MAX_SUB_DIRS, 16)
+  assert.deepEqual(buildWorkspacePromptBlocks('/repo/main', [], []), [], '没有子目录时不注入额外提示，保持原有提示逐字节稳定')
+
+  const blocks = buildWorkspacePromptBlocks('/repo/main', ['/repo/api', '/repo/web'], [
+    { dir: '/repo/api', fileName: 'AGENTS.md', filePath: '/repo/api/AGENTS.md', content: 'API 项目专属测试命令', truncated: false },
+  ])
+  assert.equal(blocks.length, 2)
+  const rules = blocks[0].content
+  assert.equal(blocks[0].name, 'Workspace directories')
+  assert.match(rules, /\/repo\/main/)
+  assert.match(rules, /\/repo\/api/)
+  assert.match(rules, /\/repo\/web/)
+  for (const phrase of ['主次分明', '产出就近归属', 'AskUserQuestion', '保守写入', '命名像人', '各项目约定独立生效', '授权范围']) {
+    assert.ok(rules.includes(phrase), `工作区规则提示应包含「${phrase}」`)
+  }
+  assert.match(blocks[1].content, /API 项目专属测试命令/)
+  assert.match(blocks[1].content, /仅在读写该目录/, '子目录约定必须标明作用范围，避免套用到其它目录')
+  assert.equal(pathKeyOf('C:\\Foo\\bar\\', true), 'c:/foo/bar')
+  assert.equal(sameWorkspacePath('D:\\a\\b\\', 'd:/a/b', true), true)
+  assert.equal(sameWorkspacePath('D:\\a\\b', 'd:/a/b', false), false)
+})
+
+await check('workspace roots: subDirs 校验去重、上限与 workspace-state 持久化及运行中同步', async () => {
+  const { validateSubDirs, canonicalSubDirs, saveWorkspaceSubDirs, loadWorkspaceSubDirs, applyWorkspaceSubDirs } = await import('../src/workspace-roots.ts')
+  const { pruneProjectIfEmpty, readState } = await import('../src/workspace-state.ts')
+  const { stat } = await import('node:fs/promises')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-subdirs-'))
+  try {
+    const primary = path.join(base, 'primary')
+    const subA = path.join(base, 'subA')
+    const subB = path.join(base, 'subB')
+    await Promise.all([primary, subA, subB].map(dir => mkdir(dir, { recursive: true })))
+    const filePath = path.join(base, 'a-file.txt')
+    await writeFile(filePath, 'x')
+    const projectDir = projectStateDir(primary)
+    const assertDir = async dir => {
+      const info = await stat(dir).catch(() => null)
+      if (!info) throw Object.assign(new Error(`目录不存在：${dir}`), { status: 404 })
+      if (!info.isDirectory()) throw Object.assign(new Error(`不是目录：${dir}`), { status: 400 })
+    }
+
+    assert.deepEqual(await validateSubDirs(primary, [subA, subA], assertDir), [subA], '重复子目录去重')
+    assert.deepEqual(canonicalSubDirs(primary, [subB, primary, subB, '  ']), [subB], 'canonical 剔除主目录与空项')
+    await assert.rejects(validateSubDirs(primary, [primary], assertDir), /子目录不能与主目录相同/)
+    await assert.rejects(validateSubDirs(primary, [filePath], assertDir), /不是目录/)
+    await assert.rejects(validateSubDirs(primary, [path.join(base, 'missing')], assertDir), /目录不存在/)
+    const many = Array.from({ length: 17 }, (_, i) => path.join(base, `d${i}`))
+    await assert.rejects(validateSubDirs(primary, many, async () => {}), /最多 16 个/)
+
+    assert.deepEqual(await loadWorkspaceSubDirs(primary), [])
+    await saveWorkspaceSubDirs(primary, [subA, subB])
+    assert.deepEqual(await loadWorkspaceSubDirs(primary), [subA, subB], '子目录按主目录工作区持久化')
+    assert.equal(await pruneProjectIfEmpty(projectDir), false, '配置了子目录的工作区记录不能被当作空壳清掉')
+
+    const received = []
+    const fakeAgent = { async setSubDirs(next) { received.push(next) } }
+    const fakeState = { subDirs: [subA], tasks: new Map([['s1', { cwd: primary, subDirs: [subA], agent: fakeAgent }], ['other', { cwd: subB, subDirs: [] }]]) }
+    const next = await applyWorkspaceSubDirs(fakeState, primary, { subDirs: [subB], persist: true, assertDir })
+    assert.deepEqual(next, [subB])
+    assert.deepEqual(fakeState.subDirs, [subB])
+    assert.deepEqual(fakeState.tasks.get('s1').subDirs, [subB], '运行中任务的 subDirs 同步更新')
+    assert.equal(received.length, 1)
+    assert.deepEqual(received[0], [subB], '运行中 Agent 的 setSubDirs 被调用')
+    assert.deepEqual(fakeState.tasks.get('other').subDirs, [], '其它工作区的运行中任务不受影响')
+
+    await saveWorkspaceSubDirs(primary, [])
+    const cleared = await readState(projectDir)
+    assert.equal(cleared.subDirs, undefined, '清空子目录后不残留字段')
+    assert.equal(await pruneProjectIfEmpty(projectDir), true, '清空子目录且无会话后可正常清理空壳')
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('workspace roots: 工具路径解析顺序、同名歧义报错与 Write 保守写入', async () => {
+  const { workspaceRootBlocks, resolveWorkspaceReadPath } = await import('../src/workspace-roots.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-ws-paths-'))
+  try {
+    const primary = path.join(base, 'main')
+    const subA = path.join(base, 'alpha')
+    const subB = path.join(base, 'beta')
+    await Promise.all([
+      mkdir(path.join(primary, 'src'), { recursive: true }),
+      mkdir(subA, { recursive: true }),
+      mkdir(subB, { recursive: true }),
+    ])
+    await writeFile(path.join(primary, 'README.md'), 'PRIMARY_README')
+    await writeFile(path.join(subA, 'README.md'), 'SUBA_README')
+    await writeFile(path.join(subA, 'only-a.txt'), 'ONLY_A')
+    await writeFile(path.join(subA, 'both.txt'), 'BOTH_A')
+    await writeFile(path.join(subB, 'both.txt'), 'BOTH_B')
+    await writeFile(path.join(subB, 'only-b.txt'), 'ONLY_B')
+    await writeFile(path.join(subA, 'new-out.txt'), 'SUBA_ORIGINAL')
+    await writeFile(path.join(subA, 'AGENTS.md'), '# Alpha 约定\nAlpha 测试必须用 pnpm test:alpha')
+    const ctx = { cwd: primary, subDirs: [subA, subB] }
+
+    const primaryRead = await executeTool('Read', { file_path: 'README.md' }, ctx)
+    assert.ok(primaryRead.includes('PRIMARY_README') && !primaryRead.includes('SUBA_README'), '主目录存在的同名相对路径优先用主目录')
+    const subRead = await executeTool('Read', { file_path: 'only-b.txt' }, ctx)
+    assert.ok(subRead.includes('ONLY_B'), '主目录没有而子目录唯一存在时自动定位到子目录')
+    await assert.rejects(
+      executeTool('Read', { file_path: 'both.txt' }, ctx),
+      (error: any) => /多个子目录中都存在/.test(error.message) && error.message.includes(subA) && error.message.includes(subB) && error.message.includes('AskUserQuestion'),
+      '多个子目录存在同名路径时报歧义并列候选，不猜测',
+    )
+
+    await executeTool('Write', { file_path: 'new-out.txt', content: 'CROSS_SUMMARY' }, ctx)
+    assert.equal(await readFile(path.join(primary, 'new-out.txt'), 'utf8'), 'CROSS_SUMMARY', 'Write 相对路径始终落在主目录')
+    assert.equal(await readFile(path.join(subA, 'new-out.txt'), 'utf8'), 'SUBA_ORIGINAL', 'Write 不会误覆盖子目录同名文件')
+
+    await executeTool('Write', { file_path: path.join(subA, 'local.txt'), content: 'LOCAL_A' }, ctx)
+    assert.equal(await readFile(path.join(subA, 'local.txt'), 'utf8'), 'LOCAL_A', '显式指定子目录路径可写入子目录')
+
+    await executeTool('Edit', { file_path: 'only-b.txt', old_string: 'ONLY_B', new_string: 'ONLY_B_EDITED' }, ctx)
+    assert.equal(await readFile(path.join(subB, 'only-b.txt'), 'utf8'), 'ONLY_B_EDITED', 'Edit 唯一命中的子目录文件写回子目录原位')
+    await assert.rejects(executeTool('Edit', { file_path: 'both.txt', old_string: 'BOTH', new_string: 'X' }, ctx), /多个子目录中都存在/)
+
+    const globOut = await executeTool('Glob', { pattern: '*.txt', path: 'only-a-dir-missing' }, ctx).catch(error => String(error.message))
+    assert.ok(globOut !== undefined)
+    const globFiles = await executeTool('Glob', { pattern: '*.txt', path: path.join(subA) }, ctx)
+    assert.ok(globFiles.includes(path.join(subA, 'only-a.txt').split(path.sep).join('/')), '子目录内 Glob 返回清晰完整路径而非 ../ 相对串')
+
+    assert.equal(await resolveWorkspaceReadPath(primary, [subA, subB], '../alpha/README.md'), path.join(subA, 'README.md'), '.. 显式相对路径不做回退猜测')
+    assert.deepEqual(await workspaceRootBlocks(primary, []), [])
+    const blocks = await workspaceRootBlocks(primary, [subA])
+    const joined = blocks.map(item => item.content).join('\n')
+    assert.match(joined, /Alpha 测试必须用 pnpm test:alpha/, '子目录的 AGENTS.md 约定被读入提示')
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('workspace roots: Agent subDirs 提示注入、setSubDirs 动态刷新与子代理继承', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-ws-agent-'))
+  try {
+    const primary = path.join(base, 'main')
+    const subA = path.join(base, 'alpha')
+    const subB = path.join(base, 'beta')
+    await Promise.all([primary, subA, subB].map(dir => mkdir(dir, { recursive: true })))
+    await writeFile(path.join(primary, 'AGENTS.md'), 'PRIMARY_AGENTS_RULE')
+    await writeFile(path.join(subA, 'AGENTS.md'), 'SUBA_AGENTS_RULE')
+    await writeFile(path.join(subB, 'AGENTS.md'), 'SUBB_AGENTS_RULE')
+
+    const makeAgent = subDirs => new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'default' },
+      cwd: primary,
+      subDirs,
+      mode: 'default',
+      output: () => {},
+      ask: async () => 'n',
+    })
+
+    const plain = makeAgent([])
+    await plain.init()
+    assert.ok(!plain.system.includes('Workspace directories'), '单子目录会话系统提示不含多目录块')
+
+    const agent = makeAgent([subA])
+    await agent.init()
+    assert.deepEqual(agent.subDirs, [subA])
+    assert.deepEqual(agent.ctx.subDirs, [subA])
+    assert.ok(agent.system.includes('Workspace directories'))
+    assert.ok(agent.system.includes(subA))
+    assert.ok(agent.system.includes('SUBA_AGENTS_RULE'))
+    assert.ok(agent.system.includes('PRIMARY_AGENTS_RULE'), '主目录自身 AGENTS.md 照常注入')
+
+    await agent.setSubDirs([subB])
+    assert.deepEqual(agent.subDirs, [subB])
+    assert.deepEqual(agent.ctx.subDirs, [subB])
+    assert.ok(agent.system.includes('SUBB_AGENTS_RULE'))
+    assert.ok(!agent.system.includes('SUBA_AGENTS_RULE'), 'setSubDirs 后旧子目录约定被移除')
+
+    const child = agent.createSubagentAgent({
+      config: agent.config,
+      mode: 'default',
+      allowedTools: null,
+      extraBlocks: [],
+      collected: [],
+      traceSink: null,
+      tree: { ledger: null },
+    })
+    assert.deepEqual(child.subDirs, [subB], 'Task 子代理继承父会话的子目录范围')
+    await child.init()
+    assert.ok(child.system.includes('SUBB_AGENTS_RULE'))
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('web ui: 新建工作区带主目录+多子目录、创建后增删、原子校验与预览授权范围', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-web-subdirs-'))
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: '',
+    mock: true,
+    permissionMode: 'default',
+    maxContextTokens: 100_000,
+    maxTokens: 1000,
+    thinkingMode: 'auto',
+    reasoningEffort: 'medium',
+    thinkingBudgetTokens: 100,
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const primary = path.join(base, 'main-app')
+  const subA = path.join(base, 'service-a')
+  const subB = path.join(base, 'service-b')
+  const subC = path.join(base, 'shared-lib')
+  const otherRoot = path.join(base, 'other-app')
+  const outside = path.join(base, 'outside')
+  let server = null
+  try {
+    await Promise.all([primary, subA, subB, subC, otherRoot, outside].map(dir => mkdir(dir, { recursive: true })))
+    await writeFile(path.join(subA, 'note.txt'), 'FROM_SUB_A')
+    await writeFile(path.join(outside, 'secret.txt'), 'OUTSIDE')
+    const notDir = path.join(base, 'plain.txt')
+    await writeFile(notDir, 'file')
+
+    server = await startGeiniWebServer({ cwd: primary, config, runtime, port: 0 })
+    const post = (url, body) => fetch(`${server.url}${url}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+
+    const initial = await (await fetch(`${server.url}/api/state`)).json()
+    assert.deepEqual(initial.subDirs, [])
+
+    const createdRes = await post('/api/cwd', { path: primary, keep: false, subDirs: [subA, subB] })
+    assert.equal(createdRes.status, 200)
+    const created = await createdRes.json()
+    assert.equal(created.cwd, primary)
+    assert.deepEqual(created.subDirs, [subA, subB])
+    assert.equal(created.messages, 0, '新建工作区开启新会话')
+    const stateAfterCreate = await (await fetch(`${server.url}/api/state`)).json()
+    assert.deepEqual(stateAfterCreate.subDirs, [subA, subB])
+
+    // 子目录校验失败不得半截切换 cwd 或重置会话。
+    const badCreate = await post('/api/cwd', { path: otherRoot, subDirs: [path.join(base, 'nope')] })
+    assert.equal(badCreate.status, 404, '不存在的子目录返回 4xx 而非 500')
+    const sameAsPrimary = await post('/api/cwd', { path: otherRoot, subDirs: [otherRoot] })
+    assert.equal(sameAsPrimary.status, 400)
+    const fileSub = await post('/api/cwd', { path: otherRoot, subDirs: [notDir] })
+    assert.equal(fileSub.status, 400)
+    const badType = await post('/api/cwd', { path: otherRoot, subDirs: 'oops' })
+    assert.equal(badType.status, 400)
+    const still = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(still.cwd, primary, '子目录不合法时主目录不被半截切换')
+    assert.equal(still.sessionId, created.sessionId, '子目录不合法时不重置会话')
+
+    // 产生一轮真实会话消息，确认后续增删子目录不丢当前会话与上下文。
+    const chat = await fetch(`${server.url}/api/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: '看看工作区' }),
+    })
+    const events = []
+    for await (const message of sseMessages(chat.body)) events.push({ event: message.event, data: JSON.parse(message.data) })
+    assert.ok(events.some(item => item.event === 'done' && item.data.ok === true), '工作区内首轮对话正常完成')
+
+    const addRes = await post('/api/subdirs', { path: subC })
+    assert.equal(addRes.status, 200)
+    const added = await addRes.json()
+    assert.deepEqual(added.subDirs, [subA, subB, subC])
+    assert.equal(added.cwd, primary)
+    const dupAdd = await (await post('/api/subdirs', { path: subC })).json()
+    assert.deepEqual(dupAdd.subDirs, [subA, subB, subC], '重复添加幂等去重')
+    const addPrimary = await post('/api/subdirs', { path: primary })
+    assert.equal(addPrimary.status, 400)
+    const emptyAdd = await post('/api/subdirs', { path: '  ' })
+    assert.equal(emptyAdd.status, 400)
+    const afterAddState = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(afterAddState.sessionId, created.sessionId, '创建后添加子目录不更换会话')
+    assert.deepEqual(afterAddState.subDirs, [subA, subB, subC])
+
+    // 子目录内文件可直接预览，未授权范围外的文件仍拒绝。
+    const subFilePreview = await fetch(`${server.url}/api/file?path=${encodeURIComponent(path.join(subA, 'note.txt'))}`)
+    assert.equal(subFilePreview.status, 200, '子目录中的文件可以在工作台预览')
+    assert.equal((await subFilePreview.json()).text, 'FROM_SUB_A')
+    const outsidePreview = await fetch(`${server.url}/api/file?path=${encodeURIComponent(path.join(outside, 'secret.txt'))}`)
+    assert.equal(outsidePreview.status, 403, '不在主目录/子目录范围内的文件仍拒绝预览')
+
+    // 切到别的工作区再切回来：保存过的子目录配置随主目录恢复。
+    await post('/api/cwd', { path: otherRoot, subDirs: [outside], keep: false })
+    const back = await (await post('/api/cwd', { path: primary, keep: false })).json()
+    assert.deepEqual(back.subDirs, [subA, subB, subC], '再次打开主目录时恢复已保存的子目录')
+
+    // /api/resume 恢复会话时同步所属工作区的子目录范围。
+    await post('/api/cwd', { path: otherRoot, keep: false })
+    const resumed = await post('/api/resume', { id: created.sessionId })
+    assert.equal(resumed.status, 200)
+    assert.deepEqual((await resumed.json()).subDirs, [subA, subB, subC], 'resume 会话时恢复该工作区子目录范围')
+
+    // 删除子目录（DELETE /api/subdirs）：会话不变、配置落盘。
+    const delRes = await fetch(`${server.url}/api/subdirs`, {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: subA }),
+    })
+    assert.equal(delRes.status, 200)
+    assert.deepEqual((await delRes.json()).subDirs, [subB, subC])
+    const getList = await (await fetch(`${server.url}/api/subdirs`)).json()
+    assert.deepEqual(getList.subDirs, [subB, subC])
+    assert.equal((await (await fetch(`${server.url}/api/state`)).json()).sessionId, created.sessionId)
+  } finally {
+    if (server) await server.close()
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('web ui: 主次目录前端结构、无障碍、样式令牌与 i18n 对齐', async () => {
+  const [html, css, app, serverSrc] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../src/web-server.ts', import.meta.url), 'utf8'),
+  ])
+  assert.match(html, /id="workspace"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*data-no-i18n/)
+  for (const id of ['workspace-primary-bar', 'workspace-subs', 'workspace-subs-list', 'thread-dirs', 'dirs-pop', 'intro-subs']) {
+    assert.ok(html.includes(`id="${id}"`), `页面包含 #${id}`)
+  }
+  assert.match(html, /id="thread-dirs"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="dirs-pop"/)
+  assert.match(html, /id="dirs-pop"[^>]*role="dialog"[^>]*hidden/, '子目录浮层默认收起，带 dialog 语义')
+  assert.ok(html.indexOf('id="thread-dirs-wrap"') < html.indexOf('id="dirs-pop"'), '浮层挂在触发按钮容器内')
+  assert.match(css, /prefers-reduced-motion:\s*reduce/)
+  assert.ok(!/\.ws-sub-(name|path)\s*\{[^}]*--ink-3/.test(css), '子目录正文与路径文字使用 AA 达标的 --ink/--ink-2，不用低对比 --ink-3')
+
+  assert.match(serverSrc, /cwd: task\.cwd, subDirs: task\.subDirs/, 'Web 每轮创建 Agent 时传入工作区子目录')
+  assert.match(app, /workspaceDialog\.openCreate\(\)/)
+  assert.match(app, /workspaceDialog\.openSubDirs\(\)/)
+
+  await import('../web/i18n.ts')
+  const { WEB_WORKSPACE_PHRASES } = await import('../web/i18n-workspaces.ts')
+  const { setLanguage, t } = await import('../core/i18n.ts')
+  const placeholders = text => (String(text).match(/\{\w+\}/g) ?? []).sort().join(',')
+  for (const [zh, en] of Object.entries(WEB_WORKSPACE_PHRASES)) {
+    assert.equal(placeholders(zh), placeholders(en), `词条「${zh}」中英文插值参数一致`)
+  }
+  setLanguage('zh')
+  assert.equal(t('主项目目录'), '主项目目录')
+  assert.equal(t('{count} 个子目录', { count: 2 }), '2 个子目录')
+  setLanguage('en')
+  assert.equal(t('主项目目录'), 'Primary directory')
+  assert.equal(t('{count} 个子目录', { count: 2 }), 'Subdirs: 2')
+  assert.equal(t('移除子目录 {path}', { path: 'D:\\项目' }), 'Remove subdirectory D:\\项目', '中文路径不被当作词条误翻')
+  setLanguage('zh')
+})
+
+await check('tui subdirs: /subdirs 增删/序号/引号路径/clear、持久化与非交互摘要', async () => {
+  const { handleReplCommand } = await import('../src/repl.ts')
+  const { loadWorkspaceSubDirs } = await import('../src/workspace-roots.ts')
+  const { argumentChoices, commandList } = await import('../core/commands.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-cmd-subdirs-'))
+  try {
+    const primary = path.join(base, 'main')
+    const subA = path.join(base, 'subA')
+    const subB = path.join(base, 'subB')
+    const spaced = path.join(base, 'dir with space')
+    await Promise.all([primary, subA, subB, spaced].map(dir => mkdir(dir, { recursive: true })))
+    await writeFile(path.join(subA, 'keep.txt'), 'KEEP')
+    await writeFile(path.join(subA, 'AGENTS.md'), 'SUBA_TUI_RULE')
+
+    assert.ok(commandList().some(item => item.name === 'subdirs'), '命令表包含 subdirs')
+    assert.deepEqual(argumentChoices('subdirs').map(item => item.value), ['add', 'remove', 'clear'])
+
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'default' },
+      cwd: primary,
+      mode: 'default',
+      output: () => {},
+      ask: async () => 'n',
+    })
+    await agent.init()
+    const lines = []
+    const runCmd = input => handleReplCommand(input, { agent, session: agent.session, config: agent.config, rl: { close() {} }, output: text => lines.push(String(text)), choose: null })
+
+    assert.equal(await runCmd('/subdirs'), false)
+    assert.ok(lines.join('\n').includes('暂无子目录') && lines.join('\n').includes('用法：/subdirs'), '非交互裸 /subdirs 打印摘要与用法且不挂起')
+
+    lines.length = 0
+    await runCmd(`/subdirs add ${subA} "${spaced}"`)
+    assert.deepEqual(agent.subDirs, [subA, spaced], '一次添加两个目录并支持引号路径')
+    assert.deepEqual(await loadWorkspaceSubDirs(primary), [subA, spaced], '写入当前工作区状态文件')
+    assert.ok(agent.system.includes('SUBA_TUI_RULE') && agent.system.includes('Workspace directories'), '当前 Agent 系统提示立即生效')
+
+    await runCmd(`/subdirs ${subB}`)
+    assert.deepEqual(agent.subDirs, [subA, spaced, subB], '省略 add 的简写等价于 add')
+
+    await runCmd('/subdirs remove 1 3')
+    assert.deepEqual(agent.subDirs, [spaced], '按快照序号一次删除 1 和 3 不受下标位移影响')
+
+    await runCmd('/subdirs add missing-dir-not-exist')
+    assert.ok(lines.join('\n').includes('目录不存在'), '不存在的目录报错给使用者')
+    assert.deepEqual(agent.subDirs, [spaced], '校验失败不破坏原有子目录列表')
+
+    await runCmd(`/subdirs add "${primary}"`)
+    assert.ok(lines.some(line => line.includes('子目录不能与主目录相同')))
+    assert.deepEqual(agent.subDirs, [spaced])
+
+    await runCmd(`/subdirs remove "${spaced}"`)
+    assert.deepEqual(agent.subDirs, [], '按带引号的路径删除子目录')
+
+    await runCmd(`/subdirs add ${subB}`)
+    await runCmd('/subdirs clear')
+    assert.deepEqual(agent.subDirs, [])
+    assert.deepEqual(await loadWorkspaceSubDirs(primary), [])
+    assert.ok(!agent.system.includes('Workspace directories'), '清空子目录后系统提示回到单目录形态')
+    assert.equal(await readFile(path.join(subA, 'keep.txt'), 'utf8'), 'KEEP', 'clear 不删除子目录里的任何文件')
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('tui subdirs: 交互选择器循环增删、启动自动恢复与 /cd、/resume 继承', async () => {
+  const { handleReplCommand } = await import('../src/repl.ts')
+  const { loadWorkspaceSubDirs, saveWorkspaceSubDirs } = await import('../src/workspace-roots.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-subdirs-flow-'))
+  try {
+    const primary = path.join(base, 'main')
+    const subA = path.join(base, 'alpha')
+    const subB = path.join(base, 'beta')
+    const subC = path.join(base, 'gamma')
+    await Promise.all([primary, subA, subB, subC].map(dir => mkdir(dir, { recursive: true })))
+
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'default' },
+      cwd: primary,
+      mode: 'default',
+      output: () => {},
+      ask: async () => 'n',
+    })
+    await agent.init()
+
+    const chooseScript = [
+      items => items[0].value,
+      items => items.find(item => item.value === subA)?.value,
+      items => items[items.length - 1].value,
+    ]
+    const titles = []
+    let chooseCalls = 0
+    const lines = []
+    await handleReplCommand('/subdirs', {
+      agent,
+      session: agent.session,
+      config: agent.config,
+      rl: { close() {} },
+      output: text => lines.push(String(text)),
+      readText: async () => `${subA} ${subB}`,
+      choose: async (title, items) => {
+        titles.push(title)
+        const fn = chooseScript[chooseCalls]
+        chooseCalls += 1
+        return fn ? fn(items) : null
+      },
+    })
+    assert.equal(chooseCalls, 3, '选择器循环：加一次 → 删一个 → 选完成退出')
+    assert.ok(titles[0].includes('0 个') && titles[1].includes('2 个') && titles[2].includes('1 个'), '每次操作后选择器计数实时刷新')
+    assert.deepEqual(agent.subDirs, [subB], '循环里保留了后加的 subB、移除了 subA')
+    assert.deepEqual(await loadWorkspaceSubDirs(primary), [subB], '交互结果已落盘')
+
+    await saveWorkspaceSubDirs(primary, [subA, subC])
+    const autoAgent = new Agent({ config: { model: 'mock', mock: true }, cwd: primary, output: () => {}, ask: async () => 'n' })
+    await autoAgent.init()
+    assert.deepEqual(autoAgent.subDirs, [subA, subC], '未显式传 subDirs 的宿主启动 init 自动恢复已保存子目录')
+
+    const explicitEmpty = new Agent({ config: { model: 'mock', mock: true }, cwd: primary, subDirs: [], output: () => {}, ask: async () => 'n' })
+    await explicitEmpty.init()
+    assert.deepEqual(explicitEmpty.subDirs, [], '显式传 subDirs: [] 时不被磁盘值覆盖')
+
+    const otherRoot = path.join(base, 'other')
+    await mkdir(otherRoot, { recursive: true })
+    const cdAgent = new Agent({ config: { model: 'mock', mock: true, permissionMode: 'default' }, cwd: otherRoot, mode: 'default', session: new Session(otherRoot), output: () => {}, ask: async () => 'n' })
+    await cdAgent.init()
+    const cdLines = []
+    await handleReplCommand(`/cd ${primary}`, { agent: cdAgent, session: cdAgent.session, config: cdAgent.config, rl: { close() {} }, output: text => cdLines.push(String(text)) })
+    assert.equal(cdAgent.cwd, primary)
+    assert.deepEqual(cdAgent.subDirs, [subA, subC], '/cd 进入工作区自动带上它的子目录')
+    assert.ok(cdLines.some(line => line.includes('子目录 2')), '/cd 输出提示当前子目录数量')
+
+    const savedSession = new Session(primary)
+    await savedSession.appendMessage({ role: 'user', content: 'record for resume' })
+    const resumeAgent = new Agent({ config: { model: 'mock', mock: true, permissionMode: 'default' }, cwd: otherRoot, mode: 'default', session: new Session(otherRoot), output: () => {}, ask: async () => 'n' })
+    await resumeAgent.init()
+    await handleReplCommand(`/resume ${savedSession.id}`, { agent: resumeAgent, session: resumeAgent.session, config: resumeAgent.config, rl: { close() {} }, output: () => {} })
+    assert.equal(resumeAgent.cwd, primary)
+    assert.deepEqual(resumeAgent.subDirs, [subA, subC], '/resume 切回会话所属工作区时同步其子目录')
+    assert.ok(resumeAgent.system.includes(primary), '恢复后系统上下文目录与工作区一致')
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('tui subdirs: 真实 TUI 循环内斜杠命令、选择器、页头徽标与中英文渲染', async () => {
+  const { saveWorkspaceSubDirs, loadWorkspaceSubDirs } = await import('../src/workspace-roots.ts')
+  const { renderTuiHeader } = await import('../core/tui/frame.ts')
+  const { renderTuiWelcome } = await import('../core/tui/welcome.ts')
+  const { setLanguage, t } = await import('../core/i18n.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-tui-subdirs-'))
+  const primary = path.join(base, 'main-app')
+  const subA = path.join(base, 'api-svc')
+  const subB = path.join(base, 'web-svc')
+  const subC = path.join(base, 'shared-kit')
+  try {
+    await Promise.all([primary, subA, subB, subC].map(dir => mkdir(dir, { recursive: true })))
+    await saveWorkspaceSubDirs(primary, [subA])
+
+    await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
+      await waitFor(() => textFrom(0).includes('Enter send'), 'status bar ready')
+      await waitFor(() => textFrom(0).includes('子目录 1'), 'startup header shows restored subdirs badge')
+
+      let mark = writes.length
+      stdin.emit('data', Buffer.from(`/subdirs add ${subB}\r`))
+      await waitFor(() => textFrom(mark).includes('已添加 1 个子目录'), 'add confirmation')
+      await waitFor(() => textFrom(mark).includes('子目录 2'), 'header badge updates to 2 subdirs')
+      assert.deepEqual(await loadWorkspaceSubDirs(primary), [subA, subB])
+
+      mark = writes.length
+      stdin.emit('data', Buffer.from('/subdirs\r'))
+      await waitFor(() => stripAnsi(textFrom(mark)).includes('子目录管理（当前 2 个）'), 'bare /subdirs picker opens')
+      assert.ok(stripAnsi(textFrom(mark)).includes('移除：') && stripAnsi(textFrom(mark)).includes(subA))
+
+      mark = writes.length
+      stdin.emit('data', Buffer.from('\r'))
+      await waitFor(() => stripAnsi(textFrom(mark)).includes('输入子目录路径'), 'readText prompt for new subdirectory')
+      mark = writes.length
+      stdin.emit('data', Buffer.from(`${subC}\r`))
+      await waitFor(() => stripAnsi(textFrom(mark)).includes('子目录管理（当前 3 个）'), 'picker reopens with 3 subdirs after adding')
+
+      mark = writes.length
+      stdin.emit('data', Buffer.from('\x1b'))
+      await waitFor(() => stripAnsi(textFrom(mark)).includes('当前子目录 3 个'), 'Esc exits picker loop cleanly')
+      assert.deepEqual(await loadWorkspaceSubDirs(primary), [subA, subB, subC])
+
+      mark = writes.length
+      stdin.emit('data', Buffer.from('/subdirs remove 2\r'))
+      await waitFor(() => stripAnsi(textFrom(mark)).includes('已更新子目录，当前剩 2 个'), 'remove by index feedback')
+      assert.deepEqual(await loadWorkspaceSubDirs(primary), [subA, subC])
+
+      mark = writes.length
+      stdin.emit('data', Buffer.from('/subdirs clear\r'))
+      await waitFor(() => stripAnsi(textFrom(mark)).includes('已清空全部子目录'), 'clear feedback')
+      assert.deepEqual(await loadWorkspaceSubDirs(primary), [])
+    }, { fullscreen: true, dir: primary, columns: 160 })
+
+    assert.ok(renderTuiHeader({ model: 'm', provider: 'p', mode: 'default', cwd: '/w/main', subDirs: ['/w/a', '/w/b'] }, 120).includes('子目录 2'))
+    assert.ok(stripAnsi(renderTuiWelcome({ model: 'm', cwd: '/w/main', subDirs: ['/w/a', '/w/b'] }, 100).join('\n')).includes('子目录 2'))
+    assert.ok(!stripAnsi(renderTuiWelcome({ model: 'm', cwd: '/w/main', subDirs: [] }, 100).join('\n')).includes('子目录'))
+    setLanguage('en')
+    try {
+      assert.ok(renderTuiHeader({ model: 'm', provider: 'p', mode: 'default', cwd: '/w/main', subDirs: ['/w/a'] }, 120).includes('Subdirs 1'))
+      assert.equal(t('子目录 {count}', { count: 1 }), 'Subdirs 1')
+    } finally {
+      setLanguage('zh')
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
 await rm(TEST_HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

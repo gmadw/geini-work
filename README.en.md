@@ -6,10 +6,10 @@ English | [简体中文](README.md)
 
 geini work is a zero-runtime-dependency coding agent that packs terminal efficiency, an intuitive browser workbench, permission controls, long-task recovery, and process auditing into one core. You can ask it to read code, edit files, run tests, call tools, and coordinate sub-agents — and inspect at any time why it acted that way and what it actually did.
 
-**Node.js ≥ 22.18 · zero runtime dependencies · TypeScript source · terminal + browser · [MIT License](LICENSE)**
+**Node.js ≥ 22.18 · zero runtime dependencies · TypeScript source · terminal + browser · [MITNC-1.1](LICENSE)**
 
 > Repository: <https://gitcode.com/gmadw/geini-work>  
-> Copyright (c) 2026 gmadw · open source under the [MIT License](LICENSE)
+> Copyright (c) 2026 gmadw · released under the [MIT + No Capture License (MITNC-1.1)](LICENSE) (source-available, not OSI open source)
 
 ## Why geini work
 
@@ -165,7 +165,8 @@ Common slash commands inside a session:
 | --- | --- |
 | `/help` | Show commands |
 | `/mode` | Switch permission mode |
-| `/cd <dir>` | Switch workspace and start a new chat; the old chat stays in its original workspace, and switching back restores that workspace's last model |
+| `/cd <dir>` | Switch workspace and start a new chat; the old chat stays in its original workspace, and switching back restores that workspace's last model and subdirectories |
+| `/subdirs [add <dir...>|remove <index-or-dir...>|clear]` | Manage workspace subdirectories (readable/writable, non-default output roots); bare `/subdirs` opens an interactive add/remove picker in TUI |
 | `/todos` | View the task list |
 | `/compact` | Compact context |
 | `/assistant [on\|off]` | Toggle assistant mode |
@@ -766,7 +767,7 @@ node scripts/version.ts --set 1.0.0 --tag
 | `scripts/` | Build, release, benchmark, dependency health, and memory mirror sync (`memory-mirror`) |
 | `docs/` | Architecture decisions and topic docs |
 | `vendor/` | Multi-platform ripgrep |
-| `LICENSE` | Full MIT license text |
+| `LICENSE` | Full MITNC-1.1 (MIT + No Capture License) text |
 
 ## Verification and troubleshooting
 
@@ -813,12 +814,12 @@ The per-turn budget wall is controlled by `turnTokenBudget` / `turnCostBudget` /
 
 ## License and copyright
 
-- **License**: this project is open source under the [MIT License](LICENSE); the full text is in the repository root's [`LICENSE`](LICENSE) file.
+- **License**: this project is released under the [MIT + No Capture License (MITNC-1.1)](LICENSE); the full text is in the repository root's [`LICENSE`](LICENSE) file. It builds on MIT terms but adds exclusions and reservations for Excluded Parties (Section 2). It is a source-available license, not an OSI-approved open source license; the `LICENSE` text governs.
 - **Copyright**: Copyright (c) 2026 gmadw.
-- **Grant**: you may freely use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of this software, provided the above copyright notice and permission notice are kept in all copies or substantial portions.
+- **Grant**: non-Excluded Parties may use, copy, modify, merge, publish, distribute, sublicense, and/or sell the Work, provided the copyright notice, the entire license (including SPDX identifier `LicenseRef-MITNC-1.1`), and copyright-management information are kept. Text and data mining rights are expressly reserved, and no copyright, patent, database, or other right is granted to an Excluded Party (see Section 2 of `LICENSE`).
 - **Disclaimer**: this software is provided "as is", without warranty of any kind, express or implied, including but not limited to merchantability, fitness for a particular purpose, and non-infringement; the authors or copyright holders are not liable for any claim, damage, or other liability.
-- **Contributions**: submitting an issue, pull request, or patch means you agree to release your contribution under the MIT License. Make sure you have the right to submit the content and preserve existing copyright and license notices of third-party code.
-- **Third-party components**: this project has no npm runtime dependencies; `vendor/rg` contains optional [ripgrep](https://github.com/BurntSushi/ripgrep) binaries for acceleration under their upstream license (MIT / Unlicense). Model services, product names, and trademarks mentioned in the docs belong to their respective owners.
+- **Contributions**: submitting an issue, pull request, or patch means you agree to release your contribution under MITNC-1.1. Make sure you have the right to submit the content and preserve existing copyright and license notices of third-party code.
+- **Third-party components**: this project has no npm runtime dependencies; `vendor/rg` contains optional [ripgrep](https://github.com/BurntSushi/ripgrep) binaries for acceleration under their upstream license (MIT / Unlicense), not under this project's MITNC-1.1. Model services, product names, and trademarks mentioned in the docs belong to their respective owners.
 - **Compliance**: follow the laws and regulations of your region and the terms of the model providers you connect to; do not use this project for unauthorized access or attacks.
 - **Repository**: <https://gitcode.com/gmadw/geini-work>
 

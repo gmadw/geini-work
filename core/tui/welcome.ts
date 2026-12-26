@@ -1,6 +1,7 @@
 import { displayWidth, fitTuiText } from '../text/width.ts'
 import { COLORS } from './palette.ts'
 import { renderTuiWordmark } from './wordmark.ts'
+import { t } from '../i18n.ts'
 
 function fill(segments, inner) {
   let used = 0
@@ -62,11 +63,14 @@ export function renderTuiWelcome(info: any = {}, width = 80, version = '', mode 
     { text: info.model ? ` · ${info.model}` : '', color: COLORS.model },
     { text: info.provider ? ` · ${info.provider}` : '', color: COLORS.provider },
   ], boxWidth))
-  if (info.cwd || info.branch) {
+  if (info.cwd || info.branch || info.subDirs?.length) {
     const workspace = [{ text: info.cwd ?? '', color: COLORS.cwd }]
     if (info.branch) {
       workspace.push({ text: ' · ', color: COLORS.border })
       workspace.push({ text: info.branch, color: COLORS.branch })
+    }
+    if (info.subDirs?.length) {
+      workspace.push({ text: ` · ${t('子目录 {count}', { count: info.subDirs.length })}`, color: COLORS.branch })
     }
     rows.push(boxRow(workspace, boxWidth))
   }

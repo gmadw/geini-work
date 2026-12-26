@@ -72,7 +72,7 @@ web
 
 ## Brand Commitments
 
-- **名称**：`geini work`（CLI 命令 `geini`，项目代号沿用 `geini`）。仓库：<https://gitcode.com/gmadw/geini-work>，MIT License，Copyright (c) 2026 gmadw。
+- **名称**：`geini work`（CLI 命令 `geini`，项目代号沿用 `geini`）。仓库：<https://gitcode.com/gmadw/geini-work>，MIT + No Capture License（MITNC-1.1，source-available，非 OSI 开源），Copyright (c) 2026 gmadw。
 - **核心主张（README 既有表述）**：“纯粹、安全、跨平台的智能开发伙伴，不只生成答案，更把编程任务推进到可验证的完成。”
 - **个性与承诺**：纯粹（零依赖、少魔法）、安全（权限与暴露面默认收紧）、跨平台（Windows / POSIX 一致体验）、诚实可审计（失败、中断、未验证如实呈现，不伪造成功或证据）。
 - 本期 `init` 未指定任何强制色彩、字体或视觉风格约束；既有 Web 视觉世界以 `web/` 与 `web/style.css` 代码现状为准（后续可用 `/impeccable document` 单独沉淀为 DESIGN.md）。

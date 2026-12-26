@@ -56,6 +56,7 @@ export function createConfigRoutes(api) {
           name: 'geini',
           app: { name: APP_NAME, version: APP_VERSION },
           cwd: state.cwd,
+          subDirs: state.subDirs ?? [],
           // 工作区当前所在的 git 分支：顶栏在目录旁展示，非仓库时为 repo:false。
           branch: await readGitBranch(state.cwd),
           model: api.liveConfig.model,

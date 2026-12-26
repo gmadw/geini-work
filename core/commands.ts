@@ -18,6 +18,7 @@ export const BUILTIN_COMMANDS = [
   { name: 'why', args: '[turn]', description: 'explain a turn: injected context, why each tool ran, tokens and cost' },
   { name: 'replay', args: '[turn]', description: 'replay the ledger frame by frame, including compacted messages' },
   { name: 'cd', args: '[dir]', description: 'switch workspace and start a fresh session; bare /cd prints the current one' },
+  { name: 'subdirs', args: '[add <dir...>|remove <dir...>|clear]', description: 'manage workspace subdirectories (readable/writable secondary roots; primary stays default output)' },
   { name: 'branch', args: '[name]', description: 'show the current git branch, or create and switch to a new branch' },
   { name: 'worktree', args: '[name]', description: 'enter a worktree, /worktree exit to leave' },
   { name: 'skills', args: '[on|off <name>]', description: 'list skills and their switch; bare /skills opens a picker' },
@@ -111,6 +112,13 @@ export function argumentChoices(name, runtime?) {
   }
   if (name === 'worktree') {
     return [{ value: 'exit', label: 'exit', description: 'leave the current worktree' }]
+  }
+  if (name === 'subdirs') {
+    return [
+      { value: 'add', label: 'add', description: 'add one or more subdirectories to this workspace' },
+      { value: 'remove', label: 'remove', description: 'remove subdirectories by number or path' },
+      { value: 'clear', label: 'clear', description: 'remove all subdirectories (keep files and primary)' },
+    ]
   }
   if (name === 'read') {
     return [

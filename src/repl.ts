@@ -6,14 +6,9 @@ import { MODE_HELP, MODES, assertModeForHost } from './permissions.ts'
 import { isInteractiveHost } from './host-tty.ts'
 import { Session } from './session.ts'
 import { enterAssistant, sendTurn, setAssistantAutonomy, toggleAssistant } from './assistant.ts'
-import {
-  argumentChoices,
-  commandList,
-  commandPrompt,
-  formatCommandHelp,
-  parseCommand,
-  resolveArgument,
-} from './commands.ts'
+import { argumentChoices, commandList, commandPrompt, formatCommandHelp, parseCommand, resolveArgument } from './commands.ts'
+import { handleSubDirsCommand } from './subdirs-command.ts'
+import { loadWorkspaceSubDirs } from './workspace-roots.ts'
 import { COLORS, displayWidth, fitTuiText } from './tui-render.ts'
 import { OTHER_OPTION } from '../core/question.ts'
 import { createSkillTool } from './skills.ts'
@@ -602,7 +597,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       if (typeof onWorkspaceSwitch === 'function') {
         await onWorkspaceSwitch({ from: previous, to: dir, session: agent.session, model: applied })
       }
-      output(`cwd: ${dir}`)
+      output(`cwd: ${dir}${agent.subDirs?.length ? ` · ${t('子目录 {count}', { count: agent.subDirs.length })}` : ''}`)
       output(`new session: ${agent.session.id} (${agent.session.dir})`)
       if (modelNote) output(modelNote)
       return false
@@ -1069,6 +1064,9 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       return false
     }
 
+    case 'subdirs':
+      return handleSubDirsCommand(agent, arg, { output, choose, readText, rl })
+
     case 'sessions': {
       const files = await Session.list(agent.cwd)
       output(files.length ? files.join('\n') : '(no sessions)')
@@ -1195,7 +1193,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         return false
       }
 
-      if (target !== agent.cwd) await agent.ctx.setCwd(target)
+      if (target !== agent.cwd) { await agent.ctx.setCwd(target); await agent.setSubDirs(await loadWorkspaceSubDirs(target)) }
       agent.session = new Session(target, { id })
       agent.restoreMessages(messages)
       if (onResume) onResume(agent.session, messages)

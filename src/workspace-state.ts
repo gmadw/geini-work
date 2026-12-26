@@ -3,6 +3,7 @@ import path from 'node:path'
 
 import { CONFIG_DIR, projectStateDir } from './config.ts'
 import { writeFileAtomic } from './fs-atomic.ts'
+import { MAX_SUB_DIRS } from '../core/workspace-roots.ts'
 
 const STATE_FILE = 'workspace-state.json'
 const WORKSPACE_FILE = 'workspace.json'
@@ -30,6 +31,10 @@ function normalize(raw) {
   // 工作区最近使用的模型只存登记表里的名字，密钥与端点仍留在 models.json。
   // 没有这条时保持字段缺省，避免每次写 state 都塞一个空字符串。
   if (typeof raw.model === 'string' && raw.model.trim()) state.model = raw.model.trim()
+  if (Array.isArray(raw.subDirs)) {
+    const dirs = [...new Set(raw.subDirs.filter(item => typeof item === 'string' && item.trim()).map(item => item.trim()))]
+    if (dirs.length) state.subDirs = dirs.slice(0, MAX_SUB_DIRS)
+  }
   if (raw.sessions && typeof raw.sessions === 'object' && !Array.isArray(raw.sessions)) {
     for (const [id, value] of Object.entries(raw.sessions as Record<string, any>)) {
       if (!SAFE_ID.test(id) || !value || typeof value !== 'object') continue
@@ -229,7 +234,7 @@ export async function deleteProject(projectDir) {
 }
 
 function defaultState(state) {
-  return !state.pinned && !state.archived && !state.model && Object.keys(state.sessions).length === 0
+  return !state.pinned && !state.archived && !state.model && !(state.subDirs?.length) && Object.keys(state.sessions).length === 0
 }
 
 // 删掉最后一个会话后，工作区目录里通常只剩 workspace.json 与空 sessions 目录。

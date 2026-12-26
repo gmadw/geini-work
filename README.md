@@ -6,10 +6,10 @@
 
 geini work 是一个零运行时依赖的编程智能体，把终端的高效、浏览器工作台的直观，以及权限控制、长任务恢复和过程审计装进同一套内核。你可以让它读代码、改文件、跑测试、调用工具、组织子代理，并随时查清它为什么这样做、实际做了什么。
 
-**Node.js ≥ 22.18 · 零运行时依赖 · TypeScript 源码直跑 · 终端 + 浏览器双端 · [MIT License](LICENSE)**
+**Node.js ≥ 22.18 · 零运行时依赖 · TypeScript 源码直跑 · 终端 + 浏览器双端 · [MITNC-1.1](LICENSE)**
 
 > 项目仓库：<https://gitcode.com/gmadw/geini-work>  
-> Copyright (c) 2026 gmadw · 以 [MIT License](LICENSE) 开源
+> Copyright (c) 2026 gmadw · 基于 [MIT + No Capture License（MITNC-1.1）](LICENSE) 发布（source-available，非 OSI 开源）
 
 ## 为什么选择 geini work
 
@@ -51,7 +51,7 @@ geini work 是一个零运行时依赖的编程智能体，把终端的高效、
 - [版本号管理](#版本号管理)
 - [项目结构](#项目结构)
 - [验证与排障](#验证与排障)
-- [开源许可与版权](#开源许可与版权)
+- [许可与版权](#许可与版权)
 - [当前边界](#当前边界)
 
 ## 环境要求与快速开始
@@ -174,7 +174,8 @@ geini version bump patch --notes "- 修复退出时报错"
 | --- | --- |
 | `/help` | 查看命令 |
 | `/mode` | 切换权限模式 |
-| `/cd <dir>` | 切换工作区并新建会话；旧会话留在原工作区，切回时恢复该工作区上次用的模型 |
+| `/cd <dir>` | 切换工作区并新建会话；旧会话留在原工作区，切回时恢复该工作区上次用的模型与子目录 |
+| `/subdirs [add <目录...>|remove <序号或目录...>|clear]` | 管理当前工作区的子目录（可读可改、非默认产出位置）；裸命令在 TUI 打开可连续增删的选择器 |
 | `/todos` | 查看任务清单 |
 | `/compact` | 压缩上下文 |
 | `/assistant [on\|off]` | 切换助理模式 |
@@ -923,7 +924,7 @@ node scripts/version.ts --set 1.0.0 --tag
 | `scripts/` | 构建、版本发布、基准、依赖检查与记忆镜像同步（`memory-mirror`） |
 | `docs/` | 架构决策与专题文档 |
 | `vendor/` | 多平台 ripgrep |
-| `LICENSE` | MIT 开源许可证全文 |
+| `LICENSE` | MITNC-1.1（MIT + No Capture License）许可证全文 |
 
 ## 验证与排障
 
@@ -980,14 +981,14 @@ geini replay <session-id> --full
 
 单轮预算墙由 `turnTokenBudget` / `turnCostBudget` / `turnTimeBudgetMs` 控制（默认 0 = 不限）。撞墙不硬停：宿主注入收尾指令并只保留 `TodoWrite`，让模型记下剩余步骤并输出交接总结，然后以 `endReason: "budget"` 结束。
 
-## 开源许可与版权
+## 许可与版权
 
-- **许可证**：本项目基于 [MIT License](LICENSE) 开源，许可证全文见仓库根目录的 [`LICENSE`](LICENSE) 文件。
+- **许可证**：本项目采用 [MIT + No Capture License（MITNC-1.1）](LICENSE)，许可证全文见仓库根目录的 [`LICENSE`](LICENSE) 文件。它基于 MIT 条款，但包含针对排除主体（Excluded Party）的限制与权利保留（Section 2），属于 source-available 许可，不是 OSI 定义的开源许可；完整授权与限制以 `LICENSE` 原文为准。
 - **版权声明**：Copyright (c) 2026 gmadw。
-- **授权范围**：你可以自由使用、复制、修改、合并、发布、分发、再许可和/或销售本软件的副本，只需在所有副本或重要部分中保留上述版权声明和许可声明。
+- **授权范围**：非 Excluded Party 可免费使用、复制、修改、合并、发布、分发、再许可和/或销售本作品，但必须保留版权声明、完整许可证（含 SPDX 标识 `LicenseRef-MITNC-1.1`）与版权管理信息；文本与数据挖掘权利被明确保留，Excluded Party 不获得任何版权、专利、数据库或其他权利（详见 `LICENSE` Section 2）。
 - **免责声明**：本软件按“现状”提供，不附带任何明示或暗示的担保，包括但不限于适销性、特定用途适用性和非侵权担保；作者或版权持有人不对任何索赔、损害或其他责任负责。
-- **贡献说明**：提交 Issue、Pull Request 或补丁即表示你同意以 MIT License 发布你的贡献。请确保你有权提交相关内容，并保留第三方代码原有的版权与许可声明。
-- **第三方组件**：本项目不依赖任何 npm 运行时包；`vendor/rg` 中是可选加速用的 [ripgrep](https://github.com/BurntSushi/ripgrep) 二进制，遵循其上游许可证（MIT / Unlicense）。文档中提及的模型服务、产品名称与商标归各自权利人所有。
+- **贡献说明**：提交 Issue、Pull Request 或补丁即表示你同意以 MITNC-1.1 发布你的贡献。请确保你有权提交相关内容，并保留第三方代码原有的版权与许可声明。
+- **第三方组件**：本项目不依赖任何 npm 运行时包；`vendor/rg` 中是可选加速用的 [ripgrep](https://github.com/BurntSushi/ripgrep) 二进制，遵循其上游许可证（MIT / Unlicense），不适用本项目的 MITNC-1.1。文档中提及的模型服务、产品名称与商标归各自权利人所有。
 - **合规使用**：请遵守你所在地区的法律法规以及所接入模型服务商的使用条款，不要将本项目用于未经授权的访问或攻击行为。
 - **项目仓库**：<https://gitcode.com/gmadw/geini-work>
 

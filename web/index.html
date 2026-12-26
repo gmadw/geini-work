@@ -155,6 +155,35 @@
                 </form>
               </div>
             </div>
+            <div id="thread-dirs-wrap" class="thread-dirs-wrap" data-no-i18n>
+              <button id="thread-dirs" class="thread-path thread-dirs" type="button"
+                      aria-haspopup="dialog" aria-expanded="false" aria-controls="dirs-pop">
+                <svg class="ico" aria-hidden="true"><use href="#i-folder"/></svg>
+                <span id="thread-dirs-label" class="thread-sub thread-dirs-label">子目录</span>
+              </button>
+              <div id="dirs-pop" class="branch-pop dirs-pop" role="dialog" aria-modal="false" aria-labelledby="dirs-pop-title" hidden>
+                <div class="branch-pop-head">
+                  <h2 id="dirs-pop-title" class="branch-pop-title">主目录与子目录</h2>
+                  <button id="dirs-pop-close" class="icon-btn" type="button" aria-label="关闭" title="关闭">
+                    <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
+                  </button>
+                </div>
+                <div class="dirs-primary">
+                  <span id="dirs-primary-label" class="dirs-section-label">主项目目录</span>
+                  <span id="dirs-primary-path" class="dirs-path">—</span>
+                </div>
+                <div class="dirs-sub-head">
+                  <span id="dirs-sub-label" class="dirs-section-label">子目录</span>
+                  <span id="dirs-sub-count" class="dirs-count">0</span>
+                </div>
+                <ul id="dirs-pop-list" class="dirs-pop-list" aria-label="已添加的子目录"></ul>
+                <p id="dirs-pop-note" class="dirs-pop-note">子目录可读可改，但不是默认产出位置；移除子目录不会删除任何文件。</p>
+                <p id="dirs-pop-error" class="branch-error" role="alert" hidden></p>
+                <div class="branch-pop-actions">
+                  <button id="dirs-pop-add" class="btn solid" type="button">添加子目录</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
         <div class="head-tools">
@@ -218,6 +247,7 @@
               <code id="intro-cwd">—</code>
               <svg class="ico intro-open-ico" aria-hidden="true"><use href="#i-plus"/></svg>
             </button>
+            <button id="intro-subs" class="intro-subs" type="button" data-no-i18n hidden>添加子目录</button>
           </p>
           <div class="starters">
             <button class="starter" type="button" data-prompt="列出当前目录的文件，挑三个说清各自的作用">看看工作区里有什么</button>
@@ -573,7 +603,7 @@
 
   <div id="scrim" class="scrim hidden"></div>
 
-  <div id="workspace" class="workspace hidden" role="dialog" aria-modal="true" aria-labelledby="workspace-title">
+  <div id="workspace" class="workspace hidden" role="dialog" aria-modal="true" aria-labelledby="workspace-title" data-no-i18n>
     <div class="workspace-box">
       <div class="workspace-head">
         <h2 id="workspace-title" class="workspace-title">新建工作区</h2>
@@ -581,19 +611,33 @@
           <svg class="ico" aria-hidden="true"><use href="#i-close"/></svg>
         </button>
       </div>
+      <div id="workspace-primary-bar" class="ws-primary-bar">
+        <label id="workspace-primary-label" class="ws-section-label" for="workspace-input">主目录</label>
+        <span id="workspace-primary-hint" class="ws-section-hint">默认工作目录；相对路径与新产出优先落在这里</span>
+      </div>
       <form id="workspace-form" class="workspace-form">
         <svg class="ico field-ico" aria-hidden="true"><use href="#i-folder"/></svg>
         <input id="workspace-input" type="text" spellcheck="false" autocomplete="off" aria-label="目录路径" placeholder="输入路径，回车前往">
-        <button class="btn quiet" type="submit">前往</button>
+        <button id="workspace-visit" class="btn quiet" type="submit">前往</button>
       </form>
       <div class="workspace-nav">
         <button id="workspace-up" class="btn quiet" type="button">上一级</button>
-        <button id="workspace-home" class="btn quiet" type="button">主目录</button>
+        <button id="workspace-home" class="btn quiet" type="button" title="打开系统用户目录 (~)">用户目录</button>
         <button id="workspace-here" class="btn quiet" type="button">当前会话目录</button>
       </div>
-      <ul id="workspace-list" class="workspace-list" aria-label="子目录"></ul>
+      <ul id="workspace-list" class="workspace-list" aria-label="目录列表"></ul>
+      <section id="workspace-subs" class="ws-subs" aria-labelledby="workspace-subs-title">
+        <div class="ws-subs-head">
+          <div class="ws-subs-heading">
+            <h3 id="workspace-subs-title" class="ws-subs-title">子目录（可选）</h3>
+            <span id="workspace-subs-count" class="ws-count">0</span>
+          </div>
+        </div>
+        <p id="workspace-subs-hint" class="ws-subs-hint">子目录可读可改，但不是默认产出位置；不会移动或复制文件。</p>
+        <ul id="workspace-subs-list" class="ws-subs-list" aria-label="已选子目录"></ul>
+      </section>
       <div class="workspace-foot">
-        <p id="workspace-note" class="workspace-note"></p>
+        <p id="workspace-note" class="workspace-note" aria-live="polite"></p>
         <span class="workspace-actions">
           <button id="workspace-cancel" class="btn quiet" type="button">取消</button>
           <button id="workspace-go" class="btn solid" type="button">在这里新建会话</button>

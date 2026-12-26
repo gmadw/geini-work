@@ -4,6 +4,8 @@ import { openFile } from '../browser.ts'
 import { FolderLimitError, copyFolder, inspectFolder } from '../folder-import.ts'
 import { HttpError, readBytes, readJson, sendJson } from '../http-utils.ts'
 import { createBranchRoutes } from './branch.ts'
+import { createSubDirsRoutes } from './subdirs.ts'
+import { displayToolPath, loadWorkspaceSubDirs, saveWorkspaceSubDirs, syncRunningSubDirs, validateSubDirs } from '../workspace-roots.ts'
 import { addRecallRoot, browseRecall, injectRecall, readRecall, recallRootInfo, recallRoots, recentRecall, removeRecallRoot } from '../recall-source.ts'
 import { Session } from '../session.ts'
 import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises'
@@ -17,6 +19,7 @@ export function createWorkspaceRoutes(api) {
   } = api
   return [
     ...createBranchRoutes(api),
+    ...createSubDirsRoutes(api),
     {
       method: 'GET',
       path: '/api/fs',
@@ -130,8 +133,9 @@ export function createWorkspaceRoutes(api) {
         if (!requested) throw new HttpError(400, 'path is required')
         const target = resolveUserPath(state.cwd, requested)
         const sessionId = String(url.searchParams.get('session') ?? state.session.id).trim()
-        if (!isInside(target, state.cwd) && !(await producedContains(sessionId, target))) {
-          throw new HttpError(403, '只能预览当前工作目录或本会话产出过的文件')
+        const inRoots = isInside(target, state.cwd) || (state.subDirs ?? []).some(dir => isInside(target, dir))
+        if (!inRoots && !(await producedContains(sessionId, target))) {
+          throw new HttpError(403, '只能预览当前工作区（主目录与子目录）或本会话产出过的文件')
         }
         let info
         try {
@@ -159,7 +163,7 @@ export function createWorkspaceRoutes(api) {
         const base = {
           ok: true,
           path: target,
-          rel: path.relative(state.cwd, target).split(path.sep).join('/'),
+          rel: displayToolPath(state.cwd, target),
           name: path.basename(target),
           size: info.size,
         }
@@ -296,9 +300,16 @@ export function createWorkspaceRoutes(api) {
         if (!raw) throw new HttpError(400, 'path is required')
         const target = resolveUserPath(state.cwd, raw)
         await assertDirectory(target)
+        const wantsSubDirs = body.subDirs !== undefined && body.subDirs !== null
+        const nextSubDirs = wantsSubDirs
+          ? await validateSubDirs(target, body.subDirs, assertDirectory)
+          : await loadWorkspaceSubDirs(target)
         const previous = state.cwd
         const keep = body.keep === true
         state.cwd = target
+        state.subDirs = nextSubDirs
+        if (wantsSubDirs) await saveWorkspaceSubDirs(target, nextSubDirs)
+        await syncRunningSubDirs(state, target, nextSubDirs)
         if (!keep) {
           state.session = new Session(target)
           state.messages = []
@@ -314,6 +325,7 @@ export function createWorkspaceRoutes(api) {
         sendJson(res, 200, {
           ok: true,
           cwd: target,
+          subDirs: nextSubDirs,
           previous,
           keep,
           sessionId: state.session.id,

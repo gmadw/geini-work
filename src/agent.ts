@@ -20,6 +20,7 @@ import { recallHintFor, isRecallHintLine } from './recall-hints.ts'
 import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.ts'
 import { createOtelExporter, resolveOtelOptions } from './otel-exporter.ts'
 import { workspaceBoundaryError } from './workspace-boundary.ts'
+import { canonicalSubDirs, workspaceRootBlocks, applyAgentSubDirs, loadWorkspaceSubDirs } from './workspace-roots.ts'
 import { classifyTurn } from '../core/assistant/silence.ts'
 import { mapWithLimit } from '../core/parallel.ts'
 import {
@@ -346,14 +347,10 @@ export class Agent {
   declare subagents: any
   declare usageLimitWarned: any
   declare turnGates: any
-  declare memorySelection: any
-  declare memorySelectionInitialized: any
-  declare contextMessageBuilt: any
-  declare contextPromptApplied: any
-  declare lessonInjection: any
-  declare subagentMeta: any
+  declare memorySelection: any; declare memorySelectionInitialized: any
+  declare contextMessageBuilt: any; declare contextPromptApplied: any; declare lessonInjection: any; declare subagentMeta: any
 
-  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, execution = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null }: any) {
+  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, execution = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null, subDirs = null }: any) {
     this.config = config
     this.workspaceBoundary = workspaceBoundary ? { ...workspaceBoundary } : null
     this.cwd = cwd
@@ -431,7 +428,7 @@ export class Agent {
     }
     this.contextRefresh = Promise.resolve()
     this.ctx = {
-      cwd,
+      cwd, subDirs: canonicalSubDirs(cwd, subDirs ?? []), subDirsAuto: subDirs === null,
       // MCP 等支持取消的工具拿它响应 agent.abort()；传给子代理时由其自身 signal 接管。
       signal: this.signal,
       // 工具执行时要知道"这次运行有没有沙箱、要不要包进去"；两者是同一份事实。
@@ -691,7 +688,7 @@ export class Agent {
           : selectMemory(entries, { query: prompt, now: Date.now(), mode: this.config.memoryRankingMode })
       this.memorySelectionInitialized = true
     }
-    const extraBlocks = [...(this.promptOverrides?.extraBlocks ?? [])]
+    const extraBlocks = [...(this.promptOverrides?.extraBlocks ?? []), ...await workspaceRootBlocks(this.cwd, this.ctx.subDirs)]
     // 工具调度提示变体：legacy 或显式 toolSchedulingPrompt=false 时不注入，供真实模型 A/B 消融。
     if (this.config.toolSchedulingPrompt !== false && this.config.toolSchedulingStrategy !== 'legacy') {
       extraBlocks.push({ name: 'Parallel read scheduling', content: PARALLEL_READ_SCHEDULE_BLOCK })
@@ -1097,7 +1094,7 @@ export class Agent {
   async switchWorkspace(nextCwd) {
     const previous = this.cwd
     this.cwd = nextCwd
-    this.ctx.cwd = nextCwd
+    this.ctx.cwd = nextCwd; this.ctx.subDirs = await loadWorkspaceSubDirs(nextCwd)
     this.rootCwd = nextCwd
     this.session = new Session(nextCwd)
     await this.session.ready
@@ -1167,6 +1164,9 @@ export class Agent {
     return { from: previous, session: this.session, cwd: this.cwd }
   }
 
+  get subDirs() { return this.ctx.subDirs ?? [] }
+  async setSubDirs(next) { return applyAgentSubDirs(this, next) }
+
   async init() {
     this.throwIfAborted()
     // 沙箱状态决定"这次运行能干什么"，启动时说一句；默认 off 且没人显式关过就保持安静。
@@ -1178,6 +1178,7 @@ export class Agent {
       this.runtime.skills = extensions.skills
       this.runtime.mcp = extensions.mcp
     }
+    if (this.ctx.subDirsAuto) this.ctx.subDirs = await loadWorkspaceSubDirs(this.cwd)
     this.system = await this.buildSystem()
     this.throwIfAborted()
     // 待办从会话目录恢复：压缩与 resume 都不该让"还剩什么没做"消失。
@@ -1646,7 +1647,7 @@ export class Agent {
     return new Agent({
       config,
       execution: this.execution,
-      cwd: this.cwd,
+      cwd: this.cwd, subDirs: this.ctx.subDirs,
       output: text => collected.push(text),
       rawOutput: text => collected.push(text),
       ask: async () => 'n',
@@ -2327,7 +2328,7 @@ export class Agent {
     const child = new Agent({
       config: tree.budget > 0 ? { ...this.config, turnTokenBudget: tree.budget } : this.config,
       execution: this.execution,
-      cwd: this.cwd,
+      cwd: this.cwd, subDirs: this.ctx.subDirs,
       output: () => {},
       rawOutput: () => {},
       ask: async () => 'n',

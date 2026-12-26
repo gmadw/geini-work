@@ -10,7 +10,7 @@
 
 ## 项目定位
 
-`geini work` 是一个零依赖的终端 coding agent：Node ≥ 22.18、纯 ESM、TypeScript 源码直接运行（Node 原生类型剥离），无任何 npm 运行时依赖。
+`geini work` 是一个零运行时依赖的本地编程智能体：Node ≥ 22.18、纯 ESM、TypeScript 源码直接运行（Node 原生类型剥离），无任何 npm 运行时依赖；提供终端 TUI / REPL 与浏览器 Web / PWA 双端，并支持助理 Router 编排。
 
 ## 硬约束（可机器校验，违反即视为未完成）
 
@@ -28,11 +28,17 @@
 | 新增能力必须补 `test/verify.ts` 用例 | 由评审与 `node test/verify.ts` 的 0 failed 共同保证 |
 | 结构守卫：`core/` 平台无关、无反向分层、无依赖环；超限基线文件只减不增，新增文件 ≤350 行 | `npm run arch`（`scripts/arch-check.ts`）；`test/verify.ts` 的 `arch:` 用例 |
 
-可选加速产物是**允许的例外**：多平台 ripgrep 二进制（`vendor/rg/`）与 `dist/` 里的原生单文件（`scripts/build-cli.ts` 用 bun 编译）属于构建物，不写进 `dependencies`；缺失时 CLI / Web 必须回退到纯 JS 实现。
+可选加速与开发产物是**允许的例外**：`node_modules/` 只装 devDependencies（`typescript`、`@types/node`，供 `npm run typecheck` 与 IDE 使用，缺失不影响运行）；多平台 ripgrep 二进制（`vendor/rg/`）与 `dist/` 里的原生单文件（`scripts/build-cli.ts` 用 bun 编译，`npm run build:cli`）属于可选构建物，不写进 `dependencies`；缺失时 CLI / Web 必须回退到纯 JS 实现。这些目录都被 `.gitignore` 排除，新克隆没有它们也应能直接从源码运行。
+
+## 许可证
+
+- 本项目采用 **MIT + No Capture License（MITNC-1.1）**，以根目录 [`LICENSE`](LICENSE) 原文为唯一事实来源。它基于 MIT 条款但包含 Section 2 的排除与权利保留，属于 source-available，**不是 OSI 开源许可或 FSF 自由软件**；文档与界面中不要写成 "MIT License" 或 "open source"。
+- 改动许可相关元数据时同步更新：`LICENSE`、`package.json` 的 `license`（`SEE LICENSE IN LICENSE`）、`package-lock.json` 根包 `license`、`README.md` / `README.en.md` 的许可章节、`PRODUCT.md` 的 Brand Commitments。
+- 第三方组件（如 `vendor/rg/` 里的 ripgrep，MIT / Unlicense）遵循各自上游许可证，不适用本项目的 MITNC-1.1。
 
 ## 约定（需要判断，不做机器校验）
 
-- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。以下既有超限文件（当前行数：`web/app.ts` 4960、`src/agent.ts` 4621、`src/web-server.ts` 1728、`src/cli.ts` 1320、`web/panel.ts` 1251、`src/repl.ts` 1247、`src/tui.ts` 1235、`web/view.ts` 740、`src/tools.ts` 728、`src/cron.ts` 717、`src/web.ts` 647、`src/acp.ts` 521、`web/provider.ts` 514、`web/cron-modal.ts` 506、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 467、`core/advisor.ts` 456、`src/acp-stdio-client.ts` 455、`web/base-url-menu.ts` 452、`src/mcp.ts` 440、`src/session.ts` 430、`core/goal.ts` 400、`core/ledger-render.ts` 400、`src/acp-stdio.ts` 388、`src/advisor.ts` 387、`src/extensions.ts` 386、`src/voice.ts` 381、`web/format.ts` 360）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务；基线以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为准。
+- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。以下既有超限文件（当前行数：`web/app.ts` 4871、`src/agent.ts` 4620、`src/web-server.ts` 1746、`web/panel.ts` 1251、`src/repl.ts` 1244、`src/cli.ts` 1237、`src/tui.ts` 1236、`web/view.ts` 740、`src/tools.ts` 730、`src/cron.ts` 717、`src/web.ts` 647、`src/acp.ts` 521、`web/provider.ts` 514、`web/cron-modal.ts` 506、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 467、`core/advisor.ts` 456、`src/acp-stdio-client.ts` 455、`web/base-url-menu.ts` 448、`src/mcp.ts` 440、`src/session.ts` 430、`core/goal.ts` 400、`core/ledger-render.ts` 400、`src/acp-stdio.ts` 388、`src/advisor.ts` 387、`src/extensions.ts` 386、`src/assistant.ts` 385、`src/voice.ts` 381、`web/format.ts` 360）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务；基线以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为准。
 - 空 `catch` 必须写注释说明为什么可以忽略。
 - 错误信息面向使用者，写清"发生了什么 + 怎么改"。
 - 公共函数尽量可测试：把纯逻辑与 IO 分开。
@@ -43,38 +49,48 @@
 ```
 bin/geini.ts          入口（首行无 shebang）
 core/*.ts             平台无关内核（宽度 / 渲染 / 会话 / 压缩 / provider / 协议 / 账本 / 权限 / 守卫 / 差异 / 进度 /
-                      分块 / 消化 reduce）
-core/tui/*.ts         平台无关 TUI（document / frame / rows / keys / select / suggest / table / palette / wordmark …）
+                      策略 / 沙箱 / 数据集 / 记忆 / 模型登记 / OTLP / 提问 / 分块 / 消化 reduce / 工作区只读根）
+core/tui/*.ts         平台无关 TUI（document / frame / rows / keys / select / suggest / table / palette / wordmark /
+                      paste / tabs / question / welcome …）
+core/mermaid/*.ts     Mermaid 解析与终端 / SVG 绘制（parse-* / draw-* / layout / palette）
 core/providers/*.ts   模型协议适配：anthropic（Messages）/ openai（Chat Completions）/ responses /
                       dashscope / zai-agent
 core/session/*.ts     会话事件、压缩与工具检查点、中断修复（恢复优先复用已完成结果）
 core/text/*.ts        宽度计算
 core/highlight/*.ts   语法高亮
 core/insights/*.ts    数据飞轮内核（度量 / 签名 / 蒸馏 / 记忆排序 / 候选队列 / 渲染）
-core/assistant/*.ts   助理（Router）内核（路由表 / 派发计划 / 任务上下文 / 时间线 / 闭环 / 版本回退）
+core/assistant/*.ts   助理（Router）内核（路由表 / 派发计划 / 任务上下文 / 时间线 / 闭环 / 版本回退 / SOP）
 core/trace-export.ts  账本事件 → OTLP/JSON trace 适配（零依赖，只读导出）
-src/*.ts              Node 适配层，一个模块一个主题（agent / tools / mcp / acp / web-server / cron / digest / plugins …）
+src/*.ts              Node 适配层，一个模块一个主题（agent / tools / mcp / acp / web-server / cron / digest / plugins /
+                      assistant-* 助理编排集群 / workspace-* 工作区边界与状态 / clipboard-* 剪贴板读取 …）
 src/agent/*.ts        Agent.send() 协作者（轮次准入 turn-gates / 模型请求 request-runner）
 src/session-wal.ts    工具结果 sidecar WAL；主会话提交配对的 tool_result 后清理对应检查点
 src/tool-registry.ts  runtime 工具注册表实例（同名不同定义冲突，全局表仅兼容回退）
 src/web-router.ts     Web 路由表；src/web-routes/*.ts 按域拆分的 API handlers
-src/tui-*.ts 等       兼容 shim，实现一律来自 core/（另有 transcript / compact / commands / api-url / sse /
-                      model-probe / openai / responses）
+src/tui-*.ts          TUI 协作者与兼容 shim（tui.ts / tui-paste / tui-branch / tui-touch；width/select/render/suggest/keys/tabs 为 core 的 shim）
+src/repl-*.ts         REPL 协作者（repl-branch / repl-voice / repl.ts）
+src/clipboard-*.ts    剪贴板文本与图片读取（clipboard / clipboard-image）
 mcp/*.mts             项目级内置 MCP 服务器（零依赖、只读；`_` 前缀文件与子目录是共享库，不被发现）
 mcp/mcp.json          可选清单：覆盖 / 禁用（"disabled": true）/ 新增内置服务器
-web/                  浏览器 UI 与 PWA manifest（只依赖 `/core/*` 与 `/api/*`）
+web/*.ts              浏览器端模块化 UI（app / panel / view / provider / paste-* / workspace-* / thread-bar / i18n-* …）
+web/                  index.html、style.css、PWA manifest 等静态资源（只依赖 `/core/*` 与 `/api/*`）
 skills/               项目级技能（受版本控制）。geini work 会把 `<cwd>/skills` 作为第一优先级技能目录加载，
                       改动会直接影响本仓库会话里可用的技能
-test/verify.ts        测试主入口（全部用例；支持 --filter/--grep，过滤只适合独立前缀）
-test/harness.ts      测试 harness（createChecker / parseFilter / matchesFilter）
-test/bench.ts        性能基准
-test/workload.ts     TUI / 工具工作负载
-test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP、memory-eval.json）
-scripts/              build-cli、arch-check、memory-eval、dep-health、insights-report、long-task-quality、version
+test/verify.ts        主测试套件（支持 --filter/--grep，过滤只适合独立前缀）
+test/*.ts             专项回归：context-overflow / assistant-routing / round-continuation / long-task-p0,p1 /
+                      shell-compat / model-provider-keys / web-security / redteam / skill-candidates / session-replay
+test/harness.ts       测试 harness（createChecker / parseFilter / matchesFilter）
+test/bench.ts         性能基准
+test/workload.ts      TUI / 工具工作负载
+test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP、Web、memory-eval.json 等；*.mjs 夹具）
+scripts/              build-cli、arch-check、dep-health、fix-specifiers、gate、insights-report、long-task-quality、
+                      memory-eval、memory-mirror、phase3-ab*、prompt-shadow、version
 docs/                 架构评审、依赖体检、洞察报告、长任务质量、决策记录（decisions/）、特性规格（features/）、
                       讨论（discussions/）、预览图（preview/）
-vendor/rg/            多平台 ripgrep 二进制
-BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
+vendor/rg/            多平台 ripgrep 二进制（可选加速，不入库）
+node_modules/         仅 devDependencies（typescript / @types/node），供 typecheck 与 IDE，运行时不用、不入库
+dist/                 `npm run build:cli` 生成的单文件产物（需 Bun），可选、不入库
+PRODUCT.md            产品上下文（用户 / 定位 / 边界 / 无障碍验收），受版本控制，供设计与评审参考
 根启动器              geini（POSIX）、geini.cmd / geini-web.cmd / start.cmd（Windows）、start.ts
 ```
 
@@ -85,6 +101,8 @@ BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
 以下目录是运行时状态或其他智能体/宿主的工作区数据，**不属于本项目源码**，不要读改、不要为它们补测试或文档：
 
 - 已被 `.gitignore` 忽略：`.geini/`、`.worktrees/`、`.tmp/`、`.impeccable/`、`agents/`、`coding_memory/`、`context/`、`memory/`、`messages/`、`todo/`
+- 被 `.gitignore` 忽略的本机宿主/智能体文件：`AGENT.md`、`BACKLOG.md`、`HEARTBEAT.md`、`IDENTITY.md`、`SOUL.md`、`USER.md`（`PRODUCT.md` 不在此列，它受版本控制）
+- 构建 / 依赖产物（被 `.gitignore` 忽略，可随时重装或重建）：`node_modules/`、`dist/`、`build/`、`out/`、`coverage/`、`vendor/rg/`
 - 未纳入版本控制的宿主产物：`.screenshots/`、`.tmp-live/`、`.trae/`、`.workbuddy/`
 
 ## 提示层、扩展与记忆
@@ -109,7 +127,14 @@ BACKLOG.md            特性看板；细节在 docs/features/Fxxx-*.md
 **每次改动必跑**：
 
 ```bash
-node test/verify.ts     # 全部用例，必须 0 failed
+node test/verify.ts     # 主套件全部用例，必须 0 failed
+```
+
+**全量门禁（CI、发版或改动面较大时）**：
+
+```bash
+npm run gate            # package.json 的 verify 链 + typecheck + specifiers:check + arch + memory-eval +
+                        # long-task-quality + prompt-shadow；typecheck 需要先 npm install 安装 devDependencies
 ```
 
 **按触发条件补跑**：
@@ -118,6 +143,8 @@ node test/verify.ts     # 全部用例，必须 0 failed
 node test/bench.ts                                           # 改到 Grep、启动路径或热循环
 node test/workload.ts                                        # 改到 core/tui、工具执行或进度渲染
 node test/long-task-p1.ts                                     # 改到会话恢复 / checkpoint / sidecar WAL / 墙钟预算
+node test/web-security.ts                                     # 改到 Web 鉴权、非 loopback 或信任边界
+node test/redteam.ts                                          # 改到安全守卫 / 沙箱 / 策略护栏
 npm run arch                                                  # 改到导入关系/新增模块/文件规模（结构、环、行数棘轮）
 npm run memory:eval                                           # 改到记忆排序 / BM25 / 失效标记
 node scripts/dep-health.ts --out docs/dependency-health.md   # 新增/移动模块或改依赖
