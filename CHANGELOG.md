@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-26
+
 ### Added
 - 记忆失效写侧血缘：作废不再删行，改写 `supersededBy` / `invalidAt` 元数据；新增 `geini memory history` 查看“过去什么为真”；`geini memory`、`/memory` 与记忆工具跳过失效条目。
 - SDK 嵌入出口：`package.json` 增加 `exports` 映射（`.`、`./sdk`、`./core/*`），新增 `src/sdk.ts` 门面（`createHostAgent` / `Agent` / `Session` / `createRuntime`）；README 增加“嵌入为 SDK（二次开发）”与稳定契约。
