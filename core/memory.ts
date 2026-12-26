@@ -1,7 +1,9 @@
 // 平台无关的记忆内核：解析、序列化、双作用域合并、压缩计划与显式指令抽取。
 // 不读文件、不取当前时间：日期和 now 一律由宿主注入，Web 与安卓外壳可以直接复用。
 
-import { normalizeMemoryKey } from './insights/memory-rank.ts'
+import { isEntryInvalid, normalizeMemoryKey } from './insights/memory-rank.ts'
+
+export { isEntryInvalid }
 
 const DAY_MS = 86_400_000
 const SCOPE_WORDS = /全局|所有项目|所有工作区|跨项目/i
@@ -73,13 +75,42 @@ export function parseMemoryText(text) {
   return { lines, entries }
 }
 
+// 有效条目：失效标记落盘后仍留在文件里（历史血缘），但冲突检测、注入与列表只认有效条目。
+export function activeEntries(entries, now = Date.now()) {
+  return (entries ?? []).filter(entry => !isEntryInvalid(entry, now))
+}
+
+// 过去为真：被作废的条目连同 invalidAt / supersededBy 一起留下，按作废时间倒序（无时间的排最后）。
+export function invalidatedEntries(entries) {
+  return (entries ?? [])
+    .filter(entry => {
+      const supersededBy = entry?.supersededBy ?? entry?.superseded_by
+      const invalidAt = entry?.invalidAt ?? entry?.invalid_at
+      return (typeof supersededBy === 'string' && supersededBy.trim() !== '') ||
+        (typeof invalidAt === 'string' && invalidAt.trim() !== '')
+    })
+    .sort((left, right) => String(right?.invalidAt ?? '').localeCompare(String(left?.invalidAt ?? '')))
+}
+
+// 写侧血缘：裁决作废不删行，只给原条目补上失效元数据（invalidAt 必写，supersededBy 有取代者时才写）。
+export function invalidateMemoryEntry(entry, { supersededBy = '', invalidAt = '' }: any = {}) {
+  const next: any = { ...entry }
+  const stamp = String(invalidAt ?? '').trim()
+  const by = String(supersededBy ?? '').trim()
+  if (stamp) next.invalidAt = stamp
+  if (by) next.supersededBy = by
+  return next
+}
+
+export function renderMemoryEntryLine(entry, { fallbackDate = '' }: any = {}) {
+  const date = entry.date || fallbackDate
+  const line = `${entry.text}${metaSuffix(entry)}`
+  return date ? `- [${date}] ${line}` : `- ${line}`
+}
+
 // fallbackDate 由调用方注入（src 层传 today()），core 自己不取当前时间。
 export function serializeMemoryEntries(entries, { fallbackDate = '' }: any = {}) {
-  const lines = entries.map(entry => {
-    const date = entry.date || fallbackDate
-    const line = `${entry.text}${metaSuffix(entry)}`
-    return date ? `- [${date}] ${line}` : `- ${line}`
-  })
+  const lines = entries.map(entry => renderMemoryEntryLine(entry, { fallbackDate }))
   return `# Memory\n\n${lines.join('\n')}${lines.length ? '\n' : ''}`
 }
 

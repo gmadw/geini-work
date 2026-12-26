@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+### Added
+- 记忆失效写侧血缘：作废不再删行，改写 `supersededBy` / `invalidAt` 元数据；新增 `geini memory history` 查看“过去什么为真”；`geini memory`、`/memory` 与记忆工具跳过失效条目。
+- SDK 嵌入出口：`package.json` 增加 `exports` 映射（`.`、`./sdk`、`./core/*`），新增 `src/sdk.ts` 门面（`createHostAgent` / `Agent` / `Session` / `createRuntime`）；README 增加“嵌入为 SDK（二次开发）”与稳定契约。
+- 画像双态：`~/.geini/USER.md` 增加“近期活动（近 14 天工作区、进行中的 Space、命令偏好变化）”段，会话结束自动刷新，并新增内置 cron 任务 `profile-refresh`；段外手写区保留。
+- SOP 流程资产化：`.geini/sops/<name>.json` 声明式阶段模板（阶段、agent、验收、`gate: verify|approve`），Router 的 `Sop` 工具逐阶段派发并把运行记录写到 `.geini/sops/runs/`。
+- 沙箱 `mode=require` 改为 fail-closed：后端不可用（含 Windows）时拒绝 `Bash` 并给出原因与解除办法，工具层同样兜底拒绝；`GET /api/state` 新增 `sandbox` 状态字段；README 增加“沙箱（sandbox）”一节。
+
+### Changed
+- `sandbox.mode=require` 后端不可用时的启动提示改为“Bash 命令将被拒绝”（不再声称会无隔离执行），`auto` 才提示无隔离执行。
+- 会话洞察把沙箱拒绝记为 `blockedBy: "sandbox"` 的拒绝项。
+
 ## [3.1.0] - 2026-12-26
 
 ### Added

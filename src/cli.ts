@@ -53,10 +53,11 @@ Usage:
   geini install                link geini into a bin directory on PATH
   geini cron list              list scheduled jobs
   geini cron add --schedule "every 1h" --prompt "<text>" [--id name]
-  geini cron add --schedule "daily 03:00" --kind memory-consolidate|memory-mirror|skill-propose [--out <jsonl>]
+  geini cron add --schedule "daily 03:00" --kind memory-consolidate|memory-mirror|skill-propose|profile-refresh [--out <jsonl>]
                                offline consolidation (never writes memory.md), mirror
-                               memory/opencode graph into MCP server-memory JSONL, or queue
-                               skill drafts for review (skills/ untouched until accept)
+                               memory/opencode graph into MCP server-memory JSONL, queue
+                               skill drafts for review (skills/ untouched until accept), or
+                               refresh the recent-activity section of ~/.geini/USER.md
   geini cron add --schedule "every 30m" --prompt "<text>" --session <id> [--assistant]
                                resume one session every run; --assistant re-enters the
                                router so an unfinished closed loop carries over
@@ -88,6 +89,7 @@ Usage:
   geini memory review          list derived lessons waiting for a decision
   geini memory review --accept <id>   write one reviewed lesson into memory
   geini memory review --reject <id>   suppress a lesson and stop injecting it
+  geini memory history [--global] [--json]  list invalidated entries (what used to be true)
   geini skill review [--json]  list skill drafts queued for human review (none installed yet)
   geini skill review --propose  scan sessions and queue new/improvement skill drafts offline
   geini skill review --accept <id> [--global]  run skill-review, then install/update the skill
@@ -432,7 +434,7 @@ async function runCronCommand(opts) {
     // 空闲任务没有固定时刻：--idle 30m 表示"用户安静 30 分钟后跑，一天最多一次"。
     const idleMs = opts.idle ? parseDuration(String(opts.idle)) : null
     if (!opts.schedule && !idleMs) throw new Error('cron add needs --schedule（或用 --idle 30m 做空闲触发）')
-    if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate | memory-mirror | skill-propose)')
+    if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate | memory-mirror | skill-propose | profile-refresh)')
     // 授权跟着任务走：写在 cron.json 里，list 能看见，改任务就能撤销。
     const unattendedApproval = grantFromOpts(opts)
     const job: any = await addJob({
@@ -458,7 +460,12 @@ async function runCronCommand(opts) {
     })
     const next = job.nextRun ? new Date(job.nextRun).toISOString() : `空闲 ${job.idleMs}ms 后（一天最多一次）`
     process.stdout.write(`Added ${job.id}, next run ${next}\n`)
-    if (job.kind) process.stdout.write(`  内置任务：${job.kind}（不跑模型${job.kind === 'memory-mirror' ? `，镜像输出到 ${job.out ?? '~/.geini/memory-mcp.jsonl'}` : '，只产出候选，不写 memory.md'}）\n`)
+    const kindNote = job.kind === 'memory-mirror'
+      ? `，镜像输出到 ${job.out ?? '~/.geini/memory-mcp.jsonl'}`
+      : job.kind === 'profile-refresh'
+        ? '，只刷新 ~/.geini/USER.md 的近期活动段'
+        : '，只产出候选，不写 memory.md'
+    if (job.kind) process.stdout.write(`  内置任务：${job.kind}（不跑模型${kindNote}）\n`)
     if (job.idleMs) process.stdout.write('  空闲触发：用户安静满这个时长才跑；当天跑过就不再跑\n')
     if (job.sessionId) {
       process.stdout.write(
@@ -805,92 +812,9 @@ async function runAcpCommand(opts) {
   throw new Error(`unknown acp action "${action ?? ''}" (use serve, stdio, call, agents, import, run or remove)`)
 }
 
-function memoryEntryLine(entry, index) {
-  return `${index}. ${entry.date ? `[${entry.date}] ` : ''}${entry.text}`
-}
+// geini memory 命令层已抽到 memory-command.ts；这里保留同名导出给既有调用方与测试。
+export { runMemoryCommand } from './memory-command.ts'
 
-function compactMemoryLine(result) {
-  const label = result.scope === 'global' ? '全局记忆' : '项目记忆'
-  if (result.error) return `${label}：压缩失败：${result.error}`
-  const backup = result.changed && result.backup ? result.backup : '无改动'
-  return `${label}：${result.before} → ${result.after} 条，备份 ${backup}`
-}
-
-export async function runMemoryCommand(opts, write: any = chunk => process.stdout.write(chunk)) {
-  const { addMemory, compactMemory, loadGlobalMemory, loadProjectMemory, removeMemory, searchMemory } = await import('./memory.ts')
-  const cwd = opts.cwd ? opts.cwd : process.cwd()
-  const action = opts._[1] ?? 'list'
-  const globalOnly = opts.global === true
-
-  if (action === 'list') {
-    const project = await loadProjectMemory(cwd)
-    const global = await loadGlobalMemory()
-    const groups: any[] = globalOnly ? [['Global', global]] : [['Project', project], ['Global', global]]
-    if (groups.every(([, entries]) => entries.length === 0)) {
-      write('(no memory entries)\n')
-      return 0
-    }
-    const lines = []
-    for (const [label, entries] of groups) {
-      lines.push(`${label} (${entries.length}):`)
-      lines.push(...entries.map((entry, index) => memoryEntryLine(entry, index + 1)))
-    }
-    write(`${lines.join('\n')}\n`)
-    return 0
-  }
-
-  if (action === 'add') {
-    const text = opts._.slice(2).join(' ') || opts.prompt
-    if (!text) throw new Error('memory add needs text')
-    const { validateMemoryText } = await import('../core/insights/guards.ts')
-    const check = validateMemoryText(text)
-    if (!check.ok) throw new Error(`记忆写入被拒绝（${check.reason}）：${check.hint}`)
-    const scope = globalOnly ? 'global' : 'project'
-    const before = scope === 'global' ? await loadGlobalMemory() : await loadProjectMemory(cwd)
-    await addMemory(cwd, check.text, { scope })
-    write(`Added ${scope} memory #${before.length + 1}\n`)
-    return 0
-  }
-
-  if (action === 'remove') {
-    const index = opts._[2]
-    if (!index) throw new Error('memory remove needs an index')
-    const removed = await removeMemory(cwd, index, { scope: globalOnly ? 'global' : 'project' })
-    write(`Removed: ${removed.text}\n`)
-    return 0
-  }
-
-  if (action === 'search') {
-    const keyword = opts._.slice(2).join(' ')
-    const groups = globalOnly
-      ? [['global', await loadGlobalMemory()]]
-      : [['project', await loadProjectMemory(cwd)], ['global', await loadGlobalMemory()]]
-    const rows = []
-    for (const [scope, entries] of groups) {
-      for (const entry of searchMemory(entries, keyword)) {
-        rows.push(`[${scope}] ${entry.date ? `[${entry.date}] ` : ''}${entry.text}`)
-      }
-    }
-    if (rows.length === 0) write('(no matches)\n')
-    else write(`${rows.join('\n')}\n`)
-    return 0
-  }
-
-  if (action === 'compress') {
-    const scope = opts.all ? 'all' : globalOnly ? 'global' : 'project'
-    const result: any = await compactMemory(cwd, { scope })
-    if (scope === 'all') result.results.forEach(item => write(`${compactMemoryLine(item)}\n`))
-    else write(`${compactMemoryLine(result)}\n`)
-    return 0
-  }
-
-  if (action === 'review') {
-    const { runMemoryReviewCommand } = await import('./memory-candidates.ts')
-    return runMemoryReviewCommand({ ...opts, cwd })
-  }
-
-  throw new Error(`unknown memory action "${action}" (use list, add, remove, search, compress, review)`)
-}
 
 function waitForServerStop(server) {
   return new Promise(resolve => {
@@ -1146,7 +1070,8 @@ export async function main(argv) {
   }
 
   if (sub === 'memory') {
-    return runMemoryCommand(opts)
+    const { runMemoryCommand: runMemory } = await import('./memory-command.ts')
+    return runMemory(opts)
   }
 
   if (sub === 'profile') {
@@ -1269,6 +1194,13 @@ export async function main(argv) {
       await refreshInsights({ cwd })
     } catch {
       // 刷新失败不影响退出：经验缓存只是加速手段，不是主链路。
+    }
+    // 画像的近期活动段也在这里刷（只换标记段，不重探工具链；5 分钟内刚刷过会跳过）。
+    try {
+      const { refreshRecentActivity } = await import('./user-profile.ts')
+      await refreshRecentActivity({ cwd })
+    } catch {
+      // 画像刷新是旁路：磁盘忙或目录不可读都不该让正常会话变成失败退出。
     }
     await shutdownRuntime(runtime)
   }

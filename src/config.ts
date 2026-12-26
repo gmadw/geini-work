@@ -93,8 +93,8 @@ export const DEFAULTS = {
   searchProvider: 'bing',
   searchBaseUrl: '',
   webAllowPrivateNetwork: false,
-  // 沙箱：默认 off（与历史行为一致）。auto / require 只是把"有没有隔离"变成可查的事实，
-  // 真正的隔离后端还没接，这一版不拦截任何命令。字段校验在 core/sandbox.js。
+  // 沙箱：默认 off（与历史行为一致）。Linux 用 bwrap、macOS 用 sandbox-exec；Windows 暂无内置后端。
+  // require 拿不到隔离时拒绝 Bash（不降级）；auto 不可用则提示后无隔离执行。字段校验在 core/sandbox.ts。
   sandbox: { mode: 'off', network: 'host' },
   webTimeoutMs: 15_000,
   webMaxBytes: 2_000_000,

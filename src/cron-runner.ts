@@ -127,6 +127,16 @@ export async function runBuiltinJob(job, { cwd, output = text => process.stdout.
     )
     return 'ok'
   }
+  if (job.kind === 'profile-refresh') {
+    const { refreshRecentActivity } = await import('./user-profile.ts')
+    const result = await refreshRecentActivity({ cwd, force: true })
+    output(
+      result.refreshed
+        ? `[cron ${job.id}] 画像近期活动已刷新 → ${result.file}（近 ${result.activity.days} 天 ${result.activity.workspaces.length} 个活跃工作区 / ${result.activity.spaces.length} 个事项）`
+        : `[cron ${job.id}] 画像近期活动未刷新：${result.reason === 'missing' ? '还没有 USER.md（先跑一次 geini profile）' : result.reason}`,
+    )
+    return 'ok'
+  }
   throw new Error(`未知的 cron 任务类型 "${job.kind}"`)
 }
 

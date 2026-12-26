@@ -5,6 +5,7 @@ import path from 'node:path'
 import { CONFIG_DIR, CONFIG_FILE, geiniPath } from './config.ts'
 import { loadSkills } from './skills.ts'
 import { topEntries, usageFacts } from './user-profile-usage.ts'
+import { collectRecentActivity } from './user-profile-recent.ts'
 
 // 只采集“能测到的东西”：宿主、可执行工具、配置、工作区、会话记录。
 
@@ -281,6 +282,7 @@ export async function collectProfileFacts({ cwd = process.cwd(), runtime = null,
     totalSessions: projects.totalSessions,
     geini: await geiniFacts(cwd, runtime),
     usage: await usageFacts(projects.projects),
+    recent: await collectRecentActivity({ cwd }),
     probed: probe,
   }
 }

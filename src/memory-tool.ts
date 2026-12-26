@@ -5,6 +5,7 @@
 import {
   addMemory,
   compactMemory,
+  isEntryInvalid,
   loadGlobalMemory,
   loadProjectMemory,
   recallMemory,
@@ -31,19 +32,18 @@ function entryLine(entry, index, evidence = null) {
   return `${index}. ${entry.date ? `[${entry.date}] ` : ''}${entry.text}${evidenceLabel(evidenceFor(evidence, entry.text))}`
 }
 
-function filterEntries(entries, query) {
-  const needle = String(query ?? '').toLowerCase().trim()
-  if (!needle) return entries
-  return entries.filter(
-    entry =>
-      entry.text.toLowerCase().includes(needle) ||
-      (entry.tags ?? []).some(tag => tag.toLowerCase().includes(needle)),
-  )
-}
-
+// 已作废条目仍留在文件里（历史血缘），但不出现在列表里；序号沿用原始行号，remove 的 index 才对得上。
 function groupBlock(label, entries, query, evidence = null) {
-  const rows = filterEntries(entries, query)
-  return { label, rows, lines: rows.map((entry, index) => entryLine(entry, index + 1, evidence)) }
+  const needle = String(query ?? '').toLowerCase().trim()
+  const rows = entries
+    .map((entry, position) => ({ entry, index: position + 1 }))
+    .filter(item => !isEntryInvalid(item.entry, Date.now()))
+    .filter(item => {
+      if (!needle) return true
+      const entry = item.entry
+      return entry.text.toLowerCase().includes(needle) || (entry.tags ?? []).some(tag => tag.toLowerCase().includes(needle))
+    })
+  return { label, rows, lines: rows.map(item => entryLine(item.entry, item.index, evidence)) }
 }
 
 function compactLine(result) {
@@ -114,7 +114,7 @@ export function createMemoryTool() {
         }
         const key = normalizeMemoryKey(check.text)
         const target = scope === 'global' ? await loadGlobalMemory() : await loadProjectMemory(cwd)
-        const duplicate = target.findIndex(entry => normalizeMemoryKey(entry.text) === key)
+        const duplicate = target.findIndex(entry => normalizeMemoryKey(entry.text) === key && !isEntryInvalid(entry, Date.now()))
         if (duplicate !== -1) {
           const evidence = await recordEvidence(cwd, check.text)
           throw new Error(
@@ -122,7 +122,7 @@ export function createMemoryTool() {
           )
         }
         const otherEntries = other === 'global' ? await loadGlobalMemory() : await loadProjectMemory(cwd)
-        const crossDuplicate = otherEntries.findIndex(entry => normalizeMemoryKey(entry.text) === key)
+        const crossDuplicate = otherEntries.findIndex(entry => normalizeMemoryKey(entry.text) === key && !isEntryInvalid(entry, Date.now()))
         if (crossDuplicate !== -1) {
           const evidence = await recordEvidence(cwd, check.text)
           throw new Error(

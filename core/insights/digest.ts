@@ -9,7 +9,7 @@ export const DIGEST_VERSION = 2
 
 const WRITE_TOOLS = new Set(['Edit', 'Write'])
 const READ_TOOL = 'Read'
-const DENIAL_REASONS = new Set(['permission', 'hook', 'hook_ask', 'plan', 'not_allowed'])
+const DENIAL_REASONS = new Set(['permission', 'hook', 'hook_ask', 'plan', 'not_allowed', 'sandbox'])
 
 export function isDenial(blockedBy) {
   return DENIAL_REASONS.has(blockedBy)

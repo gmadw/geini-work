@@ -15,6 +15,7 @@ import { createChecker, matchesFilter, parseFilter } from './harness.ts'
 import { executeTool, toolDefinitions, registerTool, TOOL_BY_NAME, createToolRegistry } from '../src/tools.ts'
 import { decide, assertModeForHost, parseUnattendedGrant, allowsUnattendedMode, formatUnattendedNotice } from '../src/permissions.ts'
 import { Agent } from '../src/agent.ts'
+import * as sdk from '../src/sdk.ts'
 import { advisorIdentity } from '../core/advisor.ts'
 import { formatMcpToolResult } from '../core/mcp-tool.ts'
 
@@ -226,13 +227,20 @@ import {
 import { buildSystemPrompt } from '../src/system-prompt.ts'
 import {
   applyProfileBlock,
+  applyRecentBlock,
   collectProfileFacts,
+  collectRecentActivity,
   ensureUserProfile,
+  refreshRecentActivity,
   regenerateUserProfile,
   renderProfile,
+  renderRecentBlock,
   userProfilePath,
   BLOCK_BEGIN,
   BLOCK_END,
+  RECENT_BEGIN,
+  RECENT_END,
+  RECENT_AT,
 } from '../src/user-profile.ts'
 import { startWebServer as startGeiniWebServer, openWorkspaceFolder } from '../src/web-server.ts'
 import { FolderLimitError, copyFolder, inspectFolder } from '../src/folder-import.ts'
@@ -313,7 +321,7 @@ import {
 import { parseArgs, runMemoryCommand } from '../src/cli.ts'
 import { runBuiltinHooks } from '../src/builtin-hooks.ts'
 import { evaluateCommand, guardToolUse, isTerminalGuardAction, resolveGuardVerdict } from '../core/guard.ts'
-import { normalizeSandbox, formatSandboxNotice, formatSeatbeltProfile, matchNetworkCommand } from '../core/sandbox.ts'
+import { normalizeSandbox, formatSandboxNotice, formatSeatbeltProfile, matchNetworkCommand, sandboxRefusal, sandboxReport } from '../core/sandbox.ts'
 import { bwrapArgv, wrapWithSandbox, detectSandbox, seatbeltTmpDirs } from '../src/sandbox.ts'
 import { decide as coreDecide, authorize as coreAuthorize, PermissionError } from '../core/permissions.ts'
 import { auditRequestProvenance } from '../core/provenance.ts'
@@ -2323,6 +2331,9 @@ await check('web ui: /api/recall 只读白名单，读入后写进当前会话',
     const state = await (await fetch(`${server.url}/api/state`)).json()
     assert.equal(state.app?.version, APP_VERSION, '/api/state 带当前版本号')
     assert.equal(state.app?.name, APP_NAME)
+    assert.ok(['off', 'auto', 'require'].includes(state.sandbox?.mode), '/api/state 带沙箱状态（Windows 上 require 的拒绝文案依赖它）')
+    assert.equal(typeof state.sandbox?.available, 'boolean')
+    assert.equal(typeof state.sandbox?.refusal, 'string')
     const versionPayload = await (await fetch(`${server.url}/api/version`)).json()
     assert.equal(versionPayload.version, APP_VERSION, '/api/version 带当前版本号')
     const detail = await (await fetch(`${server.url}/api/session?id=${state.sessionId}`)).json()
@@ -9530,6 +9541,138 @@ await check('user profile: ensure creates the file once and keeps it afterwards'
   const third = await regenerateUserProfile({ cwd: dir, file, probe: false })
   assert.equal(third.keptManual, true)
   assert.match(await readFile(file, 'utf8'), /保留这段手写内容/)
+})
+
+await check('user profile: 近期活动层统计近 14 天工作区、进行中 Space 与命令偏好变化', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-recent-'))
+  try {
+    const DAY = 24 * 3600 * 1000
+    const now = Date.parse('2026-12-26T12:00:00.000Z')
+    const wsA = path.join(base, 'ws-a')
+    const wsB = path.join(base, 'ws-b')
+    await mkdir(path.join(wsA, '.geini', 'spaces', 'upgrade'), { recursive: true })
+    await mkdir(wsB, { recursive: true })
+    await writeFile(
+      path.join(wsA, '.geini', 'spaces', 'upgrade', 'space.json'),
+      JSON.stringify({ id: 'upgrade', name: 'geini 升级', goal: '落地 P1', projects: [], createdAt: now - 3 * DAY, updatedAt: now - 2 * 3600e3 }),
+    )
+    const projectsRoot = path.join(base, 'home', 'projects')
+    const projA = path.join(projectsRoot, 'ws-a-abc')
+    const projB = path.join(projectsRoot, 'ws-b-def')
+    await mkdir(path.join(projA, 'sessions'), { recursive: true })
+    await mkdir(path.join(projB, 'sessions'), { recursive: true })
+    await writeFile(path.join(projA, 'workspace.json'), JSON.stringify({ workspace: wsA }))
+    await writeFile(path.join(projB, 'workspace.json'), JSON.stringify({ workspace: wsB }))
+    const recentFile = path.join(projA, 'sessions', 'recent.jsonl')
+    const prevFile = path.join(projB, 'sessions', 'prev.jsonl')
+    const line = (ts, role, content) => JSON.stringify({ ts, type: 'message', message: { role, content } })
+    await writeFile(
+      recentFile,
+      [
+        line('2026-12-25T10:00:00.000Z', 'user', '/skill review'),
+        line('2026-12-25T10:00:05.000Z', 'user', '普通消息'),
+        line('2026-12-25T10:00:10.000Z', 'assistant', [{ type: 'tool_use', name: 'Bash', input: { command: 'node test/verify.ts' } }]),
+      ].join('\n') + '\n',
+    )
+    await writeFile(
+      prevFile,
+      [
+        line('2026-12-05T10:00:00.000Z', 'user', '/memory list'),
+        line('2026-12-05T10:00:10.000Z', 'assistant', [{ type: 'tool_use', name: 'Bash', input: { command: 'git status' } }]),
+      ].join('\n') + '\n',
+    )
+    await utimes(recentFile, new Date(now - 25 * 3600e3), new Date(now - 25 * 3600e3))
+    await utimes(prevFile, new Date('2026-12-05T12:00:00.000Z'), new Date('2026-12-05T12:00:00.000Z'))
+
+    const activity = await collectRecentActivity({ cwd: wsB, now, projectsRoot })
+    assert.equal(activity.workspaces.length, 1, '只有近 14 天有会话的工作区算近期活跃')
+    assert.equal(activity.workspaces[0].path, wsA)
+    assert.equal(activity.workspaces[0].sessions, 1)
+    assert.equal(activity.spaces.length, 1)
+    assert.equal(activity.spaces[0].name, 'geini 升级')
+    assert.equal(activity.spaces[0].goal, '落地 P1')
+
+    const block = renderRecentBlock(activity)
+    assert.ok(block.startsWith(RECENT_BEGIN) && block.endsWith(RECENT_END))
+    assert.match(block, /## 近期活动（近 14 天，截至 2026-12-26）/)
+    assert.match(block, /来源：`~\/\.geini\/projects\/\*\/sessions` 会话文件修改时间/)
+    assert.match(block, /## 近期工作区[\s\S]*近 14 天 1 个会话（最近 2026-12-25）/)
+    assert.match(block, /进行中的事项（Space；共 1 个[\s\S]*geini 升级 — 落地 P1/)
+    assert.match(block, /\/skill 1（前 14 天 0，新增）/)
+    assert.match(block, /近 14 天不再出现：\/memory/)
+    assert.match(block, /node 1（前 14 天 0，新增）/)
+    assert.match(block, /git/)
+    assert.doesNotMatch(block, /geini:profile:begin/, '近期活动是独立段，不依赖稳定事实段')
+
+    const manual = `手写偏好：回答用中文\n\n${BLOCK_BEGIN}\n## 用户环境\n- x\n${BLOCK_END}\n手写注脚\n`
+    const inserted = applyRecentBlock(manual, block)
+    assert.match(inserted, /手写偏好：回答用中文/)
+    assert.match(inserted, /手写注脚/)
+    assert.ok(inserted.indexOf(RECENT_BEGIN) < inserted.indexOf(BLOCK_END), '旧档案没有 recent 标记时插在 profile 段结束前')
+    const newer = block.replace('截至 2026-12-26', '截至 2027-01-09')
+    const replaced = applyRecentBlock(inserted, newer)
+    assert.equal(replaced.match(/geini:profile:recent:begin/g).length, 1)
+    assert.equal(replaced.match(/geini:profile:recent:end/g).length, 1)
+    assert.match(replaced, /截至 2027-01-09/)
+    assert.doesNotMatch(replaced, /截至 2026-12-26/)
+    assert.match(replaced, /手写偏好：回答用中文/)
+    assert.match(replaced, /手写注脚/)
+
+    // refreshRecentActivity：缺失不建、首次刷新、5 分钟内跳过、force 覆盖同一段。
+    const file = path.join(base, 'home', 'USER.md')
+    const missing = await refreshRecentActivity({ cwd: wsB, now, file, projectsRoot })
+    assert.equal(missing.refreshed, false)
+    assert.equal(missing.reason, 'missing')
+    assert.equal(existsSync(file), false, '没有 USER.md 时不自动创建（创建仍归在 ensureUserProfile）')
+    await writeFile(file, manual)
+    const first = await refreshRecentActivity({ cwd: wsB, now, file, projectsRoot })
+    assert.equal(first.refreshed, true)
+    let text = await readFile(file, 'utf8')
+    assert.match(text, /## 用户环境\n- x/, '稳定事实段原样保留')
+    assert.match(text, /手写偏好：回答用中文/)
+    assert.match(text, /手写注脚/)
+    assert.match(text, /## 近期活动（近 14 天/)
+    assert.equal(text.match(/geini:profile:recent:begin/g).length, 1)
+    const second = await refreshRecentActivity({ cwd: wsB, now: now + 60_000, file, projectsRoot })
+    assert.equal(second.refreshed, false)
+    assert.equal(second.reason, 'fresh')
+    const third = await refreshRecentActivity({ cwd: wsB, now: now + 60_000, file, projectsRoot, force: true })
+    assert.equal(third.refreshed, true)
+    text = await readFile(file, 'utf8')
+    assert.equal(text.match(/geini:profile:recent:begin/g).length, 1)
+    assert.equal(text.match(/geini:profile:recent:end/g).length, 1)
+    assert.ok(text.includes(new Date(now + 60_000).toISOString()), '刷新后写新的时间戳')
+    assert.match(text, new RegExp(RECENT_AT.source))
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 200 })
+  }
+})
+
+await check('profile: 内置 cron profile-refresh 刷新 USER.md 近期活动段', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-profile-cron-'))
+  const home = path.join(base, 'home')
+  await mkdir(home, { recursive: true })
+  const file = path.join(home, 'USER.md')
+  await writeFile(file, '# 手写偏好\n回答用中文\n')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
+  const env: any = { ...process.env, GEINI_HOME: home }
+  delete env.GEINI_CONFIG_FILE
+  const run = (...args) => spawnSync(process.execPath, [bin, ...args], { env, cwd: base, encoding: 'utf8', timeout: 60_000 })
+  try {
+    const added = run('cron', 'add', '--id', 'profile', '--schedule', 'daily 03:00', '--kind', 'profile-refresh')
+    assert.equal(added.status, 0, `${added.stdout ?? ''}${added.stderr ?? ''}`)
+    assert.match(`${added.stdout ?? ''}${added.stderr ?? ''}`, /profile-refresh/)
+    const ran = run('cron', 'run', 'profile')
+    assert.equal(ran.status, 0, `${ran.stdout ?? ''}${ran.stderr ?? ''}`)
+    assert.match(`${ran.stdout ?? ''}${ran.stderr ?? ''}`, /画像近期活动已刷新/)
+    const text = await readFile(file, 'utf8')
+    assert.match(text, /# 手写偏好/)
+    assert.match(text, /回答用中文/)
+    assert.match(text, /geini:profile:recent:begin/)
+    assert.match(text, /## 近期活动（近 14 天/)
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 200 })
+  }
 })
 
 await check('system prompt: AGENTS.md from workspace, USER.md from ~/.geini', async () => {
@@ -21144,10 +21287,81 @@ await check('sandbox: mode and network are validated, and off stays quiet', () =
   assert.match(formatSandboxNotice({ mode: 'off', source: 'job' }), /不受沙箱约束/)
   assert.match(formatSandboxNotice({ mode: 'auto', available: true, backend: 'bwrap' }), /bwrap 已启用/)
 
-  // 要求隔离却拿不到：说清不可用，并且承认命令会以无隔离方式执行（不能假装有边界）。
+  // 要求隔离却拿不到：require 不降级——说清 Bash 会被拒绝并给出解除办法；auto 才承认无隔离执行。
   const missing = formatSandboxNotice({ mode: 'require', available: false, reason: 'Windows 未提供文件系统级隔离' })
   assert.match(missing, /不可用/)
-  assert.match(missing, /命令将以无隔离方式执行/)
+  assert.match(missing, /Bash 命令将被拒绝/)
+  assert.match(missing, /--no-sandbox/, '必须告诉人怎么解除拒绝')
+  assert.equal(missing.includes('无隔离方式执行'), false, 'require 不能声称还会无隔离执行')
+  const degradedAuto = formatSandboxNotice({ mode: 'auto', available: false, reason: '未找到 bwrap' })
+  assert.match(degradedAuto, /命令将以无隔离方式执行/)
+})
+
+await check('sandbox: mode=require refuses Bash when no backend is available (Windows gap is fail-closed)', async () => {
+  const unavailable = {
+    mode: 'require',
+    network: 'host',
+    backend: 'none',
+    available: false,
+    degraded: true,
+    reason: 'Windows 未提供文件系统级隔离（需要原生 API 或容器）',
+    source: 'config',
+  }
+  // 只有 require 且后端不可用才拒绝；off / auto / 后端可用都放行。
+  assert.equal(sandboxRefusal({ mode: 'off', available: false }, 'Bash'), '')
+  assert.equal(sandboxRefusal({ mode: 'auto', available: false }, 'Bash'), '')
+  assert.equal(sandboxRefusal({ mode: 'require', available: true, backend: 'bwrap' }, 'Bash'), '')
+  assert.equal(sandboxRefusal(null, 'Bash'), '')
+  const refusal = sandboxRefusal(unavailable, 'Bash')
+  assert.match(refusal, /已拒绝 Bash/)
+  assert.match(refusal, /sandbox\.mode=require/)
+  assert.match(refusal, /Windows 未提供文件系统级隔离/)
+  assert.match(refusal, /--no-sandbox/)
+  assert.match(refusal, /sandbox\.mode 调成 auto/)
+  assert.match(refusal, /Windows 暂无内置的沙箱后端/)
+
+  // Web /api/state 用的报告：带上降级、原因与拒绝文案。
+  const report = sandboxReport(unavailable)
+  assert.equal(report.mode, 'require')
+  assert.equal(report.available, false)
+  assert.equal(report.degraded, true)
+  assert.match(report.notice, /Bash 命令将被拒绝/)
+  assert.match(report.refusal, /已拒绝 Bash/)
+  assert.equal(sandboxReport({ mode: 'off' }).refusal, '')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sandbox-require-'))
+  try {
+    const marker = path.join(dir, 'marker.txt')
+    const directMarker = path.join(dir, 'direct.txt')
+    const session = new Session(dir)
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', sandbox: { mode: 'require' } },
+      sandbox: unavailable,
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      ask: async () => 'y',
+    })
+    await agent.init()
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'sbx-1', name: 'Bash', input: { command: 'echo ran> marker.txt' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    ])
+    await agent.send('跑个命令')
+    assert.equal(existsSync(marker), false, 'require 拿不到隔离时命令不能真的执行')
+    const results = (await readSessionFile(session.file)).filter(event => event.type === 'ledger' && event.event === 'tool_result')
+    assert.equal(results.at(-1).blockedBy, 'sandbox', '拒绝的归属要记成 sandbox，不能混进权限或重复失败')
+    assert.match(String(results.at(-1).error ?? ''), /已拒绝 Bash/)
+
+    // 工具层兜底：不经过 Agent.runTool 的直接调用同样拒绝。
+    const direct = await executeTool('Bash', { command: 'echo ran> direct.txt' }, { cwd: dir, sandbox: unavailable })
+    assert.match(direct, /已拒绝 Bash/)
+    assert.equal(existsSync(directMarker), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })
 
 await check('ledger: sandbox verdict is recorded once per session and shown in why', async () => {
@@ -23649,6 +23863,182 @@ await check('assistant: Route 按依赖分批派发，上游结论传给下游�
   }
 })
 
+await check('sop: 模板校验、阶段展开与 approve 判定', async () => {
+  const { normalizeSop, expandSopTasks, isGateApproved, renderSopRunReport, sopRunStatus } = await import('../core/assistant/sop.ts')
+  const good = normalizeSop({
+    name: 'release',
+    description: '发布流程',
+    stages: [
+      { id: 'scout', goal: '侦察', acceptance: '列出改动点', read_only: true },
+      { id: 'impl', goal: '实现', acceptance: '测试通过', gate: 'verify', agent: 'coder' },
+      { id: 'ship', goal: '收尾', acceptance: '生成说明', gate: 'approve' },
+    ],
+  })
+  assert.deepEqual(good.errors, [])
+  assert.equal(good.sop.stages.length, 3)
+  assert.equal(good.sop.stages[1].gate, 'verify')
+  assert.equal(good.sop.stages[0].gate, null)
+  assert.equal(good.sop.stages[0].readOnly, true)
+
+  const tasks = expandSopTasks(good.sop, { input: '只改文档' })
+  assert.deepEqual(tasks.map(task => task.dependsOn), [[], ['scout'], ['impl']], '阶段按声明顺序串成依赖链')
+  assert.match(tasks[0].context, /只改文档/)
+  assert.match(tasks[2].context, /只改文档/)
+
+  assert.ok(normalizeSop({ name: 'x', stages: [] }).errors.some(msg => /至少需要一个 stages/.test(msg)))
+  assert.ok(normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g' }] }).errors.some(msg => /缺少 acceptance/.test(msg)))
+  assert.ok(normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c', gate: 'auto' }] }).errors.some(msg => /gate 只能是 verify 或 approve/.test(msg)))
+  assert.ok(
+    normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c' }, { id: 'a', goal: 'h', acceptance: 'd' }] }).errors.some(msg => /重复/.test(msg)),
+  )
+  assert.ok(
+    normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c', depends_on: ['b'] }] }).errors.some(msg => /固定按声明顺序串行/.test(msg)),
+  )
+  assert.equal(normalizeSop('nope').sop, null)
+
+  for (const yes of ['y', 'Y', 'yes', 'a', 'always', '是', '批准', '继续']) assert.equal(isGateApproved(yes), true, yes)
+  for (const no of ['', 'n', 'no', 'stop', '拒绝', null, undefined]) assert.equal(isGateApproved(no), false, String(no))
+
+  assert.equal(sopRunStatus([{ status: 'completed' }, { status: 'completed' }]), 'completed')
+  assert.equal(sopRunStatus([{ status: 'completed' }, { status: 'skipped' }]), 'blocked')
+  assert.equal(sopRunStatus([{ status: 'failed' }, { status: 'skipped' }]), 'failed')
+  const text = renderSopRunReport({
+    sop: 'release',
+    status: 'blocked',
+    recordPath: '/tmp/rec.json',
+    stages: [
+      { id: 'scout', status: 'completed', project: 'p', summary: 'ok' },
+      { id: 'impl', status: 'completed', gate: 'verify', gateResult: 'fail' },
+      { id: 'ship', status: 'skipped', gate: 'approve', note: '已停在阶段 impl：verify 闸门未通过' },
+    ],
+  })
+  assert.match(text, /SOP「release」blocked：3 个阶段，完成 2/)
+  assert.match(text, /- \[impl\] completed；闸门 verify=fail/)
+  assert.match(text, /- \[ship\] skipped；闸门 approve 未执行/)
+  assert.match(text, /运行记录：\/tmp\/rec\.json/)
+  assert.match(text, /不会自动重放/)
+})
+
+await check('assistant: Sop 工具逐阶段派发、verify/approve 闸门与运行记录', async () => {
+  const { enterAssistant, uninstallAssistantTools, ROUTER_TOOLS, ROUTER_ONLY_TOOLS } = await import('../src/assistant.ts')
+  assert.ok(ROUTER_TOOLS.includes('Sop') && ROUTER_ONLY_TOOLS.has('Sop'), 'Sop 是 Router 专属工具')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sop-'))
+  const sopsDir = path.join(dir, '.geini', 'sops')
+  await mkdir(sopsDir, { recursive: true })
+  await writeFile(path.join(dir, 'evidence.txt'), 'verified line one\nsecond line\n')
+  await writeFile(
+    path.join(sopsDir, 'release-check.json'),
+    JSON.stringify({
+      name: 'release-check',
+      description: '发布前检查',
+      stages: [
+        { id: 'scout', goal: '只读侦察改动点', acceptance: '列出改动点', read_only: true },
+        { id: 'impl', goal: '实施改动', acceptance: 'evidence.txt 里写着 verified line one', gate: 'verify' },
+        { id: 'ship', goal: '收尾并写发布说明', acceptance: '生成发布说明', gate: 'approve' },
+      ],
+    }),
+  )
+  await writeFile(
+    path.join(sopsDir, 'verify-fail.json'),
+    JSON.stringify({
+      name: 'verify-fail',
+      stages: [
+        { id: 'a', goal: '做 A', acceptance: '证据不足的声明', gate: 'verify' },
+        { id: 'b', goal: '做 B', acceptance: '做完了' },
+      ],
+    }),
+  )
+  await writeFile(path.join(sopsDir, 'bad.json'), JSON.stringify({ name: 'bad', stages: [{ id: 'a', goal: '缺验收' }] }))
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const state = await enterAssistant(agent)
+    const seen = []
+    state.spawnWorker = async (task, options) => {
+      seen.push({ id: task.id, context: task.context, results: { ...options.results } })
+      return { ok: true, text: `done ${task.id}` }
+    }
+    let verifierCalls = 0
+    agent.ctx.spawnSubAgent = async () => {
+      verifierCalls += 1
+      return JSON.stringify({
+        verdict: 'pass',
+        summary: '文件里确有该行',
+        evidence: [{ file: 'evidence.txt', line: 1, quote: 'verified line one' }],
+      })
+    }
+
+    const listing = await executeTool('Sop', { action: 'list' }, agent.ctx)
+    assert.match(listing, /release-check \[\.geini\/sops\] 3 个阶段 — 发布前检查/)
+    assert.match(listing, /bad \[\.geini\/sops\] 模板有误：.*缺少 acceptance/)
+
+    const shown = await executeTool('Sop', { action: 'show', name: 'release-check' }, agent.ctx)
+    assert.match(shown, /1\. \[scout\] 只读侦察改动点/)
+    assert.match(shown, /gate=verify/)
+    assert.match(shown, /验收：evidence\.txt 里写着 verified line one/)
+
+    const report = await executeTool('Sop', { action: 'run', name: 'release-check', input: '只改文档' }, agent.ctx)
+    assert.deepEqual(seen.map(item => item.id), ['scout', 'impl', 'ship'], '阶段严格按声明顺序逐个派发')
+    assert.match(seen[0].context, /只改文档/, 'run input 并入每个阶段 context')
+    assert.match(seen[1].results.scout, /done scout/, '后一阶段拿到上一阶段结论')
+    assert.equal(verifierCalls, 1, '只有带 verify 闸门的阶段会调用 Verify')
+    assert.match(report, /SOP「release-check」completed：3 个阶段，完成 3/)
+    assert.match(report, /\[impl\] completed.*闸门 verify=pass/)
+    assert.match(report, /\[ship\] completed.*闸门 approve=approved/)
+    const runFiles = (await readdir(path.join(sopsDir, 'runs'))).filter(name => name.endsWith('.json'))
+    assert.equal(runFiles.length, 1)
+    const record = JSON.parse(await readFile(path.join(sopsDir, 'runs', runFiles[0]), 'utf8'))
+    assert.equal(record.sop, 'release-check')
+    assert.equal(record.status, 'completed')
+    assert.equal(record.input, '只改文档')
+    assert.equal(record.stages[1].gateResult, 'pass')
+    assert.equal(record.stages[2].gateResult, 'approved')
+    assert.ok(record.stages[1].verification.overall === 'pass')
+
+    // approve 被拒：停在 ship 之前的确认，ship 已经跑完才问，所以只有后续阶段被跳过——这里用后置阶段验证被跳过。
+    await writeFile(
+      path.join(sopsDir, 'approve-stop.json'),
+      JSON.stringify({
+        name: 'approve-stop',
+        stages: [
+          { id: 'first', goal: '第一步', acceptance: '完成第一步', gate: 'approve' },
+          { id: 'second', goal: '第二步', acceptance: '完成第二步' },
+        ],
+      }),
+    )
+    agent.ask = async () => 'n'
+    const blocked = await executeTool('Sop', { action: 'run', name: 'approve-stop' }, agent.ctx)
+    assert.match(blocked, /SOP「approve-stop」blocked：2 个阶段，完成 1/)
+    assert.match(blocked, /闸门 approve=rejected/)
+    assert.match(blocked, /\[second\] skipped.*已停在阶段 first/)
+    assert.equal(seen.filter(item => item.id === 'second').length, 0, 'approve 未批准后下游阶段不再派发')
+
+    // verify 不通过：下游跳过，运行记录标 blocked。
+    agent.ctx.spawnSubAgent = async () => JSON.stringify({ verdict: 'fail', summary: '没有证据', evidence: [] })
+    const failed = await executeTool('Sop', { action: 'run', name: 'verify-fail' }, agent.ctx)
+    assert.match(failed, /SOP「verify-fail」blocked：2 个阶段，完成 1/)
+    assert.match(failed, /闸门 verify=fail/)
+    assert.match(failed, /\[b\] skipped/)
+
+    await assert.rejects(() => executeTool('Sop', { action: 'run', name: 'no-such-sop' }, agent.ctx), /找不到 SOP「no-such-sop」/)
+    await assert.rejects(() => executeTool('Sop', { action: 'run', name: 'bad' }, agent.ctx), /缺少 acceptance/)
+    await assert.rejects(() => executeTool('Sop', { action: 'run' }, agent.ctx), /需要 name/)
+    await assert.rejects(() => executeTool('Sop', { action: 'run', name: '../escape' }, agent.ctx), /SOP 名称不合法/)
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 200 })
+  }
+})
+
 await check('assistant: 上游失败时下游跳过，并发受上限约束，长结论落盘', async () => {
   const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-assistant-skip-'))
@@ -24492,6 +24882,135 @@ await check('permissions: every Agent host gates elevated modes or is explicitly
   // 名单不能腐化：豁免了却不再构造 Agent 的文件要清掉。
   for (const name of exempt.keys()) {
     assert.ok(hosts.includes(name), `豁免名单里的 ${name} 已不再构造 Agent`)
+  }
+})
+
+await check('sdk: exports 映射指向真实存在入口，门面导出齐全', async () => {
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(pkg.main, 'src/sdk.ts')
+  assert.equal(pkg.exports['.'], './src/sdk.ts')
+  assert.equal(pkg.exports['./sdk'], './src/sdk.ts')
+  assert.equal(pkg.exports['./core/*'], './core/*')
+  const repoRoot = fileURLToPath(new URL('../', import.meta.url))
+  for (const target of Object.values(pkg.exports as Record<string, string>)) {
+    assert.ok(existsSync(path.resolve(repoRoot, target.replace(/\*$/, 'memory.ts'))), `exports 目标不存在：${target}`)
+  }
+  for (const name of ['Agent', 'Session', 'createRuntime', 'shutdownRuntime', 'loadConfig', 'createHostAgent']) {
+    assert.ok(name in sdk, `sdk 缺少导出 ${name}`)
+  }
+  // 门面导出必须是同一实现，不能另起炉灶。
+  assert.equal(sdk.Agent, Agent)
+  assert.equal(sdk.Session, Session)
+  assert.equal(sdk.createRuntime, createRuntime)
+  assert.equal(sdk.shutdownRuntime, shutdownRuntime)
+  assert.equal(sdk.loadConfig, loadConfig)
+})
+
+await check('sdk: createHostAgent 一次装配可跑 mock、账本留痕无人值守、可 close', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-sdk-'))
+  const home = path.join(base, 'home')
+  const repoHome = process.env.GEINI_HOME
+  const repoConfig = process.env.GEINI_CONFIG_FILE
+  process.env.GEINI_HOME = home
+  process.env.GEINI_CONFIG_FILE = path.join(home, 'config.json')
+  const seen = []
+  let host = null
+  try {
+    host = await sdk.createHostAgent({
+      cwd: base,
+      config: { mock: true, model: 'mock', provider: 'openai', permissionMode: 'default' },
+      output: text => seen.push(text),
+    })
+    await host.send('inspect the workspace')
+    assert.ok(host.agent.messages.length >= 3, 'mock 应当完成一轮工具往返')
+    assert.ok(seen.join('\n').includes('Glob'), 'output 回调应收到工具进度')
+    const lastText = JSON.stringify(host.agent.messages.at(-1)?.content ?? '')
+    assert.match(lastText, /Offline run complete/, '最后一轮应产出助手回复')
+    const events = await readSessionFile(host.session.file)
+    const start = events.filter(event => event.type === 'ledger').find(event => event.event === 'turn_start')
+    assert.equal(start.unattended, true, 'SDK 默认按无人值守写入账本')
+    assert.deepEqual(start.unattendedGrant, [])
+    assert.ok((await Session.list(base)).includes(`${host.session.id}.jsonl`), '会话应落在 Session.list 可见处')
+    const hostId = host.session.id
+    const messageCount = host.agent.messages.length
+    await host.close()
+    host = null
+    const resumed = await sdk.createHostAgent({
+      cwd: base,
+      resume: hostId,
+      config: { mock: true, model: 'mock', provider: 'openai', permissionMode: 'default' },
+      output: () => {},
+    })
+    try {
+      assert.equal(resumed.session.id, hostId)
+      assert.equal(resumed.agent.messages.length, messageCount, 'resume 应恢复历史消息')
+    } finally {
+      await resumed.close()
+    }
+    await assert.rejects(
+      () => sdk.createHostAgent({ cwd: base, resume: 'no-such-session', config: { mock: true, model: 'mock', provider: 'openai' } }),
+      /找不到可恢复的会话/,
+    )
+  } finally {
+    if (host) await host.close().catch(() => {})
+    if (repoHome === undefined) delete process.env.GEINI_HOME
+    else process.env.GEINI_HOME = repoHome
+    if (repoConfig === undefined) delete process.env.GEINI_CONFIG_FILE
+    else process.env.GEINI_CONFIG_FILE = repoConfig
+    await rm(base, { recursive: true, force: true, maxRetries: 200 })
+  }
+})
+
+await check('sdk: 高权限模式默认被闸门拒绝，显式授权或交互宿主才放行', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-sdk-gate-'))
+  const home = path.join(base, 'home')
+  const repoHome = process.env.GEINI_HOME
+  const repoConfig = process.env.GEINI_CONFIG_FILE
+  process.env.GEINI_HOME = home
+  process.env.GEINI_CONFIG_FILE = path.join(home, 'config.json')
+  const quiet = { mock: true, model: 'mock', provider: 'openai' }
+  try {
+    const denied = sdk.createHostAgent({ cwd: base, config: { ...quiet, permissionMode: 'bypassPermissions' } })
+    await assert.rejects(() => denied, /geini sdk 运行在无人值守环境，不能使用 bypassPermissions/)
+    await assert.rejects(
+      () => sdk.createHostAgent({ cwd: base, config: { ...quiet, permissionMode: 'bypassPermissions' }, unattendedGrant: ['acceptEdits'] }),
+      /不能使用 bypassPermissions/,
+      'acceptEdits 不得放行 bypassPermissions',
+    )
+    await assert.rejects(
+      () => sdk.createHostAgent({ cwd: base, config: quiet, unattendedGrant: ['bypass'] }),
+      /无人值守授权里的模式无效/,
+      '授权笔误必须当场报错',
+    )
+    const granted = await sdk.createHostAgent({
+      cwd: base,
+      config: { ...quiet, permissionMode: 'bypassPermissions' },
+      unattendedGrant: ['bypassPermissions'],
+      output: () => {},
+    })
+    try {
+      assert.equal(granted.agent.mode, 'bypassPermissions')
+    } finally {
+      await granted.close()
+    }
+    const attended = await sdk.createHostAgent({
+      cwd: base,
+      config: { ...quiet, permissionMode: 'bypassPermissions' },
+      unattended: false,
+      ask: async () => 'n',
+      output: () => {},
+    })
+    try {
+      assert.equal(attended.agent.mode, 'bypassPermissions')
+    } finally {
+      await attended.close()
+    }
+  } finally {
+    if (repoHome === undefined) delete process.env.GEINI_HOME
+    else process.env.GEINI_HOME = repoHome
+    if (repoConfig === undefined) delete process.env.GEINI_CONFIG_FILE
+    else process.env.GEINI_CONFIG_FILE = repoConfig
+    await rm(base, { recursive: true, force: true, maxRetries: 200 })
   }
 })
 
@@ -26701,16 +27220,98 @@ await check('memory: 写入前检测语义冲突，冲突双方都进候选队�
     assert.equal(blocked.skipped[0].mirrored[0], mirror.id)
     assert.equal(queued.candidates.find(item => item.id === 'no-pnpm').status, 'pending', '新条目留在队列里等人裁决')
 
-    // 拒绝镜像候选就是裁决"旧的那条作废"；之后新条目才写得进去。
-    const retired = await reviewCandidates(dir, { reject: [mirror.id] })
-    assert.deepEqual(retired.retired, [{ id: mirror.id, scope: 'project', index: 1 }])
-    assert.equal((await loadProjectMemory(dir)).length, 0)
+    // 拒绝镜像候选就是裁决"旧的那条作废"：不删行，改写为失效元数据（写侧血缘），历史仍可查。
+    const retired = await reviewCandidates(dir, { reject: [mirror.id], now })
+    assert.equal(retired.retired[0].scope, 'project')
+    assert.equal(retired.retired[0].index, 1)
+    assert.equal(retired.retired[0].supersededBy, '不要用 pnpm 安装依赖', '取代者取队列里仍待审的新条目')
+    const rawAfter = await loadProjectMemory(dir)
+    assert.equal(rawAfter.length, 1, '作废不删行：原条目仍留在文件里')
+    assert.equal(rawAfter[0].text, '用 pnpm 安装依赖')
+    assert.equal(rawAfter[0].invalidAt, new Date(now).toISOString())
+    assert.equal(rawAfter[0].supersededBy, '不要用 pnpm 安装依赖')
+    const { loadMemory, memoryHistory } = await import('../src/memory.ts')
+    assert.equal((await loadMemory(dir)).length, 0, '失效条目不再出现在有效记忆里（注入/冲突检测都看不到）')
+    const history = await memoryHistory(dir)
+    assert.equal(history.length, 1, '过去为真：history 能看到被作废的条目')
+    assert.equal(history[0].supersededBy, '不要用 pnpm 安装依赖')
+    const memoryFileText = await readFile(projectMemoryFile(dir), 'utf8')
+    assert.match(memoryFileText, /<!-- geini-meta \{[^}]*"invalidAt"/, '失效元数据落盘为行尾 HTML 注释')
 
-    const accepted = await reviewCandidates(dir, { accept: ['no-pnpm'] })
+    const accepted = await reviewCandidates(dir, { accept: ['no-pnpm'], now })
     assert.deepEqual(accepted.accepted, ['no-pnpm'])
-    assert.match((await loadProjectMemory(dir))[0].text, /不要用 pnpm 安装依赖/)
+    const activeAfter = await loadMemory(dir)
+    assert.equal(activeAfter.length, 1, '旧条目失效后新条目不再被判冲突')
+    assert.match(activeAfter[0].text, /不要用 pnpm 安装依赖/)
+    assert.equal((await loadProjectMemory(dir)).length, 2, '文件里同时保留旧条目（历史）与新条目')
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await check('memory history: cli list/search 跳过已作废条目，history 展示取代关系与作废时间', async () => {
+  const { invalidateMemory, memoryHistory } = await import('../src/memory.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-memory-history-'))
+  const globalFile = globalMemoryFile()
+  try {
+    await addMemory(dir, '用 npm 安装依赖', { date: '2026-01-01' })
+    await addMemory(dir, '提交前运行测试', { date: '2026-01-02' })
+    const invalidated = await invalidateMemory(dir, 1, {
+      supersededBy: '不要用 npm 安装依赖',
+      invalidAt: '2026-12-04T00:00:00.000Z',
+    })
+    assert.equal(invalidated.supersededBy, '不要用 npm 安装依赖')
+
+    const chunks = []
+    const run = async argv => {
+      chunks.length = 0
+      const opts = parseArgs(['memory', ...argv, '--cwd', dir])
+      assert.equal(await runMemoryCommand(opts, chunk => chunks.push(String(chunk))), 0)
+      return chunks.join('')
+    }
+
+    const listing = await run(['list'])
+    assert.doesNotMatch(listing, /用 npm 安装依赖/, '已作废条目不再出现在 list 里')
+    assert.match(listing, /2\. \[2026-01-02\] 提交前运行测试/, '有效条目的序号沿用原始行号，remove 才对得上')
+    assert.match(listing, /1 条已作废条目仍保留在文件中/)
+    assert.match(await run(['search', 'npm']), /\(no matches\)/, 'search 不命中已作废条目')
+    assert.match(await run(['search', '测试']), /提交前运行测试/)
+
+    const historyText = await run(['history'])
+    assert.match(historyText, /用 npm 安装依赖/)
+    assert.match(historyText, /作废于 2026-12-04T00:00:00\.000Z · 被「不要用 npm 安装依赖」取代/)
+    const historyJson = JSON.parse(await run(['history', '--json']))
+    assert.equal(historyJson.length, 1)
+    assert.equal(historyJson[0].scope, 'project')
+    assert.equal(historyJson[0].supersededBy, '不要用 npm 安装依赖')
+
+    // 只有 invalidAt、没有取代者（人工裁决作废）也要能显示，并且已过作废时间即失效。
+    await invalidateMemory(dir, 2, { invalidAt: '2026-12-05T00:00:00.000Z' })
+    const two = await run(['history'])
+    assert.match(two, /无明确取代者（人工裁决作废）/)
+    assert.equal((await memoryHistory(dir)).length, 2)
+    const { loadMemory } = await import('../src/memory.ts')
+    assert.equal((await loadMemory(dir, { now: Date.parse('2026-12-06T00:00:00.000Z') })).length, 0)
+    assert.equal((await loadMemory(dir, { now: Date.parse('2026-12-04T12:00:00.000Z') })).length, 1, '未到 invalidAt 前仍有效')
+    assert.equal(await existsOrNull(globalFile), null, '项目作用域作废不碰全局记忆')
+
+    // 显式 remove 仍按原始行号物理删除并写墓碑。
+    assert.match(await run(['remove', '1']), /Removed: 用 npm 安装依赖/)
+    assert.equal((await memoryHistory(dir)).length, 1, 'remove 只删掉指定的那一行')
+    assert.match(await run(['remove', '1']), /Removed: 提交前运行测试/)
+    assert.equal((await memoryHistory(dir)).length, 0)
+
+    async function existsOrNull(file) {
+      try {
+        return await readFile(file, 'utf8')
+      } catch {
+        // 文件不存在就是期望结果。
+        return null
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+    await rm(globalFile, { force: true })
   }
 })
 

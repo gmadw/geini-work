@@ -6,6 +6,7 @@ import path from 'node:path'
 import readline from 'node:readline'
 import { resolveRgPath, runRipgrep } from './ripgrep.ts'
 import { wrapWithSandbox } from './sandbox.ts'
+import { sandboxRefusal } from '../core/sandbox.ts'
 import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from './process-utils.ts'
 import { WEB_TOOLS } from './web-tools.ts'
 import { DB_TOOLS } from './db-tools.ts'
@@ -337,6 +338,9 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
 }
 
 async function bashTool(input, ctx) {
+  // 工具层兜底：不经过 Agent.runTool 的直接调用（子代理、脚本、测试）同样不能绕过 require。
+  const refused = sandboxRefusal(ctx?.sandbox, 'Bash')
+  if (refused) return refused
   const deadline = Number(ctx.deadline) || 0
   const remaining = deadline > 0 ? deadline - Date.now() : null
   if (remaining !== null && remaining <= 0) throw new Error('本轮墙钟预算已用尽，不再启动新的 Bash 命令')

@@ -139,12 +139,15 @@ const GRANT_HINTS = {
   repl: job => `REPL / TUI 只在终端里交互运行时才允许高权限；无人值守请改用 -p 并加 --allow-unattended ${job}`,
   web: () => 'geini web 绑定非 loopback 地址时不提供无人值守授权；请改用 loopback，或用 -p 并加 --allow-unattended',
   print: job => `本次运行加 --allow-unattended ${job}`,
+  sdk: job => `在宿主里显式传 unattendedGrant: ["${job}"]（createHostAgent 参数），或把 permissionMode 降回 default / plan`,
 }
 
 function grantHint(host, mode) {
   const key = /cron/i.test(host)
     ? 'cron'
-    : /acp/i.test(host)
+    : /sdk/i.test(host)
+      ? 'sdk'
+      : /acp/i.test(host)
       ? 'acp'
       : /子代理/.test(host)
         ? 'subagent'

@@ -3,6 +3,15 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { geiniPath } from './config.ts'
 import { collectProfileFacts } from './user-profile-facts.ts'
+import {
+  RECENT_AT,
+  RECENT_BEGIN,
+  RECENT_DAYS,
+  RECENT_END,
+  applyRecentBlock,
+  collectRecentActivity,
+  renderRecentBlock,
+} from './user-profile-recent.ts'
 
 // 用户档案跟着用户走：放在 ~/.geini 下，而不是工作区。
 export const PROFILE_FILE = 'USER.md'
@@ -11,6 +20,7 @@ export const BLOCK_END = '<!-- geini:profile:end -->'
 
 // 采集逻辑在 user-profile-facts.js；这里只负责渲染与落盘。
 export { collectProfileFacts, probeToolchain } from './user-profile-facts.ts'
+export { RECENT_AT, RECENT_BEGIN, RECENT_END, collectRecentActivity, renderRecentBlock, applyRecentBlock } from './user-profile-recent.ts'
 
 export function userProfilePath() {
   return geiniPath(PROFILE_FILE)
@@ -107,6 +117,9 @@ export function renderProfile(facts) {
   }
   lines.push(...tile('使用习惯（实测）', habit))
 
+  // 近期活动是动态层：整份重生时一并生成，平时由 refreshRecentActivity 单独刷新。
+  if (facts.recent) lines.push('', renderRecentBlock(facts.recent))
+
   lines.push(BLOCK_END)
   return lines.join('\n')
 }
@@ -138,14 +151,43 @@ export async function previewUserProfile({ cwd = process.cwd(), runtime = null, 
   return { file, existing, content: applyProfileBlock(existing, renderProfile(facts)), facts }
 }
 
-export async function regenerateUserProfile({ cwd = process.cwd(), runtime = null, file = userProfilePath(), probe = true }: any = {}) {
-  const { existing, content, facts } = await previewUserProfile({ cwd, runtime, probe, file })
+async function writeProfileAtomic(file, content) {
   const dir = path.dirname(file)
   const temp = path.join(dir, `.USER-${process.pid}-${randomUUID()}.tmp`)
   await mkdir(dir, { recursive: true })
   await writeFile(temp, content, { encoding: 'utf8', flag: 'wx' })
   await rename(temp, file)
+}
+
+export async function regenerateUserProfile({ cwd = process.cwd(), runtime = null, file = userProfilePath(), probe = true }: any = {}) {
+  const { existing, content, facts } = await previewUserProfile({ cwd, runtime, probe, file })
+  await writeProfileAtomic(file, content)
   return { file, content, facts, created: !existing.trim(), keptManual: Boolean(existing.trim()) }
+}
+
+// 只刷新“近期活动”段（动态层）：不重探工具链、不碰稳定事实段与段外手写区。
+// 档案还不存在时什么都不做（返回 reason:'missing'）；minIntervalMs 内刚刷过就跳过，除非 force。
+export async function refreshRecentActivity({
+  cwd = process.cwd(),
+  now = Date.now(),
+  file = userProfilePath(),
+  days = RECENT_DAYS,
+  minIntervalMs = 5 * 60 * 1000,
+  force = false,
+  projectsRoot,
+}: any = {}) {
+  const existing = await readProfileFile(file)
+  if (!existing.trim()) return { refreshed: false, reason: 'missing', file }
+  const begin = existing.indexOf(RECENT_BEGIN)
+  const end = existing.indexOf(RECENT_END)
+  if (!force && begin !== -1 && end > begin) {
+    const at = Date.parse(existing.slice(begin).match(RECENT_AT)?.[1] ?? '')
+    if (Number.isFinite(at) && now >= at && now - at < minIntervalMs) return { refreshed: false, reason: 'fresh', file }
+  }
+  const activity = await collectRecentActivity({ cwd, now, days, projectsRoot })
+  const content = applyRecentBlock(existing, renderRecentBlock(activity))
+  await writeProfileAtomic(file, content)
+  return { refreshed: true, file, content, activity }
 }
 
 export async function ensureUserProfile({ cwd = process.cwd(), runtime = null, file = userProfilePath() }: any = {}) {

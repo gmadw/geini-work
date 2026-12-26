@@ -5,7 +5,17 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { projectStateDir } from './config.ts'
-import { MEMORY_SCOPES, addMemory, loadGlobalMemory, loadMemory, loadProjectMemory, removeMemory, today } from './memory.ts'
+import {
+  MEMORY_SCOPES,
+  activeEntries,
+  addMemory,
+  invalidateMemory,
+  isEntryInvalid,
+  loadGlobalMemory,
+  loadMemory,
+  loadProjectMemory,
+  today,
+} from './memory.ts'
 import { validateMemoryText } from '../core/insights/guards.ts'
 import { normalizeMemoryKey } from '../core/insights/memory-rank.ts'
 import { findConflictingEntries } from '../core/insights/memory-conflict.ts'
@@ -56,19 +66,32 @@ export async function proposeCandidates(cwd, lessons, { now = Date.now() }: any 
   return { ...merged, pending: pendingCandidates(merged.state).length }
 }
 
-// 拒绝镜像候选就是裁决"热层里那条作废"：按语义 key 找到它在哪个作用域的第几条。
-async function retireMemoryText(cwd, text) {
+// 拒绝镜像候选就是裁决"热层里那条作废"：按语义 key 找到它在哪个作用域的第几条，
+// 不删行而是补 invalidAt / supersededBy 元数据（写侧血缘），历史仍可查。
+async function retireMemoryText(cwd, text, { supersededBy = '', now = Date.now() }: any = {}) {
   const key = normalizeMemoryKey(text)
   if (!key) return null
   for (const scope of MEMORY_SCOPES) {
-    const entries = scope === 'global' ? await loadGlobalMemory() : await loadProjectMemory(cwd)
-    const index = entries.findIndex(entry => normalizeMemoryKey(entry.text) === key)
+    const raw = scope === 'global' ? await loadGlobalMemory() : await loadProjectMemory(cwd)
+    const index = raw.findIndex(entry => normalizeMemoryKey(entry.text) === key && !isEntryInvalid(entry, now))
     if (index >= 0) {
-      await removeMemory(cwd, index + 1, { scope })
-      return { scope, index: index + 1 }
+      const updated = await invalidateMemory(cwd, index + 1, {
+        scope,
+        supersededBy,
+        invalidAt: new Date(now).toISOString(),
+        now,
+      })
+      return { scope, index: index + 1, supersededBy: updated.supersededBy ?? '', invalidAt: updated.invalidAt ?? '' }
     }
   }
   return null
+}
+
+// 谁取代了它：队列里还挂着的、与旧条目冲突的待审新条目（如果有）就是取代者。
+function findSuperseder(state, oldText) {
+  const pending = (state.candidates ?? []).filter(item => item.kind === 'lesson' && item.status === 'pending')
+  const hit = pending.find(item => findConflictingEntries(item.rule, [{ text: oldText }]).length > 0)
+  return hit?.rule ?? ''
 }
 
 export async function reviewCandidates(cwd, { accept = [], reject = [], reopen = [], note = '', now = Date.now() }: any = {}) {
@@ -129,7 +152,8 @@ export async function reviewCandidates(cwd, { accept = [], reject = [], reopen =
 
   for (const id of reject) {
     const candidate = state.candidates.find(item => item.id === id)
-    const retiredEntry = candidate?.kind === 'memory' ? await retireMemoryText(cwd, candidate.rule) : null
+    const supersededBy = candidate?.kind === 'memory' ? findSuperseder(state, candidate.rule) : ''
+    const retiredEntry = candidate?.kind === 'memory' ? await retireMemoryText(cwd, candidate.rule, { supersededBy, now }) : null
     // 拒绝镜像候选就是"这件事别再记"：墓碑让它无法被下一轮整固换个说法再提出来。
     if (candidate?.kind === 'memory') {
       await forgetText(cwd, candidateMemoryText(candidate), { date: today() })
@@ -169,7 +193,9 @@ export async function runMemoryReviewCommand(opts: any = {}) {
   if (result.rejected.length) lines.push(`已拒绝并停止注入：${result.rejected.join(', ')}`)
   if (result.reopened.length) lines.push(`已重新入队：${result.reopened.join(', ')}`)
   for (const item of result.retired) {
-    lines.push(`已从${item.scope === 'global' ? '全局' : '项目'}记忆移除第 ${item.index} 条（冲突裁决：旧条目作废）`)
+    const label = item.scope === 'global' ? '全局' : '项目'
+    const by = item.supersededBy ? `，由「${item.supersededBy}」取代` : ''
+    lines.push(`已作废${label}记忆第 ${item.index} 条（冲突裁决：旧条目不再注入${by}；保留历史，geini memory history 可查）`)
   }
   for (const item of result.skipped) {
     if (item.reason === 'conflict') {

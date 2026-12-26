@@ -4,6 +4,7 @@ import { describeRegistry, resolveProject } from '../core/assistant/registry.ts'
 import { openTodos } from '../core/assistant/loop.ts'
 import { renderRunsText } from '../core/assistant/runs.ts'
 import { listSpaces } from './spaces.ts'
+import { listSops } from './sop-store.ts'
 import { gitLog, gitStatus } from './versions.ts'
 import { loadGlobalMemory, loadProjectMemory } from './memory.ts'
 import { selectMemory } from '../core/insights/memory-rank.ts'
@@ -89,6 +90,13 @@ export function createPerceiveTool() {
       lines.push('', `## 事项（${spaces.length}）`)
       for (const space of spaces.slice(0, 12)) {
         lines.push(`- ${space.name}${space.goal ? `：${space.goal}` : ''}`)
+      }
+
+      const sops = await listSops(state.agent.cwd).catch(() => [])
+      lines.push('', `## SOP 模板（${sops.length}）`)
+      if (!sops.length) lines.push('- 无（在 .geini/sops/<name>.json 写模板）')
+      for (const sop of sops.slice(0, 12)) {
+        lines.push(sop.error ? `- ${sop.name} 模板有误：${sop.error}` : `- ${sop.name}（${sop.stages} 个阶段）${sop.description ? `：${sop.description}` : ''}`)
       }
 
       if (state.runs) {

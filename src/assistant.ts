@@ -9,6 +9,7 @@ import { createPerceiveTool, createRouteTool } from './assistant-tools.ts'
 import { createRouteManageTool } from './route-manage-tool.ts'
 import { createCronTool } from './cron-tool.ts'
 import { createSpaceTool } from './space-tool.ts'
+import { createSopTool } from './sop-tool.ts'
 import { createVersionTools } from './versions.ts'
 import { createAskGate, spawnWorker } from './assistant-worker.ts'
 import { boardForAgent } from './assistant-run-hub.ts'
@@ -17,6 +18,7 @@ import { describeRegistry } from '../core/assistant/registry.ts'
 import { openRoundBudget, observeBatch, roundRefusal } from '../core/assistant/budget.ts'
 import { renderStateBlock } from '../core/assistant/state.ts'
 import { listSpaces } from './spaces.ts'
+import { listSops } from './sop-store.ts'
 import { addEntry, badge, createTimeline } from '../core/assistant/timeline.ts'
 import { runGoalLoop } from './goal-loop.ts'
 import {
@@ -37,6 +39,7 @@ export const ROUTER_TOOLS = [
   'Route',
   'RouteManage',
   'Space',
+  'Sop',
   'CronCreate',
   'TodoWrite',
   'Memory',
@@ -47,13 +50,13 @@ export const ROUTER_TOOLS = [
 ]
 
 // 助理模式装进全局注册表的工具：普通模式的 Agent 不该看见它们。
-export const ROUTER_ONLY_TOOLS = new Set(['Perceive', 'Route', 'RouteManage', 'Space', 'CronCreate', 'VersionTrace', 'VersionRollback'])
+export const ROUTER_ONLY_TOOLS = new Set(['Perceive', 'Route', 'RouteManage', 'Space', 'Sop', 'CronCreate', 'VersionTrace', 'VersionRollback'])
 
 let installed = null
 
 export function installAssistantTools() {
   if (installed) return installed
-  const tools = [createPerceiveTool(), createRouteTool(), createRouteManageTool(), createCronTool(), createSpaceTool(), ...createVersionTools()]
+  const tools = [createPerceiveTool(), createRouteTool(), createRouteManageTool(), createCronTool(), createSpaceTool(), createSopTool(), ...createVersionTools()]
   for (const tool of tools) registerTool(tool)
   installed = tools
   return tools
@@ -293,11 +296,15 @@ export async function runAssistantTurn(agent, input, { maxCycles, onStop = null 
     const spaceNames = cycle.history.length === 0
       ? await listSpaces(agent.cwd).then(items => items.map(item => item.name)).catch(() => null)
       : undefined
+    const sopNames = cycle.history.length === 0
+      ? await listSops(agent.cwd).then(items => items.map(item => item.name)).catch(() => null)
+      : undefined
     const contextBlock = cycle.history.length === 0
       ? renderStateBlock({
           registry: state.registry,
           todos: agent.ctx.todos,
           spaces: spaceNames,
+          sops: sopNames,
           pendingCycle: carried ? incoming : null,
           runs: state.runs?.runs ?? [],
         })

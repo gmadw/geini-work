@@ -44,6 +44,7 @@ geini work 是一个零运行时依赖的编程智能体，把终端的高效、
 - [模型协议](#模型协议)
 - [浏览器工作台](#浏览器工作台)
 - [扩展能力](#扩展能力)
+- [嵌入为 SDK（二次开发）](#嵌入为-sdk二次开发)
 - [ACP、验证与顾问](#acp验证与顾问)
 - [Worktree 与定时任务](#worktree-与定时任务)
 - [安装与构建](#安装与构建)
@@ -318,6 +319,26 @@ Windows 启动时会检测 Git Bash 的真实路径，并写入智能体的环�
 
 `dir`、`type`、`findstr`、`2>nul`、`.cmd`、`.bat` 等命令会继续走 `cmd.exe`。没有 Git Bash 时保留窄范围兼容：`ls` 转换为 `dir`，管道末尾的 `tail` 由当前 Node 运行时处理。非 Windows 系统使用 `/bin/sh`。
 
+### 沙箱（sandbox）
+
+在 `~/.geini/config.json` 里配置（或命令行加 `--no-sandbox` 仅本次关闭）：
+
+```json
+{
+  "sandbox": { "mode": "require", "network": "host" }
+}
+```
+
+| `mode` | 后端可用 | 后端不可用 |
+| --- | --- | --- |
+| `off`（默认） | 不隔离 | 不隔离 |
+| `auto` | 用后端隔离（根只读，工作区与临时目录可写） | 启动提示写明「命令将以无隔离方式执行」 |
+| `require` | 用后端隔离 | **拒绝 `Bash`**：命令不启动，返回带原因与解除办法的错误，账本记 `blockedBy: "sandbox"` |
+
+后端：Linux 用 `bwrap`（启动前真的起一次最小沙箱做探测，部分发行版禁用非特权 user namespace 时会判为不可用），macOS 用系统自带的 `sandbox-exec`；sandbox 只包 `Bash` 的命令执行，文件工具仍由权限模式与路径边界把关。`network` 取 `host`（共享宿主网络）、`none`（断网）或 `ask`（断网，命中包安装/下载/远端操作等特征时改问一次人）。
+
+**Windows**：没有内核级的文件系统隔离后端，`detectSandbox()` 直接判为不可用。因此 Windows 上 `mode=require` 不会假装有边界，而是按 fail-closed 拒绝 `Bash`（`mode=auto` 会明确提示后无隔离执行，`off` 保持默认不隔离）。需要真正隔离时，请在 WSL2 或容器里运行 geini。`GET /api/state` 会带上 `sandbox` 字段（`mode` / `available` / `degraded` / `reason` / `notice` / `refusal`），Web 客户端与脚本据此识别当前机器的拒绝状态；启动提示与账本 `sandbox_verdict` 同样记录 `mode`、`available`、`degraded`。
+
 ## Agent 执行机制
 
 1. 处理用户输入和 `UserPromptSubmit` 钩子。
@@ -398,6 +419,29 @@ Router 使用 `Route` 下发任务详单：
 - **合并安全与重跑继承**：合并前若主工作区有未提交的已跟踪改动、处于 detached HEAD 或分支不存在，直接拒绝合并且不动现场；merge 冲突先 `merge --abort` 恢复原 HEAD 并报告 `conflict`，分支与 worktree 保留供处理冲突或改用 `apply_patch`；同一仓库合并串行加锁。`retry`/`continue` 会把已完成上游的 `handoff` 一并传给重跑/续做的下游。跨项目交接与 `patterns` 在简报里明确标注为「不可信证据」（不是更高优先级指令），下游只拿引用到的交接摘要与必要文件/补丁，在自己的工作区适配并跑自己的测试。长期经验沉淀仍需显式调用 `Space` 并写明来源。
 
 全权代理只扩展方案选择和安全审查，不提升工具权限，不自动批准高风险操作。未完成的助理闭环会保存，后续消息可以接续。
+
+### SOP 流程模板（`.geini/sops`）
+
+把固定流程沉淀成声明式模板，由 Router 用 `Sop` 工具执行：`.geini/sops/<name>.json`（或 `<name>/sop.json`，用户级 `~/.geini/sops` 兜底，项目级同名覆盖）。阶段按声明顺序线性串行，逐段走与 `Route` 相同的派发引擎，后一阶段拿得到上一阶段的结果与交接：
+
+```json
+{
+  "name": "release-check",
+  "description": "发布前检查",
+  "stages": [
+    { "id": "scout", "goal": "只读梳理本次改动与风险", "acceptance": "列出改动文件、风险点与需要跑的验证命令", "read_only": true },
+    { "id": "impl", "goal": "按侦察结论修复问题", "acceptance": "npm test 通过且改动覆盖风险点", "gate": "verify" },
+    { "id": "ship", "goal": "整理发布说明", "acceptance": "给出面向用户的变更说明", "gate": "approve" }
+  ]
+}
+```
+
+- 阶段字段：`id`、`goal`、`acceptance`（必填，Route 同款硬约束）、可选 `agent` / `project` / `model` / `context` / `constraints` / `files` / `notes` / `worktree` / `read_only` / `timeout_ms` / `retries` 等；不能写 `depends_on`（顺序就是依赖）。
+- `gate: "verify"`：阶段完成后用现有 `Verify` 工具核对 `acceptance`（fail-closed：只有总体结论 `pass` 才放行，后端不可用、证据不实或工作区被验证者改动都算未通过）。
+- `gate: "approve"`：阶段完成后向操作者确认（`y` 批准 / `n` 停止）；无人可问（`-p`、cron、Web 助理）或拒绝即停，剩余阶段标记 `skipped`，不会自动重放。
+- Router 工具：`Sop action="list" | "show" | "run"`（`run` 可带 `input` 并入每个阶段 context、`title`）。Perceive 与状态块会列出可用模板名。
+- 每次运行写运行记录 `<cwd>/.geini/sops/runs/<runId>.json`（每阶段状态、闸门结论、verify 摘录、交接），账本记 `sop_start` / `sop_stage` / `sop_end`。
+- 边界：SOP 只在当前回合同步执行，不支持 `run_in_background`；单阶段失败或闸门未过会停在该阶段，剩余阶段不会继续。`gate: approve` 依赖宿主的提问通道，非交互宿主按拒绝处理。
 
 ## 工具与权限
 
@@ -609,13 +653,35 @@ geini plugin remove <name>
 
 `geini profile` 会采集可验证的本机与使用信息，不采集凭据。自动生成的内容放在标记段内，保留段外手写内容。
 
+`USER.md` 的自动内容分两层：**稳定事实**（宿主/工具链/配置/常用工作区/使用习惯，`geini profile` 重算）与**近期活动**（近 14 天活跃工作区、当前与近期工作区里的事项 Space、命令偏好变化 vs 前 14 天，独立标记段 `geini:profile:recent`，带统计窗口与数据来源）。近期活动段只靠会话文件时间与消息、`.geini/spaces` 元数据推导，不重探工具链：会话结束时自动刷新（5 分钟内重复退出跳过），也可以 `geini cron add --schedule "daily 03:00" --kind profile-refresh` 定时刷新，或直接 `geini profile` 整份重生。Space 没有“已关闭”状态字段，超过 14 天未更新的事项会标注出来由读者判断。
+
 上下文压缩时被驱逐的消息原文仍保存在会话账本中，可用 `Recall` 按关键词回取。
 
 记忆注入时头部会写明优先级：本轮会话指令与项目指令（`AGENTS.md` / `GEINI.md`）永远压过存储记忆，冲突时按指令执行并说明这条记忆可能过期。
 
-跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。
+跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。作废不删行：旧条目改写行尾 `invalidAt` / `supersededBy` 元数据，记忆注入、冲突检测与搜索只看有效条目，`geini memory history` 可查看“过去什么为真”及取代关系，`geini memory remove` 才是物理删除。
 
 需要把 geini 记忆接入知识图谱时，项目内置的 `mcp/memory.mts`（服务器名 `memory`）直接读写 `~/.geini/memory-mcp.jsonl`，工具和 JSONL 格式与 MCP `server-memory` 兼容，无需额外安装 `@modelcontextprotocol/server-memory`。也可以用 `npm run memory:mirror` 或 `node scripts/memory-mirror.ts` 把项目/全局热冷层记忆（可选 opencode 图谱与会话记录）单向导出到该文件：转成 `{"type":"entity"|"relation",...}` JSONL，默认原子写到 `~/.geini/memory-mcp.jsonl`，不会改写 `memory.md`。`memory-mirror` 是整份原子替换，若同时用内置 `memory` 的写工具修改了图谱，再跑镜像会覆盖这些写入，除非加 `--keep-existing` 或关闭定时镜像。定时同步可用不跑模型的内置 cron 任务：`geini cron add --schedule "daily 03:00" --kind memory-mirror`，需要指定目标路径时加 `--out <jsonl>`；`--sessions`、`--session <id>` 等参数见 `node scripts/memory-mirror.ts --help`。
+
+## 嵌入为 SDK（二次开发）
+
+除命令行与浏览器工作台外，geini 可以作为库嵌入自己的宿主程序（Electron、IDE 插件、自研前端的后端）。入口是 `src/sdk.ts`，在 `package.json` 的 `exports` 里映射为 `geini-work`（`.` 与 `./sdk`）；直接引用源码路径 `import … from './src/sdk.ts'` 同样可用，零运行时依赖、Node ≥ 22.18 直接跑，无需构建。
+
+```ts
+import { createHostAgent } from './src/sdk.ts'
+
+// config 传 { mock: true } 可离线跑通；不传 ask 时所有询问按拒绝处理
+const host = await createHostAgent({ cwd: process.cwd(), config: { model: 'claude-sonnet-4-5' }, output: text => console.log(text) })
+try {
+  await host.send('解释 src/cli.ts 的入口流程')
+} finally {
+  await host.close() // 释放 MCP 客户端等 runtime 资源
+}
+```
+
+`createHostAgent` 只是一层便捷装配，等价于依次调用 `loadConfig` → `createRuntime` → `new Session` → `new Agent` → `agent.init()`。需要更细控制时直接组合这些底层出口：`Agent`、`Session`、`createRuntime` / `shutdownRuntime`、`loadConfig`。
+
+**稳定契约**：`src/sdk.ts` 导出的名字（`Agent`、`Session`、`createRuntime`、`shutdownRuntime`、`loadConfig`、`createHostAgent`）以及 `exports` 暴露的 `core/*` 平台无关内核按语义化版本维护；`src/` 下其余模块属于内部实现，升级时可能调整，请勿直接依赖。权限语义与 CLI 一致：默认 `unattended: true`，`acceptEdits` / `bypassPermissions` 这类高权限模式必须显式传 `unattendedGrant: ['acceptEdits']`，否则在创建任何资源前就抛错；交互宿主请显式传 `unattended: false` 并提供 `ask` 回调。
 
 ## ACP、验证与顾问
 
@@ -861,3 +927,4 @@ geini replay <session-id> --full
 - ACP stdio 未实现全部宿主扩展方法，具体以当前协议表为准。
 - 单文件可执行程序不内嵌 `web/` 静态资源。
 - Shell 自动选择针对常见命令形态；复杂或混合语法应显式使用 `shell:"git-bash"` 或 `shell:"cmd"`。
+- Windows 暂无内置沙箱后端：`sandbox.mode=require` 会 fail-closed 拒绝 `Bash`（不降级），`auto` 明确提示后无隔离执行；需要隔离请在 WSL2 或容器里运行。

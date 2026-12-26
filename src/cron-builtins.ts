@@ -1,6 +1,6 @@
 // 内置 cron 任务（不跑模型）的类型清单与建任务时的参数校验。
 
-export const BUILTIN_JOB_KINDS = ['memory-consolidate', 'memory-mirror', 'skill-propose']
+export const BUILTIN_JOB_KINDS = ['memory-consolidate', 'memory-mirror', 'skill-propose', 'profile-refresh']
 
 export function validateBuiltinJob({ kind, prompt, sessionId, out }) {
   if (kind !== null && !BUILTIN_JOB_KINDS.includes(kind)) {

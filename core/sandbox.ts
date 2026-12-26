@@ -8,7 +8,7 @@ export const SANDBOX_NETWORKS = ['host', 'ask', 'none']
 export const SANDBOX_MODE_HELP = {
   off: '不隔离（默认）',
   auto: '能隔离就隔离，不可用则降级并提示',
-  require: '必须隔离，不可用时不提供无人值守高权限',
+  require: '必须隔离；后端不可用时拒绝 Bash 命令（不降级）',
 }
 
 // 认不出的取值直接报错：把 "required"、"bwrap" 这类笔误静默当成 off，
@@ -47,7 +47,35 @@ export function formatSandboxNotice(status: any = {}) {
   }
   const where = `mode=${mode} · network=${status.network ?? 'host'}`
   if (status.available) return `[sandbox] ${status.backend} 已启用（${where}）`
-  return `[sandbox] 不可用：${status.reason || '没有可用的后端'}（${where}）；命令将以无隔离方式执行`
+  const reason = status.reason || '没有可用的后端'
+  // require 拿不到隔离时不能降级成"无隔离执行"：说清命令会被拒绝，并给出解除办法。
+  if (mode === 'require') {
+    return `[sandbox] 不可用：${reason}（${where}）；Bash 命令将被拒绝。把 sandbox.mode 改为 auto 可降级为无隔离执行，或本次启动加 --no-sandbox`
+  }
+  return `[sandbox] 不可用：${reason}（${where}）；命令将以无隔离方式执行`
+}
+
+// mode=require 的底线：后端不可用时拒绝启动命令，而不是静默跑在无隔离环境里。
+// Windows 没有内核级文件系统隔离（bwrap / sandbox-exec 均不可用），这条让 Windows 上的 require 也是诚实的。
+export function sandboxRefusal(status: any = {}, toolName = 'Bash') {
+  if (status?.mode !== 'require' || status?.available === true) return ''
+  const reason = status.reason || '没有可用的隔离后端'
+  return (
+    `[sandbox] 已拒绝 ${toolName}：sandbox.mode=require 要求必须隔离，但当前环境没有可用的沙箱后端（${reason}）。命令没有执行。` +
+    '改法：把 sandbox.mode 调成 auto（可用则隔离，不可用则明确提示后无隔离执行）或 off，或本次启动加 --no-sandbox；' +
+    'Linux 可安装 bwrap，macOS 使用系统自带的 sandbox-exec；Windows 暂无内置的沙箱后端，需要隔离请在 WSL2 或容器里运行 geini'
+  )
+}
+
+// 给 Web /api/state 与账本用的一份紧凑报告：不暴露内部检测缓存，只留人要看的事实。
+export function sandboxReport(status: any = {}) {
+  return {
+    ...sandboxSummary(status),
+    degraded: status.degraded === true,
+    reason: status.reason ?? '',
+    notice: formatSandboxNotice(status),
+    refusal: sandboxRefusal(status),
+  }
 }
 
 // 会联网的命令：`network: ask` 时把它们拦成"要人点头"。

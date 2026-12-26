@@ -1,16 +1,16 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-26T07:42:39.183Z
-扫描范围：387 个 JS 文件（bin / src / core / scripts / web / mcp / start.ts / start.ts）
+生成时间：2026-12-26T08:59:18.728Z
+扫描范围：396 个 JS 文件（bin / src / core / scripts / web / mcp / start.ts / start.ts）
 
 ## 结论
 
 - 运行时依赖：0（零依赖）
 - optionalDependencies：0
 - devDependencies：@types/node, typescript
-- Node 内置模块：20 个，共 350 处 import
-- core/ 文件：136 个，其中直接依赖 node: 的 0 个
-- 无直接 node: 导入的文件：254 个；Node 耦合文件：132 个
+- Node 内置模块：20 个，共 356 处 import
+- core/ 文件：137 个，其中直接依赖 node: 的 0 个
+- 无直接 node: 导入的文件：260 个；Node 耦合文件：135 个
 
 > 零依赖策略不变：加速用的 Rust/napi 产物属于可选构建物，不写进 `dependencies`；
 > 缺失时 CLI / Web 自动回退到纯 JS 实现。
@@ -19,7 +19,7 @@
 
 | 字段 | 值 |
 | --- | --- |
-| name / version | `geini work@3.0.0` |
+| name / version | `geini work@3.1.0` |
 | type | `module` |
 | engines.node | `>=22.18.0` |
 | bin | `geini` |
@@ -33,11 +33,11 @@
 
 | 模块 | 位置数 | 移植性 | 浏览器/安卓替代 | 用到的 API |
 | --- | ---: | --- | --- | --- |
-| `node:path` | 109 | **node-only** | POSIX path helpers in core | `basename`, `dirname`, `join`, `path`, `resolve`, `sep` |
-| `node:fs/promises` | 93 | **node-only** | OPFS / server RPC | `*`, `access`, `appendFile`, `chmod`, `constants`, `copyFile`, `lstat`, `mkdir`, `mkdtemp`, `open`, `readFile`, `readdir`, `readlink`, `realpath`, `rename`, `rm`, `stat`, `statfs`, `symlink`, `unlink`, `utimes`, `writeFile` |
+| `node:path` | 111 | **node-only** | POSIX path helpers in core | `basename`, `dirname`, `join`, `path`, `resolve`, `sep` |
+| `node:fs/promises` | 96 | **node-only** | OPFS / server RPC | `*`, `access`, `appendFile`, `chmod`, `constants`, `copyFile`, `lstat`, `mkdir`, `mkdtemp`, `open`, `readFile`, `readdir`, `readlink`, `realpath`, `rename`, `rm`, `stat`, `statfs`, `symlink`, `unlink`, `utimes`, `writeFile` |
 | `node:child_process` | 31 | **node-only** | Web Worker / server RPC | `execFile`, `execFileSync`, `spawn`, `spawnSync` |
+| `node:os` | 25 | **node-only** | navigator / server RPC | `homedir`, `hostname`, `os`, `tmpdir` |
 | `node:crypto` | 24 | partial | Web Crypto (crypto.randomUUID, subtle.digest) | `createHash`, `randomBytes`, `randomUUID` |
-| `node:os` | 24 | **node-only** | navigator / server RPC | `homedir`, `hostname`, `os`, `tmpdir` |
 | `node:fs` | 18 | **node-only** | OPFS / server RPC | `constants`, `copyFileSync`, `createReadStream`, `existsSync`, `mkdirSync`, `mkdtempSync`, `readFileSync`, `realpathSync`, `renameSync`, `rmSync`, `statSync`, `writeFileSync` |
 | `node:url` | 18 | partial | URL + import.meta.url | `fileURLToPath` |
 | `node:readline` | 7 | **node-only** | DOM input events | `emitKeypressEvents`, `readline` |
@@ -57,14 +57,14 @@
 ### 逐文件明细
 
 - `mcp/_lib/args.mts` — node:path:4
-- `mcp/_lib/file-lock.mts` — node:path:7, node:fs/promises:4, node:crypto:5, node:os:6
-- `mcp/_lib/memory-store.mts` — node:path:9, node:fs/promises:5, node:crypto:7, node:os:8, node:fs:6
+- `mcp/_lib/file-lock.mts` — node:path:7, node:fs/promises:4, node:os:6, node:crypto:5
+- `mcp/_lib/memory-store.mts` — node:path:9, node:fs/promises:5, node:os:8, node:crypto:7, node:fs:6
 - `mcp/_lib/sessions.mts` — node:path:8, node:fs/promises:5, node:os:7, node:fs:6, node:zlib:10
 - `mcp/_lib/symbols.mts` — node:path:4
 - `mcp/fs-map.mts` — node:path:5, node:fs/promises:4
 - `mcp/git.mts` — node:child_process:5
 - `mcp/http.mts` — node:net:5, node:dns/promises:6
-- `mcp/index.mts` — node:path:8, node:fs/promises:5, node:crypto:6, node:os:7
+- `mcp/index.mts` — node:path:8, node:fs/promises:5, node:os:7, node:crypto:6
 - `mcp/sysinfo.mts` — node:path:6, node:fs/promises:8, node:child_process:7, node:os:5
 - `mcp/text.mts` — node:fs/promises:4, node:crypto:5
 - `scripts/arch-check.ts` — node:path:5, node:fs/promises:4, node:url:6
@@ -77,7 +77,7 @@
 - `scripts/memory-eval.ts` — node:path:7, node:fs/promises:6, node:url:8
 - `scripts/memory-mirror.ts` — node:path:13, node:url:14
 - `scripts/phase3-ab-report.ts` — node:path:4, node:fs:3, node:url:6, node:process:5
-- `scripts/phase3-ab-worker.ts` — node:path:6, node:fs/promises:3, node:crypto:4, node:os:5, node:fs:62, node:url:8, node:process:7
+- `scripts/phase3-ab-worker.ts` — node:path:6, node:fs/promises:3, node:os:5, node:crypto:4, node:fs:62, node:url:8, node:process:7
 - `scripts/phase3-ab.ts` — node:path:4, node:fs/promises:3, node:child_process:6, node:url:7, node:process:5
 - `scripts/prompt-shadow.ts` — node:path:10, node:fs/promises:8, node:os:9
 - `scripts/version.ts` — node:path:6, node:fs:5
@@ -97,10 +97,10 @@
 - `src/assistant-worker-runtime.ts` — node:path:5
 - `src/assistant-worktree.ts` — node:path:7, node:fs/promises:6, node:child_process:5
 - `src/browser.ts` — node:path:1, node:child_process:2
-- `src/cli.ts` — node:path:13, node:fs/promises:564, node:url:12
+- `src/cli.ts` — node:path:13, node:fs/promises:571, node:url:12
 - `src/clipboard.ts` — node:path:4, node:fs/promises:2, node:child_process:1, node:os:3
 - `src/config-command.ts` — node:readline:2, node:readline/promises:1
-- `src/config.ts` — node:path:5, node:fs/promises:2, node:crypto:3, node:os:4
+- `src/config.ts` — node:path:5, node:fs/promises:2, node:os:4, node:crypto:3
 - `src/cron-runner.ts` — node:fs/promises:4
 - `src/cron.ts` — node:path:4, node:fs/promises:2, node:crypto:3
 - `src/db-tools.ts` — node:path:6, node:fs/promises:5, node:sqlite:23
@@ -123,8 +123,9 @@
 - `src/media.ts` — node:path:2, node:fs/promises:1, node:child_process:3
 - `src/memory-candidates.ts` — node:path:6, node:fs/promises:4, node:crypto:5
 - `src/memory-evidence.ts` — node:path:7, node:fs/promises:5, node:crypto:6
+- `src/memory-io.ts` — node:path:6, node:fs/promises:4, node:crypto:5
 - `src/memory-mirror.ts` — node:path:8, node:fs/promises:6, node:os:7, node:fs:5
-- `src/memory.ts` — node:path:3, node:fs/promises:1, node:crypto:2
+- `src/memory.ts` — node:fs/promises:1
 - `src/model-registry.ts` — node:path:4, node:fs/promises:3
 - `src/otel-exporter.ts` — node:path:7, node:fs/promises:6, node:crypto:5
 - `src/path-guard.ts` — node:path:1, node:fs:2
@@ -147,11 +148,12 @@
 - `src/shared-agents.ts` — node:path:3, node:fs/promises:1, node:os:2
 - `src/shell-command.ts` — node:url:5
 - `src/shell-runtime.ts` — node:path:4, node:child_process:2, node:fs:3
-- `src/skill-candidates.ts` — node:path:7, node:fs/promises:4, node:crypto:5, node:os:6
+- `src/skill-candidates.ts` — node:path:7, node:fs/promises:4, node:os:6, node:crypto:5
 - `src/skill-insights.ts` — node:path:5, node:fs/promises:4
 - `src/skill-review.ts` — node:path:5, node:fs/promises:4
 - `src/skill-stage.ts` — node:path:5, node:fs/promises:3, node:os:4
 - `src/skills.ts` — node:path:2, node:fs/promises:1
+- `src/sop-store.ts` — node:path:5, node:fs/promises:4
 - `src/spaces.ts` — node:path:7, node:fs/promises:6
 - `src/subagent-store.ts` — node:path:7, node:fs/promises:5, node:crypto:6
 - `src/system-prompt.ts` — node:path:3, node:fs/promises:2
@@ -162,6 +164,7 @@
 - `src/tui.ts` — node:path:3, node:os:2, node:fs:1, node:string_decoder:4
 - `src/usage-recovery.ts` — node:path:6, node:fs/promises:5
 - `src/user-profile-facts.ts` — node:path:4, node:fs/promises:2, node:child_process:1, node:os:3
+- `src/user-profile-recent.ts` — node:path:7, node:fs/promises:5, node:os:6
 - `src/user-profile-usage.ts` — node:path:2, node:fs/promises:1
 - `src/user-profile.ts` — node:path:3, node:fs/promises:1, node:crypto:2
 - `src/verify.ts` — node:fs/promises:3, node:child_process:1, node:util:2
@@ -172,7 +175,7 @@
 - `src/voice-recorder.ts` — node:path:6, node:fs/promises:4, node:child_process:3, node:os:5
 - `src/voice.ts` — node:path:6, node:fs/promises:4, node:os:5
 - `src/web-routes/agents.ts` — node:path:10
-- `src/web-routes/config.ts` — node:path:12
+- `src/web-routes/config.ts` — node:path:14
 - `src/web-routes/cron.ts` — node:path:7, node:fs/promises:6
 - `src/web-routes/extensions.ts` — node:path:7
 - `src/web-routes/models.ts` — node:path:9
@@ -193,7 +196,7 @@
 
 | 全局 | 出现次数 | 说明 | 文件 |
 | --- | ---: | --- | --- |
-| `process` | 701 | process env/argv/stdout — replace with injected host object | `bin/geini.ts`, `mcp/_lib/file-lock.mts`, `mcp/_lib/memory-store.mts`, `mcp/_lib/server.mts`, `mcp/_lib/sessions.mts`, `mcp/fs-map.mts`, `mcp/git.mts`, `mcp/index.mts`, `mcp/sysinfo.mts`, `mcp/text.mts`, `scripts/arch-check.ts`, `scripts/build-cli.ts`, `scripts/dep-health.ts`, `scripts/fix-specifiers.ts`, `scripts/gate.ts`, `scripts/insights-report.ts`, `scripts/long-task-quality.ts`, `scripts/memory-eval.ts`, `scripts/memory-mirror.ts`, `scripts/phase3-ab-report.ts`, `scripts/phase3-ab-worker.ts`, `scripts/phase3-ab.ts`, `scripts/prompt-shadow.ts`, `scripts/version.ts`, `src/acp-runners.ts`, `src/acp-stdio-client.ts`, `src/acp-stdio.ts`, `src/advisor.ts`, `src/agent.ts`, `src/assistant-cli.ts`, `src/assistant-handoff-store.ts`, `src/assistant-run-hub.ts`, `src/assistant-run-store.ts`, `src/assistant-worker-runtime.ts`, `src/assistant-worktree.ts`, `src/browser.ts`, `src/cli.ts`, `src/clipboard.ts`, `src/config-command.ts`, `src/config.ts`, `src/cron-runner.ts`, `src/cron-scheduler.ts`, `src/cron.ts`, `src/db-tools.ts`, `src/digest.ts`, `src/extension-add.ts`, `src/forgotten.ts`, `src/fs-atomic.ts`, `src/history.ts`, `src/hooks.ts`, `src/host-tty.ts`, `src/insights.ts`, `src/install.ts`, `src/ledger.ts`, `src/llm.ts`, `src/mcp-client.ts`, `src/mcp-http-client.ts`, `src/mcp.ts`, `src/media.ts`, `src/memory-candidates.ts`, `src/memory-evidence.ts`, `src/memory-mirror.ts`, `src/memory.ts`, `src/model-registry.ts`, `src/otel-exporter.ts`, `src/path-guard.ts`, `src/plugin-command.ts`, `src/plugin-manager.ts`, `src/plugin-source.ts`, `src/ports.ts`, `src/process-utils.ts`, `src/produced-files.ts`, `src/profile-command.ts`, `src/recall-source.ts`, `src/repl.ts`, `src/ripgrep.ts`, `src/runtime.ts`, `src/sandbox.ts`, `src/shared-agents.ts`, `src/shell-command.ts`, `src/shell-runtime.ts`, `src/skill-candidates.ts`, `src/skill-command.ts`, `src/skill-insights.ts`, `src/spaces.ts`, `src/system-prompt.ts`, `src/tail-stdin.ts`, `src/task-record.ts`, `src/tools.ts`, `src/ts-strip.ts`, `src/tui.ts`, `src/user-profile-facts.ts`, `src/user-profile.ts`, `src/version.ts`, `src/versions.ts`, `src/voice-player.ts`, `src/voice-proc.ts`, `src/voice-recorder.ts`, `src/web-routes/config.ts`, `src/web-server.ts`, `src/workspace-state.ts`, `src/worktree.ts`, `start.ts`, `web/i18n-app-2.ts`, `web/i18n-extra.ts` |
+| `process` | 707 | process env/argv/stdout — replace with injected host object | `bin/geini.ts`, `mcp/_lib/file-lock.mts`, `mcp/_lib/memory-store.mts`, `mcp/_lib/server.mts`, `mcp/_lib/sessions.mts`, `mcp/fs-map.mts`, `mcp/git.mts`, `mcp/index.mts`, `mcp/sysinfo.mts`, `mcp/text.mts`, `scripts/arch-check.ts`, `scripts/build-cli.ts`, `scripts/dep-health.ts`, `scripts/fix-specifiers.ts`, `scripts/gate.ts`, `scripts/insights-report.ts`, `scripts/long-task-quality.ts`, `scripts/memory-eval.ts`, `scripts/memory-mirror.ts`, `scripts/phase3-ab-report.ts`, `scripts/phase3-ab-worker.ts`, `scripts/phase3-ab.ts`, `scripts/prompt-shadow.ts`, `scripts/version.ts`, `src/acp-runners.ts`, `src/acp-stdio-client.ts`, `src/acp-stdio.ts`, `src/advisor.ts`, `src/agent.ts`, `src/assistant-cli.ts`, `src/assistant-handoff-store.ts`, `src/assistant-run-hub.ts`, `src/assistant-run-store.ts`, `src/assistant-worker-runtime.ts`, `src/assistant-worktree.ts`, `src/browser.ts`, `src/cli.ts`, `src/clipboard.ts`, `src/config-command.ts`, `src/config.ts`, `src/cron-runner.ts`, `src/cron-scheduler.ts`, `src/cron.ts`, `src/db-tools.ts`, `src/digest.ts`, `src/extension-add.ts`, `src/forgotten.ts`, `src/fs-atomic.ts`, `src/history.ts`, `src/hooks.ts`, `src/host-tty.ts`, `src/insights.ts`, `src/install.ts`, `src/ledger.ts`, `src/llm.ts`, `src/mcp-client.ts`, `src/mcp-http-client.ts`, `src/mcp.ts`, `src/media.ts`, `src/memory-candidates.ts`, `src/memory-command.ts`, `src/memory-evidence.ts`, `src/memory-io.ts`, `src/memory-mirror.ts`, `src/model-registry.ts`, `src/otel-exporter.ts`, `src/path-guard.ts`, `src/plugin-command.ts`, `src/plugin-manager.ts`, `src/plugin-source.ts`, `src/ports.ts`, `src/process-utils.ts`, `src/produced-files.ts`, `src/profile-command.ts`, `src/recall-source.ts`, `src/repl.ts`, `src/ripgrep.ts`, `src/runtime.ts`, `src/sandbox.ts`, `src/sdk.ts`, `src/shared-agents.ts`, `src/shell-command.ts`, `src/shell-runtime.ts`, `src/skill-candidates.ts`, `src/skill-command.ts`, `src/skill-insights.ts`, `src/sop-store.ts`, `src/spaces.ts`, `src/system-prompt.ts`, `src/tail-stdin.ts`, `src/task-record.ts`, `src/tools.ts`, `src/ts-strip.ts`, `src/tui.ts`, `src/user-profile-facts.ts`, `src/user-profile-recent.ts`, `src/user-profile.ts`, `src/version.ts`, `src/versions.ts`, `src/voice-player.ts`, `src/voice-proc.ts`, `src/voice-recorder.ts`, `src/web-routes/config.ts`, `src/web-server.ts`, `src/workspace-state.ts`, `src/worktree.ts`, `start.ts`, `web/i18n-app-2.ts`, `web/i18n-extra.ts` |
 | `Buffer` | 48 | Uint8Array / TextEncoder | `mcp/_lib/sessions.mts`, `mcp/text.mts`, `scripts/dep-health.ts`, `src/acp.ts`, `src/agent.ts`, `src/assistant-handoff-store.ts`, `src/cron.ts`, `src/fs-atomic.ts`, `src/http-utils.ts`, `src/mcp.ts`, `src/media.ts`, `src/plugin-source.ts`, `src/plugin-zip.ts`, `src/process-utils.ts`, `src/skill-stage.ts`, `src/skills.ts`, `src/voice.ts`, `src/web-routes/workspace.ts`, `src/web-server.ts`, `src/web.ts`, `start.ts` |
 | `__dirname` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.ts` |
 | `__filename` | 1 | fileURLToPath(import.meta.url) | `scripts/dep-health.ts` |
@@ -217,6 +220,7 @@
 - `core/assistant/registry.ts`
 - `core/assistant/runs.ts`
 - `core/assistant/silence.ts`
+- `core/assistant/sop.ts`
 - `core/assistant/space.ts`
 - `core/assistant/state.ts`
 - `core/assistant/task-record.ts`
@@ -375,6 +379,8 @@
 - `src/host-tty.ts`
 - `src/mcp-client-shared.ts`
 - `src/mcp-extensions.ts`
+- `src/memory-command.ts`
+- `src/memory-history.ts`
 - `src/memory-tool.ts`
 - `src/model-commands.ts`
 - `src/model-probe.ts`
@@ -388,7 +394,10 @@
 - `src/route-manage-tool.ts`
 - `src/route-tool.ts`
 - `src/runtime.ts`
+- `src/sdk.ts`
 - `src/skill-command.ts`
+- `src/sop-runner.ts`
+- `src/sop-tool.ts`
 - `src/space-tool.ts`
 - `src/sse.ts`
 - `src/subagent-trace.ts`
@@ -529,6 +538,7 @@
 - `src/media.ts`
 - `src/memory-candidates.ts`
 - `src/memory-evidence.ts`
+- `src/memory-io.ts`
 - `src/memory-mirror.ts`
 - `src/memory.ts`
 - `src/model-registry.ts`
@@ -558,6 +568,7 @@
 - `src/skill-review.ts`
 - `src/skill-stage.ts`
 - `src/skills.ts`
+- `src/sop-store.ts`
 - `src/spaces.ts`
 - `src/subagent-store.ts`
 - `src/system-prompt.ts`
@@ -568,6 +579,7 @@
 - `src/tui.ts`
 - `src/usage-recovery.ts`
 - `src/user-profile-facts.ts`
+- `src/user-profile-recent.ts`
 - `src/user-profile-usage.ts`
 - `src/user-profile.ts`
 - `src/verify.ts`

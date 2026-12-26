@@ -3,7 +3,9 @@
 import { THINKING_LEVELS, modelLabel, thinkingLevel } from '../../core/model-registry.ts'
 import { parseLanguage, setLanguage } from '../../core/i18n.ts'
 import { MODES } from '../../core/permissions.ts'
+import { sandboxReport } from '../../core/sandbox.ts'
 import { CONFIG_FILE, DEFAULTS, DEFAULT_BASE_URLS, PROVIDERS, REASONING_EFFORTS, THINKING_MODES, saveConfig } from '../config.ts'
+import { resolveSandbox } from '../sandbox.ts'
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
 import { ensureConfigModelRegistered, registerConfigModel } from '../model-registry.ts'
 import { toolDefinitions } from '../tools.ts'
@@ -56,6 +58,8 @@ export function createConfigRoutes(api) {
           thinking: thinkingLevel(api.liveConfig),
           provider: api.liveConfig.provider,
           mode: state.mode,
+          // 沙箱状态跟着进程配置走：Windows 上 mode=require 且后端不可用时 refusal 非空，前端/脚本据此知道 Bash 会被拒。
+          sandbox: sandboxReport(resolveSandbox(api.liveConfig.sandbox)),
           assistant: state.assistant,
           assistantAutonomy: api.liveConfig.assistantAutonomy === true,
           advisor: await advisorPayload().catch(() => ({

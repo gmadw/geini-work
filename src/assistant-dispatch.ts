@@ -293,7 +293,7 @@ export async function runDispatch(state, prepared, options: any = {}) {
     state.round.dispatched += summaries.filter(record => !record.skipped).length
     state.round.results.push(...summaries)
   }
-  return { summaries, levels, records, inherited, report: formatDispatchReport(tasks, targets, levels, summaries) }
+  return { summaries, levels, records, inherited, handoffs, report: formatDispatchReport(tasks, targets, levels, summaries) }
 }
 
 export function formatDispatchReport(tasks, targets, levels, summaries) {

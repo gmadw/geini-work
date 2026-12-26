@@ -99,6 +99,7 @@ export function inferBlockedBy(errorText) {
   if (text.startsWith('Permission denied by user.')) return 'permission'
   if (text.startsWith('Permission denied by hook:')) return 'hook_ask'
   if (text.startsWith('Blocked by hook:')) return 'hook'
+  if (text.startsWith('[sandbox] 已拒绝')) return 'sandbox'
   if (/^Tool ".+" is not allowed\.$/.test(text)) return 'not_allowed'
   if (text === '执行中断') return 'aborted'
   if (text.startsWith('Error: ')) return 'error'

@@ -1,10 +1,8 @@
-import { readFile, writeFile, mkdir, rename, copyFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
-import path from 'node:path'
-import { geiniPath, projectStateDir } from './config.ts'
+import { copyFile } from 'node:fs/promises'
 import { rankedMemoryBlock, selectMemory, MEMORY_PRECEDENCE } from '../core/insights/memory-rank.ts'
 import {
   MEMORY_SCOPES,
+  activeEntries,
   mergeColdEntries,
   mergeScopedMemory,
   needsCompaction,
@@ -14,10 +12,16 @@ import {
   serializeMemoryEntries,
   tagsOf,
 } from '../core/memory.ts'
-
-const MEMORY_NAME = 'memory.md'
-const COLD_NAME = 'memory.cold.md'
-const memoryQueues = new Map()
+import {
+  globalColdMemoryFile,
+  globalMemoryFile,
+  memoryFileFor,
+  projectColdMemoryFile,
+  projectMemoryFile,
+  readMemoryText,
+  withMemoryLock,
+  writeMemoryFile,
+} from './memory-io.ts'
 
 // 排序与去重是纯函数，放在 core/insights 里，Web 与安卓外壳可以直接复用。
 export {
@@ -30,16 +34,9 @@ export {
 } from '../core/insights/memory-rank.ts'
 
 export { MEMORY_SCOPES, normalizeScope, tagsOf }
-
-export const projectMemoryFile = cwd => path.join(projectStateDir(cwd), MEMORY_NAME)
-export const globalMemoryFile = () => geiniPath(MEMORY_NAME)
-
-// 冷层与热层同目录：压缩时被挤出去的条目挪到这里，默认不进提示，但仍然检索得到。
-export const projectColdMemoryFile = cwd => path.join(projectStateDir(cwd), COLD_NAME)
-export const globalColdMemoryFile = () => geiniPath(COLD_NAME)
-
-// 旧名字保留为项目文件的别名：老调用方只关心项目记忆。
-const memoryFile = cwd => projectMemoryFile(cwd)
+export { activeEntries, invalidatedEntries, isEntryInvalid } from '../core/memory.ts'
+export { projectMemoryFile, globalMemoryFile, projectColdMemoryFile, globalColdMemoryFile } from './memory-io.ts'
+export { invalidateMemory, memoryHistory } from './memory-history.ts'
 
 export function today() {
   const now = new Date()
@@ -53,41 +50,6 @@ export function parseMemory(text) {
 
 export function serializeMemory(entries) {
   return serializeMemoryEntries(entries, { fallbackDate: today() })
-}
-
-function memoryFileFor(cwd, scope) {
-  return normalizeScope(scope) === 'global' ? globalMemoryFile() : memoryFile(cwd)
-}
-
-async function readMemoryText(file) {
-  try {
-    return await readFile(file, 'utf8')
-  } catch (error) {
-    if (error?.code === 'ENOENT') return null
-    throw new Error(
-      `读取记忆文件失败：${file}。请确认文件存在且当前用户有读权限，或修复/删除损坏的文件后重试。`,
-      { cause: error },
-    )
-  }
-}
-
-async function writeMemoryFile(file, content) {
-  const dir = path.dirname(file)
-  const temp = path.join(dir, `.memory-${process.pid}-${randomUUID()}.tmp`)
-  await mkdir(dir, { recursive: true })
-  await writeFile(temp, content, { encoding: 'utf8', flag: 'wx' })
-  await rename(temp, file)
-}
-
-// 锁按文件路径分片：项目与全局互不阻塞。
-function withMemoryLock(file, operation) {
-  const previous = memoryQueues.get(file) ?? Promise.resolve()
-  const current = previous.catch(() => {}).then(operation)
-  const queued = current.catch(() => {})
-  memoryQueues.set(file, queued)
-  return current.finally(() => {
-    if (memoryQueues.get(file) === queued) memoryQueues.delete(file)
-  })
 }
 
 async function loadMemoryScope(file, scope) {
@@ -112,15 +74,16 @@ export function loadGlobalColdMemory() {
   return loadMemoryScope(globalColdMemoryFile(), 'global')
 }
 
-// 合并注入用：同义条目项目优先，条目都带 scope。
-export async function loadMemory(cwd) {
+// 合并注入用：同义条目项目优先，条目都带 scope。失效条目仍留在文件里（历史血缘），但不再上桌：
+// 否则被作废的旧说法会挡住后来的新条目、还会参与冲突检测。
+export async function loadMemory(cwd, { now = Date.now() }: any = {}) {
   const [project, global] = await Promise.all([loadProjectMemory(cwd), loadGlobalMemory()])
-  return mergeScopedMemory({ project, global }).entries
+  return activeEntries(mergeScopedMemory({ project, global }).entries, now)
 }
 
 // 兼容旧调用方：只写项目记忆，避免误改全局。
 export async function saveMemory(cwd, entries) {
-  await writeMemoryFile(memoryFile(cwd), serializeMemory(entries))
+  await writeMemoryFile(projectMemoryFile(cwd), serializeMemory(entries))
   return entries
 }
 

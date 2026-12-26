@@ -1,0 +1,144 @@
+// SOP 执行器：把模板阶段展开成 Route 任务，逐阶段串行派发，阶段完成后按 gate 把闸。
+// 复用现有派发引擎（prepareDispatch / runDispatch）与交接（handoff）、Verify 工具；
+// 运行记录写到 <cwd>/.geini/sops/runs/<runId>.json 并在账本留 sop_start / sop_stage / sop_end。
+
+import { expandSopTasks, isGateApproved, renderSopRunReport, sopRunStatus } from '../core/assistant/sop.ts'
+import { prepareDispatch, runDispatch } from './assistant-dispatch.ts'
+import { createVerifyTool } from './verify.ts'
+import { loadSop, writeSopRun } from './sop-store.ts'
+
+function safeSlug(value) {
+  const slug = String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24)
+  return slug || 'sop'
+}
+
+function overallOf(report) {
+  return String(report ?? '').match(/^Verify：(\w+)/m)?.[1] ?? 'unknown'
+}
+
+// verify 闸门fail-closed：只有总体结论明确是 pass 才放行；后端不可用、验证者越权污染都算未通过。
+async function verifyStage(ctx, stage, projectPath) {
+  const cwd = projectPath || ctx?.cwd
+  if (!cwd) return { overall: 'unknown', note: 'verify 闸门没有可验证的工作区目录' }
+  try {
+    const report = await createVerifyTool().run(
+      { checks: [{ id: stage.id, claim: stage.acceptance, how: stage.goal, files: stage.files }], backend: 'auto' },
+      { ...ctx, cwd },
+    )
+    const overall = overallOf(report)
+    return { overall, note: overall === 'pass' ? '' : `verify 闸门结论 ${overall}`, report: String(report ?? '').slice(0, 2000) }
+  } catch (error) {
+    return { overall: 'unknown', note: `verify 闸门无法执行：${error.message}` }
+  }
+}
+
+async function approveStage(state, sop, stage) {
+  const ask = state.agent?.ask
+  if (typeof ask !== 'function') return { approved: false, note: '宿主没有提问通道' }
+  const question =
+    `SOP「${sop.name}」阶段「${stage.id}」已完成（验收：${stage.acceptance}）。` +
+    '是否批准继续下一阶段？输入 y 批准，n 停止'
+  const answer = await ask(question)
+  return { approved: isGateApproved(answer), note: isGateApproved(answer) ? '' : 'approve 闸门未批准（拒绝或无人可问）' }
+}
+
+export async function runSop(state, { name, input = '', title = '' }: any = {}, { ctx = null }: any = {}) {
+  const loaded = await loadSop(state.agent.cwd, name)
+  const { sop, path: sourcePath } = loaded
+  const tasks = expandSopTasks(sop, { input })
+  const prepared = await prepareDispatch(state, { tasks }, { checkRepeats: true })
+  const startedAt = Date.now()
+  const runId = `sop-${safeSlug(sop.name)}-${new Date(startedAt).toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${Math.random().toString(36).slice(2, 6)}`
+  await state.agent.logLedger?.('sop_start', {
+    runId,
+    sop: sop.name,
+    path: sourcePath,
+    stages: sop.stages.map(stage => stage.id),
+    input: String(input ?? '').slice(0, 300),
+  })
+
+  const stages = []
+  let inherited = {}
+  let handoffs = {}
+  let stop: any = null
+  for (const stage of sop.stages) {
+    if (stop) {
+      stages.push({ id: stage.id, status: 'skipped', gate: stage.gate ?? null, gateResult: null, note: `已停在阶段 ${stop.stageId}：${stop.reason}` })
+      continue
+    }
+    const task = tasks.find(item => item.id === stage.id)
+    const target = prepared.targets.get(stage.id)
+    const result = await runDispatch(state, { ...prepared, tasks: [task], levels: [[task]] }, {
+      ctx,
+      runId,
+      initialInherited: inherited,
+      initialHandoffs: handoffs,
+    })
+    inherited = result.inherited
+    handoffs = result.handoffs
+    const record = result.records.get(stage.id)
+    const entry: any = {
+      id: stage.id,
+      agent: target?.agent?.name || task.agent || '',
+      project: target?.project?.name ?? task.project ?? '',
+      gate: stage.gate ?? null,
+      gateResult: null,
+      ok: record?.ok === true,
+      status: record?.ok ? 'completed' : 'failed',
+      summary: record?.summary ?? '',
+      error: record?.ok ? '' : record?.error || '阶段失败',
+      durationMs: record?.durationMs ?? 0,
+      handoff: record?.handoff ?? null,
+    }
+    stages.push(entry)
+    if (!record?.ok) {
+      stop = { stageId: stage.id, reason: `阶段失败：${entry.error}` }
+    } else if (stage.gate === 'verify') {
+      const verdict = await verifyStage(ctx, stage, target?.project?.path)
+      entry.verification = verdict
+      entry.gateResult = verdict.overall
+      if (verdict.overall !== 'pass') stop = { stageId: stage.id, reason: `verify 闸门未通过（${verdict.overall}${verdict.note ? `：${verdict.note}` : ''}）` }
+    } else if (stage.gate === 'approve') {
+      const approval = await approveStage(state, sop, stage)
+      entry.gateResult = approval.approved ? 'approved' : 'rejected'
+      if (!approval.approved) stop = { stageId: stage.id, reason: approval.note }
+    }
+    await state.agent.logLedger?.('sop_stage', {
+      runId,
+      sop: sop.name,
+      stage: stage.id,
+      status: entry.status,
+      gate: entry.gate,
+      gateResult: entry.gateResult,
+      ok: entry.ok,
+      durationMs: entry.durationMs,
+    })
+  }
+
+  const finishedAt = Date.now()
+  const record: any = {
+    id: runId,
+    sop: sop.name,
+    description: sop.description,
+    source: sourcePath,
+    title: String(title ?? '').trim() || `SOP ${sop.name}`,
+    input: String(input ?? '').trim(),
+    cwd: state.agent.cwd,
+    startedAt,
+    finishedAt,
+    durationMs: finishedAt - startedAt,
+    status: sopRunStatus(stages),
+    stoppedAt: stop ? { stageId: stop.stageId, reason: stop.reason } : null,
+    stages,
+  }
+  record.recordPath = await writeSopRun(state.agent.cwd, record)
+  await state.agent.logLedger?.('sop_end', {
+    runId,
+    sop: sop.name,
+    status: record.status,
+    stages: stages.map(stage => [stage.id, stage.status, stage.gateResult ?? null]),
+    recordPath: record.recordPath,
+  })
+  record.report = renderSopRunReport(record)
+  return record
+}

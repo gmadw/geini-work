@@ -767,9 +767,9 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         return false
       }
 
-      const { loadProjectMemory, loadGlobalMemory } = await import('./memory.ts')
-      const project = await loadProjectMemory(agent.cwd)
-      const global = await loadGlobalMemory()
+      const { activeEntries, loadProjectMemory, loadGlobalMemory } = await import('./memory.ts')
+      // 失效条目不再展示（仍留在文件里，history 可查）
+      const project = activeEntries(await loadProjectMemory(agent.cwd)); const global = activeEntries(await loadGlobalMemory())
       if (project.length === 0 && global.length === 0) {
         output('(no memory entries)')
         return false

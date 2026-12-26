@@ -20,7 +20,13 @@
   "bin": {
     "geini": "bin/geini.ts"
   },
-  "main": "src/cli.ts",
+  "main": "src/sdk.ts",
+  "exports": {
+    ".": "./src/sdk.ts",
+    "./sdk": "./src/sdk.ts",
+    "./core/*": "./core/*",
+    "./package.json": "./package.json"
+  },
   "engines": {
     "node": ">=22.18.0"
   },

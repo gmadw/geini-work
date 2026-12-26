@@ -36,6 +36,7 @@ export function renderStateBlock({
   cycle = null,
   pendingCycle = null,
   spaces = undefined,
+  sops = undefined,
   runs = [],
 }: any = {}) {
   const lines = []
@@ -60,6 +61,10 @@ export function renderStateBlock({
   // 事项只给名字：目标与简报由 Space get / read 按需展开，状态块不做第二份简报。
   if (spaces === null) unreadable.push('事项')
   else if (Array.isArray(spaces)) lines.push(spaces.length ? listLine('事项', spaces) : '事项：无')
+
+  // SOP 模板同理只给名字：阶段与闸门细节用 Sop action="show" 展开。
+  if (sops === null) unreadable.push('SOP 模板')
+  else if (Array.isArray(sops) && sops.length) lines.push(listLine('SOP 模板', sops))
 
   if (Array.isArray(runs) && runs.length) {
     const active = runs.filter(run => run.status === 'queued' || run.status === 'running')

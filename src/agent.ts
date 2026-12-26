@@ -73,7 +73,7 @@ import {
   resolvePricing,
   systemSectionStats,
 } from '../core/ledger.ts'
-import { matchNetworkCommand, sandboxSummary } from '../core/sandbox.ts'
+import { matchNetworkCommand, sandboxRefusal, sandboxSummary } from '../core/sandbox.ts'
 import { applyPostDecision, mergePreDecisions } from '../core/tool-pipeline.ts'
 import { announceSandbox, resolveSandbox } from './sandbox.ts'
 import { createTurnGates } from './agent/turn-gates.ts'
@@ -3155,11 +3155,11 @@ export class Agent {
         return result
       }
 
-      // 助理模式的工具轮次预算：调查到上限后只拒调查类调用，派发/待办/记忆/提问照样放行。
+      // 助理工具轮次预算在这里拒调查类调用（派发/待办/记忆/提问照常）；sandbox.mode=require 无隔离时也先拒 Bash，不先问人也不降级。
       // 拒绝也要给配对结果并说清"现在该派发"，否则 Router 只会换一个调查工具重试。
-      const budgetRefusal = this.toolBudget?.refuse?.(name, input)
+      const budgetRefusal = (name === 'Bash' && sandboxRefusal(this.sandbox, name)) || this.toolBudget?.refuse?.(name, input)
       if (budgetRefusal) {
-        blockedBy = 'round_budget'
+        blockedBy = name === 'Bash' && this.sandbox?.mode === 'require' && this.sandbox?.available !== true ? 'sandbox' : 'round_budget'
         result = { type: 'tool_result', tool_use_id: id, content: budgetRefusal, is_error: true }
         return result
       }
