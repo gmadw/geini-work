@@ -13348,10 +13348,16 @@ await check('web ui: token gates the API and non-loopback bind requires one', as
     assert.equal((await fetch(`${server.url}/api/state?token=wrong`)).status, 401)
     const badResume = await fetch(`${server.url}/api/resume?token=s3cret`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
       body: JSON.stringify({ id: '../escape' }),
     })
     assert.equal(badResume.status, 400, 'resume ids cannot escape the sessions directory')
+    const queryWrite = await fetch(`${server.url}/api/resume?token=s3cret`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: 'ok' }),
+    })
+    assert.equal(queryWrite.status, 401, '写请求不接受 URL query 里的 token，只认 Authorization 头')
     assert.equal((await fetch(`${server.url}/`)).status, 200)
   } finally {
     await server.close()
@@ -13441,9 +13447,9 @@ await check('permissions: web bound to a non-loopback host refuses elevated mode
   })
   try {
     const post = mode =>
-      fetch(`${server.url}/api/mode?token=s3cret`, {
+      fetch(`${server.url}/api/mode`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', authorization: 'Bearer s3cret' },
         body: JSON.stringify({ mode }),
       })
     const elevated = await post('bypassPermissions')

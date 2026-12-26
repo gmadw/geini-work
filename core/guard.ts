@@ -43,6 +43,12 @@ const RULES: any[] = [
   [rx(String.raw`\b(?:del|erase|ri|rd)\b[^;&|]*-recurse[^;&|]*-force|\b(?:del|erase|ri|rd)\b[^;&|]*-force[^;&|]*-recurse`), 'deny', '递归强删（PowerShell 别名），不进回收站'],
   [rx(String.raw`\bremove-item(property)?\b[^;&|]*hklm:`), 'deny', '正在删除 HKLM 注册表项，无撤销手段'],
 
+  // 远程内容直接进解释器：提示注入最容易借这条通道把不可信文本变成在机器上执行的代码。
+  // 需要装东西时先下载到文件、看过内容再执行，不直接管道给 shell。
+  [rx(String.raw`\b(?:curl|wget|iwr|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|k)?sh\b`), 'deny', '把网络内容直接管道给 shell 执行'],
+  [rx(String.raw`\b(?:iwr|Invoke-WebRequest|Invoke-RestMethod|curl|wget)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b`), 'deny', '把网络内容直接交给 Invoke-Expression / iex 执行'],
+  [rx(String.raw`\b(?:base64\s+-d|FromBase64String|\[Convert\]::FromBase64String)\b[^\n|]*\|\s*(?:sh|bash|iex|Invoke-Expression)\b`), 'deny', 'base64 解码后直接管道给解释器执行'],
+
   // 摧毁恢复手段
   [rx(String.raw`\bvssadmin\b[^;&|]*delete\s+shadows`), 'deny', '删除卷影副本/系统还原点，失去恢复手段'],
   [rx(String.raw`\bwmic\b[^;&|]*shadowcopy`), 'deny', 'wmic 正在删除卷影副本'],

@@ -9,6 +9,8 @@ import { Agent } from './agent.ts'
 import { runGoalLoop } from './goal-loop.ts'
 import { Session } from './session.ts'
 import { HttpError, isLoopbackHost, readJson, sendJson } from './http-utils.ts'
+import { checkRequestBoundary, constantTimeEqual, createAuthThrottle } from '../core/web-security.ts'
+import { bearerToken } from './web-auth.ts'
 import { DEFAULTS, saveConfig } from './config.ts'
 import { loadTodos, todoFile } from './todos.ts'
 import { openFile } from './browser.ts'
@@ -489,14 +491,6 @@ function createTask({ id, cwd, session, messages, checkpoint = null, mode, promp
   }
 }
 
-function bearerToken(req, url) {
-  const header = req.headers.authorization ?? ''
-  if (header.startsWith('Bearer ')) return header.slice(7).trim()
-  return url.searchParams.get('token') ?? ''
-}
-
-
-
 function resolveUserPath(base, input) {
   const raw = String(input ?? '').trim()
   if (!raw) return base
@@ -647,6 +641,12 @@ export async function startWebServer({
 }) {
   if (!isLoopbackHost(host) && !String(token ?? '').trim()) {
     throw new HttpError(400, 'listening on a non-loopback host requires --token')
+  }
+  const authThrottle = createAuthThrottle()
+  // 审计只记方法、路径、来源与结果，永远不记 token 本身；GEINI_WEB_QUIET=1 可静音。
+  const audit = line => {
+    if (process.env.GEINI_WEB_QUIET === '1') return
+    process.stderr.write(`${new Date().toISOString()} ${line}\n`)
   }
   // 浏览器在 loopback 上时操作者就是本机用户；绑定到非 loopback 时，token 持有者不等于操作者，
   // 属于无人值守宿主——与 ACP 同一策略：不提供授权，高权限模式直接拒绝。
@@ -905,7 +905,7 @@ export async function startWebServer({
 
   const authorized = (req, url) => {
     if (!token) return true
-    return bearerToken(req, url) === token
+    return constantTimeEqual(bearerToken(req, url), token)
   }
 
   function sendStream(res, event, data) {
@@ -1622,12 +1622,30 @@ export async function startWebServer({
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
     const method = req.method ?? 'GET'
     const pathname = decodeURIComponent(url.pathname)
+    const client = req.socket.remoteAddress ?? 'unknown'
+
+    // Host/Origin 边界先于一切：防 DNS rebinding 与跨站写，loopback 无 token 时同样生效。
+    const boundary = checkRequestBoundary({ method, host: req.headers.host ?? '', origin: req.headers.origin ?? '', boundHost: host })
+    if (!boundary.ok) {
+      audit(`[web] reject ${method} ${pathname} from ${client}: ${boundary.error}`)
+      sendJson(res, boundary.status, { error: boundary.error })
+      return
+    }
 
     const isApi = pathname.startsWith('/api/') || pathname === '/api'
     if (isApi && !authorized(req, url)) {
+      const locked = authThrottle.check(client)
+      if (locked.blocked) {
+        res.setHeader('retry-after', String(locked.retryAfterSec))
+        sendJson(res, 429, { error: `too many failed auth attempts; retry in ${locked.retryAfterSec}s` })
+        return
+      }
+      const failed = authThrottle.fail(client)
+      audit(`[web] unauthorized ${method} ${pathname} from ${client}${failed.blocked ? ' (locked)' : ''}`)
       sendJson(res, 401, { error: 'unauthorized: missing or invalid token' })
       return
     }
+    if (isApi && token) authThrottle.succeed(client)
 
     const match = router.match(method, pathname)
     if (match) {

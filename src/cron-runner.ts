@@ -117,6 +117,16 @@ export async function runBuiltinJob(job, { cwd, output = text => process.stdout.
     )
     return 'ok'
   }
+  if (job.kind === 'skill-propose') {
+    const { consolidateSkills } = await import('./skill-insights.ts')
+    const result = await consolidateSkills({ cwd })
+    output(
+      `[cron ${job.id}] 技能整固：扫描 ${result.sessions} 个会话，评估 ${result.evaluated} 个已验证回合，` +
+        `生成草稿 ${result.drafts} 条（新建 ${result.newDrafts} / 改进 ${result.improveDrafts}），` +
+        `新增候选 ${result.added} 条，待审 ${result.pending} 条（skills/ 未改动，accept 后才安装）`,
+    )
+    return 'ok'
+  }
   throw new Error(`未知的 cron 任务类型 "${job.kind}"`)
 }
 

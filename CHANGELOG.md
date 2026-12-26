@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### Added
+- 质量门禁 `npm run gate`（`scripts/gate.ts`）：按 package.json 的 verify 链逐项执行，再跑 typecheck、导入说明符、架构检查、memory:eval、long-task-quality 与 prompt-shadow；支持 `--list` / `--only` / `--skip` / `--bail`。
+- 离线红队对抗集 `npm run redteam`（`test/redteam.ts`，7 项检查），并补齐 `core/guard.ts` 对「网络内容管道给 shell / iex」「base64 解码管道给解释器」的拒绝规则。
+- 技能自改进闭环：`geini skill review`（`--propose` 离线蒸馏新建与改进草稿、`--accept` 先过 skill-review 再安装或更新并保留 `.bak`、`--reject` / `--reopen`、`--usage` 查看载入与失败率）；新增内置 cron 任务 `skill-propose`。草稿只进 `skill-candidates.json`，不 accept 不会改动 `skills/`。
+- Web 信任边界（`core/web-security.ts`、`src/web-auth.ts`）：Host / Origin 校验、认证失败限流、写请求只认 `Authorization: Bearer`（`?token=` 仅限 GET/HEAD）、认证失败审计行；`test/web-security.ts` 专项测试。
+
+### Fixed
+- `test/long-task-p0.ts` 的「续跑复述校验」用例剧本过期（基线 `b91fcdd` 上即失败）：写后用 `echo test` 不算真实验证，完成闸门会追问一次，用例补充第 6 个回复并断言追问轮工具表不收缩。
+
+### Changed
+- `SessionDigest` 升到 v2：回合新增 `gate`（完成闸门结论）与 `skillLoads`（成功载入的技能名），供技能使用统计与草稿资格判断使用。
+- `geini profile` 子命令实现移到 `src/profile-command.ts`，为 `geini skill` 腾出 `src/cli.ts` 行数预算。
+
 ## [3.0.0] - 2026-12-25
 
 - 版本号更新到 3.0.0

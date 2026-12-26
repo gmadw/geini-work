@@ -27,7 +27,9 @@
   "scripts": {
     "start": "node start.ts",
     "web": "node bin/geini.ts web",
-    "verify": "node test/verify.ts && node test/context-overflow.ts && node test/assistant-routing.ts && node test/round-continuation.ts && node test/long-task-p0.ts && node test/long-task-p1.ts && node test/shell-compat.ts && node test/model-provider-keys.ts",
+    "verify": "node test/verify.ts && node test/context-overflow.ts && node test/assistant-routing.ts && node test/round-continuation.ts && node test/long-task-p0.ts && node test/long-task-p1.ts && node test/shell-compat.ts && node test/model-provider-keys.ts && node test/web-security.ts && node test/redteam.ts && node test/skill-candidates.ts",
+    "redteam": "node test/redteam.ts",
+    "gate": "node scripts/gate.ts",
     "arch": "node scripts/arch-check.ts",
     "memory:eval": "node scripts/memory-eval.ts",
     "memory:mirror": "node scripts/memory-mirror.ts",

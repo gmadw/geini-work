@@ -154,6 +154,8 @@ await check('resume enforces a read-only restatement phase before execution', as
       { content: [{ type: 'tool_use', id: 'after-restate', name: 'Write', input: { file_path: executed, content: 'ok' } }], stop_reason: 'tool_use' },
       { content: [{ type: 'tool_use', id: 'after-write-test', name: 'Bash', input: { command: 'echo test' } }], stop_reason: 'tool_use' },
       { content: [{ type: 'text', text: '复述完成后再执行，续跑完成' }], stop_reason: 'end_turn' },
+      // echo test 不是真实验证：宿主会在写后追问一次验证状态，模型如实说明即可收尾。
+      { content: [{ type: 'text', text: '已复核：executed-after-restate.txt 已写出，但 echo test 不算真实验证，尚未运行完整测试。' }], stop_reason: 'end_turn' },
     ]
     const requested = []
     agent.client.createMessageStream = async ({ tools }) => {
@@ -161,10 +163,11 @@ await check('resume enforces a read-only restatement phase before execution', as
       return scenario[requested.length - 1]
     }
     await agent.send('继续')
-    assert.equal(requested.length, 5, '复述文本不能直接结束用户请求，必须进入第二阶段继续执行；写完还要有一次验证')
+    assert.equal(requested.length, 6, '复述文本不能直接结束用户请求，必须进入第二阶段继续执行；写完还要有一次验证，伪验证会触发一次追问')
     assert.equal(requested[0].includes('Write'), false, '复述阶段只暴露只读工具')
     assert.equal(requested[2].includes('Write'), true, '复述完成后恢复执行工具')
     assert.equal(requested[4].includes('Write'), true, '验证轮之后工具表不收缩')
+    assert.equal(requested[5].includes('Write'), true, '追问验证状态的提醒轮也不收缩工具表')
     await assert.rejects(() => readFile(blocked, 'utf8'), /ENOENT/)
     assert.equal(await readFile(executed, 'utf8'), 'ok')
     const early = agent.messages

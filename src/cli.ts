@@ -53,9 +53,10 @@ Usage:
   geini install                link geini into a bin directory on PATH
   geini cron list              list scheduled jobs
   geini cron add --schedule "every 1h" --prompt "<text>" [--id name]
-  geini cron add --schedule "daily 03:00" --kind memory-consolidate|memory-mirror [--out <jsonl>]
-                               offline consolidation (never writes memory.md), or mirror
-                               memory/opencode graph into MCP server-memory JSONL
+  geini cron add --schedule "daily 03:00" --kind memory-consolidate|memory-mirror|skill-propose [--out <jsonl>]
+                               offline consolidation (never writes memory.md), mirror
+                               memory/opencode graph into MCP server-memory JSONL, or queue
+                               skill drafts for review (skills/ untouched until accept)
   geini cron add --schedule "every 30m" --prompt "<text>" --session <id> [--assistant]
                                resume one session every run; --assistant re-enters the
                                router so an unfinished closed loop carries over
@@ -87,6 +88,12 @@ Usage:
   geini memory review          list derived lessons waiting for a decision
   geini memory review --accept <id>   write one reviewed lesson into memory
   geini memory review --reject <id>   suppress a lesson and stop injecting it
+  geini skill review [--json]  list skill drafts queued for human review (none installed yet)
+  geini skill review --propose  scan sessions and queue new/improvement skill drafts offline
+  geini skill review --accept <id> [--global]  run skill-review, then install/update the skill
+                               (--global installs to ~/.geini/skills; updates keep a .bak)
+  geini skill review --reject|--reopen <id> [--note "<why>"]  decide or undo a candidate
+  geini skill review --usage [--sessions 60]  per-skill loads, success and failure rates
   geini insights               cross-session metrics, trends and derived lessons
   geini insights --json        machine-readable report
   geini insights --days 30     compare the last N days against the N before them
@@ -187,7 +194,7 @@ export function parseArgs(argv) {
     '--token-budget', '--cost-budget', '--time-budget-ms',
     '--port', '--host', '--acp-token', '--token', '--thinking', '--reasoning-effort', '--thinking-budget',
     '--turn', '--out', '--format', '--from', '--timeout',
-    '--days', '--sessions', '--accept', '--reject', '--reopen',
+    '--days', '--sessions', '--accept', '--reject', '--reopen', '--note',
     '--kind', '--session',
     '--question', '--chunk-tokens', '--parallel', '--max-chunks', '--only', '--ranges',
     '--allow-unattended', '--goal', '--goal-turns', '--goal-tokens', '--max-continues',
@@ -210,6 +217,8 @@ export function parseArgs(argv) {
     else if (arg === '--no-sandbox') opts.noSandbox = true
     else if (arg === '--open') opts.open = true
     else if (arg === '--show') opts.show = true
+    else if (arg === '--propose') opts.propose = true
+    else if (arg === '--usage') opts.usage = true
     else if (arg === '--dry-run') opts.dryRun = true
     else if (arg === '--goal-continue') opts.goalContinue = true
     else if (arg === '--force') opts.force = true
@@ -257,6 +266,7 @@ export function parseArgs(argv) {
       else if (arg === '--accept') opts.accept = value
       else if (arg === '--reject') opts.reject = value
       else if (arg === '--reopen') opts.reopen = value
+      else if (arg === '--note') opts.note = value
       else if (arg === '--kind') opts.kind = value
       else if (arg === '--session') opts.session = value
       else if (arg === '--question') opts.question = value
@@ -422,7 +432,7 @@ async function runCronCommand(opts) {
     // 空闲任务没有固定时刻：--idle 30m 表示"用户安静 30 分钟后跑，一天最多一次"。
     const idleMs = opts.idle ? parseDuration(String(opts.idle)) : null
     if (!opts.schedule && !idleMs) throw new Error('cron add needs --schedule（或用 --idle 30m 做空闲触发）')
-    if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate | memory-mirror)')
+    if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate | memory-mirror | skill-propose)')
     // 授权跟着任务走：写在 cron.json 里，list 能看见，改任务就能撤销。
     const unattendedApproval = grantFromOpts(opts)
     const job: any = await addJob({
@@ -882,43 +892,6 @@ export async function runMemoryCommand(opts, write: any = chunk => process.stdou
   throw new Error(`unknown memory action "${action}" (use list, add, remove, search, compress, review)`)
 }
 
-async function runProfileCommand(opts) {
-  const { regenerateUserProfile, previewUserProfile, loadUserProfile, userProfilePath } = await import('./user-profile.ts')
-  const cwd = opts.cwd ? opts.cwd : process.cwd()
-  const file = userProfilePath()
-
-  if (opts.show || opts._[1] === 'show') {
-    const content = await loadUserProfile(file)
-    process.stdout.write(content ? `${content}\n` : `(no user profile at ${file}; run "geini profile")\n`)
-    return 0
-  }
-
-  if (opts.json) {
-    const preview = await previewUserProfile({ cwd })
-    process.stdout.write(`${JSON.stringify(preview.facts, null, 2)}\n`)
-    return 0
-  }
-  if (opts.dryRun) {
-    const preview = await previewUserProfile({ cwd })
-    process.stdout.write(`${preview.content}\n`)
-    return 0
-  }
-
-  const result = await regenerateUserProfile({ cwd })
-  const facts = result.facts
-  process.stdout.write(
-    [
-      `profile: ${result.file}`,
-      `tools: ${facts.toolchain.found.length} detected, ${facts.toolchain.missing.length} missing`,
-      `workspaces: ${facts.workspaces.length}, sessions: ${facts.totalSessions}`,
-      `skills: ${facts.geini.skills.length}, mcp: ${facts.geini.servers.length}, plugins: ${facts.geini.plugins.length}`,
-      result.keptManual ? 'kept hand-written text outside the auto block' : 'created a new file',
-      '',
-    ].join('\n'),
-  )
-  return 0
-}
-
 function waitForServerStop(server) {
   return new Promise(resolve => {
     const stop = () => {
@@ -1177,8 +1150,11 @@ export async function main(argv) {
   }
 
   if (sub === 'profile') {
+    const { runProfileCommand } = await import('./profile-command.ts')
     return runProfileCommand(opts)
   }
+
+  if (sub === 'skill') return (await import('./skill-command.ts')).runSkillReviewCommand(opts)
 
   if (sub === 'insights') {
     const { runInsightsCommand } = await import('./insights.ts')

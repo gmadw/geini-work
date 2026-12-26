@@ -524,6 +524,7 @@ geini web --host 0.0.0.0 --token s3cret
 ```
 
 - 默认监听 `127.0.0.1`；非 loopback 监听必须配置 token。
+- **信任边界**：所有请求校验 `Host`（只接受回环名、绑定地址，或绑定通配地址时的 IP 字面量），带 `Origin` 的请求必须与 `Host` 同源（`null` 也拒绝）——挡住 DNS rebinding 与跨站写，无 token 的 loopback 服务同样生效。token 优先走 `Authorization: Bearer`；只有只读 `GET`/`HEAD`（浏览器的 EventSource SSE）才接受 `?token=`，写请求放 query 一律 401。同一客户端 1 分钟内认证失败 10 次锁 60 秒（429 + `Retry-After`），成功一次清零。拒绝与未授权事件按行写到 stderr（只记方法、路径、来源 IP 与原因，不记 token；`GEINI_WEB_QUIET=1` 可静音）。
 - 支持会话搜索、工作目录切换、工具事件、权限确认和账本时间线。
 - 任务在宿主后台执行，切换会话或断开 SSE 不会自动中止任务。
 - 可通过 `/api/events` 和 `/api/task` 恢复进行中的画面。
@@ -565,6 +566,22 @@ MCP 配置位于 `~/.geini/mcp.json`：
 支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` / `*.mts` 也会按当前工作区注册为内置服务器，但默认不启动。配置层叠顺序为：项目内置、插件、用户级；后层可用 `null` 或 `disabled:true` 禁用同名服务器。
 
 项目自带内置记忆图谱服务器 `mcp/memory.mts`（服务器名 `memory`）：直接读写 `~/.geini/memory-mcp.jsonl`，JSONL 格式和工具集兼容 MCP `server-memory`，不需要安装 npm 包或配置 npx；`MEMORY_FILE_PATH` 可覆盖默认路径。默认关闭，用 `/mcp on memory`、`@memory` 或面板开关启用。`read_graph`、`search_nodes`、`open_nodes` 为只读工具；`create_entities`、`create_relations`、`add_observations`、`delete_entities`、`delete_observations`、`delete_relations` 会写入文件，按写操作走权限确认，plan 模式下会被拦截。同时通过 MCP resources 暴露 `memory://knowledge-graph`（`application/json`，完整实体与关系），支持 `resources/subscribe` 与资源 `title`；每个写工具成功返回后都会推送 `notifications/resources/updated`（与官方一致，重复写入也通知）。9 个工具带 `title`、完整 `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`）、`outputSchema` 与 `structuredContent`，返回结构与官方 `server-memory` 对齐；跨进程写入使用带心跳、死进程检测与过期破锁保护的 JSON 文件锁。
+
+### 技能自改进
+
+技能可以离线整固出草稿，但草稿永远只进待审队列（`<项目状态目录>/skill-candidates.json`），不 accept 就不会改动 `skills/`：
+
+```bash
+geini skill review            # 列出待审技能草稿
+geini skill review --propose  # 扫描会话，生成新建与改进草稿（不调用模型）
+geini skill review --accept <id> [--global]   # 先过 skill-review，再安装到项目或 ~/.geini/skills
+geini skill review --usage    # 每个技能被载入的次数、成功与失败率
+```
+
+- 新建草稿来自「复杂且验证通过」的回合：`status=completed`、`endReason=completed`、完成闸门 `gate=verified`、轮次 ≥ 6、工具调用 ≥ 8 且有过成功的写入。草稿只复述这次做过的步骤与验证命令，采纳前请改写为可复用的 SKILL.md。
+- 改进草稿来自失败偏多的已安装技能（载入 ≥ 3 且失败 ≥ 2）：在原 `SKILL.md` 末尾追加「复盘提示（自动草稿，待审核）」；accept 时覆盖原文件并先备份 `<SKILL.md>.bak`。
+- accept 时 skill-review 判 `block` 的草稿会被跳过并保持待审；被 `--reject` 的候选要等证据翻倍（改进候选的使用次数翻倍）才会重新入队。
+- `geini cron add --schedule "daily 03:00" --kind skill-propose` 可定时整固，同样不跑模型、不自动安装。
 
 ### 插件与钩子
 
@@ -772,6 +789,12 @@ node scripts/version.ts --set 1.0.0 --tag
 ## 验证与排障
 
 ```bash
+# 全量门禁（本地与 CI 同一套口径：verify 链 + 类型/说明符/结构 + 评测阈值 + 影子评测）
+npm run gate
+npm run gate -- --list                 # 列出步骤
+npm run gate -- --only redteam,arch    # 只跑指定步骤
+npm run gate -- --skip long-task-quality --bail
+
 # 全部验证
 npm run verify
 
@@ -781,6 +804,8 @@ node test/context-overflow.ts
 node test/assistant-routing.ts
 node test/round-continuation.ts
 node test/shell-compat.ts
+node test/web-security.ts              # Host/Origin/限流/query token 边界
+node test/redteam.ts                   # 离线红队对抗集
 
 # 类型检查与导入说明符检查
 npm run typecheck
@@ -790,6 +815,10 @@ npm run specifiers:check
 node test/bench.ts
 node scripts/dep-health.ts --out docs/dependency-health.md
 ```
+
+`npm run gate` 按顺序跑：`verify` 链（主套件与各专项，含 `web-security` 与 `redteam`）→ `typecheck` → `specifiers` → `arch` → `memory-eval`（检索不回退、失效零泄漏）→ `long-task-quality`（场景全过、证据完整率 100%）→ `prompt-shadow`（影子评测每个 case 基线与变体都通过）。任何一步失败都以非零退出码结束；CI 上只需 `npm install && npm run gate`（`typescript` 是 devDependency，运行时仍零依赖）。
+
+红队对抗集覆盖：命令守卫的破坏/外传/提权/编码载荷、无人值守授权闸门、外部内容边界标记伪造、凭据脱敏与记忆拒写密钥、恶意技能安装拦截、注入文件诱导越权写、工作区边界逃逸。
 
 专项测试覆盖：
 

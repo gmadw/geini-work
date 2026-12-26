@@ -5,7 +5,7 @@ import { groupTurns, sumUsage, sumCost } from '../ledger.ts'
 import { bucketKey, commandVerb, inferBlockedBy, relativeTarget, stableKey } from './util.ts'
 import { classifyError, errorSignature } from './signatures.ts'
 
-export const DIGEST_VERSION = 1
+export const DIGEST_VERSION = 2
 
 const WRITE_TOOLS = new Set(['Edit', 'Write'])
 const READ_TOOL = 'Read'
@@ -25,6 +25,7 @@ function turnTimestamp(turn) {
 
 function summarizeCalls(turn, workspace) {
   const calls = []
+  const skillLoads = []
   const readTargets = new Set()
   let editWithoutRead = 0
   let duplicates = 0
@@ -49,6 +50,8 @@ function summarizeCalls(turn, workspace) {
       const errorClass = ok ? '' : classifyError(errorText)
 
       if (ok && name === READ_TOOL && target) readTargets.add(target)
+      // 技能是否被真正载入：只看成功的 Skill 调用入参名，不把"索引里列出过"算成使用。
+      if (ok && name === 'Skill' && typeof input.name === 'string' && input.name) skillLoads.push(input.name)
       // 只有"真的执行失败"才算没先读：权限拒绝、hook 拦截、模型入参错误都不是这个原因。
       if (!ok && blockedBy === 'error' && WRITE_TOOLS.has(name) && target && !readTargets.has(target)) {
         editWithoutRead += 1
@@ -72,7 +75,7 @@ function summarizeCalls(turn, workspace) {
     }
   }
 
-  return { calls, editWithoutRead, duplicates }
+  return { calls, editWithoutRead, duplicates, skillLoads: [...new Set(skillLoads)] }
 }
 
 function summarizeInjection(turn) {
@@ -97,7 +100,7 @@ function digestTurn(turn, workspace) {
   const start = turn.start ?? {}
   const end = turn.end ?? null
   const ts = turnTimestamp(turn)
-  const { calls, editWithoutRead, duplicates } = summarizeCalls(turn, workspace)
+  const { calls, editWithoutRead, duplicates, skillLoads } = summarizeCalls(turn, workspace)
   const injection = summarizeInjection(turn)
   const messageTokens = turn.roundList.reduce(
     (max, round) => Math.max(max, round.request?.messageTokens ?? 0),
@@ -121,6 +124,8 @@ function digestTurn(turn, workspace) {
     status,
     // 老会话只有 status：stopped 无法区分打转还是撞上限，记成 unknown_stopped 而不是猜。
     endReason: end?.endReason ?? (status === 'stopped' ? 'unknown_stopped' : status),
+    // 完成闸门结论：verified 才能成为技能草稿的资格依据；老账本没有该字段时为 null。
+    gate: end?.gate ?? null,
     rounds: turn.roundList.length,
     durationMs: end?.durationMs ?? 0,
     usage: turn.usage,
@@ -130,6 +135,7 @@ function digestTurn(turn, workspace) {
     messageTokens,
     offeredTools,
     ...injection,
+    skillLoads,
     calls,
     editWithoutRead,
     duplicates,
