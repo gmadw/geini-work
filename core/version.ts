@@ -180,6 +180,50 @@ export function hasChangelogEntry(text, version) {
 
 // 把 [Unreleased] 段落搬到新版本标题下；没有未发布内容时用 notes 或占位说明。
 // 已存在同版本条目时直接报错，避免把历史发布悄悄覆盖掉。
+// package-lock.json 的根包版本：npm 同时写在顶层 version 与 packages[""].version。
+// 返回去重后的非空版本列表，缺失字段不报错（裁剪仓库或旧格式锁文件可能没有）。
+export function lockfileRootVersions(text) {
+  const lock = JSON.parse(String(text ?? ''))
+  const found = []
+  const add = value => {
+    if (typeof value !== 'string') return
+    const trimmed = value.trim()
+    if (trimmed && !found.includes(trimmed)) found.push(trimmed)
+  }
+  add(lock?.version)
+  add(lock?.packages?.['']?.version)
+  return found
+}
+
+// 把 package-lock.json 的根包版本同步到 version；只改这两个版本字段，
+// 其余字段和缩进/换行风格原样保留。锁文件不是合法 JSON 时直接报错，避免发布时写坏它。
+export function syncLockfileVersion(text, version) {
+  const source = String(text ?? '')
+  const next = String(version ?? '').trim()
+  if (!isValidVersion(next)) throw invalid(next)
+  const lock = JSON.parse(source)
+  if (!lock || typeof lock !== 'object' || Array.isArray(lock)) {
+    throw new Error('package-lock.json 内容不是 JSON 对象，无法同步版本号')
+  }
+  let changed = false
+  if (typeof lock.version === 'string' && lock.version !== next) {
+    lock.version = next
+    changed = true
+  }
+  const root = lock.packages && typeof lock.packages === 'object' ? lock.packages[''] : null
+  if (root && typeof root === 'object' && typeof root.version === 'string' && root.version !== next) {
+    root.version = next
+    changed = true
+  }
+  if (!changed) return source
+  const indent = /\n([ \t]+)"/.exec(source)?.[1] ?? 2
+  const eol = source.includes('\r\n') ? '\r\n' : '\n'
+  let out = JSON.stringify(lock, null, indent)
+  if (eol !== '\n') out = out.replace(/\n/g, eol)
+  if (source.endsWith('\n')) out += eol
+  return out
+}
+
 export function releaseChangelog(text, { version, date = formatDate(), notes = '' }: any = {}) {
   const next = String(version ?? '').trim()
   if (!isValidVersion(next)) throw invalid(next)

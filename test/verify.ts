@@ -31333,19 +31333,63 @@ await check('version: bump script updates package.json and CHANGELOG.md, dry-run
   try {
     await writeFile(path.join(temp, 'package.json'), `${JSON.stringify({ name: 'demo', version: '1.2.3' }, null, 2)}\n`)
     await writeFile(path.join(temp, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n- 修了一个问题\n\n## [1.2.3] - 2026-01-01\n\n- 初始\n')
+    const lockBefore = `${JSON.stringify({ name: 'demo', version: '1.2.3', lockfileVersion: 3, packages: { '': { name: 'demo', version: '1.2.3' }, 'node_modules/x': { version: '9.9.9' } } }, null, 2)}\n`
+    await writeFile(path.join(temp, 'package-lock.json'), lockBefore)
     const dryRun = bumpProjectVersion({ root: temp, release: 'patch', dryRun: true })
     assert.equal(dryRun.to, '1.2.4')
     assert.equal(JSON.parse(await readFile(path.join(temp, 'package.json'), 'utf8')).version, '1.2.3')
+    assert.equal(await readFile(path.join(temp, 'package-lock.json'), 'utf8'), lockBefore, 'dry-run 不改 package-lock.json')
     const minor = bumpProjectVersion({ root: temp, release: 'minor' })
     assert.equal(minor.from, '1.2.3')
     assert.equal(minor.to, '1.3.0')
     assert.equal(JSON.parse(await readFile(path.join(temp, 'package.json'), 'utf8')).version, '1.3.0')
+    const lockAfter = JSON.parse(await readFile(path.join(temp, 'package-lock.json'), 'utf8'))
+    assert.equal(lockAfter.version, '1.3.0', 'package-lock.json 顶层 version 跟随发布版本')
+    assert.equal(lockAfter.packages[''].version, '1.3.0', 'package-lock.json packages[""].version 跟随发布版本')
+    assert.equal(lockAfter.packages['node_modules/x'].version, '9.9.9', '依赖条目的版本不能被改动')
     const logAfter = await readFile(path.join(temp, 'CHANGELOG.md'), 'utf8')
     assert.match(logAfter, /## \[Unreleased\]\n\n## \[1\.3\.0\] - \d{4}-\d{2}-\d{2}\n\n- 修了一个问题/)
     assert.equal(latestChangelogVersion(logAfter), '1.3.0')
     assert.equal(checkVersionConsistency({ root: temp }).ok, true)
     assert.throws(() => bumpProjectVersion({ root: temp, set: '1.0.0' }), /必须高于当前版本/)
     assert.throws(() => bumpProjectVersion({ root: temp, release: 'banana' }), /未知的版本类型/)
+  } finally {
+    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('version: package-lock.json root version drift is reported and fixed by bump', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'geini-version-lock-'))
+  try {
+    await writeFile(path.join(temp, 'package.json'), `${JSON.stringify({ name: 'demo', version: '2.0.0' }, null, 2)}\n`)
+    await writeFile(path.join(temp, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n## [2.0.0] - 2026-01-01\n\n- init\n')
+    const writeLock = (top, nested) => writeFile(
+      path.join(temp, 'package-lock.json'),
+      `${JSON.stringify({ name: 'demo', version: top, lockfileVersion: 3, packages: { '': { name: 'demo', version: nested } } }, null, 2)}\n`,
+    )
+    await writeLock('1.0.0', '1.0.0')
+    const drift = checkVersionConsistency({ root: temp })
+    assert.equal(drift.ok, false, '锁文件根包版本与 package.json 不一致时必须报错')
+    const entry = drift.checks.find(item => item.name === 'package-lock.json')
+    assert.equal(entry?.ok, false)
+    assert.match(entry?.detail ?? '', /1\.0\.0.*2\.0\.0/)
+
+    // 只有 packages[""] 漂移（顶层已改）也要报出来。
+    await writeLock('2.0.0', '1.0.0')
+    const partial = checkVersionConsistency({ root: temp })
+    assert.equal(partial.ok, false)
+    assert.match(partial.checks.find(item => item.name === 'package-lock.json')?.detail ?? '', /2\.0\.0\/1\.0\.0/)
+
+    const bumped = bumpProjectVersion({ root: temp, release: 'minor' })
+    assert.equal(bumped.to, '2.1.0')
+    const lock = JSON.parse(await readFile(path.join(temp, 'package-lock.json'), 'utf8'))
+    assert.equal(lock.version, '2.1.0')
+    assert.equal(lock.packages[''].version, '2.1.0')
+    assert.equal(checkVersionConsistency({ root: temp }).ok, true)
+
+    // 没有 package-lock.json 的目录不做锁文件校验，发布时也不要求它存在。
+    await rm(path.join(temp, 'package-lock.json'))
+    assert.equal(checkVersionConsistency({ root: temp }).ok, true)
   } finally {
     await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
@@ -31359,6 +31403,7 @@ await check('version: release tag refuses a dirty worktree and does not half-bum
     execFileSync('git', ['config', 'user.name', 'Test'], { cwd: temp })
     await writeFile(path.join(temp, 'package.json'), `${JSON.stringify({ name: 'demo', version: '1.2.3' }, null, 2)}\n`)
     await writeFile(path.join(temp, 'CHANGELOG.md'), '# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-01-01\n\n- init\n')
+    await writeFile(path.join(temp, 'package-lock.json'), `${JSON.stringify({ name: 'demo', version: '1.2.3', lockfileVersion: 3, packages: { '': { name: 'demo', version: '1.2.3' } } }, null, 2)}\n`)
     execFileSync('git', ['add', '.'], { cwd: temp })
     execFileSync('git', ['commit', '-m', 'init'], { cwd: temp, stdio: 'ignore' })
     await writeFile(path.join(temp, 'feature.js'), 'export const x = 1\n')
@@ -31376,6 +31421,11 @@ await check('version: release tag refuses a dirty worktree and does not half-bum
     assert.equal(tags, 'v1.2.4')
     const status = execFileSync('git', ['status', '--porcelain'], { cwd: temp, encoding: 'utf8' }).trim()
     assert.equal(status, '', '发布提交应把版本文件一并提交干净')
+    const lock = JSON.parse(await readFile(path.join(temp, 'package-lock.json'), 'utf8'))
+    assert.equal(lock.version, '1.2.4')
+    assert.equal(lock.packages[''].version, '1.2.4')
+    const committed = execFileSync('git', ['show', '--name-only', '--format=', 'HEAD'], { cwd: temp, encoding: 'utf8' })
+    assert.match(committed, /package-lock\.json/, '--tag 的发布提交必须带上 package-lock.json')
   } finally {
     await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

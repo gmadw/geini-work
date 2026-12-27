@@ -125,14 +125,17 @@ function main(argv) {
   })
   const tag = result.tag
 
+  const files = [result.packageFile, result.changelogFile]
+  if (result.lockFile) files.push(result.lockFile)
+
   if (json) {
-    process.stdout.write(`${JSON.stringify({ ok: true, from: result.from, to: result.to, dryRun: result.dryRun, files: [result.packageFile, result.changelogFile], tag }, null, 2)}\n`)
+    process.stdout.write(`${JSON.stringify({ ok: true, from: result.from, to: result.to, dryRun: result.dryRun, files, tag }, null, 2)}\n`)
     return 0
   }
 
   const verb = result.dryRun ? '将把版本从' : '版本已从'
   process.stdout.write(`${verb} ${result.from} 更新为 ${result.to}\n`)
-  process.stdout.write(`  ${result.packageFile}\n  ${result.changelogFile}\n`)
+  for (const file of files) process.stdout.write(`  ${file}\n`)
   if (tag) {
     process.stdout.write(tag.dryRun ? `  [dry-run] ${tag.command}\n` : `  已提交并打标签 ${tag.tag}\n`)
   } else if (!result.dryRun) {

@@ -28,9 +28,10 @@ Usage:
   geini                        start interactive session
   geini --version              print the version and exit
   geini version [--json]       show version details
-  geini version check          check package.json and CHANGELOG.md agree
+  geini version check          check package.json, CHANGELOG.md and package-lock.json agree
   geini version bump <patch|minor|major|prerelease> [--notes "<text>"] [--dry-run] [--tag]
-                               bump package.json + CHANGELOG.md; --tag commits and tags
+                               bump package.json + CHANGELOG.md (+ package-lock.json);
+                               --tag commits and tags
                                (also: geini version patch | geini version --set 1.0.0 --tag)
   geini -p "<prompt>" [--attach <file>]  run one prompt and exit
   geini assistant              assistant mode: route tasks to projects and sub-agents
@@ -966,7 +967,10 @@ async function runVersionCommand(opts) {
     } else {
       process.stdout.write(`${result.dryRun ? 'would bump' : 'bumped'} ${result.from} → ${result.to}\n`)
       if (tag) process.stdout.write(tag.dryRun ? `  [dry-run] ${tag.command}\n` : `  tagged ${tag.tag}\n`)
-      else if (!result.dryRun) process.stdout.write(`  updated package.json + CHANGELOG.md; commit and tag v${result.to} when ready\n`)
+      else if (!result.dryRun) {
+        const lock = result.lockFile ? ' + package-lock.json' : ''
+        process.stdout.write(`  updated package.json + CHANGELOG.md${lock}; commit and tag v${result.to} when ready\n`)
+      }
     }
     return 0
   }

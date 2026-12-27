@@ -917,11 +917,11 @@ geini --version
 geini version
 geini version --json
 
-# 检查 package.json 与 CHANGELOG.md 是否一致（退出码非 0 表示不一致）
+# 检查 package.json、CHANGELOG.md 与 package-lock.json 根包版本是否一致（退出码非 0 表示不一致）
 geini version check
 npm run version:check
 
-# 递增版本号：同时写 package.json 与 CHANGELOG.md
+# 递增版本号：同时写 package.json 与 CHANGELOG.md，存在 package-lock.json 时一并同步根包版本
 geini version bump patch --notes "- 修复退出时报错"
 geini version patch --dry-run        # 也可以省略 bump
 geini version --set 1.0.0 --tag      # 指定目标版本；--tag 提交并打 v1.0.0 标签
@@ -932,7 +932,7 @@ node scripts/version.ts --set 1.0.0 --tag
 - `bump` 支持 `patch | minor | major | prerelease | prepatch | preminor | premajor`；`--prerelease-id beta` 可指定预发布标识。
 - 不带 `--notes` 时，会把 `CHANGELOG.md` 里 `## [Unreleased]` 的现有条目搬到新版本下。
 - `--dry-run` 只打印结果，不改文件、不提交；`--tag` 在写文件后执行 `git add`、`git commit` 并打附注标签 `v<version>`。
-- `--tag` 要求发布前工作树干净（除将被提交的 `package.json` / `CHANGELOG.md` 外没有未提交改动），否则会在改版本号之前直接报错，不会留下打了一半的发布状态。
+- `--tag` 要求发布前工作树干净（除将被提交的 `package.json` / `CHANGELOG.md` / `package-lock.json` 外没有未提交改动），否则会在改版本号之前直接报错，不会留下打了一半的发布状态。
 - 发布后如需刷新依赖体检报告里的版本号，再跑一次 `node scripts/dep-health.ts --out docs/dependency-health.md`。
 
 ## 项目结构

@@ -736,11 +736,11 @@ geini --version
 geini version
 geini version --json
 
-# Check whether package.json and CHANGELOG.md agree (non-zero exit if inconsistent)
+# Check whether package.json, CHANGELOG.md and the package-lock.json root version agree (non-zero exit if inconsistent)
 geini version check
 npm run version:check
 
-# Bump the version: writes both package.json and CHANGELOG.md
+# Bump the version: writes package.json and CHANGELOG.md, and syncs the package-lock.json root version when present
 geini version bump patch --notes "- Fix error on exit"
 geini version patch --dry-run        # "bump" can also be omitted
 geini version --set 1.0.0 --tag      # set a target version; --tag commits and tags v1.0.0
@@ -751,7 +751,7 @@ node scripts/version.ts --set 1.0.0 --tag
 - `bump` supports `patch | minor | major | prerelease | prepatch | preminor | premajor`; `--prerelease-id beta` sets the prerelease identifier.
 - Without `--notes`, existing entries under `## [Unreleased]` in `CHANGELOG.md` are moved under the new version.
 - `--dry-run` only prints the result without modifying files or committing; `--tag` runs `git add`, `git commit`, and creates an annotated tag `v<version>` after writing files.
-- `--tag` requires a clean working tree before release (no uncommitted changes other than the `package.json` / `CHANGELOG.md` to be committed); otherwise it errors before changing the version and never leaves a half-tagged release state.
+- `--tag` requires a clean working tree before release (no uncommitted changes other than the `package.json` / `CHANGELOG.md` / `package-lock.json` to be committed); otherwise it errors before changing the version and never leaves a half-tagged release state.
 - To refresh the version shown in the dependency health report after a release, run `node scripts/dep-health.ts --out docs/dependency-health.md` again.
 
 ## Project structure

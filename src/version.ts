@@ -15,7 +15,9 @@ import {
   hasChangelogEntry,
   isValidVersion,
   latestChangelogVersion,
+  lockfileRootVersions,
   releaseChangelog,
+  syncLockfileVersion,
 } from '../core/version.ts'
 
 export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -104,6 +106,27 @@ export function checkVersionConsistency({ root = PROJECT_ROOT }: any = {}) {
     }
   }
 
+  // package-lock.json 存在时，根包版本也必须跟随 package.json；不存在则跳过（裁剪仓库/临时目录）。
+  const lockFile = path.join(root, LOCKFILE)
+  if (existsSync(lockFile)) {
+    try {
+      const lockVersions = lockfileRootVersions(readFileSync(lockFile, 'utf8'))
+      if (lockVersions.length === 0) {
+        checks.push({ name: LOCKFILE, ok: true, detail: '未声明根包版本' })
+      } else if (version && lockVersions.some(item => item !== version)) {
+        checks.push({
+          name: LOCKFILE,
+          ok: false,
+          detail: `根包版本 ${lockVersions.join('/')} 与 package.json ${version} 不一致`,
+        })
+      } else {
+        checks.push({ name: LOCKFILE, ok: true, detail: `根包版本 ${lockVersions.join('/')}` })
+      }
+    } catch (error) {
+      checks.push({ name: LOCKFILE, ok: false, detail: `无法解析：${error.message}` })
+    }
+  }
+
   return {
     ok: checks.every(check => check.ok),
     name,
@@ -113,6 +136,12 @@ export function checkVersionConsistency({ root = PROJECT_ROOT }: any = {}) {
 }
 
 export const RELEASE_FILES = ['package.json', 'CHANGELOG.md']
+export const LOCKFILE = 'package-lock.json'
+
+// 发布时要提交的文件：package-lock.json 存在才纳入，避免在无锁文件的仓库里 git add 报错。
+export function releaseFiles(root = PROJECT_ROOT) {
+  return existsSync(path.join(root, LOCKFILE)) ? [...RELEASE_FILES, LOCKFILE] : [...RELEASE_FILES]
+}
 
 function runGitRaw(root, args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
@@ -202,13 +231,18 @@ export function bumpProjectVersion({
   const changelogBefore = existsSync(logFile) ? readFileSync(logFile, 'utf8') : CHANGELOG_HEADER
   const changelogAfter = releaseChangelog(changelogBefore, { version: next, date, notes })
   const packageAfter = `${JSON.stringify({ ...pkg, version: next }, null, 2)}\n`
+  const lockFile = path.join(root, LOCKFILE)
+  const lockBefore = existsSync(lockFile) ? readFileSync(lockFile, 'utf8') : null
+  // 先算完再写盘：锁文件解析失败会在这里抛错，不会留下只改了一半的发布文件。
+  const lockAfter = lockBefore === null ? null : syncLockfileVersion(lockBefore, next)
 
   if (!dryRun) {
     writeFileSync(packageFile, packageAfter, 'utf8')
     writeFileSync(logFile, changelogAfter, 'utf8')
+    if (lockAfter !== null && lockAfter !== lockBefore) writeFileSync(lockFile, lockAfter, 'utf8')
   }
 
-  const tagResult = tag ? createReleaseTag({ root, version: next, dryRun }) : null
+  const tagResult = tag ? createReleaseTag({ root, version: next, files: releaseFiles(root), dryRun }) : null
 
   return {
     ok: true,
@@ -218,8 +252,10 @@ export function bumpProjectVersion({
     dryRun,
     packageFile,
     changelogFile: logFile,
+    lockFile: lockAfter === null ? null : lockFile,
     packageAfter,
     changelogAfter,
+    lockAfter,
     tag: tagResult,
   }
 }
