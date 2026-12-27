@@ -85,7 +85,7 @@ function runStep(step: any): Promise<{ ok: boolean; ms: number; detail: string }
     const child = spawn(process.execPath, step.argv, {
       cwd: root,
       stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-      env: { ...process.env, CI: process.env.CI ?? '1' },
+      env: gateEnv(),
     })
     let stdout = ''
     if (capture) child.stdout.on('data', chunk => (stdout += chunk))
@@ -102,45 +102,58 @@ function runStep(step: any): Promise<{ ok: boolean; ms: number; detail: string }
   })
 }
 
-const steps = await buildSteps()
-const wanted = onlyArg ? new Set(String(onlyArg).split(',').map(item => item.trim()).filter(Boolean)) : null
-if (args.includes('--list')) {
-  for (const step of steps) process.stdout.write(`${step.name}\n`)
-  process.exit(0)
-}
-const selected = steps.filter(step => (wanted ? wanted.has(step.name) : true) && !skip.has(step.name))
-if (selected.length === 0) {
-  process.stderr.write(`gate: 没有匹配的步骤（可用：${steps.map(step => step.name).join(', ')}）\n`)
-  process.exit(1)
+// 门禁必须跑完整套件：清掉宿主 shell 里残留的用例过滤器，避免 verify 子进程只跑子集甚至 0 条却报 ok。
+export function gateEnv(baseEnv: any = process.env) {
+  const env = { ...baseEnv, CI: baseEnv.CI ?? '1' }
+  delete env.GEINI_VERIFY_FILTER
+  return env
 }
 
-const failures = []
-const totalStarted = Date.now()
-process.stdout.write(`gate: ${selected.length} steps（${selected.map(step => step.name).join(' → ')}）\n`)
-for (const [index, step] of selected.entries()) {
-  const prefix = `[${index + 1}/${selected.length}] ${step.name}`
-  if (!step.argv) {
-    failures.push({ name: step.name, detail: step.missing })
-    process.stdout.write(`${prefix} ... FAIL\n  ${step.missing}\n`)
-    if (bail) break
-    continue
+async function main() {
+  const steps = await buildSteps()
+  const wanted = onlyArg ? new Set(String(onlyArg).split(',').map(item => item.trim()).filter(Boolean)) : null
+  if (args.includes('--list')) {
+    for (const step of steps) process.stdout.write(`${step.name}\n`)
+    process.exit(0)
   }
-  process.stdout.write(`${prefix} ... `)
-  const result = await runStep(step)
-  if (result.ok) {
-    process.stdout.write(`ok (${(result.ms / 1000).toFixed(1)}s)\n`)
-  } else {
-    process.stdout.write(`FAIL (${(result.ms / 1000).toFixed(1)}s)\n`)
-    if (result.detail) process.stdout.write(`  ${result.detail.split('\n').join('\n  ')}\n`)
-    failures.push({ name: step.name, detail: result.detail })
-    if (bail) break
+  const selected = steps.filter(step => (wanted ? wanted.has(step.name) : true) && !skip.has(step.name))
+  if (selected.length === 0) {
+    process.stderr.write(`gate: 没有匹配的步骤（可用：${steps.map(step => step.name).join(', ')}）\n`)
+    process.exit(1)
   }
+
+  const failures = []
+  const totalStarted = Date.now()
+  process.stdout.write(`gate: ${selected.length} steps（${selected.map(step => step.name).join(' → ')}）\n`)
+  for (const [index, step] of selected.entries()) {
+    const prefix = `[${index + 1}/${selected.length}] ${step.name}`
+    if (!step.argv) {
+      failures.push({ name: step.name, detail: step.missing })
+      process.stdout.write(`${prefix} ... FAIL\n  ${step.missing}\n`)
+      if (bail) break
+      continue
+    }
+    process.stdout.write(`${prefix} ... `)
+    const result = await runStep(step)
+    if (result.ok) {
+      process.stdout.write(`ok (${(result.ms / 1000).toFixed(1)}s)\n`)
+    } else {
+      process.stdout.write(`FAIL (${(result.ms / 1000).toFixed(1)}s)\n`)
+      if (result.detail) process.stdout.write(`  ${result.detail.split('\n').join('\n  ')}\n`)
+      failures.push({ name: step.name, detail: result.detail })
+      if (bail) break
+    }
+  }
+
+  const totalSec = ((Date.now() - totalStarted) / 1000).toFixed(1)
+  if (failures.length > 0) {
+    process.stdout.write(`\ngate: ${selected.length - failures.length} passed, ${failures.length} failed (${totalSec}s)\n`)
+    process.stdout.write(`失败步骤：${failures.map(item => item.name).join(', ')}\n`)
+    process.exit(1)
+  }
+  process.stdout.write(`\ngate: ${selected.length} passed, 0 failed (${totalSec}s)\n`)
 }
 
-const totalSec = ((Date.now() - totalStarted) / 1000).toFixed(1)
-if (failures.length > 0) {
-  process.stdout.write(`\ngate: ${selected.length - failures.length} passed, ${failures.length} failed (${totalSec}s)\n`)
-  process.stdout.write(`失败步骤：${failures.map(item => item.name).join(', ')}\n`)
-  process.exit(1)
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main()
 }
-process.stdout.write(`\ngate: ${selected.length} passed, 0 failed (${totalSec}s)\n`)

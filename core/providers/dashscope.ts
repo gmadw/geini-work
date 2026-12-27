@@ -1,22 +1,13 @@
 import { apiUrl } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
 import { dashScopeThinkingFields } from '../thinking.ts'
+import { parseToolArguments } from './tool-args.ts'
 
 // 千问 MaaS 与阿里云百炼共用 DashScope 原生协议，只是 host 不同。
 // 两种端点按这一轮是否带媒体自动选择，用户只需要把 baseUrl 指到 /api/v1。
 const TEXT_PATH = '/services/aigc/text-generation/generation'
 const MULTIMODAL_PATH = '/services/aigc/multimodal-generation/generation'
 const GENERATION_RE = /\/services\/aigc\/(?:text-generation|multimodal-generation)\/generation\/?$/
-
-function parseArguments(text) {
-  if (!text) return {}
-  try {
-    const value = JSON.parse(text)
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
-  } catch {
-    return {}
-  }
-}
 
 function mapFinish(reason) {
   if (reason === 'tool_calls') return 'tool_use'
@@ -183,7 +174,7 @@ export function fromDashScopeResponse(json) {
       type: 'tool_use',
       id: call.id ?? `call_${content.length}`,
       name: call.function?.name,
-      input: parseArguments(call.function?.arguments),
+      ...parseToolArguments(call.function?.arguments),
     })
   }
   return {
@@ -328,8 +319,9 @@ export async function callDashScopeStream(config, payload, onDelta, { signal }: 
     else blocks.push({ type: 'text', text })
   }
   for (const slot of calls.values()) {
-    blocks.push({ type: 'tool_use', id: slot.id, name: slot.name, input: parseArguments(slot._json) })
-    emit({ type: 'tool_use', name: slot.name, input: parseArguments(slot._json) })
+    const parsed = parseToolArguments(slot._json)
+    blocks.push({ type: 'tool_use', id: slot.id, name: slot.name, ...parsed })
+    emit({ type: 'tool_use', name: slot.name, input: parsed.input })
   }
   return {
     id: 'dashscope_stream',

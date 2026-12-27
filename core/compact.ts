@@ -1,5 +1,15 @@
+// 媒体块发给模型前才编码成 base64 图片/音频/帧序列；只按文件名文本估算（约 15 token）会让压缩阈值和上下文预算严重偏低。
+// 按实际载荷类型给保守下限：单张图约 1600 token，视频最多 12 帧，音频按单张图量级起步。
+const MEDIA_BLOCK_TOKENS = { image: 1600, audio: 1600, video: 1600 * 12 }
+
 export function estimateTokens(text) {
   return Math.ceil(String(text ?? '').length / 4)
+}
+
+function mediaBlockTokens(block) {
+  const header = estimateTokens(`${block.mediaType ?? 'media'} ${block.name ?? ''}`) + 8
+  const kind = String(block.mediaType ?? '').split('/')[0]
+  return header + (MEDIA_BLOCK_TOKENS[kind] ?? MEDIA_BLOCK_TOKENS.image)
 }
 
 function blockTokens(block) {
@@ -10,7 +20,7 @@ function blockTokens(block) {
     const body = typeof block.content === 'string' ? block.content : JSON.stringify(block.content)
     return estimateTokens(body)
   }
-  if (block.type === 'media') return estimateTokens(`${block.mediaType ?? 'media'} ${block.name ?? ''}`) + 8
+  if (block.type === 'media') return mediaBlockTokens(block)
   return estimateTokens(JSON.stringify(block))
 }
 

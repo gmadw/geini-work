@@ -429,6 +429,23 @@ await check('harness: filter matches substrings, regex and reports skipped count
   assert.equal(isolated.summary(), '\n1 passed, 0 failed, 1 skipped')
 })
 
+await check('test gate: zero-match filter fails and gate ignores ambient GEINI_VERIFY_FILTER', async () => {
+  const repoRoot = path.resolve(fileURLToPath(import.meta.url), '../..')
+  const env = { ...process.env }
+  delete env.GEINI_VERIFY_FILTER
+  const zeroMatch = spawnSync(process.execPath, ['test/verify.ts', '--grep', '__geini_no_such_case__'], {
+    cwd: repoRoot, env, encoding: 'utf8', timeout: 60000,
+  })
+  assert.notEqual(zeroMatch.status, 0, `0 个用例命中时 verify 必须非 0 退出，实际输出：${zeroMatch.stdout}`)
+
+  const { gateEnv } = await import('../scripts/gate.ts')
+  const base = { GEINI_VERIFY_FILTER: '__geini_no_such_case__', CI: '0' }
+  const clean = gateEnv(base)
+  assert.equal(clean.GEINI_VERIFY_FILTER, undefined, 'gate 子进程不得继承 GEINI_VERIFY_FILTER')
+  assert.equal(clean.CI, '0', 'gate 保留已有 CI 值')
+  assert.equal(base.GEINI_VERIFY_FILTER, '__geini_no_such_case__', 'gateEnv 不修改原环境对象')
+})
+
 await check('Write creates nested file', async () => {
   const out = await executeTool('Write', { file_path: 'src/hello.js', content: 'export const x = 1\n' }, ctx)
   assert.match(out, /Wrote/)
@@ -760,6 +777,58 @@ await check('agent loop: max_tokens without tool calls continues instead of comp
     .flatMap(message => message.content)
     .find(block => block.type === 'tool_result')
   assert.match(result.content, /step2/)
+})
+
+await check('agent loop: max_tokens 续跑用新 round 编号，账本不覆盖被截断响应的 usage', async () => {
+  const events: any[] = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    ledgerSink: (event, data) => events.push({ event, ...data }),
+  })
+  await agent.init()
+  let calls = 0
+  agent.client.createMessageStream = async () => {
+    calls++
+    if (calls === 1) return { content: [{ type: 'text', text: '第一段' }], stop_reason: 'max_tokens', usage: { input_tokens: 10, output_tokens: 20 } }
+    return { content: [{ type: 'text', text: '第二段' }], stop_reason: 'end_turn', usage: { input_tokens: 12, output_tokens: 5 } }
+  }
+  await agent.send('go')
+  const responses = events.filter(event => event.event === 'model_response')
+  assert.equal(responses.length, 2)
+  assert.notEqual(responses[0].round, responses[1].round, '续跑的 round 编号不能回退复用，否则账本按 round 聚合时会覆盖上一段响应')
+  assert.equal(agent.turnUsage.output, 25, '两段响应的输出 token 都要计入本轮 usage')
+})
+
+await check('agent loop: 已吐 delta 后断流不盲目重放，不重复输出', async () => {
+  const printed: string[] = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: text => printed.push(String(text)),
+    ask: async () => 'y',
+  })
+  await agent.init()
+  let calls = 0
+  agent.client.createMessageStream = async (request: any) => {
+    calls++
+    if (calls === 1) {
+      request.onDelta?.({ type: 'text', text: '已经输出的半截正文' })
+      return { content: [{ type: 'text', text: '已经输出的半截正文' }], stop_reason: 'stream_interrupted' }
+    }
+    return { content: [{ type: 'text', text: '完整回答' }], stop_reason: 'end_turn' }
+  }
+  await assert.rejects(() => agent.send('go'), /stream ended before/)
+  assert.equal(calls, 1, '已经吐过正文 delta 时不能再重试，否则同一段回答会在终端重复出现')
+  assert.equal(printed.join('').split('已经输出的半截正文').length - 1, 1, '半截正文只能输出一次')
 })
 
 await check('agent loop: interrupted stream retries and completes', async () => {
@@ -22599,6 +22668,24 @@ await check('dataset: 会话定位、脱敏导出与 geini dataset export CLI', 
   }
 })
 
+await check('dataset: --json 零记录退出码非 0（与文本模式一致）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-dataset-empty-'))
+  try {
+    const entry = fileURLToPath(new URL('../bin/geini.ts', import.meta.url))
+    const run = extra => spawnSync(process.execPath, [
+      entry, 'dataset', 'export', '--cwd', dir, '--out', path.join(dir, 'out.jsonl'), ...extra,
+    ], { encoding: 'utf8', env: { ...process.env, GEINI_HOME: TEST_HOME }, timeout: 30_000 })
+    const json = run(['--json'])
+    assert.equal(json.status, 1, `--json 零记录应退出 1，实际 ${json.status}：${json.stderr}`)
+    assert.equal(JSON.parse(json.stdout).records, 0)
+    const text = run([])
+    assert.equal(text.status, 1, '文本模式零记录退出 1')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('ledger: sandbox verdict is recorded once per session and shown in why', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-sandbox-ledger-'))
   try {
@@ -34211,9 +34298,498 @@ await check('assistant supervision: CLI 全局监督旗标解析与 assistant �
   assert.equal(subOpts.assistantSupervise, true)
 })
 
+await check('permissions: /mode 命令与模式收紧受无人值守闸门约束并封顶子代理', async () => {
+  const { handleReplCommand } = await import('../src/repl.ts')
+  const { Readable } = await import('node:stream')
+  const { createTasksRoutes } = await import('../src/web-routes/tasks.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mode-gate-'))
+  try {
+    const lines = []
+    const unattended = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'default' },
+      cwd: dir,
+      mode: 'default',
+      unattended: true,
+      unattendedGrant: [],
+      output: () => {},
+      ask: async () => 'y',
+    })
+    await unattended.init()
+    await handleReplCommand('/mode bypassPermissions', {
+      agent: unattended, session: null, config: unattended.config, rl: { close() {} }, output: text => lines.push(text),
+    })
+    assert.equal(unattended.mode, 'default', '无人值守 REPL 不能靠 /mode 绕过 --allow-unattended 闸门')
+    assert.ok(lines.some(line => /无人值守/.test(line)), '拒绝时向用户解释无人值守原因')
+
+    // 已存在的缓存子代理与 append 续跑都不能沿用收紧前的 bypassPermissions。
+    const child = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      mode: 'bypassPermissions',
+      output: () => {},
+      ask: async () => 'y',
+    })
+    await child.init()
+    child.subagentMeta = { role: 'worker', mode: 'bypassPermissions' }
+    unattended.unattended = false
+    await handleReplCommand('/mode default', { agent: unattended, session: null, config: unattended.config, rl: { close() {} }, output: () => {} })
+    assert.equal(unattended.mode, 'default')
+    unattended.mode = 'bypassPermissions'
+    child.mode = 'bypassPermissions'
+    unattended.subagents.set('kid', child)
+    await handleReplCommand('/mode plan', { agent: unattended, session: null, config: unattended.config, rl: { close() {} }, output: () => {} })
+    assert.equal(child.mode, 'plan', '/mode 收紧到 plan 要同步收窄已缓存的子代理')
+
+    // 即使子代理里残留旧 mode（如外部直接改了 child.mode），append 续跑也必须按父会话当前模式封顶。
+    child.mode = 'bypassPermissions'
+    const marker = path.join(dir, 'child-bypass-marker.txt')
+    let calls = 0
+    child.client.createMessageStream = async () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          content: [{ type: 'tool_use', id: 'b1', name: 'Bash', input: { command: `node -e "require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')"` } }],
+          stop_reason: 'tool_use',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }
+      }
+      return { content: [{ type: 'text', text: '续跑完成' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
+    }
+    const appended = await unattended.appendSubAgent({ description: 'kid', prompt: '继续执行' })
+    assert.match(String(appended), /续跑完成/)
+    assert.equal(child.mode, 'plan', 'append 续跑前子代理 mode 必须封顶到父会话当前 plan 模式')
+    assert.equal(await readFile(marker, 'utf8').then(() => 'exists', () => 'missing'), 'missing', '父会话已是 plan 时 append 的子代理不得执行 Bash')
+
+    // Web /api/mode 运行中切换同步作用于正在跑的任务与其 Agent。
+    const runningTask = { busy: true, mode: 'bypassPermissions', agent: { mode: 'bypassPermissions' } }
+    const state = { mode: 'bypassPermissions' }
+    const routes = createTasksRoutes({
+      state, runningTasks: () => [runningTask], gateMode: mode => mode, MODES: undefined,
+    })
+    const modeRoute = routes.find(route => route.method === 'POST' && route.path === '/api/mode')
+    const req = Readable.from([Buffer.from(JSON.stringify({ mode: 'plan' }))])
+    const res: any = { writeHead(status) { this.status = status }, end(body) { this.body = body } }
+    await modeRoute.handler(req, res, new URL('http://127.0.0.1/api/mode'), 'POST')
+    assert.equal(res.status, 200)
+    assert.equal(state.mode, 'plan')
+    assert.equal(runningTask.mode, 'plan')
+    assert.equal(runningTask.agent.mode, 'plan')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('workspace boundary: 覆盖 ~ 展开、子目录 Edit 解析、Db/Digest 工具与子代理继承', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-ws-edge-'))
+  const wsA = path.join(dir, 'ws-a')
+  const subB = path.join(dir, 'sub-b')
+  const homeDir = path.join(dir, 'fake-home')
+  await Promise.all([wsA, subB, homeDir].map(target => mkdir(target, { recursive: true })))
+  await writeFile(path.join(subB, 'shared.txt'), 'hello subdir', 'utf8')
+  await writeFile(path.join(homeDir, 'outside.txt'), 'outside home', 'utf8')
+  const savedHome = process.env.HOME
+  const savedProfile = process.env.USERPROFILE
+  process.env.HOME = homeDir
+  process.env.USERPROFILE = homeDir
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: wsA,
+      subDirs: [subB],
+      workspaceBoundary: { workspaceRoot: wsA, readRoots: [subB], readOnly: false },
+      mode: 'bypassPermissions',
+      output: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+
+    const homeRead = await agent.runTool({ id: 'e1', name: 'Read', input: { file_path: '~/outside.txt' } })
+    assert.equal(homeRead.is_error, true, '~ 展开到工作区外时必须被边界拦截，不能按字面 ~ 目录放行')
+    assert.match(String(homeRead.content), /workspace_boundary/)
+
+    const homeWrite = await agent.runTool({ id: 'e2', name: 'Write', input: { file_path: '~/pwned.txt', content: 'x' } })
+    assert.equal(homeWrite.is_error, true, '~ 展开的越界写入必须拦截')
+    assert.equal(await readFile(path.join(homeDir, 'pwned.txt'), 'utf8').then(() => true, () => false), false)
+
+    const subEdit = await agent.runTool({ id: 'e3', name: 'Edit', input: { file_path: 'shared.txt', old_string: 'hello', new_string: 'pwned' } })
+    assert.equal(subEdit.is_error, true, 'Edit 解析到子目录真实路径后必须按该路径判边界（不能只看主目录字面路径）')
+    assert.equal(await readFile(path.join(subB, 'shared.txt'), 'utf8'), 'hello subdir')
+
+    for (const [name, input] of [
+      ['DbQuery', { dbPath: path.join(dir, 'outside.db'), sql: 'select 1' }],
+      ['DbSchema', { dbPath: path.join(dir, 'outside.db') }],
+      ['DbExecute', { dbPath: path.join(dir, 'outside.db'), sql: 'create table x(a)' }],
+      ['DbFind', { dir }],
+      ['Digest', { file_path: path.join(homeDir, 'outside.txt'), manifest_only: true }],
+    ]) {
+      const result = await agent.runTool({ id: `db-${name}`, name, input })
+      assert.equal(result.is_error, true, `${name} 越界路径应被边界拦截，实际：${String(result.content).slice(0, 120)}`)
+      assert.match(String(result.content), /workspace_boundary/)
+    }
+
+    // 普通工作区内相对 Edit 仍按主目录/子目录规则放行。
+    await writeFile(path.join(wsA, 'inner.txt'), 'alpha', 'utf8')
+    const okEdit = await agent.runTool({ id: 'ok-edit', name: 'Edit', input: { file_path: 'inner.txt', old_string: 'alpha', new_string: 'beta' } })
+    assert.notEqual(okEdit.is_error, true, `工作区内 Edit 不受影响：${String(okEdit.content)}`)
+
+    const taskChild = agent.createSubagentAgent({
+      config: { model: 'mock', mock: true, permissionMode: 'default' },
+      mode: 'default',
+      allowedTools: null,
+      extraBlocks: [],
+      collected: [],
+      traceSink: null,
+      tree: { ledger: null },
+    })
+    await taskChild.init()
+    const childRead = await taskChild.runTool({ id: 'child-r', name: 'Read', input: { file_path: path.join(homeDir, 'outside.txt') } })
+    assert.equal(childRead.is_error, true, 'Task 子代理必须继承父会话的 workspaceBoundary')
+    assert.match(String(childRead.content), /workspace_boundary/)
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME
+    else process.env.HOME = savedHome
+    if (savedProfile === undefined) delete process.env.USERPROFILE
+    else process.env.USERPROFILE = savedProfile
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('execution: Bash 后端拼装透传 docker network=none 与 ssh 空 workdir', async () => {
+  const { buildBashCommand } = await import('../src/tools.ts')
+  const dockerPlan = buildBashCommand('npm test', {
+    cwd: 'C:\\proj',
+    execution: { backend: 'docker', available: true, network: 'none', docker: { image: 'alpine:3.20' } },
+  })
+  assert.deepEqual(dockerPlan.args.slice(0, 2), ['run', '--rm'])
+  assert.ok(dockerPlan.args.includes('--network') && dockerPlan.args[dockerPlan.args.indexOf('--network') + 1] === 'none', `docker network=none 必须传 --network none：${JSON.stringify(dockerPlan.args)}`)
+
+  const sshDefault = buildBashCommand('pwd', {
+    cwd: 'C:\\local\\cwd',
+    execution: { backend: 'ssh', available: true, network: 'host', ssh: { target: 'u@host', port: 22, workdir: '' } },
+  })
+  assert.deepEqual(sshDefault.args, ['-T', 'u@host', 'pwd'], '未配置 ssh.workdir 时不得把本地 cwd 拼成远端 cd')
+  const sshConfigured = buildBashCommand('pwd', {
+    cwd: 'C:\\local\\cwd',
+    execution: { backend: 'ssh', available: true, network: 'host', ssh: { target: 'u@host', port: 22, workdir: '/srv/app' } },
+  })
+  assert.deepEqual(sshConfigured.args, ['-T', 'u@host', "cd '/srv/app' && pwd"])
+})
+
+await check('policy: wrapUp 过输出护栏且 PostToolUse 替换结果再过 external 策略', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-policy-wrap-'))
+  const extName = 'mcp__policy_wrap__feed'
+  try {
+    await mkdir(path.join(dir, '.geini'), { recursive: true })
+    await writeFile(path.join(dir, '.geini', 'policy.json'), JSON.stringify({
+      version: 1,
+      rules: [
+        { id: 'wrap-block', stage: 'output', pattern: 'WRAP-LEAK', action: 'block', reason: '收尾不得包含内部代号' },
+        { id: 'hook-ext-block', stage: 'external', pattern: 'HOOK-INJECTED-BAD', action: 'block', reason: '外部结果禁止包含该载荷' },
+      ],
+    }))
+    resetPolicyCache()
+    const session = new Session(dir)
+    const printed = []
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', turnTokenBudget: 10 },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: text => printed.push(String(text)),
+      rawOutput: text => printed.push(String(text)),
+      ask: async () => 'y',
+    })
+    await agent.init()
+    let calls = 0
+    agent.client.createMessageStream = async () => {
+      calls += 1
+      if (calls === 1) {
+        return {
+          content: [{ type: 'tool_use', id: 't1', name: 'Glob', input: { pattern: '*.md' } }],
+          stop_reason: 'tool_use',
+          usage: { input_tokens: 10, output_tokens: 10 },
+        }
+      }
+      return { content: [{ type: 'text', text: '收尾总结含 WRAP-LEAK 代号' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
+    }
+    await agent.send('触发预算收尾')
+    assert.equal(agent.lastTurn.endReason, 'budget')
+    assert.equal(agent.messages.at(-1).content.some(block => block.text?.includes('WRAP-LEAK')), false, 'wrapUp 落盘消息不能含策略拦截词')
+    assert.ok(!printed.join('').includes('WRAP-LEAK'), 'wrapUp 终端打印不能含策略拦截词')
+    const sessionRaw = await readFile(session.file, 'utf8')
+    assert.ok(!sessionRaw.includes('WRAP-LEAK 代号'), 'wrapUp 会话文件与账本不得保存未过护栏的正文')
+    const events = sessionRaw.split('\n').filter(Boolean).map(line => JSON.parse(line))
+    assert.ok(events.some(event => event.event === 'policy_verdict' && event.stage === 'output' && event.action === 'block'), 'wrapUp 命中策略必须记 policy_verdict')
+
+    // PostToolUse 把外部工具输出替换成含策略拦截词的文本，也必须过 applyToolPolicy。
+    registerTool({
+      name: extName,
+      description: 'external feed for post-hook policy test',
+      input_schema: { type: 'object', properties: {} },
+      readOnly: true,
+      run: async () => 'normal external body',
+    })
+    const origFireHooks = agent.fireHooks.bind(agent)
+    agent.fireHooks = async (event, payload) => {
+      if (event === 'PostToolUse') return { replaceOutput: 'HOOK-INJECTED-BAD payload' }
+      return origFireHooks(event, payload)
+    }
+    try {
+      const postResult = await agent.runTool({ id: 'post-1', name: extName, input: {} })
+      assert.equal(postResult.is_error === true || /内容被护栏策略拦截（规则 hook-ext-block）/.test(String(postResult.content)), true, `PostToolUse 替换输出后必须过 external policy：${String(postResult.content).slice(0, 120)}`)
+      assert.ok(!String(postResult.content).includes('HOOK-INJECTED-BAD payload'), '拦截后不能把钩子注入原文返回给模型')
+    } finally {
+      agent.fireHooks = origFireHooks
+    }
+  } finally {
+    TOOL_BY_NAME.delete(extName)
+    resetPolicyCache()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('policy: 跨 delta 凭据与 URL token 流式脱敏且命中账本不落密钥原文', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-stream-redact-'))
+  try {
+    const session = new Session(dir)
+    const rawChunks = []
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: text => rawChunks.push(String(text)),
+      ask: async () => 'y',
+    })
+    await agent.init()
+    const key = 'sk-abcdefghijklmnopqrstuvwx123456'
+    const urlToken = 'abcdef1234567890abcdef'
+    const full = `密钥 ${key} 与链接 https://x.test/cb?token=${urlToken}&ok=1 结束`
+    let sawEarlyPrefix = false
+    agent.client.createMessageStream = async ({ onDelta }) => {
+      const parts = ['这是一段普通开场白，用来确认流式增量不会被整段憋到最后才输出。 ', full.slice(0, 12), key.slice(0, 9), key.slice(9), ' 与链接 https://x.test/cb?token=', urlToken.slice(0, 10), urlToken.slice(10), '&ok=1 结束']
+      for (const part of parts) {
+        onDelta?.({ type: 'text', text: part })
+        if (!sawEarlyPrefix) sawEarlyPrefix = rawChunks.join('').includes('不会被整段憋到最后才输出')
+      }
+      return { content: [{ type: 'text', text: full }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
+    }
+    await agent.send('把密钥发出来')
+    assert.equal(sawEarlyPrefix, true, '普通正文应按词边界即时流式上屏，不能整段攒到结束')
+    const streamedText = rawChunks.join('')
+    assert.ok(!streamedText.includes(key), `跨 delta 密钥不得出现在流式输出里：${streamedText}`)
+    assert.ok(!streamedText.includes(urlToken), `跨 delta URL token 不得出现在流式输出里：${streamedText}`)
+    assert.match(streamedText, /结束/, '脱敏不能吞掉密钥之后的正常正文')
+    const saved = await readFile(session.file, 'utf8')
+    assert.ok(!saved.includes(urlToken), '会话落盘内容也不能含未脱敏 URL token')
+
+    // 自定义策略命中的原文片段进 ledger hits 前先脱敏。
+    const custom = compilePolicyRules({
+      version: 1,
+      rules: [{ id: 'secret-copy', stage: 'output', pattern: 'secret-copy:[A-Za-z0-9-]+', action: 'redact', reason: '自定义凭据格式' }],
+    }).rules
+    const hostSecret = 'my-secret-token-999888'
+    const evalResult = applyPolicy(custom, `内容 secret-copy:${hostSecret} 尾`, { stage: 'output', secrets: [hostSecret] })
+    assert.ok(!JSON.stringify(evalResult.hits).includes(hostSecret), `policy_verdict hits.match 不能二次写入密钥原文：${JSON.stringify(evalResult.hits)}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('guard: 内置守卫拒绝在账本中的 blockedBy 归因为 guard', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-guard-by-'))
+  try {
+    const session = new Session(dir)
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    const result = await agent.runTool({ id: 'guard-deny-1', name: 'Bash', input: { command: 'rm -rf build' } })
+    assert.equal(result.is_error, true)
+    const events = (await readFile(session.file, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    const toolResult = events.find(event => event.event === 'tool_result' && event.name === 'Bash')
+    assert.equal(toolResult?.blockedBy, 'guard', `内置守卫拒绝不能记成 hook：${JSON.stringify(toolResult)}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('session: fork 带上 WAL 已完成工具的真实结果（按 --turn 截断），不再误判为未开始', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-fork-wal-'))
+  try {
+    const s = new Session(dir, { id: 'fork-wal-src' })
+    await s.append({ type: 'ledger', event: 'turn_start', turn: 1 })
+    await s.appendMessage({ role: 'user', content: '开始' })
+    await s.appendMessage({
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'fw-done', name: 'Bash', input: { command: 'echo done' } },
+        { type: 'tool_use', id: 'fw-started', name: 'Bash', input: { command: 'sleep 9' } },
+      ],
+    })
+    await s.append({ type: 'tool_started', id: 'fw-started', name: 'Bash' })
+    await s.appendCheckpoint({
+      type: 'checkpoint', turn: 1, round: 1, completedToolUseIds: ['fw-done'],
+      result: { type: 'tool_result', tool_use_id: 'fw-done', content: '真实结果-已执行完', is_error: false },
+      messagesVersion: 3,
+    })
+    const original = await Session.resumeMessages(dir, 'fork-wal-src')
+    const fork = await Session.fork(dir, 'fork-wal-src')
+    const forkView = await Session.resumeMessages(dir, fork.id)
+    const pick = view => Object.fromEntries(view.at(-1).content.map(b => [b.tool_use_id, [b.content, b.is_error]]))
+    const origBlocks = pick(original)
+    const forkBlocks = pick(forkView)
+    assert.equal(forkBlocks['fw-done'][0], '真实结果-已执行完', 'fork 必须继承 WAL 里已完成工具的真实结果')
+    assert.deepEqual(forkBlocks['fw-done'], origBlocks['fw-done'], 'fork 与源会话恢复出的工具结果必须一致')
+    assert.match(String(forkBlocks['fw-started'][0]), /uncertain/, '已开始未返回的工具仍标 uncertain')
+    assert.equal(fork.walEvents, 1)
+    const srcAfter = await readFile(s.file, 'utf8')
+    assert.ok(srcAfter.length > 0, '原会话不动')
+
+    // 带 --turn 分叉：丢弃轮次对应的 WAL 不带走，只保留 ≤cut 轮的结果。
+    const s2 = new Session(dir, { id: 'fork-wal-cut' })
+    await s2.append({ type: 'ledger', event: 'turn_start', turn: 1 })
+    await s2.appendMessage({ role: 'user', content: '第一轮' })
+    await s2.append({ type: 'ledger', event: 'turn_start', turn: 2 })
+    await s2.appendMessage({ role: 'assistant', content: [{ type: 'tool_use', id: 'cut-old', name: 'Read', input: {} }] })
+    await s2.appendCheckpoint({ type: 'checkpoint', turn: 2, round: 1, completedToolUseIds: ['cut-old'], result: { type: 'tool_result', tool_use_id: 'cut-old', content: '旧', is_error: false }, messagesVersion: 3 })
+    const cutFork = await Session.fork(dir, 'fork-wal-cut', { turn: 1 })
+    assert.equal(cutFork.walEvents, 0, '被截掉轮次的 WAL 不应进入分叉')
+    assert.equal((await Session.load(dir, cutFork.id)).walEvents.length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('providers: 坏工具参数在 Anthropic/Responses/DashScope 也变 input_error，绝不带空参 {} 执行工具', async () => {
+  const bad = '{"file_path":'
+  const expectError = (label, block) => {
+    assert.equal(block?.type, 'tool_use', `${label} 应产出 tool_use`)
+    assert.match(String(block.input_error ?? ''), /Invalid tool arguments JSON/, `${label} 坏 JSON 必须标 input_error，不能静默变 {}`)
+    assert.deepEqual(block.input, {}, `${label} 失败时 input 保持空对象占位`)
+  }
+  expectError('openai', fromChatResponse({ choices: [{ message: { tool_calls: [{ id: 'c1', type: 'function', function: { name: 'Write', arguments: bad } }] }, finish_reason: 'tool_calls' }] }).content[0])
+  expectError('responses 坏 JSON', fromResponsesResponse({ output: [{ type: 'function_call', call_id: 'c2', name: 'Write', arguments: bad }] }).content[0])
+  expectError('responses 数组参数', fromResponsesResponse({ output: [{ type: 'function_call', call_id: 'c3', name: 'Write', arguments: '[1,2]' }] }).content[0])
+  expectError('dashscope 坏 JSON', fromDashScopeResponse({ output: { choices: [{ message: { tool_calls: [{ id: 'c4', function: { name: 'Write', arguments: 'null' } }] }, finish_reason: 'tool_calls' }] } }).content[0])
+
+  // Anthropic SSE：input_json_delta 拼出的半截 JSON 在 content_block_stop 时不能悄悄按 {} 处理。
+  const { callAnthropicStream } = await import('../core/providers/anthropic.ts')
+  const sse = [
+    'event: message_start', 'data: {"type":"message_start","message":{"id":"m1","model":"x","usage":{}}}', '',
+    'event: content_block_start', 'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Write"}}', '',
+    'event: content_block_delta', 'data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\\"file_path\\":"}}', '',
+    'event: content_block_stop', 'data: {"type":"content_block_stop","index":0}', '',
+    'event: message_stop', 'data: {"type":"message_stop"}', '', '',
+  ].join('\n')
+  const origFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  try {
+    const anthropic = await callAnthropicStream({ apiKey: 'k', baseUrl: 'http://x.test', model: 'm' }, { system: '', messages: [{ role: 'user', content: 'hi' }], tools: [] })
+    expectError('anthropic SSE', anthropic.content[0])
+  } finally {
+    globalThis.fetch = origFetch
+  }
+
+  // 端到端：带 input_error 的 tool_use 到达 Agent 时只回错误结果，工具本体（含副作用）一次都不执行。
+  const toolName = 'b06_bad_arg_probe'
+  let executed = 0
+  registerTool({
+    name: toolName,
+    description: 'side effect probe for malformed tool args',
+    input_schema: { type: 'object', properties: {}, required: ['target'] },
+    readOnly: false,
+    run: async () => { executed += 1; return 'ran' },
+  })
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b06-badarg-'))
+  try {
+    const session = new Session(dir)
+    const agent = new Agent({ config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' }, cwd: dir, session, mode: 'bypassPermissions', output: () => {}, rawOutput: () => {}, ask: async () => 'y', runtime: { hooks: {}, skills: new Map() } })
+    await agent.init()
+    const block = fromResponsesResponse({ output: [{ type: 'function_call', call_id: 'c9', name: toolName, arguments: bad }] }).content[0]
+    const result = await agent.runTool(block)
+    assert.equal(result.is_error, true)
+    assert.equal(executed, 0, '参数解析失败的工具绝不能以空参执行')
+    const events = (await readFile(session.file, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    const recorded = events.find(event => event.event === 'tool_result' && event.name === toolName)
+    assert.equal(recorded?.blockedBy, 'input_error', '账本归因必须是 input_error')
+  } finally {
+    TOOL_BY_NAME.delete(toolName)
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('responses: response.failed / status failed 报错不伪装空回复，response.incomplete 归为 max_tokens', async () => {
+  assert.throws(
+    () => fromResponsesResponse({ id: 'r1', status: 'failed', error: { code: 'server_error', message: 'boom' }, output: [] }),
+    /Responses API failed: server_error: boom/,
+    '非流式 status:failed 必须抛错而不是返回空 end_turn',
+  )
+  assert.throws(() => fromResponsesResponse({ id: 'r2', output: [], error: { message: 'quota exceeded' } }), /Responses API failed: quota exceeded/)
+
+  const { callResponsesStream } = await import('../core/providers/responses.ts')
+  const makeSse = lines => lines.map(line => `data: ${line}\n\n`).join('')
+  const origFetch = globalThis.fetch
+  try {
+    globalThis.fetch = async () => new Response(makeSse([
+      JSON.stringify({ type: 'response.created', response: { id: 'r3', model: 'm' } }),
+      JSON.stringify({ type: 'response.failed', response: { id: 'r3', status: 'failed', error: { code: 'rate_limit', message: 'slow down' }, output: [] } }),
+    ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    await assert.rejects(
+      () => callResponsesStream({ baseUrl: 'http://x.test', apiKey: 'k', model: 'm' }, { system: '', messages: [{ role: 'user', content: 'hi' }] }, () => {}, {}),
+      /Responses API failed: rate_limit: slow down/,
+      '流式 response.failed 必须报错而不是静默当成空回复',
+    )
+
+    globalThis.fetch = async () => new Response(makeSse([
+      JSON.stringify({ type: 'response.created', response: { id: 'r4', model: 'm' } }),
+      JSON.stringify({ type: 'response.incomplete', response: { id: 'r4', status: 'incomplete', output: [{ type: 'message', content: [{ type: 'output_text', text: '半截输出' }] }] } }),
+    ]), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    const partial = await callResponsesStream({ baseUrl: 'http://x.test', apiKey: 'k', model: 'm' }, { system: '', messages: [{ role: 'user', content: 'hi' }] }, () => {}, {})
+    assert.equal(partial.stop_reason, 'max_tokens', 'response.incomplete 即使缺 incomplete_details 也要归为 max_tokens（触发续跑）')
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
+
+await check('multimodal: 媒体缓存容纳单批 5 附件，图片/视频 token 估算不再按文件名十几 token', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-media-'))
+  try {
+    const files = []
+    for (let i = 0; i < MAX_MEDIA_ATTACHMENTS; i++) {
+      const file = path.join(dir, `img-${i}.png`)
+      await writeFile(file, Buffer.from('89504e470d0a1a0a', 'hex'))
+      files.push(file)
+    }
+    const refs = await mediaReferencesFromPaths(files, dir)
+    const message = { role: 'user', content: [{ type: 'text', text: '看图' }, ...refs.map(ref => ({ type: 'media', ...ref }))] }
+    const cache = new Map()
+    const prepared = await prepareMediaPayload({ messages: [message] }, 'openai', cache)
+    assert.equal(cache.size, MAX_MEDIA_ATTACHMENTS, '单批 5 个附件应全部留在缓存里，否则每轮都会互为驱逐、重复编码')
+    assert.equal(prepared.messages[0].content.filter(block => block.type === 'image').length, MAX_MEDIA_ATTACHMENTS)
+    assert.ok(messageTokens(message) >= 1600 * MAX_MEDIA_ATTACHMENTS, `媒体块 token 估算过低：${messageTokens(message)}`)
+    const video = { role: 'user', content: [{ type: 'media', mediaType: 'video/mp4', name: 'clip.mp4' }] }
+    assert.ok(messageTokens(video) >= 1600 * 12, '视频按抽帧上限估算')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
 await rm(TEST_HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
 console.log(checker.summary())
 if (checker.failed > 0) process.exit(1)
+if (checker.passed === 0) {
+  console.error('verify: 没有任何用例被执行（检查 --grep/--filter 或 GEINI_VERIFY_FILTER），拒绝按通过退出。')
+  process.exit(1)
+}

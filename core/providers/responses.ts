@@ -3,18 +3,23 @@ import { apiUrl, providerHeaders } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
 import { responsesThinkingFields } from '../thinking.ts'
 import { thinkingProfile } from '../thinking-profiles.ts'
+import { parseToolArguments } from './tool-args.ts'
+import { LlmError } from './anthropic.ts'
+
+// response.failed / status:"failed" 是服务端明确的失败终态，不能当空内容的正常 end_turn 返回。
+function responseFailure(json) {
+  if (!json || typeof json !== 'object') return null
+  if (json.status === 'failed') return json.error && typeof json.error === 'object' ? json.error : { message: 'status failed' }
+  if (json.error && typeof json.error === 'object') return json.error
+  return null
+}
+
+function failureMessage(failure) {
+  return `${failure?.code ? `${failure.code}: ` : ''}${failure?.message ?? 'unknown error'}`
+}
 
 function keepsReasoning(config: any) {
   return thinkingProfile('responses', config?.model).family === 'deepseek'
-}
-
-function safeJson(text) {
-  if (!text) return {}
-  try {
-    return JSON.parse(text)
-  } catch {
-    return {}
-  }
 }
 
 function textBlockType(role) {
@@ -122,11 +127,12 @@ function fromOutputItems(output, { keepReasoning = true } = {}) {
         .join('')
       if (text) content.push({ type: 'text', text })
     } else if (item?.type === 'function_call') {
+      // 坏 JSON / 数组等非对象参数不能被静默当成 {} 执行。
       content.push({
         type: 'tool_use',
         id: item.call_id ?? item.id ?? `call_${content.length}`,
         name: item.name,
-        input: safeJson(item.arguments),
+        ...parseToolArguments(item.arguments),
       })
     }
   }
@@ -134,6 +140,8 @@ function fromOutputItems(output, { keepReasoning = true } = {}) {
 }
 
 export function fromResponsesResponse(json, options = {}) {
+  const failure = responseFailure(json)
+  if (failure) throw new LlmError(`Responses API failed: ${failureMessage(failure)}`, { body: json?.error ?? failure })
   const content = fromOutputItems(json?.output, options)
   const hasTool = content.some(block => block.type === 'tool_use')
   const incomplete = Boolean(json?.incomplete_details)
@@ -260,11 +268,22 @@ export async function callResponsesStream(config, payload, onDelta, { signal }: 
         break
 
       case 'response.completed':
-      case 'response.incomplete':
-      case 'response.failed':
         completed = event.response
         terminal = true
         break
+
+      case 'response.incomplete':
+        completed = event.response
+        terminal = true
+        // 某些网关只发 response.incomplete、不带 incomplete_details；不能因此回落成正常 end_turn。
+        completed = { ...(completed ?? {}), incomplete_details: completed?.incomplete_details ?? { reason: 'incomplete' } }
+        break
+
+      case 'response.failed':
+        throw new LlmError(`Responses API failed: ${failureMessage(event.response?.error ?? { message: 'response.failed' })}`, { body: event.response ?? event })
+
+      case 'error':
+        throw new LlmError(`Responses API error: ${failureMessage(event.error ?? event)}`, { body: event.error ?? event })
 
       default:
         break

@@ -8,6 +8,7 @@ import { normalizeQuestionAnswer } from '../../core/question.ts'
 import { ensureWorkspaceActive } from '../history.ts'
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
 import { Session } from '../session.ts'
+import { tightenAgentMode } from '../agent/mode-control.ts'
 import path from 'node:path'
 
 export function createTasksRoutes(api) {
@@ -227,7 +228,13 @@ export function createTasksRoutes(api) {
         const mode = String(body.mode ?? '')
         if (!MODES.includes(mode)) throw new HttpError(400, `mode must be one of: ${MODES.join(', ')}`)
         // 运行中切换同样要过闸门：否则远端浏览器可以在启动之后把权限面抬上去。
-        state.mode = gateMode(mode)
+        const nextMode = gateMode(mode)
+        state.mode = nextMode
+        // 运行中收紧权限也要落到正在执行的任务与它的子代理，否则旧 Agent 会继续用切模式前的权限跑完本轮。
+        for (const task of runningTasks()) {
+          task.mode = nextMode
+          tightenAgentMode(task.agent, nextMode)
+        }
         sendJson(res, 200, { ok: true, mode: state.mode })
         return
       },

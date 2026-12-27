@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { repairInterruptedToolUses } from '../core/session/repair.ts'
-import { appendSessionWal, commitSessionWal, readSessionWal, sessionWalFile } from './session-wal.ts'
+import { appendSessionWal, commitSessionWal, readSessionWal, sessionWalFile, writeForkedWal } from './session-wal.ts'
 import { checkpointsFromEvents, compactCheckpointProblem } from '../core/session/checkpoints.ts'
 import { summarizeEvents } from '../core/session/events.ts'
 import { migrateSession, stampSessionEvent } from '../core/session/format.ts'
@@ -163,13 +163,14 @@ export class Session {
     if (cut !== null && (!Number.isInteger(cut) || cut < 1)) {
       throw new Error(`--turn 需要正整数，收到 "${turn}"`)
     }
-    const { events } = await Session.load(cwd, id)
+    const { events, walEvents = [] } = await Session.load(cwd, id)
     const kept = cut === null ? events : cutAtTurn(events, cut)
-    const next = new Session(cwd)
-    await next.ready
+    const next = new Session(cwd); await next.ready
     const body = kept.map(event => JSON.stringify(event)).join('\n')
     await writeFileAtomic(next.file, kept.length ? `${body}\n` : '')
-    return { id: next.id, events: kept.length, total: events.length, turn: cut }
+    // 分叉常发生在崩溃复盘时：WAL 里已完成工具的真实结果必须跟着新会话走，否则会被误判成“未开始、可重试”。
+    const walCount = await writeForkedWal(next.walFile, walEvents, cut)
+    return { id: next.id, events: kept.length, total: events.length, turn: cut, walEvents: walCount }
   }
 
   // 就地回滚：保留前 turn 轮，其余事件截断。原文件整份备份，回滚本身也作为一条 rewind 事件留在新时间线上。
@@ -190,8 +191,7 @@ export class Session {
     await mkdir(backupDir, { recursive: true })
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     // 备份放进 rewinds/ 子目录：直接放 sessions/ 里会被会话列表当成一个新会话（id 里允许点号）。
-    const backupName = `${id}.${stamp}.jsonl`
-    const backup = path.join(backupDir, backupName)
+    const backup = path.join(backupDir, `${id}.${stamp}.jsonl`)
     await writeFileAtomic(backup, `${events.map(event => JSON.stringify(event)).join('\n')}\n`)
     const audit = {
       ts: new Date().toISOString(),
@@ -199,7 +199,7 @@ export class Session {
       turn: cut,
       kept: kept.length,
       removed: events.length - kept.length,
-      backup: `rewinds/${backupName}`,
+      backup: `rewinds/${path.basename(backup)}`,
     }
     const next = [...kept, stampSessionEvent(audit)]
     await writeFileAtomic(path.join(dir, `${id}.jsonl`), `${next.map(event => JSON.stringify(event)).join('\n')}\n`)

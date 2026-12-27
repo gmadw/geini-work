@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process'
 
 export const MAX_MEDIA_BYTES = 25 * 1024 * 1024
 export const MAX_MEDIA_ATTACHMENTS = 5
+// 缓存上限不能小于单条消息可带的附件数：否则 5 附件消息每轮都互相驱逐，永远命中不了缓存。
+export const MEDIA_CACHE_LIMIT = MAX_MEDIA_ATTACHMENTS
 
 const TYPES = {
   '.3gp': ['video', 'video/3gpp'],
@@ -247,7 +249,7 @@ export async function prepareMediaPayload(payload, provider, cache = null) {
         prepared = resolveMedia(block, provider)
         if (cache) {
           cache.set(key, prepared)
-          while (cache.size > 3) cache.delete(cache.keys().next().value)
+          while (cache.size > MEDIA_CACHE_LIMIT) cache.delete(cache.keys().next().value)
         }
       }
       try {

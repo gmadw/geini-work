@@ -1,5 +1,5 @@
-// 轻量测试 harness：把 check()、过滤与计数从 test/verify.js 抽出，后续按域拆套件时共用。
-// 注意：verify.js 内仍有顺序共享 fixture（root/ctx）；过滤只适合独立前缀，完整回归请不带参数运行。
+// 轻量测试 harness：把 check()、过滤与计数从 test/verify.ts 抽出，后续按域拆套件时共用。
+// 注意：verify.ts 内仍有顺序共享 fixture（root/ctx）；过滤只适合独立前缀，完整回归请不带参数运行。
 
 export function parseFilter(argv = [], env: any = {}) {
   const args = Array.isArray(argv) ? argv : []

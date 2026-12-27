@@ -39,6 +39,22 @@ export async function appendSessionWal(file, event) {
   )
 }
 
+// 分叉时把属于保留轮次的 WAL 检查点带走：cut=null 全带，否则只带 turn ≤ cut 的。
+// 不带的话，新会话会把“已完成且有 WAL 真实结果”的工具误判成“未开始执行、可安全重试”，诱发重复副作用。
+export function walEventsForFork(walEvents, cut) {
+  if (cut === null) return [...walEvents]
+  return walEvents.filter(event => {
+    const turn = Number(event?.turn)
+    return Number.isFinite(turn) && turn <= cut
+  })
+}
+
+export async function writeForkedWal(file, walEvents, cut) {
+  const kept = walEventsForFork(walEvents, cut)
+  if (kept.length) await writeFileAtomic(file, `${kept.map(event => JSON.stringify(event)).join('\n')}\n`)
+  return kept.length
+}
+
 function withoutCommitted(event, committed) {
   if (event?.type !== 'checkpoint') return event
   if (event.result && typeof event.result === 'object') {

@@ -82,6 +82,7 @@ import { bashPreflight, resolveExecution } from './execution.ts'
 import { createTurnGates, consumeSupervisionDirectives } from './agent/turn-gates.ts'
 import { createBoundedStream, runModelRequest } from './agent/request-runner.ts'
 import { applyOutputPolicy, applyToolPolicy } from './policy.ts'
+import { capSubagentMode } from './agent/mode-control.ts'
 
 // maxRounds 是一个工作窗口的工具往返预算；有真实进展的窗口才允许自动接续。
 const MAX_ROUNDS = 40
@@ -1647,7 +1648,7 @@ export class Agent {
     return new Agent({
       config,
       execution: this.execution,
-      cwd: this.cwd, subDirs: this.ctx.subDirs,
+      cwd: this.cwd, subDirs: this.ctx.subDirs, workspaceBoundary: this.workspaceBoundary,
       output: text => collected.push(text),
       rawOutput: text => collected.push(text),
       ask: async () => 'n',
@@ -2150,7 +2151,7 @@ export class Agent {
         `子代理 "${description}" 仍在运行（${running.runId}）：等它结束，或先用 TaskManage cancel 再续跑`,
       )
     }
-    const timeoutMs = this.normalizeSubagentTimeout(requestedTimeout)
+    capSubagentMode(child, this.mode); const timeoutMs = this.normalizeSubagentTimeout(requestedTimeout)
     const modelName = String(model ?? '').trim()
     if (modelName) {
       const entry = await resolveModelEntry(modelName)
@@ -2328,7 +2329,7 @@ export class Agent {
     const child = new Agent({
       config: tree.budget > 0 ? { ...this.config, turnTokenBudget: tree.budget } : this.config,
       execution: this.execution,
-      cwd: this.cwd, subDirs: this.ctx.subDirs,
+      cwd: this.cwd, subDirs: this.ctx.subDirs, workspaceBoundary: this.workspaceBoundary,
       output: () => {},
       rawOutput: () => {},
       ask: async () => 'n',
@@ -3022,13 +3023,11 @@ export class Agent {
         this.throwIfAborted()
         // 与主循环同规则：tool_use 配对未闭合前，后台回注先排队（见 injectBackgroundNote）。
         this.awaitingToolResults = (response.content ?? []).some(block => block.type === 'tool_use')
-        const assistantMessage = { role: 'assistant', content: response.content }
-        this.messages.push(assistantMessage)
-        await this.session?.appendMessage(assistantMessage)
-        const said = (response.content ?? [])
-          .filter(block => block.type === 'text' && block.text?.trim())
-          .map(block => block.text.trim())
-          .join('\n')
+        // 收尾总结同样是模型的最终输出：与主循环一样先过输出护栏再打印、落盘并记 policy_verdict。
+        const guarded = applyOutputPolicy(this.cwd, response.content, this.toolSecretValues); if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'output', round: this.round, action: guarded.action, hits: guarded.hits })
+        const content = guarded.changed ? guarded.content : response.content; const assistantMessage = { role: 'assistant', content }
+        this.messages.push(assistantMessage); await this.session?.appendMessage(assistantMessage)
+        const said = content.filter(block => block.type === 'text' && block.text?.trim()).map(block => block.text.trim()).join('\n')
         if (said) this.print(`\n${said}`)
         const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: this.config?.usageInputIncludesCache })
         const cost = estimateCost(usage, resolvePricing(this.config ?? {}, this.config?.model ?? '', process.env))
@@ -3156,7 +3155,7 @@ export class Agent {
         name,
         input: input ?? {},
         cwd: this.ctx.cwd,
-        boundary: this.workspaceBoundary,
+          boundary: this.workspaceBoundary, subDirs: this.ctx.subDirs,
         toolReadOnly: this.toolByName(name)?.readOnly === true,
       }).catch(error => error.message)
       if (boundaryError) {
@@ -3217,11 +3216,7 @@ export class Agent {
           command: name === 'Bash' ? preview(String(input?.command ?? ''), 200) : null,
         })
       }
-      if (guard.blocked) {
-        blockedBy = 'hook'
-        result = { type: 'tool_result', tool_use_id: id, content: `Blocked by built-in guard: ${guard.reason}`, is_error: true }
-        return result
-      }
+      if (guard.blocked) { blockedBy = 'guard'; result = { type: 'tool_result', tool_use_id: id, content: `Blocked by built-in guard: ${guard.reason}`, is_error: true }; return result }
 
       const pre: any = await this.fireHooks('PreToolUse', {
         event: 'PreToolUse',
@@ -3378,8 +3373,11 @@ export class Agent {
         // 钩子可能改写/替换输出（含把外部内容塞回来），返回前再脱敏、再包边界一次。
         if (result && typeof result.content === 'string') {
           const cleaned = sanitizeToolResult(name, result.content, this.refreshToolSecrets())
-          result.content = cleaned.content
-          secretRedacted = secretRedacted || cleaned.redacted
+          // 钩子用 replaceOutput 换进来的新文本从未经过 external policy：替换生效后补一次策略检查。
+          const postGuarded = typeof post.replaceOutput === 'string' && !post.blocked ? applyToolPolicy(this.cwd, name, cleaned.content, { secrets: this.toolSecretValues }) : null
+          result.content = postGuarded ? postGuarded.content : cleaned.content
+          secretRedacted = secretRedacted || cleaned.redacted || Boolean(postGuarded?.hits.some(hit => hit.action === 'redact'))
+          if (postGuarded?.hits.length) await this.logLedger('policy_verdict', { stage: 'external', tool: name, action: postGuarded.action, hits: postGuarded.hits })
         }
       }
       return result
@@ -4203,9 +4201,8 @@ export class Agent {
               this.print(`\n\x1b[33m[stopped: model output was truncated ${outputContinuations} times in a row]\x1b[0m`)
               break
             }
-            rounds = Math.max(0, rounds - 1)
+            // 截断续跑不占窗口的工具轮预算，但 round 编号必须继续递增：账本按 round 聚合，复用编号会覆盖上一段被截断响应的 usage/cost。
             windowRounds = Math.max(0, windowRounds - 1)
-            this.round = rounds
             this.print(`\n\x1b[33m[model output reached max_tokens: continuing ${outputContinuations}/${maxOutputContinuations}]\x1b[0m`)
             continue
           }

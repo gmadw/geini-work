@@ -20,7 +20,8 @@ export async function runDatasetCommand(opts) {
   })
   if (opts.json) {
     process.stdout.write(`${JSON.stringify({ out: exported.out, bytes: exported.bytes, ...exported.summary, errors: exported.errors }, null, 2)}\n`)
-    return 0
+    // --json 只改输出格式，不改退出码：零记录与文本模式一样按失败退出，脚本才不会把空数据集当成功。
+    return exported.summary.records ? 0 : 1
   }
   for (const line of exported.errors) process.stderr.write(`[dataset] 跳过 ${line}\n`)
   process.stdout.write(`${renderDatasetSummary(exported.summary)}\n`)

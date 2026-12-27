@@ -187,7 +187,8 @@ export function evaluatePolicy(rules = [], text = '', { stage, secrets = [] }: a
       id: rule.id,
       action: rule.action,
       reason: rule.reason,
-      match: String(match[0]).replace(/\s+/g, ' ').slice(0, 80),
+      // 命中片段进账本前先按同一套凭据规则脱敏，避免自定义 redact 规则的 match 把密钥原文二次写进会话。
+      match: redactOutputSecrets(String(match[0]), secrets).text.replace(/\s+/g, ' ').slice(0, 80),
     })
     if (rule.action === 'redact') {
       rule.pattern.lastIndex = 0

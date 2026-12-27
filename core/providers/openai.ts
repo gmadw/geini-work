@@ -2,19 +2,7 @@
 import { apiUrl, providerHeaders } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
 import { chatThinkingFields } from '../thinking.ts'
-
-function parseToolArguments(text) {
-  if (!text) return { input: {} }
-  try {
-    const input = JSON.parse(text)
-    if (!input || typeof input !== 'object' || Array.isArray(input)) {
-      return { input: {}, input_error: 'Invalid tool arguments JSON: expected an object' }
-    }
-    return { input }
-  } catch (error) {
-    return { input: {}, input_error: `Invalid tool arguments JSON: ${error.message}` }
-  }
-}
+import { parseToolArguments } from './tool-args.ts'
 
 export function toChatMessages(messages: any, system?: any, { includeReasoning = true }: any = {}) {
   const out = []

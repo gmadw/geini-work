@@ -5,7 +5,7 @@ import { isContextOverflowError } from '../llm.ts'
 import { estimateTokens, messageTokens, messagesTokens, toolResultTokens } from '../compact.ts'
 import { usableBudget } from '../../core/budget.ts'
 import { preview } from '../../core/ledger.ts'
-import { redactToolSecrets } from '../../core/tool-output.ts'
+import { redactOutputSecrets } from '../../core/policy.ts'
 
 // 每次模型请求使用独立的 AbortController：预算超时不能污染父会话的取消信号，
 // 否则执行预算一撞墙，连最后的收尾请求也会被一起取消。
@@ -63,6 +63,33 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
   })
   let response
   let contextRetryUsed = false
+  // 凭据与 URL token 可能跨多个 SSE delta：在原始未发射文本上保留尾部缓冲，只发射与全文脱敏结果
+  // 前缀一致的部分，避免半截密钥先上屏、剩余半截再拼成完整密钥（流式凭据实时脱敏契约）。
+  let streamRawTail = ''
+  const redactStream = text => redactOutputSecrets(text, agent.toolSecretValues ?? []).text
+  const flushStreamTail = force => {
+    if (!streamRawTail) return
+    const fullRedacted = redactStream(streamRawTail)
+    // 普通正文按最近的空白边界即时放行（只留最后一个未闭合词），长 URL/密钥串则最多保留 2048 字符回看窗。
+    const floor = Math.max(0, streamRawTail.length - 2048)
+    let cut = force ? streamRawTail.length : floor
+    if (!force) {
+      for (let i = streamRawTail.length - 1; i >= floor; i -= 1) {
+        if (/\s/.test(streamRawTail[i])) { cut = i + 1; break }
+      }
+    }
+    let out = ''
+    while (cut > 0) {
+      const candidate = redactStream(streamRawTail.slice(0, cut))
+      if (fullRedacted.startsWith(candidate)) {
+        out = candidate
+        break
+      }
+      cut = Math.max(0, cut - 256)
+    }
+    streamRawTail = streamRawTail.slice(cut)
+    if (out) agent.rawOutput(out)
+  }
   const timeLimit = Number(agent.config?.turnTimeBudgetMs) > 0
     ? usableBudget(Number(agent.config.turnTimeBudgetMs), agent.config?.wrapUpReserve)
     : 0
@@ -75,12 +102,10 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
         onDelta: delta => {
           if (agent.signal.aborted) return
           if (delta.type === 'text' && delta.text) {
-            // 流式增量先过凭据脱敏再落终端：持久化文本随后还会走完整的输出护栏，
-            // 但已经打到屏幕上的密钥收不回来，所以这里至少把单块内的凭据先抹掉。
-            const safe = redactToolSecrets(delta.text, agent.toolSecretValues ?? [])
             if (!streamed) agent.rawOutput('\n')
-            agent.rawOutput(safe)
             streamed = true
+            streamRawTail += delta.text
+            flushStreamTail(false)
           }
         },
       }, agent.signal, timeLimit > 0 ? Math.max(1, timeLimit - (Date.now() - turnStarted)) : 0, () => {
@@ -114,13 +139,16 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
       agent.print('\n\x1b[33m[model context full: older messages compacted; retrying]\x1b[0m')
       attempt = -1
       continue
+    } finally {
+      flushStreamTail(true)
     }
     agent.throwIfAborted()
     // 第三方网关可能在网络中断时不给 stop_reason / usage；缺失终止原因与显式断流同等处理。
     if (response && !response.budgetBreach && !response.stop_reason) {
       response = { ...response, stop_reason: 'stream_interrupted' }
     }
-    if (response?.stop_reason !== 'stream_interrupted' || attempt >= 2) break
+    // 已吐过正文 delta 再重试会把同一段回答在终端/UI 上重复拼一遍：和上下文溢出同一原则，已输出的不盲目重放。
+    if (response?.stop_reason !== 'stream_interrupted' || attempt >= 2 || streamed) break
     agent.print('\n\x1b[33m[model stream interrupted: retrying]\x1b[0m')
   }
   return { response, streamed, requestMessageTokens, requestToolTokens }

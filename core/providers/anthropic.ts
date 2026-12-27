@@ -2,6 +2,7 @@
 import { apiUrl, providerHeaders } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
 import { anthropicThinkingFields } from '../thinking.ts'
+import { parseToolArguments } from './tool-args.ts'
 
 const DEFAULT_MAX_TOKENS = 8192
 
@@ -247,11 +248,10 @@ function createAssembler(onDelta) {
         case 'content_block_stop': {
           const block = blocks[event.index]
           if (block?.type === 'tool_use') {
-            try {
-              block.input = block._json ? JSON.parse(block._json) : {}
-            } catch {
-              block.input = {}
-            }
+            // 坏 JSON / 非对象参数不能被当成空参 {} 去执行工具默认行为：与 OpenAI 路径一致给出 input_error。
+            const parsed = parseToolArguments(block._json)
+            block.input = parsed.input
+            if (parsed.input_error) block.input_error = parsed.input_error
             delete block._json
             emit({ type: 'tool_use', name: block.name, input: block.input })
           }
@@ -273,7 +273,7 @@ function createAssembler(onDelta) {
     result() {
       const content = blocks.filter(Boolean).map(block => {
         if (block.type === 'tool_use') {
-          return { type: 'tool_use', id: block.id, name: block.name, input: block.input }
+          return { type: 'tool_use', id: block.id, name: block.name, input: block.input, ...(block.input_error ? { input_error: block.input_error } : {}) }
         }
         if (block.type === 'thinking') {
           const thinking: any = { type: 'thinking', thinking: block.thinking ?? '' }

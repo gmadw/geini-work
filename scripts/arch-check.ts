@@ -43,8 +43,6 @@ export const OVERSIZE_BUDGET = Object.freeze({
   'core/ledger-render.ts': 400,
   'src/acp-stdio.ts': 388,
   'src/advisor.ts': 387,
-  'core/tui/keys.ts': 386,
-  'src/assistant-tools.ts': 384,
   'web/format.ts': 360,
 })
 

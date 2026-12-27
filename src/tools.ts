@@ -221,17 +221,20 @@ async function grepTool(input, ctx) {
   return grepBuiltin(input, ctx)
 }
 
+export function buildBashCommand(command, { cwd, shell: requestedShell = 'auto', sandbox = null, execution = null }: any = {}) {
+  const exec = execution ?? { backend: 'local', available: true }
+  const remote = exec.backend === 'docker'
+    ? { command: 'docker', args: dockerArgv({ command, cwd, network: exec.network ?? sandbox?.network ?? 'host' }, exec.docker) }
+    : exec.backend === 'ssh' ? { command: 'ssh', args: sshArgv({ command, target: exec.ssh.target, port: exec.ssh.port, workdir: exec.ssh.workdir || '' }) } : null
+  const shell = selectShell(command, { requested: requestedShell })
+  // 沙箱只包"真的要走 shell"的那条路径；远端后端自带容器/远端 shell，不再叠本地沙箱。
+  if (remote) return { ...remote, detached: false, sandboxed: false }
+  return shell.kind === 'cmd' ? { command: normalizeShellCommand(command), args: null, detached: false, sandboxed: false } : wrapWithSandbox({ command: shell.command, args: ['-c', command], cwd, detached: shell.kind === 'posix' }, sandbox)
+}
+
 function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowBackground = false, sandbox = null, execution = null }) {
   return new Promise(resolve => {
-    const exec = execution ?? { backend: 'local', available: true }
-    const remote = exec.backend === 'docker'
-      ? { command: 'docker', args: dockerArgv({ command, cwd, network: sandbox?.network ?? 'host' }, exec.docker) }
-      : exec.backend === 'ssh'
-        ? { command: 'ssh', args: sshArgv({ command, target: exec.ssh.target, port: exec.ssh.port, workdir: exec.ssh.workdir || cwd }) }
-        : null
-    const shell = selectShell(command, { requested: requestedShell })
-    // 沙箱只包"真的要走 shell"的那条路径；远端后端自带容器/远端 shell，不再叠本地沙箱。
-    const wrapped = remote ? { ...remote, detached: false, sandboxed: false } : shell.kind === 'cmd' ? { command: normalizeShellCommand(command), args: null, detached: false, sandboxed: false } : wrapWithSandbox({ command: shell.command, args: ['-c', command], cwd, detached: shell.kind === 'posix' }, sandbox)
+    const wrapped = buildBashCommand(command, { cwd, shell: requestedShell, sandbox, execution })
     const child = wrapped.args === null
       ? spawn(wrapped.command, { cwd, env: process.env, windowsHide: true, shell: true })
       : spawn(wrapped.command, wrapped.args, { cwd, env: process.env, windowsHide: true, detached: wrapped.detached })

@@ -4,10 +4,44 @@
 import { realpathSync } from 'node:fs'
 import path from 'node:path'
 import { isInside, resolveInside, resolveInsideAny } from './path-guard.ts'
+import { resolveWorkspaceReadPath, resolveWorkspaceWritePath } from './workspace-roots.ts'
 
-const FILE_READ_TOOLS = new Set(['Read', 'ViewMedia'])
-const FILE_WRITE_TOOLS = new Set(['Write', 'Edit'])
+const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'DbExecute'])
 const DIR_READ_TOOLS = new Set(['Glob', 'Grep', 'ProjectProfile'])
+const READ_PATH_TOOLS = new Set(['Read', 'ViewMedia', ...DIR_READ_TOOLS, 'DbQuery', 'DbSchema', 'DbFind', 'Digest'])
+
+function nonEmpty(value) {
+  return typeof value === 'string' && value.trim() ? value : null
+}
+
+// 必须与工具自身的路径解析保持一致：Read/Edit/Glob/Grep/ViewMedia/ProjectProfile 支持 ~ 展开与子目录定位，
+// Write 只做 ~ 展开落在主目录；Db 与 Digest 则直接按 cwd 解析 dbPath / dir / file_path。
+// 若解析器本身报错（例如子目录同名歧义），返回 null 交给工具给出原生的可读错误，不误记成边界拦截。
+async function resolveToolPath(name, input, base, subDirs) {
+  try {
+    if (name === 'Write') {
+      const raw = nonEmpty(input?.file_path)
+      return raw ? resolveWorkspaceWritePath(base, raw) : null
+    }
+    if (name === 'Edit' || name === 'Read' || name === 'ViewMedia') {
+      const raw = nonEmpty(input?.file_path)
+      return raw ? await resolveWorkspaceReadPath(base, subDirs, raw) : null
+    }
+    if (DIR_READ_TOOLS.has(name)) return await resolveWorkspaceReadPath(base, subDirs, input?.path ?? '.')
+    if (name === 'DbQuery' || name === 'DbSchema' || name === 'DbExecute') {
+      const raw = nonEmpty(input?.dbPath)
+      return raw ? path.resolve(base, raw) : null
+    }
+    if (name === 'DbFind') return nonEmpty(input?.dir) ? path.resolve(base, input.dir) : path.resolve(base)
+    if (name === 'Digest') {
+      const raw = nonEmpty(input?.file_path)
+      return raw ? path.resolve(base, raw) : null
+    }
+    return null
+  } catch {
+    return null
+  }
+}
 
 function safeReal(target) {
   try {
@@ -30,7 +64,7 @@ async function assertWritableTarget(root, full) {
   }
 }
 
-export async function workspaceBoundaryError({ name, input = {}, cwd, boundary = null, toolReadOnly = false }: any = {}) {
+export async function workspaceBoundaryError({ name, input = {}, cwd, boundary = null, toolReadOnly = false, subDirs = [] }: any = {}) {
   if (!boundary) return null
   const base = String(cwd ?? boundary.workspaceRoot ?? '').trim()
   const workspaceRoot = path.resolve(base, String(boundary.workspaceRoot ?? cwd ?? '.').trim() || '.')
@@ -44,10 +78,11 @@ export async function workspaceBoundaryError({ name, input = {}, cwd, boundary =
     return `[workspace_boundary] 只读侦察（scout）任务只允许 readOnly 工具，已拦截 ${name}；需要写文件请改用普通任务并限定在目标 project 内。`
   }
 
+  if (!FILE_WRITE_TOOLS.has(name) && !READ_PATH_TOOLS.has(name)) return null
+  const full = await resolveToolPath(name, input, base, subDirs)
+  if (!full) return null
+
   if (FILE_WRITE_TOOLS.has(name)) {
-    const raw = input?.file_path
-    if (typeof raw !== 'string' || !raw.trim()) return null
-    const full = path.resolve(base, raw)
     try {
       await assertWritableTarget(workspaceRoot, full)
       return null
@@ -62,9 +97,6 @@ export async function workspaceBoundaryError({ name, input = {}, cwd, boundary =
     }
   }
 
-  const candidate = FILE_READ_TOOLS.has(name) ? input?.file_path : DIR_READ_TOOLS.has(name) ? (input?.path ?? '.') : null
-  if (typeof candidate !== 'string' || !candidate.trim()) return null
-  const full = path.resolve(base, candidate)
   try {
     await resolveInsideAny(allRoots, full)
     return null

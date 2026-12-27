@@ -3,6 +3,7 @@ import readline from 'node:readline'
 import { Agent } from './agent.ts'
 import { applyAdvisorOption } from './advisor.ts'
 import { MODE_HELP, MODES, assertModeForHost } from './permissions.ts'
+import { applyHostModeChange } from './agent/mode-control.ts'
 import { isInteractiveHost } from './host-tty.ts'
 import { Session } from './session.ts'
 import { enterAssistant, sendTurn, setAssistantAutonomy, toggleAssistant } from './assistant.ts'
@@ -321,11 +322,8 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         value = picked
       }
       const mode = resolveArgument('mode', value)
-      if (!MODES.includes(mode)) {
-        output(`Mode must be one of: ${MODES.join(', ')}`)
-        return false
-      }
-      agent.mode = mode
+      if (!MODES.includes(mode)) { output(`Mode must be one of: ${MODES.join(', ')}`); return false }
+      try { applyHostModeChange(agent, mode) } catch (error) { output(error.message); return false }
       output(`Mode set to ${mode} (${MODE_HELP[mode] ?? ''})`)
       return false
     }
