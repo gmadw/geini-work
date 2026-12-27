@@ -58,8 +58,9 @@ export async function loadRunRecords(cwd, { sessionId = '', limit = 40, now = Da
     if (error.code === 'ENOENT') return []
     throw error
   }
+  // 先按 mtime 排序、读入后按 sessionId 过滤，再取满 limit：不能先按文件名截 300 或先截 limit*2，否则跨会话高负载时漏掉本会话记录。
   const stamped = []
-  for (const name of names.slice(0, 300)) {
+  for (const name of names) {
     const file = path.join(dir, name)
     try {
       const info = await stat(file)
@@ -71,13 +72,14 @@ export async function loadRunRecords(cwd, { sessionId = '', limit = 40, now = Da
   stamped.sort((left, right) => right.mtime - left.mtime)
   const runs = []
   const owner = String(sessionId ?? '')
-  for (const item of stamped.slice(0, Math.max(limit * 2, 60))) {
+  const max = Math.max(1, limit)
+  for (const item of stamped) {
+    if (runs.length >= max) break
     const run = await readRunFile(item.file)
     if (run && String(run.sessionId ?? '') === owner) runs.push(run)
   }
   runs.sort((left, right) => right.createdAt - left.createdAt)
-  const trimmed = runs.slice(0, Math.max(1, limit))
-  const interrupted = interruptStaleRuns(trimmed, now)
-  await Promise.all(trimmed.filter(run => interrupted.includes(run.id)).map(run => saveRunRecord(cwd, run)))
-  return trimmed
+  const interrupted = interruptStaleRuns(runs, now)
+  await Promise.all(runs.filter(run => interrupted.includes(run.id)).map(run => saveRunRecord(cwd, run)))
+  return runs
 }

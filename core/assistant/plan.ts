@@ -82,6 +82,10 @@ export function normalizeTasks(input, options = {}) {
   })
 
   list.forEach((raw, index) => {
+    const deps = raw?.depends_on ?? raw?.dependsOn
+    if (deps !== undefined && deps !== null && !Array.isArray(deps)) {
+      errors.push(`第 ${index + 1} 个任务的 depends_on 必须是数组`)
+    }
     for (const field of ['read_roots', 'handoff_from']) {
       const value = raw?.[field] ?? raw?.[field === 'read_roots' ? 'readRoots' : 'handoffFrom']
       if (value !== undefined && value !== null && !Array.isArray(value)) {

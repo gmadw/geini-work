@@ -80,7 +80,15 @@ function namesOf(value) {
   return value.filter(item => typeof item === 'string' && item.trim() !== '').map(item => item.trim())
 }
 
+// setTimeout 对 0、负数、NaN、超过 2^31-1 的值都会立即触发；手写配置写错不该把钩子直接秒杀。
+function validTimeout(value, fallback) {
+  const n = Number(value)
+  if (Number.isFinite(n) && n >= 1 && n <= 2_147_483_647) return Math.trunc(n)
+  return fallback
+}
+
 export async function runHooks(entries, payload, { cwd, timeout = 10_000 }: any = {}) {
+  const effectiveTimeout = validTimeout(timeout, 10_000)
   const enable = { mcp: [], skills: [] }
   if (!entries || entries.length === 0) return { blocked: false, ask: false, results: [], context: '', enable, replaceOutput: null }
 
@@ -94,7 +102,7 @@ export async function runHooks(entries, payload, { cwd, timeout = 10_000 }: any 
   let replaceOutput = null
 
   for (const entry of applicable) {
-    const result: any = await runOne(entry, payload, cwd, entry.timeout ?? timeout)
+    const result: any = await runOne(entry, payload, cwd, validTimeout(entry.timeout, effectiveTimeout))
     results.push(result)
 
     const decision = result.decision

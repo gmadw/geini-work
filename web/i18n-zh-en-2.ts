@@ -112,4 +112,12 @@ export const WEB_PHRASES_2 = {
   "确定删除": "Confirm delete",
   "确定": "OK",
   "复制失败，请手动选中": "Copy failed; please select manually",
+  "信任只读声明（trustReadOnlyHint）": "Trust read-only hint (trustReadOnlyHint)",
+  "采信该服务器自报的 readOnlyHint（仅勾选你信任的服务器）": "Honor this server's readOnlyHint annotation (check only if you trust this server)",
+  "仅在你信任该服务器时勾选；外部自报的只读声明默认不采信。": "Check only for servers you trust; external self-reported readOnlyHint is ignored by default.",
+  "只读信任": "Trust read-only",
+  "已采信该服务器的 readOnlyHint（点击关闭信任）": "This server's readOnlyHint is trusted (click to turn off trust)",
+  "未采信该服务器的 readOnlyHint（点击开启信任，写入 mcp.json）": "This server's readOnlyHint is not trusted (click to trust it, saved to mcp.json)",
+  "已开启只读信任": "Read-only trust enabled",
+  "已关闭只读信任": "Read-only trust disabled",
 }

@@ -70,6 +70,8 @@ export function expandSopTasks(sop, { input = '', space = '' }: any = {}) {
       ...stage,
       dependsOn: index === 0 ? [] : [sop.stages[index - 1].id],
     }
+    // 上一阶段交接（含 worktree 分支与 patch.diff 引用）显式并入 handoffFrom，配合 initialHandoffs 才能真的下发。
+    if (index > 0) task.handoffFrom = [...new Set([sop.stages[index - 1].id, ...(Array.isArray(task.handoffFrom) ? task.handoffFrom : [])])]
     if (extra) task.context = [task.context, `本次 SOP 运行补充（来自用户）：${extra}`].filter(Boolean).join('\n')
     if (scope && !task.space) task.space = scope
     return task
@@ -86,7 +88,8 @@ export function isGateApproved(answer) {
 
 export function sopRunStatus(stages) {
   if (stages.some(stage => stage.status === 'failed')) return 'failed'
-  if (stages.some(stage => stage.status === 'skipped' || stage.status === 'blocked')) return 'blocked'
+  const gateStopped = stages.some(stage => stage.gateResult != null && !['pass', 'approved'].includes(stage.gateResult))
+  if (gateStopped || stages.some(stage => stage.status === 'skipped' || stage.status === 'blocked')) return 'blocked'
   return 'completed'
 }
 
@@ -96,7 +99,8 @@ export function renderSopRunReport(record) {
   const head = `SOP「${record.sop}」${record.status}：${stages.length} 个阶段，完成 ${done}`
   const lines = [head]
   for (const stage of stages) {
-    const where = [stage.agent && `画像 ${stage.agent}`, stage.project && `项目 ${stage.project}`].filter(Boolean).join(' · ')
+    const handoffParts = [stage.handoff?.branch && `分支 ${stage.handoff.branch}`, stage.handoff?.patchPath && `补丁 ${stage.handoff.patchPath}`].filter(Boolean)
+    const where = [stage.agent && `画像 ${stage.agent}`, stage.project && `项目 ${stage.project}`, ...handoffParts].filter(Boolean).join(' · ')
     const gate = stage.gateResult ? `；闸门 ${stage.gate}=${stage.gateResult}` : stage.gate ? `；闸门 ${stage.gate} 未执行` : ''
     const detail = stage.note || stage.summary || stage.error || ''
     lines.push(`- [${stage.id}] ${stage.status}${where ? `（${where}）` : ''}${gate}${detail ? `：${detail}` : ''}`)

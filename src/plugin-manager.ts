@@ -207,7 +207,7 @@ export async function updatePlugin(name, {
   })
 }
 
-export async function updateAllPlugins({ cwd = process.cwd(), root = pluginsRoot(), fetchImpl = fetch, onResult }: any = {}) {
+export async function updateAllPlugins({ cwd = process.cwd(), root = pluginsRoot(), fetchImpl = fetch, onResult, approve, dryRun = false }: any = {}) {
   const updated = []
   const failed = []
   const skipped = []
@@ -223,10 +223,11 @@ export async function updateAllPlugins({ cwd = process.cwd(), root = pluginsRoot
       continue
     }
     try {
-      const result = await updatePlugin(item.id, { cwd, root, fetchImpl })
+      const result = await updatePlugin(item.id, { cwd, root, fetchImpl, approve, dryRun })
       updated.push(result)
       onResult?.(result)
     } catch (error) {
+      if (String(error?.message ?? '').startsWith('已取消')) throw error
       failed.push({ name: item.id, error: error.message })
       onResult?.({ name: item.id, error: error.message })
     }

@@ -73,13 +73,19 @@ export function mcpCallTimeoutMs(config: any = {}) {
   return Number.isFinite(raw) && raw > 0 ? raw : undefined
 }
 
+// MCP 的 readOnlyHint 只是服务端自报提示，外部服务器不能靠它免确认或进只读子代理；
+// 只有内置服务器（builtin）或用户在配置里显式声明 trustReadOnlyHint: true 的服务器才采信。
+export function mcpTrustsReadOnlyHint(config: any = {}): boolean {
+  return config?.trustReadOnlyHint === true || config?.builtin === true
+}
+
 export function mcpToolDefinition(client, tool, config: any = {}) {
   const timeout = mcpCallTimeoutMs(config)
   return {
     name: `mcp__${client.name}__${tool.name}`,
     description: `[MCP ${client.name}] ${tool.description ?? ''}`.trim(),
     input_schema: tool.inputSchema ?? { type: 'object', properties: {} },
-    readOnly: tool.annotations?.readOnlyHint === true,
+    readOnly: mcpTrustsReadOnlyHint(config) && tool.annotations?.readOnlyHint === true,
     mcpServer: client.name,
     run: (input, ctx) =>
       client.callTool(tool.name, input, timeout === undefined ? { signal: ctx?.signal } : { timeout, signal: ctx?.signal }),

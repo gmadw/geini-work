@@ -564,6 +564,15 @@ MCP configuration lives in `~/.geini/mcp.json`:
 
 Supports stdio, HTTP JSON, and HTTP SSE. Project `./mcp/*.mjs` / `*.mts` files are also registered as built-in servers for the current workspace, but are not started by default. Configuration precedence is: global built-ins, project built-ins, plugins, user-level; later layers replace same-name entries as a whole (provide a complete config when overriding), or remove them from the catalog with `null` / `disabled:true`.
 
+**Trust boundary for `readOnlyHint`**: MCP's `annotations.readOnlyHint` is only a server-supplied hint, and geini **does not trust self-declared read-only flags from external MCP servers by default**. It is honored only for (a) project `./mcp/*.mjs` / `*.mts` built-in servers discovered by file scan whose launch target (`command`/`args`/`url`/`type`) has not been overridden (plus the bundled `context7`/`deepwiki` presets that explicitly opt in), and (b) servers with the `trustReadOnlyHint` trust switch turned on. Every other MCP tool is treated as non-read-only: blocked in `plan` mode, confirmed in `default` mode, excluded from read-only subagents and parallel read-only batches.
+
+You do not need to edit JSON by hand to toggle trust:
+- **Web inspector → Add MCP form**: check "信任只读声明（trustReadOnlyHint）" before adding (unchecked by default). For existing servers, click the row's "只读信任" button in the MCP list (project built-in servers are already trusted and do not show this button).
+- **TUI / REPL `/mcp trust`** (TUI has no Add MCP form; `/mcp` supports `on`/`off`/`trust`/inspect): `/mcp trust` lists per-server trust state, `/mcp trust <name>` shows one server, and `/mcp trust <name> on|off` toggles and saves it to user-level `~/.geini/mcp.json`. Live tools on connected servers have their `readOnly` flag refreshed immediately without reconnecting. Adding a new MCP server from TUI/REPL still requires editing `mcp.json` (or using the Web form).
+- **Manual config**: or add `"trustReadOnlyHint": true` to the server's entry in `~/.geini/mcp.json`, `mcp/mcp.json`, or plugin config. When toggling a server that lives only in a plugin/global preset layer (not yet in user `mcp.json`), the switch snapshots its current full launch config alongside `trustReadOnlyHint` so whole-entry layer replacement never drops `command`/`args`.
+
+`readOnlyHint: false` tools are never promoted to read-only. Manually overriding a server wholesale in `mcp.json` does not carry over read-only trust; re-declare it explicitly in the new config.
+
 geini also ships two global built-in HTTP MCP servers that need no API key and no local dependencies (visible in every workspace, off and unconnected by default, harmless offline):
 
 - `context7`: latest tech docs and code examples (`https://mcp.context7.com/mcp`); keyless usage has rate limits.

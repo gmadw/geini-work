@@ -53,7 +53,7 @@ import { workspaceSnapshot, gitStatusSnapshot } from './workspace-signature.ts'
 import { loadTodos, renderRecitation, saveTodos, todoFile } from './todos.ts'
 import { saveSessionArtifact } from './artifacts.ts'
 import { Session } from './session.ts'
-import { runAdvisor, resolveAdvisorEntry } from './advisor.ts'
+import { runAdvisor, resolveAdvisorEntry, resolveAdvisorTimeoutMs } from './advisor.ts'
 import { advisorGuidance, advisorIdentity, advisorSteerError, ADVISOR_DEFAULTS } from '../core/advisor.ts'
 import { createSubagentTrace } from './subagent-trace.ts'
 import { applyModelEntry, loadModelRegistry, resolveModelEntry } from './model-registry.ts'
@@ -1308,7 +1308,7 @@ export class Agent {
       : advisorAbort.signal
     const previousAdvice = this.advisorHistory.slice(-3)
     const advisorStartedAt = Date.now()
-    const advisorTimeoutMs = Number(this.config.advisorTimeoutMs) || ADVISOR_DEFAULTS.timeoutMs
+    const advisorTimeoutMs = resolveAdvisorTimeoutMs(this.config)
     let advisorOutcome = null
     this.events?.onAdvisor?.({
       phase: 'start',
@@ -1702,7 +1702,7 @@ export class Agent {
         : endReason === 'completed'
           ? `[sub-agent "${label}"]`
           : `[sub-agent "${label}"] 未完成: ${endReason}`
-      const ok = !(cancelled || timedOut)
+      const ok = !(cancelled || timedOut) && (endReason === 'completed' || endReason === 'waiting')
       return {
         ok,
         endReason,
@@ -3817,7 +3817,7 @@ export class Agent {
     const taskLimit = Math.max(1, Math.floor(Number(this.config?.subagentMaxParallel) || DEFAULT_SUBAGENT_MAX_PARALLEL))
     // 严格按模型给出的顺序分段：连续只读、连续 Task 各自成组并发，
     // 写工具与未知工具各自独占串行屏障，绝不把后面的 Task 提前到前面的 Write 之前执行。
-    // 只读判断走 per-runtime 注册表，MCP readOnlyHint 工具也能参与并行。
+    // 只读判断走 per-runtime 注册表，受信 MCP 的只读工具（内置或 trustReadOnlyHint）也能参与并行。
     const legacyScheduling = this.config?.toolSchedulingStrategy === 'legacy'
     const groups = planToolBatches(toolUses, {
       isParallelRead: legacyScheduling

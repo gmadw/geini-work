@@ -137,8 +137,13 @@ function backupStamp() {
   return new Date().toISOString().replace(/[:.]/g, '-')
 }
 
+// 压缩是 read-modify-write：必须和 addMemory/invalidateMemory 抢同一把热层锁，否则并发写入会被旧快照覆盖。
 async function compactScope(cwd, { scope, now, maxEntries, retentionDays }) {
   const file = memoryFileFor(cwd, scope)
+  return withMemoryLock(file, () => compactScopeLocked(cwd, scope, file, { now, maxEntries, retentionDays }))
+}
+
+async function compactScopeLocked(cwd, scope, file, { now, maxEntries, retentionDays }) {
   const raw = await readMemoryText(file)
   if (raw === null) {
     return { scope, before: 0, after: 0, dropped: {}, archived: 0, backup: null, changed: false }
@@ -224,10 +229,12 @@ async function archiveCold(cwd, scope, archive) {
   if (!archive || archive.length === 0) return { archived: 0, file: null, error: null }
   const file = normalizeScope(scope) === 'global' ? globalColdMemoryFile() : projectColdMemoryFile(cwd)
   try {
-    const existing = parseMemoryText((await readMemoryText(file)) ?? '').entries
-    const merged = mergeColdEntries(existing, archive)
-    await writeMemoryFile(file, serializeMemoryEntries(merged.entries, { fallbackDate: today() }))
-    return { archived: archive.length, file, error: null }
+    return await withMemoryLock(file, async () => {
+      const existing = parseMemoryText((await readMemoryText(file)) ?? '').entries
+      const merged = mergeColdEntries(existing, archive)
+      await writeMemoryFile(file, serializeMemoryEntries(merged.entries, { fallbackDate: today() }))
+      return { archived: archive.length, file, error: null }
+    })
   } catch (error) {
     return { archived: 0, file, error: `写入冷层失败（${file}）：${error.message}` }
   }

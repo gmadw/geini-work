@@ -206,6 +206,7 @@ export function normalizeMcpConfig(input: any = {}) {
     const headers = parsePairs(input.headers, ':', '请求头')
     const config: any = { type: 'http', url }
     if (Object.keys(headers).length) config.headers = headers
+    if (input.trustReadOnlyHint === true) config.trustReadOnlyHint = true
     return config
   }
 
@@ -216,6 +217,7 @@ export function normalizeMcpConfig(input: any = {}) {
   const config: any = { command }
   if (args.length) config.args = args
   if (Object.keys(env).length) config.env = env
+  if (input.trustReadOnlyHint === true) config.trustReadOnlyHint = true
   return config
 }
 
@@ -257,9 +259,36 @@ export async function addMcpServer({ name, config, file = geiniPath('mcp.json'),
   }
 
   const next = { ...doc, mcpServers: { ...servers, [key]: normalized } }
+  await writeMcpDocument(file, next)
+  return { name: key, config: normalized, file }
+}
+
+async function writeMcpDocument(file, next) {
   const temp = `${file}.${process.pid}.${Date.now().toString(36)}.tmp`
   await mkdir(path.dirname(file), { recursive: true })
   await writeFile(temp, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
   await rename(temp, file)
-  return { name: key, config: normalized, file }
+}
+
+// 只改 trustReadOnlyHint 开关：层叠合并按整条替换，所以不能往 mcp.json 写只有这一个字段的条目。
+// 若服务器原本来自插件/全局预设（用户 mcp.json 里还没有它），先把当前完整启动配置固化下来再写开关。
+export async function setMcpServerTrust({ name, trustReadOnlyHint, file = geiniPath('mcp.json'), fallbackConfig = null }: any = {}) {
+  const key = String(name ?? '').trim()
+  if (!MCP_NAME.test(key)) throw new Error(`MCP 名称不合法：「${key || '空'}」`)
+  if (typeof trustReadOnlyHint !== 'boolean') throw new Error('trustReadOnlyHint 必须是布尔值 true 或 false。')
+  const doc = await readMcpDocument(file)
+  const servers = doc.mcpServers ?? {}
+  const existing = servers[key]
+  const baseSource = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : fallbackConfig
+  if (!baseSource || typeof baseSource !== 'object' || (!baseSource.command && !baseSource.url)) {
+    throw new Error(`找不到服务器 ${key} 的启动配置（不在 ${file} 中，当前目录也没有可固化的配置）。`)
+  }
+  const config: any = { ...baseSource }
+  // builtin 只能由目录自动发现赋予；落进用户清单后不再自带内置身份，避免越级变成默认可信。
+  delete config.builtin
+  delete config.trustReadOnlyHint
+  if (trustReadOnlyHint) config.trustReadOnlyHint = true
+  const next = { ...doc, mcpServers: { ...servers, [key]: config } }
+  await writeMcpDocument(file, next)
+  return { name: key, config, file }
 }

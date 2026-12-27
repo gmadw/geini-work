@@ -33,6 +33,7 @@ async function verifyStage(ctx, stage, projectPath) {
 }
 
 async function approveStage(state, sop, stage) {
+  if (state.agent?.unattended) return { approved: false, note: 'approve 闸门拒绝无人值守宿主' }
   const ask = state.agent?.ask
   if (typeof ask !== 'function') return { approved: false, note: '宿主没有提问通道' }
   const question =
@@ -64,6 +65,9 @@ export async function runSop(state, { name, input = '', title = '' }: any = {}, 
   for (const stage of sop.stages) {
     if (stop) {
       stages.push({ id: stage.id, status: 'skipped', gate: stage.gate ?? null, gateResult: null, note: `已停在阶段 ${stop.stageId}：${stop.reason}` })
+      await state.agent.logLedger?.('sop_stage', {
+        runId, sop: sop.name, stage: stage.id, status: 'skipped', gate: stage.gate ?? null, gateResult: null, ok: false, durationMs: 0,
+      })
       continue
     }
     const task = tasks.find(item => item.id === stage.id)
@@ -88,7 +92,7 @@ export async function runSop(state, { name, input = '', title = '' }: any = {}, 
       summary: record?.summary ?? '',
       error: record?.ok ? '' : record?.error || '阶段失败',
       durationMs: record?.durationMs ?? 0,
-      handoff: record?.handoff ?? null,
+      handoff: result.handoffs?.[stage.id] ?? null,
     }
     stages.push(entry)
     if (!record?.ok) {

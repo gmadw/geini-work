@@ -142,9 +142,10 @@ function printList(items, log) {
 }
 
 function nonInteractiveError(action, source) {
+  const target = source ? `${action} ${source}` : action
   return new Error(
     `当前不是交互终端，${action}可能引入会在本机执行命令的 hooks/MCP，默认拒绝。\n`
-      + `先运行 geini plugin ${action} ${source} --dry-run 查看 plugin.json 内容，确认后加 --yes。`,
+      + `先运行 geini plugin ${target} --dry-run 查看 plugin.json 内容，确认后加 --yes。`,
   )
 }
 
@@ -193,21 +194,25 @@ export async function runPluginCommand(opts, {
 
   if (action === 'update') {
     if (opts.all) {
+      if (!skipConfirm && !isTTY()) throw nonInteractiveError('update --all', '')
       const summary = await updateAllPlugins({
         cwd,
         root,
+        dryRun: opts.dryRun === true,
+        approve: skipConfirm ? undefined : plan => confirm(plan),
         onResult: result => {
           if (result.error) log(`failed ${result.name}: ${result.error}`)
           else if (result.skipped) log(`skipped ${result.name}（没有记录安装来源）`)
           else {
             const { risky } = summarizeManifest(result.manifest)
-            log(`updated ${versionLine(result)}${risky ? '（含 hooks/MCP）' : ''}`)
+            log(`${result.action === 'dry-run' ? 'dry-run' : 'updated'} ${versionLine(result)}${risky ? '（含 hooks/MCP）' : ''}`)
           }
         },
       })
       log(
         `${summary.updated.length} updated, ${summary.failed.length} failed, ${summary.skipped.length} skipped`,
       )
+      if (opts.dryRun === true) log('dry-run：以上内容未写入插件目录。确认无误后去掉 --dry-run 重新执行（非交互环境加 --yes）。')
       if (summary.failed.length > 0) process.exitCode = 1
       return summary.failed.length > 0 ? 1 : 0
     }

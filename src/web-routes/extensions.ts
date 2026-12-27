@@ -1,6 +1,7 @@
 // Web 宿主 extensions 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
 import { addMcpServer, installSkill, reviewSkillSource } from '../extension-add.ts'
+import { applyMcpTrustChange } from '../mcp-trust-command.ts'
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
 import { SkillReviewBlocked } from '../skill-review.ts'
 import { pruneStages, removeStaged, stageSkillUpload } from '../skill-stage.ts'
@@ -61,12 +62,17 @@ export function createExtensionsRoutes(api) {
               description: plugin.description ?? '',
             })),
             mcp: {
-              servers: servers.map(server => ({
-                name: server.name,
-                enabled: server.enabled,
-                tools: server.tools,
-                description: server.description ?? '',
-              })),
+              servers: servers.map(server => {
+                const config = registry.mcpCatalog?.get?.(server.name)
+                return {
+                  name: server.name,
+                  enabled: server.enabled,
+                  tools: server.tools,
+                  description: server.description ?? '',
+                  trustReadOnlyHint: config?.trustReadOnlyHint === true || config?.builtin === true,
+                  builtin: config?.builtin === true,
+                }
+              }),
               errors: failures.map(item => ({
                 name: item.name,
                 error: String(item.error?.message ?? item.error),
@@ -233,6 +239,41 @@ export function createExtensionsRoutes(api) {
           name: added.name,
           file: added.file,
           enabled: false,
+        })
+        return
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/extensions/mcp/trust',
+      handler: async (req, res, url, method) => {
+        const body = await readJson(req)
+        const name = String(body.name ?? '').trim()
+        if (!name) throw new HttpError(400, 'name is required')
+        if (typeof body.trustReadOnlyHint !== 'boolean') {
+          throw new HttpError(400, 'trustReadOnlyHint must be a boolean (true or false)')
+        }
+        const turnRuntime = await ready
+        const registry = turnRuntime?.extensions
+        if (!(registry?.mcpCatalog instanceof Map)) {
+          throw new HttpError(400, 'extensions are not available in this runtime')
+        }
+        let result
+        try {
+          result = await applyMcpTrustChange({
+            name,
+            trustReadOnlyHint: body.trustReadOnlyHint,
+            registry,
+          })
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        sendJson(res, 200, {
+          ok: true,
+          type: 'mcp',
+          name: result.name,
+          trustReadOnlyHint: result.trusted,
+          reason: result.reason,
         })
         return
       },

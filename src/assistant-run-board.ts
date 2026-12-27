@@ -9,6 +9,7 @@ import { executeRunDispatch } from './assistant-run-executor.ts'
 import { enqueueBoardAsk } from './assistant-run-permission.ts'
 
 const MAX_KEPT_RUNS = 40
+const rerunInflight = new WeakMap()
 
 function makeRunId(board) {
   board.seq += 1
@@ -255,25 +256,27 @@ export class RunBoard {
 
   async #rerun(kind, runId, { taskId = '', note = '', state = null, supervise = undefined } = {}) {
     await this.ready
-    const source = this.findRun(runId)
-    if (!source) throw new Error(`找不到运行 "${runId}"`)
-    if (isRunActive(source.status)) throw new Error(`运行 ${source.id} 仍在进行中：先取消再${kind === 'retry' ? '重试' : '续做'}，避免同一工作重复执行`)
-    const targetState = state ?? this.state ?? await this.host?.ensureState?.(this.sessionId)
-    if (!targetState) throw new Error('当前会话还没有可用的助理上下文：先发起一轮助理对话再操作')
-    const derived = kind === 'retry' ? deriveRetrySpecs(source, taskId) : deriveContinueSpecs(source, { taskId, note })
-    const prepared = await prepareDispatch(targetState, { tasks: derived.specs, supervise }, { checkRepeats: false })
-    const label = kind === 'retry' ? '重试' : '续做'
-    const { run } = await this.start(prepared, {
-      state: targetState,
-      background: true,
-      action: kind,
-      sourceRunId: source.id,
-      title: `${label}：${source.title}`.slice(0, 100),
-      initialInherited: derived.initialInherited,
-      initialHandoffs: derived.initialHandoffs,
-      continuesMap: derived.continuesMap,
-    })
-    return run
+    // 并发重复 retry/continue 共享同一个在途 Promise：只发起一次新运行，幂等返回同一结果；发起完成后再请求仍可重试。
+    const key = `${kind}:${runId}:${taskId}`
+    let boardMap = rerunInflight.get(this)
+    if (boardMap?.has(key)) return boardMap.get(key)
+    const job = (async () => {
+      const source = this.findRun(runId)
+      if (!source) throw new Error(`找不到运行 "${runId}"`)
+      if (isRunActive(source.status)) throw new Error(`运行 ${source.id} 仍在进行中：先取消再${kind === 'retry' ? '重试' : '续做'}，避免同一工作重复执行`)
+      const targetState = state ?? this.state ?? await this.host?.ensureState?.(this.sessionId)
+      if (!targetState) throw new Error('当前会话还没有可用的助理上下文：先发起一轮助理对话再操作')
+      const derived = kind === 'retry' ? deriveRetrySpecs(source, taskId) : deriveContinueSpecs(source, { taskId, note })
+      const prepared = await prepareDispatch(targetState, { tasks: derived.specs, supervise }, { checkRepeats: false })
+      const { run } = await this.start(prepared, {
+        state: targetState, background: true, action: kind, sourceRunId: source.id, title: `${kind === 'retry' ? '重试' : '续做'}：${source.title}`.slice(0, 100),
+        initialInherited: derived.initialInherited, initialHandoffs: derived.initialHandoffs, continuesMap: derived.continuesMap,
+      })
+      return run
+    })()
+    if (!boardMap) { boardMap = new Map(); rerunInflight.set(this, boardMap) }
+    boardMap.set(key, job)
+    try { return await job } finally { if (boardMap.get(key) === job) boardMap.delete(key) }
   }
 
   async retryRun(runId, options = {}) {

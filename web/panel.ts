@@ -5,6 +5,7 @@ import { createProgressView } from './progress-view.ts'
 import { highlight, languageOf } from './highlight.ts'
 import { createCronPane } from './cron-pane.ts'
 import { createWorkspaceBoard } from './workspace-board.ts'
+import { mcpTrustButton, mcpTrustField } from './mcp-trust.ts'
 
 const WRITE_TOOLS = new Set(['Write', 'Edit'])
 const TOOL_LABELS = { Write: '写入', Edit: '编辑' }
@@ -25,7 +26,6 @@ const ADD_NOTES = {
   skill: '拖入技能文件夹或 .zip，或点「浏览」在本机选路径。默认先做安全审查，取消勾选「安全审查」可跳过。',
   mcp: '写进用户级 mcp.json。添加后打开列表里的开关才会连接。',
 }
-
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value))
 
 function baseName(value) {
@@ -436,7 +436,7 @@ export function createSidePanel({
         name: server.name,
         desc: `${server.description ? `${server.description} · ` : ''}${server.enabled === false ? '未连接 · 打开后自动连接' : `${server.tools.length} 个工具`}`,
         on: server.enabled !== false,
-        type: 'mcp',
+        type: 'mcp', server,
       }))
     }
     for (const failure of failures) {
@@ -444,7 +444,7 @@ export function createSidePanel({
     }
   }
 
-  function extensionRow({ name, desc, on = false, error = false, type }: any) {
+  function extensionRow({ name, desc, on = false, error = false, type, server }: any) {
     const item = node('li', `ext-row${on ? ' is-on' : ''}${error ? ' is-error' : ''}`)
     item.title = desc ? `${name} · ${desc}` : name
     const text = node('span', 'ext-text')
@@ -465,6 +465,7 @@ export function createSidePanel({
       event.stopPropagation()
       toggleExtensionItem(type, name, !on, toggle)
     })
+    if (type === 'mcp' && server && !server.builtin) item.append(mcpTrustButton(server, api, () => loadExtensions({ silent: true })))
     item.append(toggle)
     return item
   }
@@ -499,7 +500,6 @@ export function createSidePanel({
     wrap.append(text, control)
     return wrap
   }
-
   function addInput(name, placeholder) {
     const input = document.createElement('input')
     input.type = 'text'
@@ -579,7 +579,7 @@ export function createSidePanel({
       labeled('地址', addInput('url', 'https://example.com/mcp')),
       labeled('请求头', addTextarea('headers', 2, 'Header: value，每行一个')),
     )
-    fields.push(stdio, http)
+    fields.push(stdio, http, mcpTrustField())
     return fields
   }
 
@@ -875,13 +875,13 @@ export function createSidePanel({
     const text = name => (els.addFields.querySelector(`[name="${name}"]`)?.value ?? '').trim()
     const raw = name => els.addFields.querySelector(`[name="${name}"]`)?.value ?? ''
     const body = {
-      name: text('name'),
-      transport: text('transport') || 'stdio',
+      name: text('name'), transport: text('transport') || 'stdio',
       command: text('command'),
       args: raw('args'),
       env: raw('env'),
       url: text('url'),
       headers: raw('headers'),
+      trustReadOnlyHint: els.addFields.querySelector('[name="trustReadOnlyHint"]')?.checked === true,
       overwrite: els.addOverwrite.checked,
     }
     if (!body.name) {

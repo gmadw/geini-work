@@ -2,7 +2,7 @@
 // server-memory 认识的 entity/relation 结构，并负责合并与 JSONL 序列化。
 // 不读文件、不访问进程环境；路径解析与 IO 在 src/memory-mirror.js。
 
-import { parseMemoryText } from './memory.ts'
+import { activeEntries, parseMemoryText } from './memory.ts'
 
 // 工具调用与工具结果只留空：它们在长会话里占绝大多数，写进图里会挤掉真正的结论。
 export const TOOL_BLOCKS = new Set(['tool_use', 'tool_result', 'function_call', 'function_call_output'])
@@ -38,8 +38,9 @@ export function nameOnce(entities) {
 }
 
 // 复用 core/memory 的解析：日期、#tag 与行尾 geini-meta 元数据的规则只保留一份。
-export function parseMemoryEntries(text) {
-  return parseMemoryText(text).entries.map(({ date, text: body, tags }) => ({ date, text: body, tags }))
+export function parseMemoryEntries(text, { now = Date.now() } = {}) {
+  // 失效条目只用于 history 溯源，不能作为有效事实写进知识图谱供检索。
+  return activeEntries(parseMemoryText(text).entries, now).map(({ date, text: body, tags }) => ({ date, text: body, tags }))
 }
 
 function blockText(block) {

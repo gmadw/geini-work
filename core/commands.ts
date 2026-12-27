@@ -26,7 +26,7 @@ export const BUILTIN_COMMANDS = [
   { name: 'insights', args: '[days]', description: 'cross-session metrics, trends and derived lessons' },
   { name: 'profile', args: '[show]', description: 'regenerate ~/.geini/USER.md from this machine; show prints it' },
   { name: 'plugins', args: '', description: 'list loaded plugins' },
-  { name: 'mcp', args: '[on|off <name|all>]', description: 'list MCP servers and their switch; bare /mcp opens a picker' },
+  { name: 'mcp', args: '[on|off <name|all> | trust <name> on|off]', description: 'list MCP servers, toggle switch or readOnlyHint trust; bare /mcp opens a picker' },
   { name: 'clear', args: '', description: 'clear conversation history' },
   { name: 'assistant', args: '[on|off|auto on|off]', description: 'toggle assistant mode or delegated planning and safety review' },
   { name: 'advisor', args: '[on|off|model <名称>|问题]', description: 'toggle read-only advisor collaboration or ask the advisor once' },

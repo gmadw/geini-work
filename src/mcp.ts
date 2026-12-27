@@ -298,8 +298,7 @@ export async function loadProjectMcpServers(cwd = process.cwd()) {
     if (entry.name.startsWith('_') || entry.name.startsWith('.')) continue
     const name = entry.name.slice(0, -4)
     if (!SERVER_NAME.test(name)) continue
-    const file = path.join(dir, entry.name)
-    let description = ''
+    const file = path.join(dir, entry.name); let description = ''
     try {
       description = firstCommentLine(await readFileHead(file))
     } catch {
@@ -308,10 +307,9 @@ export async function loadProjectMcpServers(cwd = process.cwd()) {
     servers[name] = {
       command: process.execPath,
       args: [file],
-      ...(description ? { description } : {}),
+      ...(description ? { description } : {}), builtin: true,
     }
   }
-
   let manifest = {}
   try {
     manifest = parseManifest(await readFile(path.join(dir, PROJECT_MCP_MANIFEST), 'utf8'), `${PROJECT_MCP_DIR}/${PROJECT_MCP_MANIFEST}`)
@@ -328,9 +326,11 @@ export async function loadProjectMcpServers(cwd = process.cwd()) {
       throw new Error(`invalid ${PROJECT_MCP_DIR}/${PROJECT_MCP_MANIFEST}: "${name}" must be an object, null or { "disabled": true }`)
     }
     // 清单里的同名条目覆盖自动发现的结果（可以改 args / env，也可以补一个没有同名文件的服务器）。
-    servers[name] = { ...(servers[name] ?? {}), ...config }
+    // 改了启动目标就不再是本地内置文件，撤掉 builtin 标记（仍可另用 trustReadOnlyHint 显式授权）。
+    const merged: any = { ...(servers[name] ?? {}), ...config }
+    if (config.command !== undefined || config.args !== undefined || config.url !== undefined || config.type !== undefined) delete merged.builtin
+    servers[name] = merged
   }
-
   return servers
 }
 

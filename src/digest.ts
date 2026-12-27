@@ -34,7 +34,33 @@ export async function planFileChunks(
     chunks: planChunks(lines, { chunkTokens, maxLines }),
     totalLines: lines.length,
     totalChars: raw.length,
+    lines,
   }
+}
+
+// 与 core/verify.ts 同口径：容忍模型数行号差一两行，但必须在所负责块附近找到 quote 原文，防止编造引用。
+function verifyReportEvidence(reports: any[], selectedChunks: any[], lines: string[]) {
+  const byId = new Map(selectedChunks.map(chunk => [chunk.id, chunk]))
+  const collapse = value => String(value ?? '').replace(/\s+/g, ' ').trim()
+  let dropped = 0
+  for (const report of reports) {
+    for (const finding of report?.findings || []) {
+      const evidence = Array.isArray(finding.evidence) ? finding.evidence : []
+      const kept = evidence.filter(item => {
+        const line = Number(item?.line)
+        if (!Number.isInteger(line) || line < 1 || line > lines.length) { dropped += 1; return false }
+        const chunk = byId.get(item.chunkId)
+        if (chunk && (line < chunk.startLine || line > chunk.endLine)) { dropped += 1; return false }
+        const quote = collapse(item.quote)
+        const windowText = collapse(lines.slice(Math.max(0, line - 3), Math.min(lines.length, line + 2)).join('\n'))
+        const ok = quote.length > 0 && windowText.includes(quote)
+        if (!ok) dropped += 1
+        return ok
+      })
+      finding.evidence = kept
+    }
+  }
+  return dropped
 }
 
 function chunkPrompt({ file, chunk, total, question }) {
@@ -147,7 +173,12 @@ export async function runDigest({
       ? { id: item.id, ok: false, error: item.error, findings: [], notes: '' }
       : { id: item.id, ...parseChunkReport(item.text) },
   )
+  const unverifiedEvidence = verifyReportEvidence(reports, selected, plan.lines)
   const result = reduceReports(reports, { chunks: selected })
+  const baseText = renderDigest(result, { file, question })
+  const evidenceNote = unverifiedEvidence > 0
+    ? `\n\n（另有 ${unverifiedEvidence} 条证据未通过核对（行号越界或与原文不符），已剔除并相应降权。）`
+    : ''
   await logLedger?.('digest_end', {
     file,
     mapped: reports.length,
@@ -158,11 +189,13 @@ export async function runDigest({
     unresolved: result.unresolved.length,
   })
   return {
-    status: result.coverage.ok.length > 0 ? 'ok' : 'failed',
+    // cli.ts 契约：失败块或超限拒绝都算没消化完（status !== 'ok' 时退出码置 1），部分成功也不能报 ok。
+    status: result.coverage.failed.length > 0 ? (result.coverage.ok.length > 0 ? 'partial' : 'failed') : 'ok',
     manifest,
     selected,
     result,
-    text: renderDigest(result, { file, question }),
+    unverifiedEvidence,
+    text: baseText + evidenceNote,
   }
 }
 
@@ -215,6 +248,8 @@ export function createDigestTool() {
       })
       // 清单进上下文要紧凑：完整分块表可能上万行，外部检索用 CLI --manifest --out 取。
       if (outcome.manifestOnly) return manifestBrief(outcome.manifest)
+      // 全部块失败属于工具失败，不能当作成功正文喂回模型。
+      if (outcome.status === 'failed') throw new Error(outcome.text)
       return outcome.text
     },
   }

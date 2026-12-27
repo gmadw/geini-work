@@ -197,7 +197,7 @@ if (scenario === 'recall') {
   })
   await mcpClient.start()
   const rawTools = await mcpClient.listTools()
-  for (const tool of rawTools) registerTool(mcpToolDefinition(mcpClient, tool))
+  for (const tool of rawTools) registerTool(mcpToolDefinition(mcpClient, tool, { trustReadOnlyHint: true }))
   setupInfo.mcpTools = rawTools.map(t => t.name)
   setupInfo.mcpLogFile = logFile
 }

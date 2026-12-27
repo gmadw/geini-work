@@ -10,6 +10,8 @@ export const BUILTIN_MCP_SERVERS = Object.freeze({
     type: 'http',
     url: 'https://mcp.context7.com/mcp',
     description: CONTEXT7_DESCRIPTION,
+    // 仓库显式打包的内置预设信任其只读标注；用户/项目层一旦覆盖配置即不再带此标记。
+    trustReadOnlyHint: true,
   }),
   deepwiki: Object.freeze({
     type: 'http',
@@ -17,5 +19,6 @@ export const BUILTIN_MCP_SERVERS = Object.freeze({
     description: DEEPWIKI_DESCRIPTION,
     // ask_question 由服务端现场阅读仓库作答，默认 30s 工具超时经常不够；仅拉长工具调用，不影响连接超时。
     call_timeout_ms: 120_000,
+    trustReadOnlyHint: true,
   }),
 })

@@ -17,7 +17,7 @@ export const BUILTIN_TOOL_POLICY = {
   Edit: { artifactWrite: true },
 }
 
-// 原静态只读并行名单（与第一阶段契约完全一致）；元数据模式下 MCP 声明 readOnlyHint 的工具也可安全并行。
+// 原静态只读并行名单（与第一阶段契约完全一致）；元数据模式下采信的 MCP readOnlyHint（内置或 trustReadOnlyHint）工具也可安全并行。
 export const LEGACY_PARALLEL_READ_NAMES = Object.freeze([
   'Read',
   'Glob',

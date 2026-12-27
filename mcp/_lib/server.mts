@@ -42,7 +42,7 @@ export function listTools(tools) {
     ...(tool.title ? { title: tool.title } : {}),
     description: tool.description,
     inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
-    // geini 用 readOnlyHint 决定是否需要权限确认：只读工具标 true，写入型工具（如 memory）显式声明 readOnly: false。
+    // 只读工具标 readOnlyHint:true；但 geini 只在内置服务器（builtin）或显式配置 trustReadOnlyHint 时采信它来决定免确认与只读并行。
     annotations: { readOnlyHint: tool.readOnly !== false, ...(tool.annotations ?? {}) },
     ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
   }))

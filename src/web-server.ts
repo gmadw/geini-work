@@ -304,7 +304,7 @@ function securityHeaders(file) {
 }
 
 async function staticStamp() {
-  const names = ['app.ts', 'i18n.ts', 'i18n-patterns.ts', 'i18n-zh-en.ts', 'i18n-zh-en-2.ts', 'i18n-app.ts', 'i18n-app-2.ts', 'i18n-extra.ts', 'i18n-extra-2.ts', 'i18n-timeline.ts', 'provider.ts', 'provider-tuning.ts', 'model-registry.ts', 'dock-switch.ts', 'acp.ts', 'panel.ts', 'cron-format.ts', 'cron-pane.ts', 'cron-modal.ts', 'workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts', 'workspace-dialog.ts', 'workspace-subs-box.ts', 'workspace-dirs.ts', 'thread-bar.ts', 'i18n-branch.ts', 'view.ts', 'format.ts', 'viewport.ts', 'theme.ts', 'style.css']
+  const names = ['app.ts', 'i18n.ts', 'i18n-patterns.ts', 'i18n-zh-en.ts', 'i18n-zh-en-2.ts', 'i18n-app.ts', 'i18n-app-2.ts', 'i18n-extra.ts', 'i18n-extra-2.ts', 'i18n-timeline.ts', 'provider.ts', 'provider-tuning.ts', 'model-registry.ts', 'dock-switch.ts', 'acp.ts', 'panel.ts', 'mcp-trust.ts', 'cron-format.ts', 'cron-pane.ts', 'cron-modal.ts', 'workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts', 'workspace-dialog.ts', 'workspace-subs-box.ts', 'workspace-dirs.ts', 'thread-bar.ts', 'i18n-branch.ts', 'view.ts', 'format.ts', 'viewport.ts', 'theme.ts', 'style.css']
   const parts = []
   for (const name of names) {
     // 迁移期兼容：清单里沿用 .js 名字，磁盘上已改名 .ts/.mts 时按新扩展名取戳记。

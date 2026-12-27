@@ -836,6 +836,10 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const words = arg.split(/\s+/).filter(Boolean)
       const verb = words[0]?.toLowerCase()
       const operand = words.slice(1).join(' ')
+      if (verb === 'trust') {
+        await (await import('./mcp-trust-command.ts')).runMcpTrustCommand(words.slice(1), { registry, output })
+        return false
+      }
 
       if (verb === 'on' || verb === 'off') {
         if (!registry?.enableMcp) {
