@@ -1,4 +1,3 @@
-// AI生成
 import { appendFile, readFile, unlink } from 'node:fs/promises'
 import { stampSessionEvent } from '../core/session/format.ts'
 import { repairPartialLineTail, writeFileAtomic } from './fs-atomic.ts'

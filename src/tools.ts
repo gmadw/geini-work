@@ -707,7 +707,7 @@ export const TOOLS = [
   ...DB_TOOLS,
 ]
 
-// 全局表只服务旧导入与内置/助理工具；runtime 的工具注册表见 tool-registry.js。
+// 全局表只服务旧导入与内置/助理工具；runtime 的工具注册表见 tool-registry.ts。
 initToolRegistry(TOOLS)
 
 // MCP 工具的完整 schema 动辄几千 token，而一次任务里绝大多数从没被调用过。清单里只留名称和

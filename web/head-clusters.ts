@@ -1,5 +1,5 @@
 // 顶栏右侧两组折叠工具：设置（ACP / 模型设置）与助理（助理 / 全权代理）。
-// 折叠只改 DOM 属性与类名：权限模式、助理状态仍由 app.js 维护，这里只管开合与无障碍属性。
+// 折叠只改 DOM 属性与类名：权限模式、助理状态仍由 app.ts 维护，这里只管开合与无障碍属性。
 
 export function createHeadClusters({ onOpen = () => {}, onClose = () => {} }: any = {}) {
   const groups = [...(document.querySelectorAll('.head-cluster') as any)].map((group: any) => {

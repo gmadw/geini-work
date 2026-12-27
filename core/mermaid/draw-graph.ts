@@ -1,5 +1,5 @@
 // 通用节点-边图绘制：流程图、类图、状态图、ER、用例、需求、C4、架构图都走这里。
-// 先量节点尺寸，再交给 layout.js 定位，最后按同一套坐标画出分组、节点、边与标签。
+// 先量节点尺寸，再交给 layout.ts 定位，最后按同一套坐标画出分组、节点、边与标签。
 
 import { layoutGraph } from './layout.ts'
 import { cleanLabel } from './text.ts'

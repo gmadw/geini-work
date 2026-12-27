@@ -1,5 +1,5 @@
 // 文本与编码工具：diff / hash / encode / regex / count。
-// 复用 core/diff.js 的行级 diff（平台无关、零依赖），不重复实现算法。
+// 复用 core/diff.ts 的行级 diff（平台无关、零依赖），不重复实现算法。
 
 import { readFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'

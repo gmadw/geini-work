@@ -1,4 +1,4 @@
-// 助理的感知工具 Perceive 与 Route 的兼容出口：Route 实现见 route-tool.js。
+// 助理的感知工具 Perceive 与 Route 的兼容出口：Route 实现见 route-tool.ts。
 
 import { describeRegistry, resolveProject } from '../core/assistant/registry.ts'
 import { openTodos } from '../core/assistant/loop.ts'

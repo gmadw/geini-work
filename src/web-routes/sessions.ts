@@ -8,6 +8,7 @@ import { HttpError, readJson, sendJson } from '../http-utils.ts'
 import { normalizeKey } from '../produced-files.ts'
 import { Session } from '../session.ts'
 import { loadWorkspaceSubDirs } from '../workspace-roots.ts'
+import { taskSnapshotFrames } from '../web-task-stream.ts'
 import path from 'node:path'
 
 export function createSessionsRoutes(api) {
@@ -208,7 +209,7 @@ export function createSessionsRoutes(api) {
           running: live?.busy === true,
           prompt: live?.busy ? live.prompt : null,
           base: live?.busy ? live.base : null,
-          frames: live?.busy ? live.frames : null,
+          frames: live?.busy ? taskSnapshotFrames(live) : null,
           seq: live?.busy ? live.seq : 0,
           startedAt: live?.busy ? live.startedAt : null,
           queue: live?.busy ? queueSnapshot(live) : [],

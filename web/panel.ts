@@ -1,5 +1,5 @@
 // 右侧检视栏：上方是产出文件，下方在「技能 / MCP」与文件预览之间切换。
-// 工具事件与当前目录由 app.js 转交进来，这里只负责这一栏自己的 DOM 与状态。
+// 工具事件与当前目录由 app.ts 转交进来，这里只负责这一栏自己的 DOM 与状态。
 import { icon, showToast } from './view.ts'
 import { createProgressView } from './progress-view.ts'
 import { highlight, languageOf } from './highlight.ts'
@@ -385,7 +385,7 @@ export function createSidePanel({
     closePreview()
   }
 
-  // 待办与实时进度的绘制都在 ./progress-view.js，这里只做接线。
+  // 待办与实时进度的绘制都在 ./progress-view.ts，这里只做接线。
   const progressView = createProgressView({ els })
 
   const setProgress = snapshot => progressView.set(snapshot)

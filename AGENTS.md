@@ -38,7 +38,7 @@
 
 ## 约定（需要判断，不做机器校验）
 
-- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。以下既有超限文件（当前行数：`web/app.ts` 4871、`src/agent.ts` 4620、`src/web-server.ts` 1746、`web/panel.ts` 1251、`src/repl.ts` 1244、`src/cli.ts` 1237、`src/tui.ts` 1236、`web/view.ts` 740、`src/tools.ts` 730、`src/cron.ts` 717、`src/web.ts` 647、`src/acp.ts` 521、`web/provider.ts` 514、`web/cron-modal.ts` 506、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 467、`core/advisor.ts` 456、`src/acp-stdio-client.ts` 455、`web/base-url-menu.ts` 448、`src/mcp.ts` 440、`src/session.ts` 430、`core/goal.ts` 400、`core/ledger-render.ts` 400、`src/acp-stdio.ts` 388、`src/advisor.ts` 387、`src/extensions.ts` 386、`src/assistant.ts` 385、`src/voice.ts` 381、`web/format.ts` 360）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务；基线以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为准。
+- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。以下既有超限文件（当前行数：`web/app.ts` 4932、`src/agent.ts` 4619、`src/web-server.ts` 1709、`src/cli.ts` 1257、`web/panel.ts` 1251、`src/tui.ts` 1237、`src/repl.ts` 1242、`src/mcp.ts` 440、`web/view.ts` 740、`src/tools.ts` 733、`src/cron.ts` 585、`src/voice.ts` 381、`src/web.ts` 647、`src/assistant.ts` 401、`src/acp.ts` 521、`web/provider.ts` 514、`web/cron-modal.ts` 506、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 464、`core/advisor.ts` 456、`web/base-url-menu.ts` 448、`src/acp-stdio-client.ts` 420、`src/session.ts` 429、`src/extensions.ts` 386、`core/goal.ts` 400、`core/ledger-render.ts` 400、`src/acp-stdio.ts` 385、`src/advisor.ts` 371、`web/format.ts` 360）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务；基线以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为准。
 - 空 `catch` 必须写注释说明为什么可以忽略。
 - 错误信息面向使用者，写清"发生了什么 + 怎么改"。
 - 公共函数尽量可测试：把纯逻辑与 IO 分开。

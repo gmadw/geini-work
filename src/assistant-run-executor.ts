@@ -1,5 +1,5 @@
 // RunBoard 单次运行的执行体：把派发结果收敛到运行/任务终态，并负责后台运行的流式文本落盘。
-// 状态不变量集中在 core/assistant/runs.js；这里只做宿主侧的调度与持久化回调。
+// 状态不变量集中在 core/assistant/runs.ts；这里只做宿主侧的调度与持久化回调。
 
 import { addEntry } from '../core/assistant/timeline.ts'
 import { runCounts } from '../core/assistant/runs.ts'

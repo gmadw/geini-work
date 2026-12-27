@@ -1,7 +1,7 @@
 // 思考强度内核：档位是 effort 语义（默认 / 关闭 / 低 / 中 / 高 / 最高），
 // 不再把「中 / 高 / 最高」写死成 8K / 16K / 32K token：2026-12 各家官方文档里，
 // 除 Qwen 的 thinking_budget 外基本都只公开 effort 档位与折叠映射；只有旧版 Claude 的
-// thinking.budget_tokens 需要具体数值。模型族数据在 core/thinking-profiles.js。
+// thinking.budget_tokens 需要具体数值。模型族数据在 core/thinking-profiles.ts。
 import {
   LEGACY_CLAUDE_BUDGETS,
   effortFor,

@@ -38,7 +38,7 @@ import { applyAwaiting, applyToolEnd, applyToolStart, applyTodos, applyTurnStart
 import { usageBadge } from '../core/ledger.ts'
 import { APP_VERSION as VERSION } from './version.ts'
 import { setLanguage, t } from '../core/i18n.ts'
-import { createPastedDocumentStore, pasteImageIntoState, tuiUserEcho } from './tui-paste.ts'
+import { createPastedDocumentStore, pasteImageIntoState, restoreTuiDraftOnFailure, tuiUserEcho } from './tui-paste.ts'
 
 export * from './tui-render.ts'
 export * from './tui-keys.ts'
@@ -584,7 +584,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       clearTuiSelection(state.selection)
       const text = transcriptText(messages)
       if (text) appendTuiTranscript(state, text)
-      requestDraw(lane, { force: true })
+      requestDraw(lane, { force: true, replay: true })
     }
 
     // 粘贴的多行内容不直接进单行输入框，也不触发提交：存成临时文档等待一起发送。
@@ -670,7 +670,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
             }
           } else {
             if (typeof repl.handleReplCommand !== 'function') {
-              throw new Error('src/repl.js 必须导出 handleReplCommand(input, options)。')
+              throw new Error('src/repl.ts 必须导出 handleReplCommand(input, options)。')
             }
             lane.append('\n')
             let keepAgent = true
@@ -705,8 +705,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
           }
         })
         .catch(error => {
-          // 取消（abort）不是错误，也不该往被取消的标签里再写一行红字。
-          if (!closed && !lane.closed && !lane.dead) lane.output(`error: ${error.message}`)
+          // 取消（abort）不是错误；普通发送失败把草稿与附件回填，避免用户丢字丢图。
+          if (!closed && !lane.closed && !lane.dead) restoreTuiDraftOnFailure(state, { value, media, message: `error: ${error.message}`, onOutput: text => lane.output(text) })
         })
         .then(() => {
           state.busy = false
@@ -1195,7 +1195,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     process.stdin.on('data', onData)
     process.stdout.on('resize', onResize)
     process.stdin.resume()
-    // 开启括号粘贴：多行粘贴整段到达，由 keys.js 识别为临时文档，不把内部换行当回车提交。
+    // 开启括号粘贴：多行粘贴整段到达，由 keys.ts 识别为临时文档，不把内部换行当回车提交。
     process.stdout.write('\x1b[?2004h')
     if (fullscreen) process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[2J')
     else {

@@ -35,6 +35,8 @@ import { getLanguage, parseLanguage } from '/core/i18n.ts'
 import { applyWebLanguage, initWebI18n, localizeDom, translateWebText } from './i18n.ts'
 import { createWorkspaceDialog } from './workspace-dialog.ts'
 import { createWorkspaceDirs } from './workspace-dirs.ts'
+import { recoverTaskStream, shouldRecoverStream } from './stream-recovery.ts'
+import { runWebAdvisorCommand } from './advisor-command.ts'
 
 const $ = selector => document.querySelector(selector)
 let workspaceDialog = null
@@ -1412,24 +1414,48 @@ async function attachTaskStream(task, since = 0) {
   await consumeTaskStream(task, response.body, controller)
 }
 
-async function consumeTaskStream(task, body, controller) {
+async function consumeTaskStream(task, body, controller, { allowRecover = true } = {}) {
+  let sawDone = false
+  let streamError = null
   try {
     for await (const { event, data: raw } of sseMessages(body)) {
-      if (state.stream?.controller !== controller) return
+      if (state.stream?.controller !== controller) return sawDone
       let data
       try {
         data = JSON.parse(raw)
       } catch {
         continue
       }
+      if (event === E.DONE) sawDone = true
       if (task.id !== state.sessionId) continue
       handleEvent(event, data)
     }
   } catch (error) {
-    if (error.name !== 'AbortError') addError(`连接中断：${error.message}`)
+    if (error.name !== 'AbortError') streamError = error
   } finally {
-    if (state.stream?.controller === controller) finishTaskView(task)
+    if (state.stream?.controller === controller) {
+      if (sawDone || controller.signal.aborted) {
+        finishTaskView(task)
+      } else if (allowRecover && shouldRecoverStream({ sawDone, userAborted: false, stillAttached: true })) {
+        // 未收到 done 且非主动断开：服务端任务很可能仍在跑，按快照重画并接回，绝不把断流当成已完成。
+        await recoverTaskStream({
+          taskId: task.id,
+          isStillAttached: () => state.stream?.controller === controller,
+          fetchSnapshot: id => api(`/api/task?id=${encodeURIComponent(id)}`),
+          rebuildView: snapshot => applyTaskSnapshot(task.id, snapshot),
+          openStream: async since => {
+            const response = await fetch(`/api/events?id=${encodeURIComponent(task.id)}&since=${since}`, { headers: headers(), signal: controller.signal })
+            if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
+            const completed = await consumeTaskStream(task, response.body, controller, { allowRecover: false })
+            if (!completed) throw new Error('stream closed before done')
+          },
+          finishView: () => { finishTaskView(task); void reloadSession(task.id) },
+          onExhausted: () => addError(`连接中断且自动重连失败：${streamError?.message ?? '网络异常'}，请稍后重试`),
+        })
+      }
+    }
   }
+  return sawDone
 }
 
 function finishTaskView(task) {
@@ -1510,6 +1536,22 @@ async function reloadSession(id) {
   }
 }
 
+function applyTaskSnapshot(id, snapshot) {
+  renderMessages(snapshot.base ?? [], { keepProgress: true, produced: snapshot.produced })
+  if (snapshot.prompt) appendUser(snapshot.prompt)
+  paintQueue(snapshot.queue)
+  startTaskFiles()
+  const task = markTask(id, true, { startedAt: snapshot.startedAt })
+  // 重放帧在前：帧缓冲的末尾才是最新进度，而 renderMessages 会清空待办。
+  for (const frame of snapshot.frames ?? []) {
+    if (frame.event === E.DONE) continue
+    handleEvent(frame.event, frame.data)
+  }
+  sidePanel.mergeFiles(snapshot.files, { full: true })
+  if (snapshot.progress) sidePanel.setProgress(snapshot.progress)
+  return task
+}
+
 let restoringTask = false
 
 // 刷新页面后（或换了浏览器窗口）接回当前会话正在跑的那一轮。
@@ -1524,18 +1566,7 @@ async function restoreRunningTask(id) {
       return
     }
     if (!snapshot.running) return
-    renderMessages(snapshot.base ?? [], { keepProgress: true, produced: snapshot.produced })
-    if (snapshot.prompt) appendUser(snapshot.prompt)
-    paintQueue(snapshot.queue)
-    startTaskFiles()
-    const task = markTask(id, true, { startedAt: snapshot.startedAt })
-    // 重放帧在前：帧缓冲的末尾才是最新进度，而 renderMessages 会清空待办。
-    for (const frame of snapshot.frames ?? []) {
-      if (frame.event === E.DONE) continue
-      handleEvent(frame.event, frame.data)
-    }
-    sidePanel.mergeFiles(snapshot.files, { full: true })
-    if (snapshot.progress) sidePanel.setProgress(snapshot.progress)
+    const task = applyTaskSnapshot(id, snapshot)
     try {
       await attachTaskStream(task, snapshot.seq ?? 0)
     } catch (error) {
@@ -1544,6 +1575,30 @@ async function restoreRunningTask(id) {
     }
   } finally {
     restoringTask = false
+  }
+}
+
+let resyncingTask = false
+
+// SSE 重放跨过环形淘汰缺口时：脱离旧流、重拉权威快照重建并从最新游标重新订阅。
+async function resyncTaskFromSnapshot(id) {
+  if (!id || resyncingTask || state.sessionId !== id) return
+  resyncingTask = true
+  try {
+    detachStream()
+    const snapshot = await api(`/api/task?id=${encodeURIComponent(id)}`)
+    if (state.sessionId !== id) return
+    if (!snapshot.running) {
+      markTask(id, false)
+      await reloadSession(id)
+      return
+    }
+    const task = applyTaskSnapshot(id, snapshot)
+    await attachTaskStream(task, snapshot.seq ?? 0)
+  } catch (error) {
+    addError(`同步任务快照失败：${error.message}`)
+  } finally {
+    resyncingTask = false
   }
 }
 
@@ -1889,6 +1944,9 @@ function handleEvent(event, data) {
       break
     case E.QUEUE:
       paintQueue(data.queue)
+      break
+    case E.TRUNCATED:
+      void resyncTaskFromSnapshot(state.sessionId)
       break
     case E.DONE:
       if (data.missing === true) {
@@ -3866,6 +3924,9 @@ async function runCommand(raw) {
       }
       return
     }
+    case 'advisor':
+      await runWebAdvisorCommand({ api, arg, paintAdvisor, addNote })
+      return
     case 'cd':
       if (!arg) {
         addNote({ title: '当前工作目录', lines: [{ key: state.cwd || '—', value: '输入 /cd <目录> 切换' }] })

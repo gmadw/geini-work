@@ -140,7 +140,7 @@ export const DEFAULTS = {
   advisorMaxCallsPerTurn: 2,
   advisorEvidenceMaxChars: 30_000,
   advisorTimeoutMs: 120_000,
-  // 语音：ASR（/mic 录音转写）与 TTS（朗读），字段与校验见 core/voice.js。
+  // 语音：ASR（/mic 录音转写）与 TTS（朗读），字段与校验见 core/voice.ts。
   voice: { ...VOICE_DEFAULTS },
 }
 
@@ -173,7 +173,7 @@ const PRICE_FIELDS = ['input', 'output', 'cacheRead', 'cacheWrite']
 const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/
 
 // 单价表只做形状校验：非负数、币种非空、谷时段是 HH:MM。
-// 具体怎么算留给 core/ledger.js 的 resolvePricing，配置层不重复实现计价。
+// 具体怎么算留给 core/ledger.ts 的 resolvePricing，配置层不重复实现计价。
 function validatePricing(pricing) {
   if (pricing === undefined || pricing === null) return
   if (typeof pricing !== 'object' || Array.isArray(pricing)) {

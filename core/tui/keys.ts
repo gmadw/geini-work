@@ -204,12 +204,12 @@ export function reduceTuiKey(state, key, now = Date.now()) {
     return null
   }
   if (key === '\x1b[H' || key === '\x1b[1~') {
-    state.bottom = true
+    state.bottom = false
     state.scroll = 0
     return null
   }
   if (key === '\x1b[F' || key === '\x1b[4~') {
-    state.bottom = false
+    state.bottom = true
     state.scroll = Number.MAX_SAFE_INTEGER
     return null
   }

@@ -21,7 +21,7 @@ function isEditable(node) {
   return node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable
 }
 
-// submit(body) 由 app.js 提供：它统一带 token 头并 POST /api/question，卡片不自己发请求。
+// submit(body) 由 app.ts 提供：它统一带 token 头并 POST /api/question，卡片不自己发请求。
 // onError(message) 用来把提交失败说到对话里；卡片本身不弹提示，避免两种报错并存。
 export function createQuestionCard({ root, submit, onError = () => {} }: any) {
   let current = null

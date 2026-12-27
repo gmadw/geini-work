@@ -1,6 +1,6 @@
 // 沙箱的第一层：配置校验、策略文本、以及"这次运行有没有隔离"的表述。
 // 真正的隔离由外部程序执行（Linux 的 bwrap、macOS 的 sandbox-exec），
-// 探测与包装在 src/sandbox.js；这里只放纯逻辑，便于在任何平台上测试。
+// 探测与包装在 src/sandbox.ts；这里只放纯逻辑，便于在任何平台上测试。
 
 export const SANDBOX_MODES = ['off', 'auto', 'require']
 export const SANDBOX_NETWORKS = ['host', 'ask', 'none']

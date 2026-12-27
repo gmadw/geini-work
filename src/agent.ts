@@ -1,4 +1,3 @@
-// AI生成
 import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.ts'
 import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } from './permissions.ts'
 import { buildSystemPromptParts, buildStableSystemParts, buildRuntimeContextParts } from './system-prompt.ts'
@@ -147,7 +146,7 @@ const SUMMARY_SYSTEM_PROMPT = [
   '## 需保留的约束',
   '不要编造未出现的事实；把「已证实」与「未证实」分开写。',
 ].join('\n')
-// Recall 提示词变体由 recall-hints.js 统一维护（legacy 关键词 vs 默认句柄两步）。
+// Recall 提示词变体由 recall-hints.ts 统一维护（legacy 关键词 vs 默认句柄两步）。
 const MODEL_SUMMARY_SECTIONS = ['会话意图', '关键决策与发现', '未解决的问题', '下一步', '需保留的约束']
 const HOST_SUMMARY_HEADING = /^## (?:会话目标|改过的文件|失败与被拦截的调用|当前待办)/
 const HOST_STATE_BEGIN = '<<<HOST_STATE>>>'

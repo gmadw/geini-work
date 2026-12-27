@@ -1,5 +1,5 @@
 // 版本能力：追溯某个提交/文件的具体改动，以及把整个项目或单个文件回退到旧版本。
-// git 的调用与输出解析分开：解析与回退计划在 core/assistant/versions.js，这里只负责执行。
+// git 的调用与输出解析分开：解析与回退计划在 core/assistant/versions.ts，这里只负责执行。
 
 import { spawn } from 'node:child_process'
 import path from 'node:path'

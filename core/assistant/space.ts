@@ -13,7 +13,7 @@ export function emptySections() {
   return Object.fromEntries(SPACE_SECTIONS.map(name => [name, '']))
 }
 
-// 与 assistant/loop.js 的指纹同源：djb2，确定性、无依赖、够用作"内容有没有变"。
+// 与 assistant/loop.ts 的指纹同源：djb2，确定性、无依赖、够用作"内容有没有变"。
 export function revisionOf(text) {
   const value = String(text ?? '')
   let hash = 5381

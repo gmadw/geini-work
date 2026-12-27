@@ -1,5 +1,5 @@
 // 右栏「工作区」看板控制器：维护 EventSource 实时订阅、看板动作 API 与本地交互状态。
-// DOM 渲染在 workspace-board-view.js；文案统一用 t() 生成，不依赖文本节点替换。
+// DOM 渲染在 workspace-board-view.ts；文案统一用 t() 生成，不依赖文本节点替换。
 import { t } from '../core/i18n.ts'
 import { icon, showToast } from './view.ts'
 import { captureFocusState, labelOf, paintBadge, renderBoard, summaryText } from './workspace-board-view.ts'

@@ -17,7 +17,7 @@ function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-// 与 src/config.js 的目录优先级一致：GEINI_CONFIG_FILE > GEINI_HOME > ~/.geini。
+// 与 src/config.ts 的目录优先级一致：GEINI_CONFIG_FILE > GEINI_HOME > ~/.geini。
 export function resolveMemoryFile(env = process.env, cwd = process.cwd()) {
   const override = String(env.MEMORY_FILE_PATH ?? '').trim()
   if (override) {

@@ -1,5 +1,5 @@
 // 语音模型运行时：ASR（语音转文字）、TTS（文字转语音）、本机录音与播放。
-// 配置与协议判定在 core/voice.js；这里只负责网络调用与操作系统交互。
+// 配置与协议判定在 core/voice.ts；这里只负责网络调用与操作系统交互。
 
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'

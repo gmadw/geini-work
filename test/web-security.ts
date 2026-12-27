@@ -224,5 +224,59 @@ await check('web boundary: 无 token 的 loopback 服务同样拒绝跨站写与
   }
 })
 
+await check('web boundary: 畸形 URI/null 字节/非法 Host 返回 4xx 不泄露路径，伪造 XFF 不能绕过 429 锁定且审计不含 token', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'b21-web-boundary-'))
+  process.env.GEINI_WEB_QUIET = '1'
+  const server = await startGeiniWebServer({ cwd: dir, config: testConfig(), runtime: runtime(), host: '0.0.0.0', port: 0, token: 'b21-topsecret' })
+  const audit = []
+  const prevWrite = process.stderr.write.bind(process.stderr)
+  delete process.env.GEINI_WEB_QUIET
+  process.stderr.write = (chunk, ...rest) => { audit.push(String(chunk)); return prevWrite(chunk, ...rest) }
+  try {
+    const good = 'Bearer b21-topsecret'
+    for (const p of ['/%', '/%E0%A4%A']) {
+      const r = await rawRequest({ port: server.port, path: p, headers: { authorization: good } })
+      assert.equal(r.status, 400, `${p} 应返回 400：${r.status}`)
+    }
+    for (const p of ['/%00', '/app.ts%00.js']) {
+      const r = await rawRequest({ port: server.port, path: p, headers: { authorization: good } })
+      assert.equal(r.status, 400, `${p} 应返回 400：${r.status}`)
+      assert.doesNotMatch(r.body, /geini-work_ts|Received|web\\\\/i, 'null 字节错误不泄露服务器内部绝对路径')
+    }
+    for (const host of ['[::1', 'bad host value']) {
+      const r = await rawRequest({ port: server.port, path: '/api/state', headers: { host, authorization: good } })
+      assert.ok(r.status === 400 || r.status === 403, `非法 Host ${host} 返回 4xx 而非 500，实际 ${r.status}`)
+    }
+    for (const p of ['/core/%2e%2e%2fpackage.json', '/%2f..%2fpackage.json', '/core/%00']) {
+      const r = await rawRequest({ port: server.port, path: p, headers: { authorization: good } })
+      assert.ok(r.status >= 400 && r.status < 500, `${p} 返回 4xx，实际 ${r.status}`)
+    }
+
+    for (let i = 0; i < 10; i += 1) {
+      const r = await rawRequest({
+        port: server.port,
+        path: '/api/state',
+        headers: { authorization: `Bearer wrong-token-${i}`, 'x-forwarded-for': `203.0.113.${i}` },
+      })
+      assert.equal(r.status, 401)
+    }
+    const locked = await rawRequest({
+      port: server.port,
+      path: '/api/state',
+      headers: { authorization: 'Bearer wrong-token-last', 'x-forwarded-for': '198.51.100.99' },
+    })
+    assert.equal(locked.status, 429, '伪造 X-Forwarded-For 每次换 IP 仍按真实连接来源锁定')
+    assert.ok(Number(locked.headers['retry-after']) >= 1, '429 带 Retry-After')
+    const log = audit.join('')
+    assert.ok(!log.includes('b21-topsecret') && !log.includes('wrong-token-0') && !log.includes('wrong-token-last'), '审计日志不含任何 token')
+  } finally {
+    process.stderr.write = prevWrite
+    process.env.GEINI_WEB_QUIET = '1'
+    await server.close()
+    delete process.env.GEINI_WEB_QUIET
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 console.log(`\n${passed} passed, ${failed} failed`)
 if (failed > 0) process.exitCode = 1

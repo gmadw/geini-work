@@ -6,7 +6,7 @@ import { applyAwaiting } from '../../core/progress.ts'
 import { WEB_EVENTS as E, normalizePermissionAnswer } from '../../core/protocol.ts'
 import { normalizeQuestionAnswer } from '../../core/question.ts'
 import { ensureWorkspaceActive } from '../history.ts'
-import { HttpError, readJson, sendJson } from '../http-utils.ts'
+import { HttpError, readBody, readJson, sendJson } from '../http-utils.ts'
 import { Session } from '../session.ts'
 import { tightenAgentMode } from '../agent/mode-control.ts'
 import path from 'node:path'
@@ -199,11 +199,17 @@ export function createTasksRoutes(api) {
       handler: async (req, res, url, method) => {
         let target = String(url.searchParams.get('id') ?? '').trim()
         if (!target) {
-          try {
-            const body = await readJson(req)
-            target = String(body?.id ?? '').trim()
-          } catch {
-            // 空的 POST 体是常态：默认停当前页面这个任务
+          // 只有空体或 {} 才默认停当前会话：坏 JSON/标量/数组/超限 body 明确报错，不能“报错吞掉顺手杀任务”。
+          const raw = String(await readBody(req))
+          if (raw.trim()) {
+            let body
+            try {
+              body = JSON.parse(raw)
+            } catch {
+              throw new HttpError(400, 'invalid JSON body')
+            }
+            if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'request body must be a JSON object')
+            target = String(body.id ?? '').trim()
           }
         }
         const task = runningTask(target || state.session.id)

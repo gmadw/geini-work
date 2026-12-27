@@ -18,8 +18,8 @@ import {
   resolveInside,
 } from './_lib/args.mts'
 
-// 缓存目录自己算，不 import ../src/config.js：单文件可执行程序与独立拷贝的 mcp/ 里没有 src/，
-// 那时服务器应当照常可用。目录规则与 src/config.js 的 projectStateDir 保持一致。
+// 缓存目录自己算，不 import ../src/config.ts：单文件可执行程序与独立拷贝的 mcp/ 里没有 src/，
+// 那时服务器应当照常可用。目录规则与 src/config.ts 的 projectStateDir 保持一致。
 const CONFIG_DIR = process.env.GEINI_CONFIG_FILE
   ? path.dirname(process.env.GEINI_CONFIG_FILE)
   : process.env.GEINI_HOME

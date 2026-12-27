@@ -283,7 +283,7 @@ export async function loadRankedMemoryBlock(cwd, { query = '', now = Date.now(),
 }
 
 // 检索热层与冷层：压缩时被挤出去的条目仍然找得回来。
-// 排序复用 core/insights/memory-rank.js，不做第二套打分；跨层重复条目按语义去重。
+// 排序复用 core/insights/memory-rank.ts，不做第二套打分；跨层重复条目按语义去重。
 export async function recallMemory(
   cwd,
   { query = '', scope = 'all', limit = 10, budgetChars = 2000, now = Date.now(), mode = 'bm25' } = {},

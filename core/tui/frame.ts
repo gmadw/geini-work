@@ -37,7 +37,7 @@ export function tuiContentBox(width) {
 
 export const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
 
-// 兼容旧导入：formatDuration 已下沉到 duration.js，frame 继续转出同名函数。
+// 兼容旧导入：formatDuration 已下沉到 duration.ts，frame 继续转出同名函数。
 export { formatDuration }
 
 export function renderTuiHeader(info: any, width) {
@@ -222,19 +222,19 @@ export function tuiScrollbarLayout(state, now = 0) {
   const bodyRows = Math.max(1, rows - (bordered ? 6 : 3) - tabRows)
   const bodyTop = (bordered ? 2 : 1) + tabRows
   const box = tuiContentBox(width)
-  // 提问面板和弹层共用同一块高度预算：面板行数必须从正文里扣掉，
-  // 否则面板会把正文挤掉，或者和滚动条错位。
-  const questionRows = state.question ? renderTuiQuestionRows(state, box.textWidth, Math.max(1, bodyRows - 1)) : []
-  // 提问面板占满正文预算时不再挤排队行：面板优先，队列等面板收起来再显示。
-  const queueRows = state.question ? [] : renderTuiQueueRows(state, box.textWidth)
-  const docRows = state.question ? [] : renderTuiPendingRows(state, box.textWidth)
+  // 提问面板、弹层、附件摘要与队列共享非正文预算，并始终给正文留下至少 1 行；
+  // 否则正文被夹到 1 行后各面板原样追加，渲染帧行数会超出终端高度。
+  const nonBodyCap = Math.max(0, bodyRows - 1)
+  const questionRows = state.question ? renderTuiQuestionRows(state, box.textWidth, Math.max(1, nonBodyCap)).slice(0, nonBodyCap) : []
   const picker = state.question ? null : state.picker
-  const candidates = picker ? picker.items ?? [] : state.suggestOpen ? state.suggestions ?? [] : []
+  const candidates = picker ? picker.items ?? [] : !state.question && state.suggestOpen ? state.suggestions ?? [] : []
   const activeIndex = picker ? picker.index ?? 0 : state.suggestIndex ?? 0
-  const maxPopup = Math.min(MAX_POPUP_ROWS, Math.max(1, bodyRows - 1))
-  const popupStart = Math.max(0, Math.min(activeIndex - maxPopup + 1, candidates.length - maxPopup))
+  const maxPopup = Math.min(MAX_POPUP_ROWS, Math.max(0, nonBodyCap - questionRows.length))
+  const popupStart = maxPopup ? Math.max(0, Math.min(activeIndex - maxPopup + 1, candidates.length - maxPopup)) : 0
   const popup = candidates.slice(popupStart, popupStart + maxPopup)
-  const visibleRows = Math.max(1, bodyRows - popup.length - questionRows.length - queueRows.length - docRows.length)
+  const docRows = (state.question ? [] : renderTuiPendingRows(state, box.textWidth)).slice(0, Math.max(0, nonBodyCap - questionRows.length - popup.length))
+  const queueRows = (state.question ? [] : renderTuiQueueRows(state, box.textWidth)).slice(0, Math.max(0, nonBodyCap - questionRows.length - popup.length - docRows.length))
+  const visibleRows = Math.max(1, bodyRows - questionRows.length - popup.length - docRows.length - queueRows.length)
   const welcome = fitTuiWelcomeRows(state.welcomeRows, Math.max(0, bodyRows - 1))
   const transcript = screenRows(state, box.textWidth)
   const screen = welcome.length ? welcome.concat(transcript) : transcript

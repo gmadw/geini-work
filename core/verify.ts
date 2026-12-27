@@ -1,5 +1,5 @@
 // 验证委派的平台无关内核：把“要证明什么”归一化、挑选后端、解析证据、汇总结论。
-// 这里不碰 IO：ACP/子智能体的调用、工作区快照与路径检查都在 src/verify.js。
+// 这里不碰 IO：ACP/子智能体的调用、工作区快照与路径检查都在 src/verify.ts。
 
 export const MAX_CHECKS = 8
 export const VERDICTS = ['pass', 'fail', 'unknown']

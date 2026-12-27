@@ -1,4 +1,4 @@
-// 语音模型配置与纯逻辑：不碰网络和文件，供 config.js（校验）与 src/voice.js（调用）共用。
+// 语音模型配置与纯逻辑：不碰网络和文件，供 config.ts（校验）与 src/voice.ts（调用）共用。
 // 两类协议：
 //   openai    —— OpenAI 兼容音频接口：POST {baseUrl}/audio/transcriptions 与 /audio/speech
 //                （硅基流动、OpenAI Whisper/TTS 以及大多数兼容网关走这条）
@@ -74,7 +74,7 @@ function isHttpUrl(value) {
   }
 }
 
-// 校验并补齐 voice 配置。任何非法字段直接抛错，由 config.js 的 validate 统一转成用户可读消息。
+// 校验并补齐 voice 配置。任何非法字段直接抛错，由 config.ts 的 validate 统一转成用户可读消息。
 export function normalizeVoiceConfig(raw) {
   const source = isPlainObject(raw) ? raw : {}
   const provider = readText(source, 'provider', VOICE_DEFAULTS.provider) || VOICE_DEFAULTS.provider

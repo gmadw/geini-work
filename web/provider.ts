@@ -1,7 +1,7 @@
 
-// 模型面板：左页是已登记的模型（web/model-registry.js），右页是添加/编辑一条。
-// 只依赖宿主注入的 api / onChanged，DOM 与事件都留在本模块内，app.js 不再膨胀。
-// 长度、思考强度、单价这些「调优参数」在 provider-tuning.js。
+// 模型面板：左页是已登记的模型（web/model-registry.ts），右页是添加/编辑一条。
+// 只依赖宿主注入的 api / onChanged，DOM 与事件都留在本模块内，app.ts 不再膨胀。
+// 长度、思考强度、单价这些「调优参数」在 provider-tuning.ts。
 import { showToast } from './view.ts'
 import { createTuning } from './provider-tuning.ts'
 import { PROVIDER_LABELS, createModelRegistry } from './model-registry.ts'

@@ -25,7 +25,7 @@ export class AcpRunnerError extends Error {
 
 /**
  * 以子进程方式拉起一个本机 ACP agent（stdio JSON-RPC），
- * 与 src/acp-stdio.js 的服务端实现互为对端。
+ * 与 src/acp-stdio.ts 的服务端实现互为对端。
  */
 export class AcpRunnerClient {
   declare name: any

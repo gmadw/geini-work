@@ -1,5 +1,5 @@
 // 回取被压缩驱逐的消息原文。
-// compaction 时 evicted[].content 完整写进了会话文件（core/ledger.js 的 evictionRecord），
+// compaction 时 evicted[].content 完整写进了会话文件（core/ledger.ts 的 evictionRecord），
 // 只是不再占用上下文。会话文件只追加：1 起始行号 L 与驱逐序号在追加过程中不会漂移，
 // 因此 `<session>:L<行号>`（live）与 `<session>:L<行号>:e<驱逐项index>`（evicted）是可跨轮复用的稳定句柄。
 

@@ -21,6 +21,7 @@ import { readAloud } from './repl-voice.ts'
 import { startInteractiveCron } from './cron-host.ts'
 import { goalSummary } from '../core/goal.ts'
 import { getLanguage, parseLanguage, setLanguage, t } from '../core/i18n.ts'
+import { createReplInterrupter, respawnReplAgent } from './repl-interrupt.ts'
 
 const PROMPT = '\n\x1b[1m>\x1b[0m '
 
@@ -104,7 +105,8 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
     allow: [],
   })
 
-  const agent = new Agent({
+  const interrupter = createReplInterrupter({ interactive, getRl: () => rl, getAgent: () => agent, output })
+  let agent = new Agent({
     config,
     cwd,
     session,
@@ -113,20 +115,12 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
     rawOutput: text => process.stdout.write(text),
     mode,
     unattended: !interactive,
-    ask: question => {
-      if (!interactive) {
-        output(`${question} > (non-interactive input: denied)`)
-        return Promise.resolve('n')
-      }
-      return new Promise(resolve =>
-        rl.question(`${COLORS.permission}${question}${COLORS.reset} > `, resolve),
-      )
-    },
+    ask: interrupter.ask,
     askChoice: createReplAskChoice({
       interactive,
       output,
       // rl 在 Agent 构造之后才建好，但提问只可能发生在 agent.send 期间，那时它已经存在。
-      readLine: prompt => new Promise(resolve => rl.question(prompt, resolve)),
+      readLine: prompt => interrupter.lineQuestion(prompt),
     }),
   })
 
@@ -138,6 +132,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
   }
 
   rl = readline.createInterface({ input: process.stdin, output: process.stdout })
+  interrupter.attach(rl)
   process.stdout.write(BANNER(config, agent.mode, runtime))
 
   let closed = false
@@ -181,9 +176,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
       const mark = item.value === current ? ' *' : ''
       output(`  ${index + 1}) ${item.label}${mark}${item.description ? `  ${item.description}` : ''}`)
     }
-    const answer: any = await new Promise(resolve =>
-      rl.question(`choose 1-${list.length}${current ? ` (Enter keeps ${current})` : ''} > `, resolve),
-    )
+    const answer: any = await interrupter.lineQuestion(`choose 1-${list.length}${current ? ` (Enter keeps ${current})` : ''} > `)
     const text = answer.trim()
     if (!text) return null
     const byValue = list.find(item => item.value.toLowerCase() === text.toLowerCase())
@@ -214,13 +207,14 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
       return
     }
     try {
+      if (agent.aborted) agent = await respawnReplAgent(agent, { runtime, output })
       await sendTurn(agent, input, {
         hostName: 'repl',
         canContinue: () => queuedInputs === 0,
       })
       if (config.voice?.autoRead) void readAloud(config, lastAssistantText(agent), output)
     } catch (error) {
-      output(`\x1b[31merror: ${error.message}\x1b[0m`)
+      if (!agent.aborted) output(`\x1b[31merror: ${error.message}\x1b[0m`)
     }
   }
 
@@ -980,7 +974,8 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
     }
 
     case 'clear':
-      agent.messages = []
+      await agent.switchWorkspace(agent.cwd)
+      await onWorkspaceSwitch?.({ from: agent.cwd, to: agent.cwd, session: agent.session })
       output('Conversation cleared.')
       return false
 
@@ -1196,7 +1191,8 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       }
 
       if (target !== agent.cwd) { await agent.ctx.setCwd(target); await agent.setSubDirs(await loadWorkspaceSubDirs(target)) }
-      agent.session = new Session(target, { id })
+      agent.session = new Session(target, { id }); agent.artifactsDir = agent.session.artifactsDir; agent.ctx.artifactsDir = agent.artifactsDir
+      agent.goal = ''; agent.goalRestatedAt = 0
       agent.restoreMessages(messages)
       if (onResume) onResume(agent.session, messages)
       output(`Resumed session ${id} (${messages.length} messages)`)

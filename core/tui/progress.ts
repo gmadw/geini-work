@@ -1,5 +1,5 @@
 // TUI 的待办与进度渲染。全屏模式放在顶行右侧，文档模式放在输入框上方。
-// 纯函数：只依赖 state 与 core/progress.js 的快照，不碰终端写入。
+// 纯函数：只依赖 state 与 core/progress.ts 的快照，不碰终端写入。
 import { t } from '../i18n.ts'
 import { clipTuiLine, displayWidth, fitTuiText } from '../text/width.ts'
 import { COLORS } from './palette.ts'
@@ -63,7 +63,7 @@ export function renderTuiHeaderWithProgress(header, width, snapshot, now = Date.
 const MAX_QUEUE_ROWS = 2
 
 // 运行中排队的消息：贴着输入框上方显示，第一条提示 Ctrl+O 可以插队。
-// 纯展示：队列的增减由宿主（tui.js）负责。
+// 纯展示：队列的增减由宿主（tui.ts）负责。
 export function renderTuiQueueRows(state, width) {
   const items = state.queued ?? []
   if (!items.length) return []

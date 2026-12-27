@@ -1,6 +1,6 @@
 // 平台无关的记忆镜像内核：把 geini 记忆条目和常见会话格式整理成 MCP
 // server-memory 认识的 entity/relation 结构，并负责合并与 JSONL 序列化。
-// 不读文件、不访问进程环境；路径解析与 IO 在 src/memory-mirror.js。
+// 不读文件、不访问进程环境；路径解析与 IO 在 src/memory-mirror.ts。
 
 import { activeEntries, parseMemoryText } from './memory.ts'
 

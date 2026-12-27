@@ -1,5 +1,5 @@
 // TUI 提问面板：把 AskUserQuestion 画成一块独立的多行面板，并归约面板上的按键。
-// 纯逻辑、无 IO：宿主（src/tui.js）负责把行写进终端、再把答案传回 Agent。
+// 纯逻辑、无 IO：宿主（src/tui.ts）负责把行写进终端、再把答案传回 Agent。
 // 外观刻意与权限确认区分开：权限是一条琥珀色单行提示，这里是 accent 边框的面板、
 // ok 绿的「推荐」标签、dim 的描述行——两件事一眼就能分清。
 
@@ -18,7 +18,7 @@ const recommendedTag = () => ` ${t('推荐')}`
 export const questionListHint = () => t('↑↓ 选择 · 1-4 直选 · Enter 确认 · Esc 取消')
 export const questionTypingHint = () => t('Enter 提交 · Esc 返回选项')
 
-// 调用方既可能传整个 TUI 状态（keys.js / frame.js / document.js 走这条路），
+// 调用方既可能传整个 TUI 状态（keys.ts / frame.ts / document.ts 走这条路），
 // 也可能直接传面板状态（纯函数测试），两种形态都认。
 const panelOf = state => state?.question ?? state
 
@@ -165,9 +165,22 @@ export function renderTuiQuestionRows(state, width, maxRows = 0) {
   }
 
   let rows = build(true)
-  // 面板比预算还高时先丢掉描述行（选项必须留着，否则用户没法选）；
-  // 再不够只能硬截断：宁可面板少几行，也不能把正文和状态栏挤掉。
+  // 面板比预算还高时先丢掉描述行（选项必须留着，否则用户没法选）。
   if (maxRows > 0 && rows.length > maxRows) rows = build(false)
-  if (maxRows > 0 && rows.length > maxRows) rows = rows.slice(0, maxRows)
+  // 仍超预算时围绕光标所在选项窗口化并带上底部提示，不能 slice(0, maxRows) 只留边框和问题。
+  if (maxRows > 0 && rows.length > maxRows) {
+    const cap = Math.max(1, Math.floor(maxRows))
+    const plain = rows
+    const qLines = wrapTuiLines(panel.text, inner).length
+    const optStart = (boxed ? 1 : 0) + 1 + qLines
+    const block = plain.slice(optStart, optStart + panel.options.length + 1)
+    if (!block.length) return plain.slice(0, cap)
+    const winSize = Math.min(block.length, Math.max(1, cap - (cap >= 3 ? 1 : 0)))
+    const cursorPos = Math.max(0, Math.min(Number(panel.cursor) || 0, block.length - 1))
+    const start = Math.max(0, Math.min(cursorPos - Math.floor((winSize - 1) / 2), block.length - winSize))
+    const picked = block.slice(start, start + winSize)
+    if (picked.length < cap) picked.push(plain[plain.length - (boxed ? 2 : 1)])
+    return picked
+  }
   return rows
 }

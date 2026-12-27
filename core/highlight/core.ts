@@ -1,5 +1,5 @@
 // 语法高亮各扫描器共用的字符串定位与 token 合并。
-// 这里只处理原文，不持有 DOM 或文件状态，方便在 test/verify.js 里直接跑。
+// 这里只处理原文，不持有 DOM 或文件状态，方便在 test/verify.ts 里直接跑。
 
 export const NUMBER = /(?:0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.\d[\d_]*)?(?:[eE][+-]?\d+)?)/y
 export const IDENT = /[A-Za-z_$][A-Za-z0-9_$]*/y

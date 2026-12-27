@@ -1,4 +1,4 @@
-// 剪贴板写入：代码块、导图、消息气泡都要用，抽出来免得 format.js 反向依赖 view.js。
+// 剪贴板写入：代码块、导图、消息气泡都要用，抽出来免得 format.ts 反向依赖 view.ts。
 export async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text)

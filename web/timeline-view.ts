@@ -39,7 +39,7 @@ export function money(cost) {
 export function cacheHitRate(usage) {
   if (!usage?.known) return null
   const cacheRead = Number(usage.cacheRead) || 0
-  // 与 core/ledger.js 同口径：总输入直接用 inputTotalOf（含老记录的口径自愈），不在这里另推一套。
+  // 与 core/ledger.ts 同口径：总输入直接用 inputTotalOf（含老记录的口径自愈），不在这里另推一套。
   const total = inputTotalOf(usage)
   if (total === 0 && cacheRead === 0) return null
   if (total <= 0 || cacheRead <= 0) return 0

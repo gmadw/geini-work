@@ -11505,13 +11505,20 @@ await check('tui: Ctrl+V 与 /paste 把剪贴板图片挂成待发送附件并�
       stdin.emit('data', Buffer.from('看看这张图\r'))
       // mock 离线模式会拒绝媒体，正好证明图片已经随消息送进 Agent。
       await waitFor(() => textFrom(beforeSend).includes('多媒体输入不能在 --mock 离线模式下运行'), '图片随消息发送')
-      assert.ok(!textFrom(beforeSend).includes('图片 1（待发送）'), '发送后清掉待发送图片')
+      // B19-08：发送失败后图片附件回填；随后用真实快捷键清空草稿与附件，再独立验证 /paste。
+      const failWriteAt = writes.findIndex((w, i) => i >= beforeSend && w.includes('多媒体输入不能在 --mock 离线模式下运行'))
+      await waitFor(() => { const tail = writes.slice(Math.max(failWriteAt, 0)).join(''); return tail.slice(tail.indexOf('多媒体输入不能在 --mock 离线模式下运行')).includes('图片 1（待发送）') }, '发送失败后回填待发送图片')
       assert.equal(reads, 1)
+    }, { dir, tui: { readClipboardImage: fakeReader } })
 
-      const beforeCommand = writes.length
+    // 在干净输入框上独立验证 /paste：上一步的失败回填刻意保留草稿与附件，不复用脏编辑器。
+    reads = 0
+    await withFakeTui(async ({ stdin, textFrom, waitFor }) => {
+      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar before /paste')
+      const beforeCommand = 0
       stdin.emit('data', Buffer.from('/paste\r'))
       await waitFor(() => textFrom(beforeCommand).includes('图片 1（待发送）· shot.png'), '/paste 命令附加图片')
-      assert.equal(reads, 2)
+      assert.equal(reads, 1)
     }, { dir, tui: { readClipboardImage: fakeReader } })
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -36711,6 +36718,860 @@ await (async () => {
     }
   })
 })()
+
+// ── B21 Web 服务端审查修复回归 ─────────────────────────────────────────────
+
+await (async () => {
+  const { sseFrame } = await import('../core/protocol.ts')
+  const { writeSseChunk } = await import('../src/web-task-stream.ts')
+  const { shouldRecoverStream, recoverTaskStream } = await import('../web/stream-recovery.ts')
+
+  const b21Runtime = () => ({ hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } })
+  const b21Post = (server, route, body) => fetch(`${server.url}${route}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  })
+  const b21Task = async (server, id) => { const r = await fetch(`${server.url}/api/task?id=${encodeURIComponent(id)}`); return r.ok ? r.json() : { frames: [] } }
+  const b21Wait = async (fn, timeout = 20000, label = 'condition') => {
+    const t0 = Date.now()
+    while (Date.now() - t0 < timeout) {
+      try { const v = await fn(); if (v) return v } catch { /* 轮询期间瞬时连接错误继续重试 */ }
+      await new Promise(r => setTimeout(r, 50))
+    }
+    throw new Error(`B21 超时等待：${label}`)
+  }
+  const b21Raw = (port, requestPath, { method = 'GET', headers = {}, body = '' } = {}): Promise<any> => new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: requestPath, method, headers }, res => {
+      const chunks = []
+      res.on('data', c => chunks.push(c))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+    })
+    req.on('error', reject)
+    if (body) req.write(body)
+    req.end()
+  })
+  const b21ParseSse = raw => {
+    const out = []
+    for (const block of String(raw).split(/\r?\n\r?\n/)) {
+      let id; let event; let data
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('id:')) id = Number(line.slice(3).trim())
+        else if (line.startsWith('event:')) event = line.slice(6).trim()
+        else if (line.startsWith('data:')) data = line.slice(5).trim()
+      }
+      if (event) out.push({ id, event, data: data ? JSON.parse(data) : {} })
+    }
+    return out
+  }
+  const b21SseTextOf = raw => b21ParseSse(raw).filter(m => m.event === 'text').map(m => m.data.text ?? '').join('')
+
+  let b21Mode = 'text3'
+  let b21ModelTurn = 0
+  const b21Model = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const c of req) body += c
+    if (res.writableEnded) return
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+    const send = (type, obj) => { if (!res.writableEnded && !res.destroyed) res.write(`event: ${type}\ndata: ${JSON.stringify(obj)}\n\n`) }
+    send('message_start', { type: 'message_start', message: { id: 'm_b21', type: 'message', role: 'assistant', model: 'fake', content: [], usage: { input_tokens: 5 } } })
+    const turn = b21ModelTurn++
+    if (b21Mode === 'bash-perm' && turn < 2) {
+      const tid = `toolu_b21_${Date.now()}_${turn}`
+      send('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: tid, name: 'Bash', input: {} } })
+      send('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"command":"echo b21-perm"}' } })
+      send('content_block_stop', { type: 'content_block_stop', index: 0 })
+      send('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 5 } })
+    } else if (b21Mode === 'slow-then-perm' && turn === 0) {
+      send('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+      for (let i = 0; i < 60; i += 1) {
+        send('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '.' } })
+        await new Promise(r => setTimeout(r, 70))
+      }
+      send('content_block_stop', { type: 'content_block_stop', index: 0 })
+      send('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } })
+    } else if (b21Mode === 'slow-then-perm' && turn === 1) {
+      const tid = `toolu_after_trunc_${Date.now()}`
+      send('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: tid, name: 'Bash', input: {} } })
+      send('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"command":"echo b21-after-trunc"}' } })
+      send('content_block_stop', { type: 'content_block_stop', index: 0 })
+      send('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 5 } })
+    } else {
+      send('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } })
+      for (const piece of b21Mode === 'text3' && turn === 0 ? ['alpha', 'beta', 'gamma'] : ['done']) {
+        send('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: piece } })
+        if (b21Mode === 'text3' && turn === 0) await new Promise(r => setTimeout(r, 120))
+      }
+      send('content_block_stop', { type: 'content_block_stop', index: 0 })
+      send('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 5 } })
+    }
+    send('message_stop', { type: 'message_stop' })
+    res.end()
+  })
+  await new Promise<void>(resolve => b21Model.listen(0, '127.0.0.1', () => resolve()))
+  const b21ModelUrl = `http://127.0.0.1:${(b21Model.address() as import('node:net').AddressInfo).port}`
+  const b21Config = () => ({
+    provider: 'anthropic', baseUrl: b21ModelUrl, model: 'fake-b21', apiKey: 'sk-b21', mock: false,
+    permissionMode: 'default', maxContextTokens: 100_000, maxTokens: 4096, thinkingMode: 'off',
+    reasoningEffort: 'low', thinkingBudgetTokens: 0,
+  })
+
+  try {
+    await check('B21 web: sseFrame 可选 id 向后兼容且文本分片有单调 id', async () => {
+      assert.equal(sseFrame('text', { text: 'x' }), 'event: text\ndata: {"text":"x"}\n\n', '省略 id 时字节格式与旧版完全一致')
+      const withId = sseFrame('text', { text: 'x' }, 7)
+      assert.ok(withId.includes('id: 7\n'))
+      const parsed = []
+      for await (const m of sseMessages(new Response(withId).body)) parsed.push(m)
+      assert.deepEqual(parsed, [{ event: 'text', data: '{"text":"x"}' }], 'SSE 解析器忽略 id 字段不破坏 data/event')
+      const appSrc = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+      assert.match(appSrc, /shouldRecoverStream\(/, 'consumeTaskStream 用恢复判定区分异常断流与正常完成')
+      assert.match(appSrc, /case E\.TRUNCATED:[\s\S]{0,80}?resyncTaskFromSnapshot/, '前端显式处理 TRUNCATED 并走快照重同步而非落入 default')
+    })
+
+    await check('B21 web: 权限/提问 kind 隔离、双击 404、abort 坏 JSON 不误停默认任务', async () => {
+      b21Mode = 'bash-perm'
+      b21ModelTurn = 0
+      const dir = await mkdtemp(path.join(tmpdir(), 'b21-abort-'))
+      process.env.GEINI_WEB_QUIET = '1'
+      const server = await startGeiniWebServer({ cwd: dir, config: b21Config(), runtime: b21Runtime(), port: 0, cronScheduler: false })
+      try {
+        const id = server.sessionId()
+        fetch(`${server.url}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: 't1' }) }).catch(() => {})
+        await b21Wait(async () => (await b21Task(server, id)).frames.some(f => f.event === 'permission'), 20000, '待授权帧出现')
+        const permId = (await b21Task(server, id)).frames.filter(f => f.event === 'permission').at(-1).data.id
+
+        const badJson = await b21Post(server, '/api/abort', '{broken')
+        assert.equal(badJson.status, 400, `坏 JSON 应 400，实际 ${badJson.status}`)
+        const scalar = await b21Post(server, '/api/abort', '"scalar"')
+        assert.equal(scalar.status, 400, `标量 JSON 应 400，实际 ${scalar.status}`)
+        const arrayBody = await b21Post(server, '/api/abort', '[1,2]')
+        assert.equal(arrayBody.status, 400, `数组 body 应 400，实际 ${arrayBody.status}`)
+        const tooBig = await b21Post(server, '/api/abort', 'x'.repeat(1_050_000))
+        assert.equal(tooBig.status, 413, `超限 body 应 413，实际 ${tooBig.status}`)
+        await new Promise(r => setTimeout(r, 200))
+        assert.equal((await b21Task(server, id)).running, true, '所有非法 abort 请求都不能停掉正在跑的任务')
+
+        const wrongKind = await b21Post(server, '/api/question', { id: permId, kind: 'text', text: 'no' })
+        assert.equal(wrongKind.status, 400, '权限 id 不能喂给 /api/question')
+        const okPerm = await b21Post(server, '/api/permission', { id: permId, answer: 'y' })
+        assert.equal(okPerm.status, 200)
+        assert.equal((await b21Post(server, '/api/permission', { id: permId, answer: 'y' })).status, 404, '双击第二次返回 404')
+        await b21Wait(async () => (await b21Task(server, id)).frames.filter(f => f.event === 'permission').length >= 2, 20000, '第二个待授权请求')
+
+        const notMine = await b21Post(server, `/api/abort?id=nonexistent-task`, {})
+        assert.equal(notMine.status, 200)
+        assert.equal((await b21Task(server, id)).running, true, '显式不存在 id 不误停默认任务')
+
+        const emptyAbort = await b21Post(server, '/api/abort', {})
+        assert.equal(emptyAbort.status, 200)
+        await b21Wait(async () => !(await b21Task(server, id)).running, 20000, '空体 {} 正常停止当前会话')
+      } finally {
+        await server.close()
+        delete process.env.GEINI_WEB_QUIET
+        await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    })
+
+    await check('B21 web: SSE 实时帧带 id，Last-Event-ID 生效，TEXT 合并断点重放不漏不重', async () => {
+      b21Mode = 'text3'
+      b21ModelTurn = 0
+      const dir = await mkdtemp(path.join(tmpdir(), 'b21-sse-merge-'))
+      process.env.GEINI_WEB_QUIET = '1'
+      const server = await startGeiniWebServer({ cwd: dir, config: b21Config(), runtime: b21Runtime(), port: 0, cronScheduler: false })
+      try {
+        const id = server.sessionId()
+        const chat = await b21Post(server, '/api/chat', { message: 'merge test' })
+        const rawLive = await chat.text()
+        const liveMsgs = b21ParseSse(rawLive)
+        const textIds = liveMsgs.filter(m => m.event === 'text').map(m => m.id)
+        const allIds = liveMsgs.map(m => m.id)
+        assert.ok(textIds.length >= 3 && allIds.every((v, i) => Number.isSafeInteger(v) && (i === 0 || v > allIds[i - 1])), `实时 SSE 帧带严格递增 id，实际 ${allIds}`)
+
+        const snap = await b21Task(server, id)
+        const textFrames = snap.frames.filter(f => f.event === 'text')
+        const mergedText = textFrames.map(f => f.data.text).join('')
+        assert.ok(mergedText.includes('alphabetagamma'), `合并后快照保留完整文本：${mergedText}`)
+
+        // 客户端实时收到了前两段 text 事件（游标停在 cutoff），重连后拿到的文本必须严格等于 cutoff 之后的分片拼接（不重、不漏）。
+        const textMsgs = liveMsgs.filter(m => m.event === 'text')
+        const cutoff = textMsgs[1].id
+        const expectedSuffix = textMsgs.filter(m => m.id > cutoff).map(m => m.data.text ?? '').join('')
+        const afterCutoff = await b21Raw(server.port, `/api/events?id=${encodeURIComponent(id)}&since=${cutoff}`)
+        assert.equal(b21SseTextOf(afterCutoff.body), expectedSuffix, 'since 游标重放精确补齐后续文本分片')
+
+        const viaHeader = await b21Raw(server.port, `/api/events?id=${encodeURIComponent(id)}`, { headers: { 'last-event-id': String(cutoff) } })
+        assert.equal(b21SseTextOf(viaHeader.body), expectedSuffix, 'Last-Event-ID 请求头与 since 等价且精确补尾')
+      } finally {
+        await server.close()
+        delete process.env.GEINI_WEB_QUIET
+        await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    })
+
+    await check('B21 web: 环形截断不冻结、快照找回截断后待授权项且 SSE 显式告知缺口', async () => {
+      b21Mode = 'slow-then-perm'
+      b21ModelTurn = 0
+      const dir = await mkdtemp(path.join(tmpdir(), 'b21-trunc-'))
+      process.env.GEINI_WEB_QUIET = '1'
+      const server = await startGeiniWebServer({ cwd: dir, config: b21Config(), runtime: b21Runtime(), port: 0, cronScheduler: false, maxTaskFrames: 40 })
+      const id = server.sessionId()
+      try {
+        fetch(`${server.url}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: 'slow' }) }).catch(() => {})
+        await new Promise(r => setTimeout(r, 200))
+        for (let i = 0; i < 50; i += 1) await b21Post(server, '/api/chat', { message: `in-${i}`, mode: 'interject' })
+
+        const livePermPromise = (async () => {
+          try {
+            const res = await fetch(`${server.url}/api/events?id=${encodeURIComponent(id)}&since=0`, { signal: AbortSignal.timeout(20000) })
+            let buf = ''
+            const dec = new TextDecoder()
+            for await (const chunk of res.body) {
+              buf += dec.decode(chunk, { stream: true })
+              const found = b21ParseSse(buf).find(m => m.event === 'permission')
+              if (found) return found.data.id
+            }
+          } catch { /* 测试流超时/取消后由下方断言报错 */ }
+          return null
+        })()
+        const permId = await livePermPromise
+        assert.ok(permId, '截断后仍能拿到待授权 permission id')
+
+        const snap = await b21Task(server, id)
+        assert.equal(snap.truncated, true)
+        assert.ok(snap.frames.length <= 40, `缓冲保持环形上限 40，实际 ${snap.frames.length}`)
+        assert.ok(snap.droppedUpToSeq > 0 && snap.seq > 40, `seq 持续递增且记录淘汰游标：seq=${snap.seq} dropped=${snap.droppedUpToSeq}`)
+        assert.ok(snap.frames.some(f => f.event === 'permission' && f.data.id === permId), '快照帧里必须能恢复当前待授权权限卡片')
+
+        const early = await fetch(`${server.url}/api/events?id=${encodeURIComponent(id)}&since=1`, { signal: AbortSignal.timeout(8000) })
+        let earlyBuf = ''
+        const reader = early.body.getReader()
+        const deadline = Date.now() + 6000
+        while (!earlyBuf.includes('event: truncated') && Date.now() < deadline) {
+          const { done, value } = await reader.read()
+          if (done) break
+          earlyBuf += new TextDecoder().decode(value, { stream: true })
+        }
+        await early.body.cancel().catch(() => {})
+        assert.match(earlyBuf, /event: truncated/, 'since 落在淘汰缺口里时 SSE 显式发 truncated 事件告知缺口')
+        assert.match(earlyBuf, /droppedUpToSeq/)
+
+        const answer = await b21Post(server, '/api/permission', { id: permId, answer: 'n' })
+        assert.equal(answer.status, 200)
+        await b21Wait(async () => !(await b21Task(server, id)).running, 20000, '拒绝后任务正常收尾')
+      } finally {
+        await b21Post(server, '/api/abort', {}).catch(() => {})
+        await server.close()
+        delete process.env.GEINI_WEB_QUIET
+        await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    })
+
+    await check('B21 web: SSE 慢消费者背压有界、订阅数超限 429、pattern 路由拒绝 g 标志与重复注册', async () => {
+      let destroyed = false
+      let written = 0
+      const slowRes = {
+        writableEnded: false, destroyed: false, writableLength: 9 * 1024 * 1024,
+        write() { written += 1; return true },
+        destroy() { destroyed = true; this.destroyed = true },
+      }
+      assert.equal(writeSseChunk(slowRes, 'chunk', 8 * 1024 * 1024), false, '超积压连接拒绝继续写入')
+      assert.equal(destroyed, true)
+      assert.equal(written, 0)
+      const okRes = { writableEnded: false, destroyed: false, writableLength: 1024, write() { written += 1 }, destroy() {} }
+      assert.equal(writeSseChunk(okRes, 'chunk', 8 * 1024 * 1024), true)
+      assert.equal(written, 1)
+
+      for (const badPattern of [/x/g, /y/y]) {
+        assert.throws(() => createWebRouter().add({ method: 'GET', pattern: badPattern, handler() {} }), /global|sticky/)
+      }
+      const dupPatternRouter = createWebRouter()
+      dupPatternRouter.add({ method: 'GET', pattern: /^\/dup$/, handler() {} })
+      assert.throws(() => dupPatternRouter.add({ method: 'GET', pattern: /^\/dup$/, handler() {} }), /Duplicate/)
+
+      b21Mode = 'bash-perm'
+      b21ModelTurn = 0
+      const dir = await mkdtemp(path.join(tmpdir(), 'b21-subcap-'))
+      process.env.GEINI_WEB_QUIET = '1'
+      const server = await startGeiniWebServer({ cwd: dir, config: b21Config(), runtime: b21Runtime(), port: 0, cronScheduler: false })
+      const controllers = []
+      try {
+        const id = server.sessionId()
+        fetch(`${server.url}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ message: 'stay' }) }).catch(() => {})
+        await b21Wait(async () => (await b21Task(server, id)).running && (await b21Task(server, id)).frames.some(f => f.event === 'permission'), 20000, '任务运行并待授权')
+        let rejectedStatus = 0
+        for (let i = 0; i < 70; i += 1) {
+          const ac = new AbortController()
+          const res = await fetch(`${server.url}/api/events?id=${encodeURIComponent(id)}&since=${Number.MAX_SAFE_INTEGER - 10}`, { signal: ac.signal })
+          if (res.status !== 200) { rejectedStatus = res.status; await res.body?.cancel().catch(() => {}); break }
+          controllers.push(ac)
+        }
+        assert.equal(rejectedStatus, 429, `超出订阅上限返回 429，实际 ${rejectedStatus}（已开 ${controllers.length}）`)
+        assert.ok(controllers.length >= 60 && controllers.length <= 64, `订阅上限在合理区间，实际 ${controllers.length}`)
+      } finally {
+        for (const ac of controllers) ac.abort()
+        await b21Post(server, '/api/abort', {}).catch(() => {})
+        await server.close()
+        delete process.env.GEINI_WEB_QUIET
+        await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      }
+    })
+
+    await check('B21 web: 前端断流恢复逻辑区分正常 done/主动中止/异常断流并按快照重建', async () => {
+      assert.equal(shouldRecoverStream({ sawDone: false, userAborted: false, stillAttached: true }), true)
+      assert.equal(shouldRecoverStream({ sawDone: true, userAborted: false, stillAttached: true }), false)
+      assert.equal(shouldRecoverStream({ sawDone: false, userAborted: true, stillAttached: true }), false)
+      assert.equal(shouldRecoverStream({ sawDone: false, userAborted: false, stillAttached: false }), false)
+
+      const events = []
+      const delays = []
+      let calls = 0
+      const outcome = await recoverTaskStream({
+        taskId: 't1',
+        isStillAttached: () => true,
+        fetchSnapshot: async () => { calls += 1; if (calls === 1) throw new Error('network down'); return { running: true, seq: 12 } },
+        rebuildView: snap => events.push(['rebuild', snap.seq]),
+        openStream: async since => { events.push(['open', since]) },
+        finishView: () => events.push(['finish']),
+        sleep: async ms => { delays.push(ms) },
+        maxAttempts: 3,
+      })
+      assert.equal(outcome, 'reattached')
+      assert.deepEqual(events, [['rebuild', 12], ['open', 12]])
+      assert.deepEqual(delays, [300], '第二次尝试前有指数退避等待')
+
+      const idleEvents = []
+      const finished = await recoverTaskStream({
+        taskId: 't1', isStillAttached: () => true,
+        fetchSnapshot: async () => ({ running: false }),
+        rebuildView: () => idleEvents.push('rebuild'), openStream: async () => idleEvents.push('open'),
+        finishView: () => idleEvents.push('finish'), sleep: async () => {}, maxAttempts: 2,
+      })
+      assert.equal(finished, 'finished')
+      assert.deepEqual(idleEvents, ['finish'], '服务端确认已结束时不再重连打开流')
+
+      let exhausted = 0
+      const failed = await recoverTaskStream({
+        taskId: 't1', isStillAttached: () => true,
+        fetchSnapshot: async () => { throw new Error('still down') },
+        rebuildView: () => {}, openStream: async () => {},
+        finishView: () => {}, onExhausted: () => { exhausted += 1 }, sleep: async () => {}, maxAttempts: 3,
+      })
+      assert.equal(failed, 'failed')
+      assert.equal(exhausted, 1, '重试耗尽后只收尾一次并报告一次错误')
+    })
+  } finally {
+    b21Model.closeAllConnections?.()
+    b21Model.close()
+  }
+})()
+
+// ================= B19（TUI/REPL 核心交互）回归测试 =================
+
+// 最小 VT 终端模拟器：处理 CUP/上移/列定位/清行/清屏/Carriage Return/LF、宽字符与右边界延迟折行，
+// 把 TUI 的真实 stdout 字节流还原成可见屏幕矩阵和光标坐标，用来验证布局与光标而不是只匹配 ANSI 片段。
+function b19MiniScreen(width, height) {
+  const blankRow = () => Array(width).fill(' ')
+  let grid = Array.from({ length: height }, blankRow)
+  let row = 0
+  let col = 0
+  let marginPending = false
+  const scrollIfNeeded = () => {
+    while (row >= height) {
+      grid.shift()
+      grid.push(blankRow())
+      row -= 1
+    }
+  }
+  const feed = text => {
+    const s = String(text)
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i]
+      if (ch === '\x1b') {
+        const rest = s.slice(i)
+        const csi = rest.match(/^\x1b\[([0-9;?]*)([A-Za-z])/)
+        if (csi) {
+          const p = csi[1]
+          const fin = csi[2]
+          i += csi[0].length - 1
+          marginPending = false
+          const first = Number(p.split(';')[0]) || 0
+          if (fin === 'm' || p.startsWith('?')) continue
+          if (fin === 'H') {
+            const parts = p.split(';').map(Number)
+            row = Math.max(0, Math.min(height - 1, (parts[0] || 1) - 1))
+            col = Math.max(0, Math.min(width - 1, (parts[1] || 1) - 1))
+          } else if (fin === 'A') row = Math.max(0, row - (first || 1))
+          else if (fin === 'B') { row = Math.min(height - 1, row + (first || 1)) }
+          else if (fin === 'G') col = Math.max(0, Math.min(width - 1, (first || 1) - 1))
+          else if (fin === 'K') {
+            if (first === 2) grid[row].fill(' ')
+            else for (let c = col; c < width; c++) grid[row][c] = ' '
+          } else if (fin === 'J') {
+            if (first === 2) grid = Array.from({ length: height }, blankRow)
+            else for (let r = first === 1 ? 0 : row; r < (first === 1 ? row + 1 : height); r++) grid[r].fill(' ')
+          }
+          continue
+        }
+        const osc = rest.match(/^\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/)
+        if (osc) { i += osc[0].length - 1; continue }
+        i += 1
+        continue
+      }
+      if (ch === '\r') { col = 0; marginPending = false; continue }
+      if (ch === '\n') { row += 1; marginPending = false; scrollIfNeeded(); continue }
+      if (ch === '\b') { col = Math.max(0, col - 1); marginPending = false; continue }
+      if (ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127) continue
+      if (marginPending) { col = 0; row += 1; scrollIfNeeded(); marginPending = false }
+      const w = displayWidth(ch)
+      grid[row][col] = ch
+      if (w === 2 && col + 1 < width) grid[row][col + 1] = ''
+      col += w
+      if (col >= width) { col = width; marginPending = true }
+    }
+  }
+  return {
+    feed,
+    rowText: r => (grid[r] || []).join('').replace(/\s+$/u, ''),
+    allText: () => grid.map(r => r.join('')).join('\n'),
+    findRow: needle => grid.findIndex(r => r.join('').includes(needle)),
+    findInputRow: () => {
+      for (let r = height - 1; r >= 0; r--) {
+        const t = grid[r].join('').trimStart()
+        if (t.startsWith('›') || t.startsWith('▌')) return r
+      }
+      return -1
+    },
+    findCharCol: ch => {
+      for (let r = 0; r < height; r++) {
+        const c = grid[r].indexOf(ch)
+        if (c !== -1) return { row: r, col: c }
+      }
+      return { row: -1, col: -1 }
+    },
+    cursor: () => ({ row, col }),
+  }
+}
+
+await check('B19 /clear creates a fresh session, resets goal, prevents disk revival and notifies UI', async () => {
+  const { Agent } = await import('../src/agent.ts')
+  const { Session } = await import('../src/session.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b19-clear-'))
+  try {
+    const config = { ...(await loadConfig(dir)), mock: true }
+    const agent = new Agent({ config, cwd: dir, session: new Session(dir), output: () => {}, rawOutput: () => {} })
+    await agent.init()
+    await agent.send('first secret question alpha')
+    const oldId = agent.session.id
+    assert.ok(agent.goal.includes('first secret question alpha'), '预置 goal 来自首轮提问')
+    const oldDisk = await readFile(agent.session.file, 'utf8')
+    assert.ok(oldDisk.includes('first secret question alpha'), '预置磁盘会话已含敏感提问')
+    let switchCalls = 0
+    let capturedSessionId = oldId
+    await handleReplCommand('/clear', {
+      agent,
+      output: () => {},
+      session: agent.session,
+      onWorkspaceSwitch: info => {
+        switchCalls += 1
+        capturedSessionId = info?.session?.id ?? ''
+      },
+    })
+    assert.notEqual(agent.session.id, oldId, 'B19-01 /clear 必须新建 Session 而不是只清内存数组')
+    assert.equal(capturedSessionId, agent.session.id, '回调拿到最新 session 供 TUI lane.capture 同步')
+    assert.equal(switchCalls, 1, 'TUI 依赖 onWorkspaceSwitch 清空屏幕转录')
+    assert.equal(agent.messages.length, 0)
+    assert.ok(!String(agent.goal).includes('first secret question alpha'), '/clear 后旧会话 goal 不得残留')
+    await agent.session.appendMessage({ role: 'user', content: 'fresh turn after clear' })
+    const newDisk = await readFile(agent.session.file, 'utf8')
+    assert.ok(!newDisk.includes('first secret question alpha'), '新会话持久化文件绝不能带回旧历史')
+    const newResumed = await Session.resumeMessages(dir, agent.session.id)
+    assert.equal(newResumed.length, 1, '新会话文件只包含 /clear 之后的消息')
+    const oldRestored = new Session(dir, { id: oldId })
+    assert.ok(oldRestored.id === oldId, '旧会话文件保持可追溯（不销毁历史）')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('B19 TUI /clear clears on-screen transcript in document mode (VT screen matrix)', async () => {
+  await withFakeTui(async ({ stdin, writes, waitFor }) => {
+    const screen = b19MiniScreen(80, 24)
+    let fed = 0
+    const sync = () => { for (; fed < writes.length; fed++) screen.feed(writes[fed]) }
+    await waitFor(() => writes.join('').includes('Enter send'), 'the status bar')
+    stdin.emit('data', Buffer.from('alpha before clear\r'))
+    await waitFor(() => writes.join('').includes('Offline run complete'), 'mock reply before clear')
+    sync()
+    assert.ok(screen.allText().includes('alpha before clear'), '发送后屏幕出现提问回显')
+    stdin.emit('data', Buffer.from('/clear\r'))
+    await waitFor(() => writes.join('').includes('Conversation cleared.'), 'clear confirmation')
+    sync()
+    assert.ok(!screen.allText().includes('alpha before clear'), 'B19-01 /clear 后屏幕上的旧提问必须清掉')
+    assert.equal(screen.findRow('alpha before clear'), -1)
+  }, { columns: 80, rows: 24 })
+})
+
+await check('B19 /resume updates artifactsDir and goal from the restored session', async () => {
+  const { Agent } = await import('../src/agent.ts')
+  const { Session } = await import('../src/session.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b19-resume-'))
+  try {
+    const config = { ...(await loadConfig(dir)), mock: true }
+    const sessionB = new Session(dir)
+    await sessionB.appendMessage({ role: 'user', content: 'second session goal gamma' })
+    await sessionB.appendMessage({ role: 'assistant', content: 'gamma answer' })
+    const agent = new Agent({ config, cwd: dir, session: new Session(dir), output: () => {}, rawOutput: () => {} })
+    await agent.init()
+    await agent.send('first session goal alpha')
+    const firstArtifacts = agent.artifactsDir
+    assert.equal(agent.goal, 'first session goal alpha')
+    await handleReplCommand('/resume ' + sessionB.id, { agent, output: () => {}, session: agent.session })
+    assert.equal(agent.session?.id, sessionB.id, '/resume 成功切到目标会话')
+    assert.equal(agent.artifactsDir, agent.session.artifactsDir, 'B19-02 /resume 后 artifactsDir 必须指向新会话目录')
+    assert.equal(agent.ctx.artifactsDir, agent.artifactsDir, 'ctx.artifactsDir 同步更新')
+    assert.notEqual(firstArtifacts, agent.artifactsDir)
+    assert.equal(agent.goal, 'second session goal gamma', 'B19-02 /resume 后 goal 重算为恢复会话首问而非旧会话目标')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('B19 REPL Ctrl+C aborts active turn on server, keeps next turn working, and exits at idle Ctrl+C', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const home = await mkdtemp(path.join(tmpdir(), 'geini-b19-repl-home-'))
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b19-repl-cwd-'))
+  try {
+    const childScript = [
+      "import http from 'node:http'",
+      "import { PassThrough } from 'node:stream'",
+      "const realWrite = process.stdout.write.bind(process.stdout)",
+      "let captured = ''",
+      "const fakeOut = new PassThrough(); fakeOut.isTTY = true; fakeOut.columns = 80; fakeOut.rows = 24",
+      "fakeOut.on('data', chunk => { captured += chunk.toString('utf8') })",
+      "const fakeIn = new PassThrough(); fakeIn.isTTY = true; fakeIn.setRawMode = () => {}; fakeIn.ref = () => fakeIn; fakeIn.unref = () => fakeIn",
+      "Object.defineProperty(process, 'stdout', { value: fakeOut, configurable: true })",
+      "Object.defineProperty(process, 'stdin', { value: fakeIn, configurable: true })",
+      "let reqCount = 0, firstAborted = false",
+      "const sse = (res, text) => {",
+      "  res.writeHead(200, { 'content-type': 'text/event-stream' })",
+      "  const ev = (type, data) => res.write('event: ' + type + '\\ndata: ' + JSON.stringify({ type, ...data }) + '\\n\\n')",
+      "  ev('message_start', { message: { id: 'm1', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 1 } } })",
+      "  ev('content_block_start', { index: 0, content_block: { type: 'text', text: '' } })",
+      "  ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text } })",
+      "  ev('content_block_stop', { index: 0 })",
+      "  ev('message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } })",
+      "  ev('message_stop', {})",
+      "  res.end()",
+      "}",
+      "const server = http.createServer((req, res) => {",
+      "  let body = ''",
+      "  req.on('data', c => { body += c })",
+      "  req.on('end', () => {",
+      "    reqCount += 1",
+      "    let lastUser = ''; try { const ms = JSON.parse(body).messages || []; const last = [...ms].reverse().find(m => m.role === 'user'); lastUser = typeof last?.content === 'string' ? last.content : (Array.isArray(last?.content) ? last.content.map(b => b.text || '').join('') : '') } catch {}",
+      "    if (lastUser.includes('hang-turn')) {",
+      "      res.writeHead(200, { 'content-type': 'text/event-stream' })",
+      "      res.write('event: message_start\\ndata: ' + JSON.stringify({ type: 'message_start', message: { id: 'm0', type: 'message', role: 'assistant', model: 'm', content: [], stop_reason: null, usage: { input_tokens: 5, output_tokens: 1 } } }) + '\\n\\n')",
+      "      res.on('close', () => { if (!res.writableFinished) firstAborted = true })",
+      "      return",
+      "    }",
+      "    sse(res, 'B19_SECOND_OK_TEXT')",
+      "  })",
+      "})",
+      "await new Promise(r => server.listen(0, '127.0.0.1', r))",
+      "const baseUrl = 'http://127.0.0.1:' + server.address().port + '/v1'",
+      "const { runRepl } = await import(" + JSON.stringify(new URL('../src/repl.ts', import.meta.url).href) + ")",
+      "const runtime = { skills: new Map(), plugins: [], mcp: { clients: [], errors: [] }, commands: {}, memory: [], hooks: {} }",
+      "let runSettled = false",
+      "const runP = runRepl({ cwd: " + JSON.stringify(dir) + ", config: { model: 'b19-model', provider: 'anthropic', baseUrl, apiKey: 'sk-b19', mock: false, permissionMode: 'default' }, runtime }).then(() => { runSettled = true })",
+      "const sleep = ms => new Promise(r => setTimeout(r, ms))",
+      "const until = async (fn, ms) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await sleep(40) } return fn() }",
+      "let exitedIdle = false",
+      "try {",
+      "  await until(() => captured.length > 0, 2000)",
+      "  fakeIn.write('hang-turn\\n')",
+      "  await until(() => reqCount >= 1, 3000)",
+      "  await sleep(200)",
+      "  fakeIn.write('\\x03')",
+      "  const abortedOnServer = await until(() => firstAborted, 1500)",
+      "  fakeIn.write('normal second prompt\\n')",
+      "  const gotSecondOk = await until(() => captured.includes('B19_SECOND_OK_TEXT'), 3000)",
+      "  fakeIn.write('\\x03')",
+      "  exitedIdle = await Promise.race([runP.then(() => true), sleep(1500).then(() => false)])",
+      "  server.closeAllConnections?.(); server.close()",
+      "  realWrite('\\nB19_SIGINT_JSON:' + JSON.stringify({ abortedOnServer, gotSecondOk, exitedIdle, runSettled, reqCount }) + '\\n')",
+      "} catch (error) {",
+      "  server.closeAllConnections?.(); server.close()",
+      "  realWrite('\\nB19_SIGINT_JSON:' + JSON.stringify({ error: String(error?.stack || error), capturedTail: captured.slice(-400) }) + '\\n')",
+      "}",
+      "process.exit(0)",
+    ].join('\n')
+    const env = {
+      ...process.env,
+      GEINI_HOME: home,
+      GEINI_CONFIG_FILE: path.join(home, 'config.json'),
+      HOME: home,
+      USERPROFILE: home,
+    }
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', childScript], {
+      cwd: dir,
+      env,
+      encoding: 'utf8',
+      timeout: 25000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+    const m = (res.stdout || '').match(/B19_SIGINT_JSON:(\{.*\})/)
+    assert.ok(m, '子进程输出结构化探针结果（status=' + res.status + ' stderr=' + String(res.stderr || '').slice(0, 300) + '）')
+    const info = JSON.parse(m[1])
+    assert.ok(info.abortedOnServer, 'B19-03 流式请求中 Ctrl+C 必须中止流（服务端观察到响应连接关闭）：' + JSON.stringify(info))
+    assert.ok(info.gotSecondOk, 'B19-03 中断后 REPL 仍可继续发送下一轮并拿到回复：' + JSON.stringify(info))
+    assert.ok(info.exitedIdle, 'B19-03 空闲时 Ctrl+C 正常退出 REPL：' + JSON.stringify(info))
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('B19 fullscreen Home jumps to top and End returns to bottom-follow', async () => {
+  const { createTuiState, renderTuiFrame, appendTuiTranscript } = await import('../core/tui/render.ts')
+  const { reduceTuiKey } = await import('../core/tui/keys.ts')
+  const strip = s => String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+  const meta = { model: 'm', provider: 'p', mode: 'default', cwd: '/w' }
+  const state = createTuiState()
+  state.width = 80
+  state.height = 10
+  appendTuiTranscript(state, Array.from({ length: 60 }, (_, i) => 'row-item-' + String(i).padStart(2, '0')).join('\n') + '\n')
+  reduceTuiKey(state, '\x1b[H')
+  const homeFrame = renderTuiFrame(state, meta)
+  const homeText = homeFrame.lines.map(strip).join('\n')
+  assert.equal(state.bottom, false, 'B19-04 Home 后应关闭贴底跟随')
+  assert.ok(homeText.includes('row-item-00'), 'B19-04 Home 应跳到顶部第一行，实际顶部文本：' + JSON.stringify(homeText.slice(0, 220)))
+  assert.ok(!homeText.includes('row-item-59'), 'B19-04 Home 不应停在底部')
+
+  reduceTuiKey(state, '\x1b[F')
+  const endFrame = renderTuiFrame(state, meta)
+  const endText = endFrame.lines.map(strip).join('\n')
+  assert.equal(state.bottom, true, 'B19-04 End 后应恢复贴底跟随')
+  assert.ok(endText.includes('row-item-59'), 'B19-04 End 后显示最新底部行')
+  assert.ok(!/\bscroll \d+/.test(strip(endFrame.lines.at(-1))), 'B19-04 End 贴底后状态栏不再残留滚动位置提示：' + strip(endFrame.lines.at(-1)))
+})
+
+await check('B19 fullscreen frame line count never exceeds terminal height when panels combine', async () => {
+  const { createTuiState, renderTuiFrame } = await import('../core/tui/render.ts')
+  const { createTuiQuestion } = await import('../core/tui/question.ts')
+  const { tuiScrollbarLayout } = await import('../core/tui/frame.ts')
+  const strip = s => String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+  const meta = { model: 'm', provider: 'p', mode: 'default', cwd: '/w' }
+  for (const height of [6, 8, 10, 12, 14, 16]) {
+    const state = createTuiState()
+    state.width = 80
+    state.height = height
+    state.suggestOpen = true
+    state.suggestions = Array.from({ length: 20 }, (_, i) => ({ label: '/cmd' + i, value: '/cmd' + i }))
+    state.pendingDocs = Array.from({ length: 5 }, (_, i) => ({ name: 'doc' + i + '.md', lines: 2, path: '/tmp/d' + i, text: 'x' }))
+    state.pendingMedia = Array.from({ length: 4 }, (_, i) => ({ name: 'img' + i + '.png', size: 8, mediaType: 'image/png' }))
+    state.queued = Array.from({ length: 10 }, (_, i) => ({ text: 'queued-' + i }))
+    const frame = renderTuiFrame(state, meta)
+    assert.equal(frame.lines.length, height, 'B19-05 height=' + height + ' 时渲染行数必须等于终端高度，实际 ' + frame.lines.length)
+    assert.ok(tuiScrollbarLayout(state).visibleRows >= 1, 'B19-05 height=' + height + ' 正文至少保留 1 行')
+
+    const qState = createTuiState()
+    qState.width = 80
+    qState.height = height
+    qState.question = createTuiQuestion({ header: 'H', question: 'Pick one option here', options: [
+      { label: 'Opt Alpha', description: 'a' }, { label: 'Opt Beta', description: 'b' },
+      { label: 'Opt Gamma', description: 'c' }, { label: 'Opt Delta', description: 'd' },
+    ] })
+    qState.question.cursor = 2
+    const qFrame = renderTuiFrame(qState, meta)
+    assert.equal(qFrame.lines.length, height, 'B19-05 提问面板 height=' + height + ' 行数必须等于终端高度')
+    if (height >= 8) {
+      assert.ok(qFrame.lines.map(strip).some(l => l.includes('Opt Gamma')), 'B19-06 提问面板在 height=' + height + ' 预算内必须让光标选中项 Opt Gamma 可见')
+    }
+  }
+})
+
+await check('B19 question panel keeps cursor option visible under tight maxRows without breaking width', async () => {
+  const { createTuiQuestion, renderTuiQuestionRows } = await import('../core/tui/question.ts')
+  const { displayWidth: dw } = await import('../core/text/width.ts')
+  const panel = createTuiQuestion({ header: 'Header', question: 'Choose one?', options: [
+    { label: 'Alpha A', description: 'long desc a' }, { label: 'Beta B', description: 'long desc b' },
+    { label: 'Gamma C', description: 'long desc c' }, { label: 'Delta D', description: 'long desc d' },
+  ] })
+  panel.cursor = 2
+  for (const maxRows of [1, 2, 3, 5, 7]) {
+    const rows = renderTuiQuestionRows(panel, 50, maxRows)
+    assert.ok(rows.length >= 1 && rows.length <= maxRows, 'maxRows=' + maxRows + ' 行数在 1..maxRows 内')
+    for (const row of rows) {
+      assert.ok(dw(row.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')) <= 50, 'maxRows=' + maxRows + ' 行宽不超预算')
+      assert.ok(!/\x1b\[[0-9;]*$/.test(row), '行尾不能残留半个 ANSI 序列')
+    }
+    const text = rows.join('\n').replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    assert.ok(text.includes('Gamma C'), 'B19-06 maxRows=' + maxRows + ' 时选中项 Gamma C 必须可见，实际：' + JSON.stringify(text))
+  }
+})
+
+await check('B19 Web command metadata matches implementation and /advisor command handler works', async () => {
+  const fsMod = await import('node:fs')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b19-webcmd-'))
+  const server = await startGeiniWebServer({
+    cwd: dir,
+    config: { model: 'mock', provider: 'openai', mock: true, baseUrl: 'mock://', permissionMode: 'default' },
+    runtime: { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } },
+    port: 0,
+  })
+  try {
+    const commands = await (await fetch(server.url + '/api/commands')).json()
+    const byName = name => commands.commands.find(c => c.name === name)
+    assert.equal(byName('lang')?.web, true, 'B19-07 /lang 在 Web 前端有完整实现，元数据 web 必须为 true')
+    assert.equal(byName('advisor')?.web, true, '/advisor 标为 web 可用')
+    assert.equal(byName('worktree')?.web, false, '未在 Web 实现的命令保持 web:false')
+
+    const serverSrc = fsMod.readFileSync('src/web-server.ts', 'utf8')
+    assert.ok(serverSrc.includes("'advisor-command.ts'"), 'staticStamp 必须包含新模块 advisor-command.ts 以正确刷新浏览器缓存')
+    const asset = await fetch(server.url + '/advisor-command.ts')
+    assert.equal(asset.status, 200, '浏览器可通过 /advisor-command.ts 获取静态模块')
+    const assetBody = await asset.text()
+    assert.ok(!assetBody.includes(': any') && assetBody.includes('runWebAdvisorCommand'), '静态服务剥离类型后仍导出 runWebAdvisorCommand')
+  } finally {
+    await server.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+
+  const mod = await import('../web/advisor-command.ts').catch(() => null)
+  assert.ok(mod?.runWebAdvisorCommand, 'web/advisor-command.ts 导出 runWebAdvisorCommand')
+  const state = { enabled: false, modelName: 'Flagship', baseUrl: 'http://adv.example/v1', models: [] }
+  const calls = []
+  const fakeApi = async (path, opts: any = {}) => {
+    calls.push({ path, method: opts.method ?? 'GET', body: opts.body })
+    if (opts.method === 'POST') {
+      if (opts.body?.model === 'UNKNOWN') throw new Error('模型 UNKNOWN 不在模型登记表中')
+      state.enabled = opts.body.on
+      if (opts.body.model) state.modelName = opts.body.model
+    }
+    return { ok: true, ...state }
+  }
+  const painted = []
+  const notes = []
+  const ctx = { api: fakeApi, paintAdvisor: info => painted.push(info), addNote: note => notes.push(note) }
+  await mod.runWebAdvisorCommand({ ...ctx, arg: '' })
+  assert.equal(calls.filter(c => c.method === 'POST').length, 0, '无参数 /advisor 只查询状态不乱切开关')
+  assert.ok(notes.at(-1) && JSON.stringify(notes.at(-1)).includes('Flagship'), '无参数 /advisor 显示当前模型与状态')
+
+  await mod.runWebAdvisorCommand({ ...ctx, arg: 'on' })
+  assert.equal(state.enabled, true)
+  assert.equal(painted.at(-1).enabled, true, '切换后同步顶栏顾问开关 paintAdvisor')
+  await mod.runWebAdvisorCommand({ ...ctx, arg: 'off' })
+  assert.equal(state.enabled, false)
+  await mod.runWebAdvisorCommand({ ...ctx, arg: 'model OtherModel' })
+  assert.equal(state.modelName, 'OtherModel', '/advisor model <名称> 切换顾问模型')
+  await mod.runWebAdvisorCommand({ ...ctx, arg: 'model UNKNOWN' })
+  assert.ok(JSON.stringify(notes.at(-1)).includes('不在模型登记表'), '后端报错转为可见提示而不是未捕获异常')
+})
+
+await check('B19 failed TUI send restores images and draft text (unit and real HTTP 500 TUI loop)', async () => {
+  const pasteMod = await import('../src/tui-paste.ts')
+  assert.equal(typeof pasteMod.restoreTuiDraftOnFailure, 'function', '导出 restoreTuiDraftOnFailure 草稿回填助手')
+  const media = [{ name: 'shot.png', path: '/tmp/shot.png', mediaType: 'image/png' }]
+  const s1 = { input: '', cursor: 0, pendingMedia: [], pendingDocs: [] }
+  const outLines = []
+  pasteMod.restoreTuiDraftOnFailure(s1, { value: 'describe this', media, message: 'error: boom', onOutput: line => outLines.push(line) })
+  assert.deepEqual(s1.pendingMedia, media, '失败后回填图片附件')
+  assert.equal(s1.input, 'describe this')
+  assert.equal(s1.cursor, Array.from('describe this').length)
+  assert.deepEqual(outLines, ['error: boom'])
+  const s2 = { input: 'newer draft', cursor: 10, pendingMedia: [], pendingDocs: [] }
+  pasteMod.restoreTuiDraftOnFailure(s2, { value: 'old text', media, onOutput: () => {} })
+  assert.equal(s2.input, 'newer draft', '用户在等待期间输入的新草稿不被失败回填覆盖')
+  assert.equal(s2.pendingMedia.length, 1, '新文字草稿不阻止图片附件恢复')
+
+  const { createServer } = await import('node:http')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b19-sendfail-'))
+  const pngPath = path.join(dir, 'b19.png')
+  const { writeFile: wf } = await import('node:fs/promises')
+  await wf(pngPath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+  let hits = 0
+  const httpServer = createServer((req, res) => {
+    hits += 1
+    res.writeHead(500, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'B19_INJECTED_500' } }))
+  })
+  await new Promise<void>(r => (httpServer as any).listen(0, '127.0.0.1', r))
+  const baseUrl = 'http://127.0.0.1:' + (httpServer.address() as any).port + '/v1'
+  try {
+    await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
+      await waitFor(() => textFrom(0).includes('Enter send'), 'status bar')
+      stdin.emit('data', Buffer.from('\x16'))
+      await waitFor(() => textFrom(0).includes('图片 1（待发送）· b19.png'), 'pending image chip before send')
+      stdin.emit('data', Buffer.from('b19 caption\r'))
+      await waitFor(() => textFrom(0).includes('B19_INJECTED_500'), 'server 500 surfaced in TUI')
+      assert.ok(hits >= 1, '请求确实发出并收到 500')
+      const errIndex = writes.findIndex(w => w.includes('B19_INJECTED_500'))
+      const afterError = () => { const tail = writes.slice(errIndex).join(''); return tail.slice(tail.indexOf('B19_INJECTED_500')) }
+      await waitFor(() => afterError().includes('图片 1（待发送）'), '失败后待发送图片摘要重新出现在重绘里')
+      await waitFor(() => afterError().includes('b19 caption'), '失败后文字草稿重新出现在输入框里')
+    }, {
+      dir,
+      config: { mock: false, provider: 'anthropic', baseUrl, apiKey: 'sk-b19', model: 'b19-model', permissionMode: 'default' },
+      tui: { readClipboardImage: async () => ({ ok: true, media: { path: pngPath, name: 'b19.png', kind: 'image', mediaType: 'image/png', size: 70 } }) },
+    })
+  } finally {
+    httpServer.closeAllConnections?.()
+    await new Promise(r => httpServer.close(r))
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('B19 minimal VT screen matrix verifies footer rules, CJK cursor column, resize replay and raw-mode cleanup', async () => {
+  let capturedCalls = []
+  await withFakeTui(async ({ stdin, stdout, stdinCalls, writes, waitFor }) => {
+    capturedCalls = stdinCalls
+    const screen = b19MiniScreen(60, 20)
+    let fed = 0
+    const sync = () => { for (; fed < writes.length; fed++) screen.feed(writes[fed]) }
+    await waitFor(() => writes.join('').includes('Enter send'), 'initial status bar')
+    sync()
+    assert.ok(stdinCalls.some(c => c[0] === 'setRawMode' && c[1] === true), 'TUI 期间开启 raw mode')
+    const ruleRows = () => {
+      const inputRow = screen.findInputRow()
+      assert.ok(inputRow > 0, '屏幕矩阵找到输入行：' + JSON.stringify(screen.allText().split('\n').slice(-8)))
+      return { inputRow, above: screen.rowText(inputRow - 1), below: screen.rowText(inputRow + 1) }
+    }
+    const rows = ruleRows()
+    assert.ok(rows.above.length > 0 && [...rows.above].every(ch => ch === '─'), '输入行上方是完整横线：' + JSON.stringify(rows.above))
+    assert.ok(rows.below.length > 0 && [...rows.below].every(ch => ch === '─'), '输入行下方紧跟完整横线：' + JSON.stringify(rows.below))
+
+    stdin.emit('data', Buffer.from('你好世界'))
+    await waitFor(() => writes.join('').includes('你好世界'), 'CJK input drawn')
+    sync()
+    let found = screen.findCharCol('你')
+    assert.ok(found.col > 0, '屏幕矩阵定位到中文首字符')
+    assert.equal(screen.cursor().col, found.col + 8, '4 个汉字（各 2 列宽）后光标在首字后 8 列')
+    stdin.emit('data', Buffer.from('\x1b[D'))
+    stdin.emit('data', Buffer.from('\x1b[D'))
+    await new Promise(r => setTimeout(r, 80))
+    sync()
+    found = screen.findCharCol('你')
+    assert.equal(screen.cursor().col, found.col + 4, '左移两格后光标停在 2 个汉字宽的位置')
+
+    stdout.columns = 40
+    stdout.emit('resize')
+    await new Promise(r => setTimeout(r, 450))
+    const resized = b19MiniScreen(40, 20)
+    resized.feed(writes.join(''))
+    const resLines = Array.from({ length: 20 }, (_, i) => resized.rowText(i))
+    const bannerLines = resLines.filter(l => l.includes('geini'))
+    assert.ok(resized.allText().includes('你好世界'), 'resize 回放后草稿内容保留在屏幕上')
+    const qInput = resized.findInputRow()
+    const above2 = qInput > 0 ? resized.rowText(qInput - 1) : ''
+    const below2 = qInput > 0 ? resized.rowText(qInput + 1) : ''
+    assert.ok(above2.length > 0 && [...above2].every(ch => ch === '─') && below2.length > 0 && [...below2].every(ch => ch === '─'), 'resize 后输入行上下横线完整无错位：' + JSON.stringify({ qInput, above2, below2 }))
+    assert.ok(bannerLines.length <= 1, 'resize 回放后屏幕里不会叠加多条横幅')
+  }, { columns: 60, rows: 20 })
+  const lastRaw = capturedCalls.filter(c => c[0] === 'setRawMode').at(-1)
+  assert.deepEqual(lastRaw, ['setRawMode', false], '退出时恢复 raw mode = false')
+})
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 

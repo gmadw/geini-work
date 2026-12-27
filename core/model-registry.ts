@@ -1,5 +1,5 @@
 // 模型登记表内核：条目形状、思考档位与配置三件套的换算、当前配置落在哪一条。
-// 纯函数，不碰文件也不碰 node:；读写在 src/model-registry.js，面板在 web/model-registry.js。
+// 纯函数，不碰文件也不碰 node:；读写在 src/model-registry.ts，面板在 web/model-registry.ts。
 
 import { THINKING_LEVELS, thinkingLevel, thinkingPatch } from './thinking.ts'
 

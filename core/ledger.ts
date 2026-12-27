@@ -1,6 +1,6 @@
 
 // 决策账本的数据模型：纯函数，不碰 node:*，Web / 安卓外壳可以直接复用。
-// 事件由 src/agent.js 通过 Session 追加，本轮只负责度量、归一和分轮聚合。
+// 事件由 src/agent.ts 通过 Session 追加，本轮只负责度量、归一和分轮聚合。
 
 import { estimateTokens, messageTokens } from './compact.ts'
 

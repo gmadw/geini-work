@@ -12,7 +12,7 @@ const args = Object.fromEntries(process.argv.slice(2).reduce((acc, cur, i, arr) 
   return acc
 }, []))
 
-// 必须在任何 src/ 模块加载前隔离 GEINI_HOME（config.js 在 import 时固化 CONFIG_DIR）。
+// 必须在任何 src/ 模块加载前隔离 GEINI_HOME（config.ts 在 import 时固化 CONFIG_DIR）。
 const runRoot = await mkdtemp(path.join(tmpdir(), 'geini-p3ab-'))
 const geiniHome = path.join(runRoot, 'home')
 await mkdir(geiniHome, { recursive: true })

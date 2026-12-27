@@ -48,7 +48,7 @@ function copyButton(text, label, className = 'msg-copy', caption = '') {
 export { copyText }
 
 // 朗读按钮的状态绘制：idle（朗读）→ loading（合成中）→ speaking（停止）。
-// 由 app.js 在播放/停止/失败时调用；按钮本身只管长什么样。
+// 由 app.ts 在播放/停止/失败时调用；按钮本身只管长什么样。
 export function setSpeakButton(button, state = 'idle') {
   if (!button) return
   const caption = button.getAttribute?.('data-speak-caption') === '1'

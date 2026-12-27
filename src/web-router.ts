@@ -13,6 +13,13 @@ export function createWebRouter() {
       if (!(route.pattern instanceof RegExp)) {
         throw new Error(`Web route pattern must be a RegExp: ${method} ${route.pattern}`)
       }
+      // g/y 会带着 lastIndex 状态跨请求执行 exec，导致隔次匹配失败；同方法重复 pattern 则静默遮蔽后注册者。
+      if (route.pattern.global || route.pattern.sticky) {
+        throw new Error(`Web route pattern must not use global or sticky flag: ${method} ${route.pattern}`)
+      }
+      if (patterns.some(r => r.method === method && r.pattern.source === route.pattern.source && r.pattern.flags === route.pattern.flags)) {
+        throw new Error(`Duplicate web route pattern: ${method} ${route.pattern}`)
+      }
       patterns.push({ method, pattern: route.pattern, handler: route.handler })
       return
     }

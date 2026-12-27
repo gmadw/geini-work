@@ -107,7 +107,7 @@ export function collectEnvSecretValues(env = {}) {
   return [...new Set(values)].sort((a, b) => b.length - a.length)
 }
 
-// 统一治理入口：脱敏与外部边界策略均来自 core/tool-policy.js。
+// 统一治理入口：脱敏与外部边界策略均来自 core/tool-policy.ts。
 // Read/Grep/Glob 不改内容，保证开发者读源码与搜索时是逐字原文。
 export function sanitizeToolResult(name, content, secretValues = []) {
   if (typeof content !== 'string' || !content) return { content, redacted: false }

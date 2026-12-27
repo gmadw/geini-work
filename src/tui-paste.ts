@@ -7,6 +7,19 @@ import { t } from '../core/i18n.ts'
 import { readClipboardImage } from './clipboard-image.ts'
 import { MAX_MEDIA_ATTACHMENTS } from './media.ts'
 
+// 发送失败时回填待发送图片与草稿文字；用户在此期间新写的草稿不被覆盖。
+export function restoreTuiDraftOnFailure(state: any, { value = '', media = [], message = '', onOutput = () => {} }: any = {}) {
+  const currentMedia = Array.isArray(state.pendingMedia) ? state.pendingMedia : []
+  const missing = (Array.isArray(media) ? media : []).filter(item => !currentMedia.includes(item))
+  if (missing.length) state.pendingMedia = [...missing, ...currentMedia]
+  const text = typeof value === 'string' ? value : ''
+  if (text && !String(state.input ?? '').length) {
+    state.input = text
+    state.cursor = Array.from(text).length
+  }
+  if (message) onOutput(message)
+}
+
 // 每次 TUI 启动一个临时目录存多行粘贴；退出时统一清理。
 export function createPastedDocumentStore() {
   let dir: string | null = null

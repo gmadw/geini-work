@@ -18,7 +18,7 @@ export const PROFILE_FILE = 'USER.md'
 export const BLOCK_BEGIN = '<!-- geini:profile:begin -->'
 export const BLOCK_END = '<!-- geini:profile:end -->'
 
-// 采集逻辑在 user-profile-facts.js；这里只负责渲染与落盘。
+// 采集逻辑在 user-profile-facts.ts；这里只负责渲染与落盘。
 export { collectProfileFacts, probeToolchain } from './user-profile-facts.ts'
 export { RECENT_AT, RECENT_BEGIN, RECENT_END, collectRecentActivity, renderRecentBlock, applyRecentBlock } from './user-profile-recent.ts'
 

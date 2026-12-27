@@ -40,7 +40,8 @@ import { computeNextRun, normalizeSchedule, resolveJobCwd, resolveJobSessionId }
 import { createCronRunner } from './cron-runner.ts'
 import { startCronScheduler } from './cron-scheduler.ts'
 import { assertModeForHost } from '../core/permissions.ts'
-import { WEB_EVENTS as E, sseFrame } from '../core/protocol.ts'
+import { WEB_EVENTS as E } from '../core/protocol.ts'
+import { assertSubscriberSlot, handleTaskEventsStream, recordTaskEvent, streamTaskHeaders, taskSnapshotFrames, writeSseEvent } from './web-task-stream.ts'
 import { sanitizeTuiText } from '../core/tui/render.ts'
 import { mediaReferencesFromUploads } from './media.ts'
 import { ensureWorkspaceActive, historySnapshot } from './history.ts'
@@ -270,7 +271,7 @@ function mergePricing(body, config, model) {
   return table
 }
 
-const WEB_COMMANDS = new Set(['help', 'cd', 'branch', 'mode', 'clear', 'sessions', 'session', 'resume', 'copy', 'mic', 'read', 'mcp', 'skills', 'plugins', 'assistant', 'advisor', 'review', 'commit'])
+const WEB_COMMANDS = new Set(['help', 'cd', 'branch', 'mode', 'clear', 'sessions', 'session', 'resume', 'copy', 'mic', 'read', 'mcp', 'skills', 'plugins', 'assistant', 'advisor', 'review', 'commit', 'lang'])
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -304,10 +305,10 @@ function securityHeaders(file) {
 }
 
 async function staticStamp() {
-  const names = ['app.ts', 'i18n.ts', 'i18n-patterns.ts', 'i18n-zh-en.ts', 'i18n-zh-en-2.ts', 'i18n-app.ts', 'i18n-app-2.ts', 'i18n-extra.ts', 'i18n-extra-2.ts', 'i18n-timeline.ts', 'provider.ts', 'provider-tuning.ts', 'model-registry.ts', 'dock-switch.ts', 'acp.ts', 'panel.ts', 'mcp-trust.ts', 'cron-format.ts', 'cron-pane.ts', 'cron-modal.ts', 'workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts', 'workspace-dialog.ts', 'workspace-subs-box.ts', 'workspace-dirs.ts', 'thread-bar.ts', 'i18n-branch.ts', 'view.ts', 'format.ts', 'viewport.ts', 'theme.ts', 'style.css']
+  const names = ['app.ts', 'i18n.ts', 'i18n-patterns.ts', 'i18n-zh-en.ts', 'i18n-zh-en-2.ts', 'i18n-app.ts', 'i18n-app-2.ts', 'i18n-extra.ts', 'i18n-extra-2.ts', 'i18n-timeline.ts', 'provider.ts', 'provider-tuning.ts', 'model-registry.ts', 'dock-switch.ts', 'acp.ts', 'panel.ts', 'mcp-trust.ts', 'cron-format.ts', 'cron-pane.ts', 'cron-modal.ts', 'workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts', 'workspace-dialog.ts', 'workspace-subs-box.ts', 'workspace-dirs.ts', 'thread-bar.ts', 'i18n-branch.ts', 'view.ts', 'format.ts', 'viewport.ts', 'theme.ts', 'stream-recovery.ts', 'advisor-command.ts', 'style.css']
   const parts = []
   for (const name of names) {
-    // 迁移期兼容：清单里沿用 .js 名字，磁盘上已改名 .ts/.mts 时按新扩展名取戳记。
+    // 清单按 .ts 记录；若条目为遗留 .js 名，则回落同名 .ts 文件取戳记。
     const candidates = [name]
     if (name.endsWith('.js')) candidates.push(`${name.slice(0, -3)}.ts`)
     let stamped = false
@@ -346,6 +347,7 @@ async function serveIndex(req, res, method) {
 }
 
 async function serveStatic(req, res, root, pathname, method) {
+  if (pathname.includes('\0')) throw new HttpError(400, 'invalid static path')
   const relative = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '')
   const requested = path.normalize(path.join(root, relative))
   const prefix = root.endsWith(path.sep) ? root : root + path.sep
@@ -486,7 +488,7 @@ function createTask({ id, cwd, session, messages, checkpoint = null, mode, promp
     progress: createProgressState(),
     progressKey: '',
     progressTicker: null,
-    truncated: false,
+    truncated: false, droppedUpToSeq: 0,
     failed: false,
     timer: null,
   }
@@ -627,7 +629,7 @@ function listenOn(server, port, host) {
   })
 }
 
-export async function startWebServer({
+export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
   cwd,
   config,
   runtime = null,
@@ -910,9 +912,8 @@ export async function startWebServer({
     return constantTimeEqual(bearerToken(req, url), token)
   }
 
-  function sendStream(res, event, data) {
-    if (res.writableEnded || res.destroyed) return
-    res.write(sseFrame(event, data))
+  function sendStream(res, event, data, id = undefined) {
+    return writeSseEvent(res, event, data, id)
   }
 
   // 权限确认与提问共用两张 pending 表，但答案形态不同：权限回 y/n/a，提问回归一化后的答案对象。
@@ -956,20 +957,12 @@ export async function startWebServer({
     }
   }
 
-  // 任务帧既用于广播，也留作“切走再切回”时的重放底稿。
+  // 任务帧既用于广播，也留作“切走再切回”时的重放底稿：超限环形淘汰最老帧，永不冻结后续确认请求。
   function emit(task, event, data: any = {}) {
-    if (!task.truncated) {
-      const last = task.frames[task.frames.length - 1]
-      if (event === E.TEXT && last?.event === E.TEXT) {
-        last.data.text += data.text
-      } else if (task.frames.length >= MAX_TASK_FRAMES) {
-        task.truncated = true
-      } else {
-        task.seq += 1
-        task.frames.push({ seq: task.seq, event, data: { ...data } })
-      }
+    const seq = recordTaskEvent(task, event, data, maxTaskFrames)
+    for (const res of [...task.subscribers.keys()]) {
+      if (!sendStream(res, event, data, seq)) task.subscribers.delete(res)
     }
-    for (const res of task.subscribers.keys()) sendStream(res, event, data)
   }
 
   // 队列只暴露给前端需要的字段；帧缓冲里也存一份，刷新后才能恢复排队条。
@@ -1143,16 +1136,6 @@ export async function startWebServer({
     task.timer.unref?.()
   }
 
-  function streamHeaders(res) {
-    res.writeHead(200, {
-      'content-type': 'text/event-stream; charset=utf-8',
-      'cache-control': 'no-cache',
-      connection: 'keep-alive',
-      'x-accel-buffering': 'no',
-    })
-    res.flushHeaders?.()
-  }
-
   function taskSnapshot(task) {
     return {
       id: task.id,
@@ -1161,7 +1144,7 @@ export async function startWebServer({
       startedAt: task.startedAt,
       prompt: task.prompt,
       seq: task.seq,
-      frames: task.frames,
+      frames: taskSnapshotFrames(task),
       base: task.base,
       messages: task.messages,
       files: [...task.files.values()],
@@ -1169,33 +1152,12 @@ export async function startWebServer({
       progress: task.busy
         ? { turn: task.startedAt, live: true, ...progressSnapshot(task.progress, Date.now()) }
         : null,
-      truncated: task.truncated,
+      truncated: task.truncated, droppedUpToSeq: task.droppedUpToSeq ?? 0,
     }
   }
 
   async function handleTaskEvents(req, res, url) {
-    const id = String(url.searchParams.get('id') ?? state.session.id)
-    const since = Number(url.searchParams.get('since') ?? 0) || 0
-    const task = state.tasks.get(id)
-    streamHeaders(res)
-    if (!task) {
-      sendStream(res, E.DONE, { ok: false, missing: true, sessionId: id })
-      res.end()
-      return
-    }
-    // 先同步补帧，再挂订阅：中间没有 await，既不会漏帧也不会重复。
-    for (const frame of task.frames) {
-      if (frame.seq <= since) continue
-      if (frame.event === E.DONE) continue
-      sendStream(res, frame.event, frame.data)
-    }
-    if (!task.busy) {
-      sendStream(res, E.DONE, { ok: !task.failed, sessionId: id, replayed: true })
-      res.end()
-      return
-    }
-    task.subscribers.set(res, true)
-    res.once('close', () => task.subscribers.delete(res))
+    return handleTaskEventsStream(req, res, url, state.tasks.get(String(url.searchParams.get('id') ?? state.session.id)), state.session.id)
   }
 
   async function handleChat(req, res, url) {
@@ -1278,7 +1240,8 @@ export async function startWebServer({
       installAssistantTools()
     }
 
-    streamHeaders(res)
+    assertSubscriberSlot(task)
+    streamTaskHeaders(res)
     // 断开只代表“这一页不再看”，任务继续跑；回来时 /api/events 会重放。
     task.subscribers.set(res, true)
     res.once('close', () => task.subscribers.delete(res))
@@ -1316,15 +1279,12 @@ export async function startWebServer({
               return
             }
             const permId = `perm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
-            task.pending.set(permId, { kind: 'permission', resolve })
+            const permPayload = { id: permId, question, tool: task.lastTool?.name ?? null }
+            task.pending.set(permId, { kind: 'permission', data: permPayload, resolve })
             state.pending.set(permId, { taskId: task.id, kind: 'permission', resolve })
             // 等确认期间进度会长时间不变：先标记为“等授权”，避免卡住提示误报。
             applyAwaiting(task.progress, { waiting: true, at: Date.now() })
-            emit(task, E.PERMISSION, {
-              id: permId,
-              question,
-              tool: task.lastTool?.name ?? null,
-            })
+            emit(task, E.PERMISSION, permPayload)
             emitProgress(task)
             controller.signal.addEventListener(
               'abort',
@@ -1347,16 +1307,11 @@ export async function startWebServer({
               return
             }
             const askId = `ask_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
-            task.pending.set(askId, { kind: 'question', resolve })
+            const askPayload = { id: askId, question: question.question, header: question.header, options: question.options, recommendedIndex: question.recommendedIndex }
+            task.pending.set(askId, { kind: 'question', data: askPayload, resolve })
             state.pending.set(askId, { taskId: task.id, kind: 'question', question, resolve })
             applyAwaiting(task.progress, { waiting: true, at: Date.now() })
-            emit(task, E.QUESTION, {
-              id: askId,
-              question: question.question,
-              header: question.header,
-              options: question.options,
-              recommendedIndex: question.recommendedIndex,
-            })
+            emit(task, E.QUESTION, askPayload)
             emitProgress(task)
             controller.signal.addEventListener(
               'abort',
@@ -1536,7 +1491,7 @@ export async function startWebServer({
   }
 
   const runBridge = createWebRunBridge({ state, getConfig: () => liveConfig, getRuntime: () => ready, isClosing: () => closing, sendStream })
-  // O5：路由表按域拆分到 src/web-routes/*.js；本文件保留监听、鉴权、静态资源、任务表与事件流。
+  // O5：路由表按域拆分到 src/web-routes/*.ts；本文件保留监听、鉴权、静态资源、任务表与事件流。
   const routeApi = {
     get liveConfig() { return liveConfig },
     set liveConfig(value) { liveConfig = value },
@@ -1619,9 +1574,17 @@ export async function startWebServer({
   ])
 
   async function handle(req, res) {
-    const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
     const method = req.method ?? 'GET'
-    const pathname = decodeURIComponent(url.pathname)
+    // 用固定安全基地址解析请求目标（不让畸形 Host 在 Host 白名单检查前先把 new URL 炸成 500）。
+    let url
+    let pathname
+    try {
+      url = new URL(req.url ?? '/', 'http://127.0.0.1')
+      pathname = decodeURIComponent(url.pathname)
+    } catch {
+      throw new HttpError(400, 'invalid request URL or URI encoding')
+    }
+    if (pathname.includes('\0')) throw new HttpError(400, 'request path contains null byte')
     const client = req.socket.remoteAddress ?? 'unknown'
 
     // Host/Origin 边界先于一切：防 DNS rebinding 与跨站写，loopback 无 token 时同样生效。

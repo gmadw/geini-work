@@ -23,10 +23,13 @@ export const WEB_EVENTS = Object.freeze({
   BOARD_NOTICE: 'board_notice',
   DONE: 'done',
   ERROR: 'error',
+  // 环形帧缓冲淘汰区间与客户端游标不连续时显式告知缺口，客户端据此重新对齐权威快照。
+  TRUNCATED: 'truncated',
 })
 
-export function sseFrame(event, data) {
-  return `event: ${event}\ndata: ${JSON.stringify(data ?? {})}\n\n`
+export function sseFrame(event, data, id = undefined) {
+  const safeId = id === undefined || id === null || id === '' ? '' : String(id).replace(/[\r\n]/g, '')
+  return `event: ${event}\n${safeId ? `id: ${safeId}\n` : ''}data: ${JSON.stringify(data ?? {})}\n\n`
 }
 
 export function normalizePermissionAnswer(value) {
