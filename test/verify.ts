@@ -17,7 +17,9 @@ import { decide, assertModeForHost, parseUnattendedGrant, allowsUnattendedMode, 
 import { Agent } from '../src/agent.ts'
 import * as sdk from '../src/sdk.ts'
 import { advisorIdentity } from '../core/advisor.ts'
-import { formatMcpToolResult } from '../core/mcp-tool.ts'
+import { formatMcpToolResult, mcpToolDefinition, mcpCallTimeoutMs } from '../core/mcp-tool.ts'
+import { BUILTIN_MCP_SERVERS } from '../core/mcp-builtin.ts'
+import { mentionsMcp } from '../src/extension-mentions.ts'
 
 const ADVISOR_TEST_KEY = {
   name: 'Flagship',
@@ -2726,10 +2728,11 @@ await check('mcp: 内置服务器只依赖 node: 内置模块与本仓库文件'
   }
 })
 
-await check('mcp: runtime 合并优先级为 项目内置 < 插件 < 用户级', async () => {
+await check('mcp: runtime 合并优先级为 全局内置 < 项目内置 < 插件 < 用户级', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-proj-mcp-runtime-'))
   const userFile = geiniPath('mcp.json')
   await mkdir(path.dirname(userFile), { recursive: true })
+  const previousUserRaw = await readFile(userFile, 'utf8').catch(() => null)
   try {
     await mkdir(path.join(dir, 'mcp'), { recursive: true })
     await writeFile(path.join(dir, 'mcp', 'alpha.mjs'), '// builtin\n')
@@ -2743,15 +2746,261 @@ await check('mcp: runtime 合并优先级为 项目内置 < 插件 < 用户级',
     try {
       const listed = runtime.extensions.listMcp()
       const names = listed.map(server => server.name).sort()
-      assert.deepEqual(names, ['alpha'], '用户级 disabled 覆盖项目内置；没有 mcp 目录的服务器不出现')
-      assert.equal(listed[0].enabled, false, '只做目录级发现，不拉起进程')
+      assert.deepEqual(names, ['alpha', 'context7', 'deepwiki'], '用户级 disabled 覆盖项目内置；全局内置默认关闭仍在目录')
+      assert.ok(listed.every(server => server.enabled === false), '只做目录级发现，不拉起进程或预连远程 MCP')
       assert.deepEqual(runtime.extensions.mcpCatalog.get('alpha').args, ['user-alpha.mjs'], '用户级覆盖项目内置')
     } finally {
       await shutdownRuntime(runtime)
     }
   } finally {
-    await rm(userFile, { force: true })
+    if (previousUserRaw === null) await rm(userFile, { force: true })
+    else await writeFile(userFile, previousUserRaw, 'utf8')
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await check('mcp: 全局内置 context7/deepwiki 的默认值、覆盖、墓碑屏蔽与提示词可见性', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-builtin-mcp-'))
+  const userFile = geiniPath('mcp.json')
+  const previousUserRaw = await readFile(userFile, 'utf8').catch(() => null)
+  try {
+    // 1. 空工作区默认只有目录，不预连、不注册 MCP 工具，系统提示可发现。
+    await writeFile(userFile, JSON.stringify({ mcpServers: {} }), 'utf8')
+    const plain = await createRuntime({ cwd: dir })
+    try {
+      const servers = plain.extensions.listMcp()
+      assert.deepEqual(servers.map(s => s.name), ['context7', 'deepwiki'])
+      for (const server of servers) {
+        assert.equal(server.enabled, false)
+        assert.equal(server.transport, 'http')
+        assert.ok(server.description.includes('免密钥'), `内置说明要写清免密钥与限制：${server.description}`)
+      }
+      assert.equal(plain.mcp.clients.length, 0)
+      assert.equal(plain.mcp.tools.length, 0)
+      assert.equal(plain.extensions.mcpCatalog.get('context7').url, 'https://mcp.context7.com/mcp')
+      assert.equal(plain.extensions.mcpCatalog.get('deepwiki').call_timeout_ms, 120_000)
+      assert.ok(toolDefinitions(plain.registry).every(def => !def.name.startsWith('mcp__')))
+      const block = plain.extensions.promptBlock()
+      assert.match(block, /context7/)
+      assert.match(block, /deepwiki/)
+
+      // 提示词点名信号可以自动开启目录中的内置项（连不上时只记 failed，不抛崩会话）。
+      assert.equal(mentionsMcp('用一下 context7 查文档', 'context7'), true)
+    } finally {
+      await shutdownRuntime(plain)
+    }
+
+    // 2. --no-mcp / enableMcp:false 连目录都不注入。
+    const disabledAll = await createRuntime({ cwd: dir, enableMcp: false })
+    try {
+      assert.deepEqual(disabledAll.extensions.listMcp(), [])
+    } finally {
+      await shutdownRuntime(disabledAll)
+    }
+
+    // 3. 项目 mcp/mcp.json 覆盖全局内置：与 mergeMcpServers 一致，同名条目整体替换而非字段合并。
+    await mkdir(path.join(dir, 'mcp'), { recursive: true })
+    await writeFile(path.join(dir, 'mcp', 'mcp.json'), JSON.stringify({
+      mcpServers: { context7: { type: 'http', url: 'https://docs.example.com/mcp', description: '项目自定义 context7' } },
+    }), 'utf8')
+    const projRuntime = await createRuntime({ cwd: dir })
+    try {
+      assert.equal(projRuntime.extensions.mcpCatalog.get('context7').description, '项目自定义 context7')
+      assert.equal(projRuntime.extensions.mcpCatalog.get('context7').url, 'https://docs.example.com/mcp')
+      assert.equal(projRuntime.extensions.mcpCatalog.get('deepwiki').call_timeout_ms, 120_000, '未覆盖的内置项不受影响')
+    } finally {
+      await shutdownRuntime(projRuntime)
+    }
+
+    // 局部覆盖不会隐式继承内置 url/type，避免用户写了半截配置却以为生效。
+    await writeFile(path.join(dir, 'mcp', 'mcp.json'), JSON.stringify({
+      mcpServers: { context7: { description: '只改说明' } },
+    }), 'utf8')
+    const partialOverride = await createRuntime({ cwd: dir })
+    try {
+      assert.equal(partialOverride.extensions.mcpCatalog.get('context7').url, undefined)
+    } finally {
+      await shutdownRuntime(partialOverride)
+    }
+
+    // 4. 用户级覆盖优先于项目级，null 与 disabled:true 墓碑会把内置项从目录彻底剔除。
+    await writeFile(userFile, JSON.stringify({
+      mcpServers: {
+        context7: { disabled: true },
+        deepwiki: { type: 'http', url: 'https://example.invalid/mcp', call_timeout_ms: 45_000 },
+      },
+    }), 'utf8')
+    const userRuntime = await createRuntime({ cwd: dir })
+    try {
+      assert.equal(userRuntime.extensions.mcpCatalog.has('context7'), false)
+      assert.equal(userRuntime.extensions.listMcp().some(s => s.name === 'context7'), false)
+      assert.equal(userRuntime.extensions.mcpCatalog.get('deepwiki').url, 'https://example.invalid/mcp')
+      assert.equal(userRuntime.extensions.mcpCatalog.get('deepwiki').call_timeout_ms, 45_000)
+    } finally {
+      await shutdownRuntime(userRuntime)
+    }
+
+    await writeFile(userFile, JSON.stringify({ mcpServers: { deepwiki: null } }), 'utf8')
+    const nullTombstone = await createRuntime({ cwd: dir })
+    try {
+      assert.equal(nullTombstone.extensions.mcpCatalog.has('deepwiki'), false)
+    } finally {
+      await shutdownRuntime(nullTombstone)
+    }
+
+    // 内置常量是冻结共享对象，不受各 runtime 覆盖影响。
+    assert.equal(BUILTIN_MCP_SERVERS.context7.url, 'https://mcp.context7.com/mcp')
+    assert.ok(Object.isFrozen(BUILTIN_MCP_SERVERS) && Object.isFrozen(BUILTIN_MCP_SERVERS.deepwiki))
+  } finally {
+    if (previousUserRaw === null) await rm(userFile, { force: true })
+    else await writeFile(userFile, previousUserRaw, 'utf8')
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await check('mcp: call_timeout_ms 透传到工具调用、工具刷新与取消信号，并作用于真实 HTTP 请求', async () => {
+  const tool = { name: 'ask', description: 'ask', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }
+  let captured = null
+  const fakeClient = {
+    name: 'fake',
+    callTool: async (name, input, options) => {
+      captured = { name, input, options }
+      return 'ok'
+    },
+  }
+  await mcpToolDefinition(fakeClient, tool).run({ q: 1 }, {})
+  assert.deepEqual(captured.options, { signal: undefined }, '未配置时不传 timeout，保持客户端默认 30s')
+  const controller = new AbortController()
+  await mcpToolDefinition(fakeClient, tool, { call_timeout_ms: 120_000 }).run({ q: 2 }, { signal: controller.signal })
+  assert.equal(captured.options.timeout, 120_000)
+  assert.equal(captured.options.signal, controller.signal)
+  await mcpToolDefinition(fakeClient, tool, { call_timeout_ms: 50, callTimeoutMs: 60 }).run({}, {})
+  assert.equal(captured.options.timeout, 50, 'snake_case 优先于 camelCase')
+  await mcpToolDefinition(fakeClient, tool, { callTimeoutMs: 70 }).run({}, {})
+  assert.equal(captured.options.timeout, 70)
+  for (const bad of [0, -5, NaN, 'abc', null]) {
+    assert.equal(mcpCallTimeoutMs({ call_timeout_ms: bad }), undefined)
+  }
+
+  // 真实本地 HTTP MCP：慢响应超过配置的 call_timeout_ms 应报超时，abort 信号应立即取消而不等超时。
+  const { createServer } = await import('node:http')
+  const timers = new Set<ReturnType<typeof setTimeout>>()
+  const httpServer = createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => (body += chunk))
+    req.on('end', () => {
+      const send = payload => {
+        if (res.destroyed || res.writableEnded) return
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(payload))
+      }
+      const msg = JSON.parse(body || '{}')
+      if (msg.id === undefined) {
+        if (!res.writableEnded && !res.destroyed) {
+          res.writeHead(202)
+          res.end()
+        }
+        return
+      }
+      if (msg.method === 'initialize') {
+        return send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'slow-http-fixture', version: '1.0.0' } },
+        })
+      }
+      if (msg.method === 'tools/list') {
+        return send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { tools: [{ name: 'ask', description: 'slow echo', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } }] },
+        })
+      }
+      if (msg.method === 'tools/call') {
+        const delay = Number(msg.params?.arguments?.delayMs) || 0
+        const timer = setTimeout(() => {
+          timers.delete(timer)
+          send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: `done:${delay}` }] } })
+        }, delay)
+        timers.add(timer)
+        return
+      }
+      send({ jsonrpc: '2.0', id: msg.id, result: {} })
+    })
+  })
+  await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', () => resolve()))
+  const address = httpServer.address()
+  assert.ok(address && typeof address === 'object')
+  const url = `http://127.0.0.1:${address.port}/mcp`
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-timeout-'))
+  const userFile = geiniPath('mcp.json')
+  const previousUserRaw = await readFile(userFile, 'utf8').catch(() => null)
+
+  try {
+    await writeFile(userFile, JSON.stringify({
+      mcpServers: { 'slow-http': { type: 'http', url, call_timeout_ms: 120 } },
+    }), 'utf8')
+    const runtime = await createRuntime({ cwd: dir })
+    try {
+      await runtime.extensions.enableMcp('slow-http')
+      const registered = runtime.registry.get('mcp__slow-http__ask')
+      assert.ok(registered, '开启后注册工具')
+      assert.equal(registered.readOnly, true)
+      assert.equal(await registered.run({ delayMs: 0 }, {}), 'done:0')
+
+      await assert.rejects(registered.run({ delayMs: 400 }, {}), /timed out after 120ms/)
+
+      // 修改目录中的超时配置后触发工具热刷新，新定义仍应带上最新 call_timeout_ms。
+      runtime.extensions.mcpCatalog.set('slow-http', {
+        type: 'http', url, call_timeout_ms: 5_000,
+      })
+      await runtime.extensions.refreshMcpTools('slow-http')
+      const refreshed = runtime.registry.get('mcp__slow-http__ask')
+      assert.notEqual(refreshed, registered, 'list_changed 刷新会替换工具定义对象')
+      const ac = new AbortController()
+      const started = Date.now()
+      const pending = refreshed.run({ delayMs: 4_000 }, { signal: ac.signal })
+      setTimeout(() => ac.abort(new Error('user cancelled')), 50)
+      await assert.rejects(pending, /user cancelled/)
+      assert.ok(Date.now() - started < 2_000, '外部取消信号在自定义长超时下仍应立即中止请求')
+    } finally {
+      await shutdownRuntime(runtime)
+    }
+  } finally {
+    for (const timer of timers) clearTimeout(timer)
+    if (previousUserRaw === null) await rm(userFile, { force: true })
+    else await writeFile(userFile, previousUserRaw, 'utf8')
+    await new Promise(resolve => {
+      httpServer.close(resolve)
+      httpServer.closeAllConnections?.()
+    })
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+await check('mcp: 内置 context7/deepwiki 描述在 Web 中英界面均可完整展示与翻译', async () => {
+  const i18n = await import('../core/i18n.ts')
+  const webI18n = await import('../web/i18n.ts')
+  const prevLang = i18n.getLanguage()
+  try {
+    i18n.setLanguage('en')
+    const ctxEn = webI18n.translateWebText(`${BUILTIN_MCP_SERVERS.context7.description} · 未连接 · 打开后自动连接`)
+    assert.equal(
+      ctxEn,
+      'Latest tech docs and code examples (official docs, SDKs, frameworks); keyless with rate limits, internet required · Not connected · connects automatically when enabled',
+    )
+    const dwEn = webI18n.translateWebText(`${BUILTIN_MCP_SERVERS.deepwiki.description} · 3 个工具`)
+    assert.equal(
+      dwEn,
+      'Open-source GitHub wiki docs and code Q&A; keyless, public repos only, Q&A can be slow · 3 tools',
+    )
+    i18n.setLanguage('zh')
+    assert.equal(
+      webI18n.translateWebText(`${BUILTIN_MCP_SERVERS.context7.description} · 未连接 · 打开后自动连接`),
+      `${BUILTIN_MCP_SERVERS.context7.description} · 未连接 · 打开后自动连接`,
+    )
+  } finally {
+    i18n.setLanguage(prevLang)
   }
 })
 
@@ -16614,7 +16863,7 @@ await check('web ui: /api/extensions exposes and toggles the per-extension switc
         { name: 'alpha', description: 'Alpha skill', enabled: false },
         { name: 'beta', description: '', enabled: true },
       ],
-      listMcp: () => [{ name: 'fixture', enabled: false, tools: [] }],
+      listMcp: () => [{ name: 'fixture', enabled: false, tools: [], description: 'Fixture docs' }],
       skillChoices: () => [
         { value: 'alpha', label: 'alpha', description: '' },
         { value: 'beta', label: 'beta', description: '' },
@@ -16635,7 +16884,7 @@ await check('web ui: /api/extensions exposes and toggles the per-extension switc
   try {
     const ext = await (await fetch(`${server.url}/api/extensions`)).json()
     assert.deepEqual(ext.skills.map(skill => [skill.name, skill.enabled]), [['alpha', false], ['beta', true]])
-    assert.deepEqual(ext.mcp.servers, [{ name: 'fixture', enabled: false, tools: [] }])
+    assert.deepEqual(ext.mcp.servers, [{ name: 'fixture', enabled: false, tools: [], description: 'Fixture docs' }])
 
     const commands = await (await fetch(`${server.url}/api/commands`)).json()
     assert.deepEqual(commands.choices.skills.map(choice => choice.value), ['alpha', 'beta'])
@@ -33446,6 +33695,470 @@ await check('tui subdirs: 真实 TUI 循环内斜杠命令、选择器、页头�
   } finally {
     await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
+})
+
+await check('assistant supervision: 客观质量判定区分未验证、开放待办、空交付与未完结状态', async () => {
+  const { assessTaskQuality, assessRunEntry, buildSupervisionFeedback } = await import('../core/assistant/supervision.ts')
+
+  const unverified = assessTaskQuality({
+    status: 'completed', ok: true, verification: 'unverified', goal: '实现登录功能',
+    text: '代码已写好，还有刷新令牌的异常分支尚未完成，后面再补测试。',
+  })
+  assert.equal(unverified.verdict, 'fail')
+  assert.ok(unverified.codes.includes('unverified_changes') && unverified.codes.includes('self_reported_gap'))
+  assert.equal(unverified.autoActionable, true)
+
+  const todosOpen = assessTaskQuality({ status: 'completed', ok: true, verification: 'verified', openTodos: ['补回归测试'], text: '主体功能已经写完并手工点过一遍页面，看起来没有问题。' })
+  assert.equal(todosOpen.verdict, 'fail')
+  assert.ok(todosOpen.codes.includes('open_todos'))
+
+  const empty = assessTaskQuality({ status: 'completed', ok: true, verification: 'verified', goal: '实现某模块', text: '' })
+  assert.equal(empty.verdict, 'fail')
+  assert.ok(empty.codes.includes('empty_submission'))
+
+  const thin = assessTaskQuality({ status: 'completed', ok: true, verification: 'verified', goal: '实现模块', acceptance: '测试全部通过且不破坏既有接口', text: '做完了' })
+  assert.equal(thin.verdict, 'suspect', '仅简略汇报属中等存疑信号，不直接判 fail')
+
+  for (const status of ['cancelled', 'skipped', 'interrupted']) {
+    const q = assessTaskQuality({ status, ok: false, verification: 'unverified', openTodos: ['剩余工作'] })
+    assert.equal(q.verdict, 'inactive', `${status} 不能被误判为质量 fail 而自动重跑`)
+    assert.equal(q.autoActionable, false)
+  }
+
+  const pass = assessTaskQuality({ status: 'completed', ok: true, verification: 'verified', goal: '实现功能', acceptance: 'npm test 通过', text: '已完成全部功能实现并补充单元测试，npm test 与类型检查均已通过，逐条核对验收标准无遗漏。' })
+  assert.equal(pass.verdict, 'pass')
+  assert.equal(pass.autoActionable, false)
+
+  const capped = assessTaskQuality({ status: 'completed', ok: true, verification: 'unverified' }, { maxSupervisionRounds: 2, supervisionRounds: 2 })
+  assert.equal(capped.verdict, 'fail')
+  assert.equal(capped.autoActionable, false, '监督轮数耗尽后不再自动重试')
+
+  const running = assessTaskQuality({ status: 'running' })
+  assert.equal(running.verdict, 'running')
+  assert.equal(running.autoActionable, false)
+
+  assert.equal(assessRunEntry({ status: 'completed', ok: true, verification: null, changedCount: 2 }).verdict, 'fail')
+
+  const feedback = buildSupervisionFeedback(unverified, { goal: '实现登录功能', acceptance: 'npm test 通过', note: '重点补异常分支测试' })
+  assert.match(feedback, /end_turn 暂不被接受/)
+  assert.match(feedback, /测试/)
+  assert.match(feedback, /重点补异常分支测试/)
+})
+
+await check('assistant supervision: 会话账本摘要识别活跃、停滞与未完成任务', async () => {
+  const { summarizeSessionEvents } = await import('../core/assistant/supervision.ts')
+  const now = Date.parse('2026-12-27T10:00:10.000Z')
+  const start = { type: 'ledger', event: 'turn_start', ts: '2026-12-27T10:00:00.000Z', prompt: '修复登录页样式问题' }
+
+  const fresh = summarizeSessionEvents([start], { now, staleMs: 120000 })
+  assert.equal(fresh.active, true)
+  assert.equal(fresh.openTurn, true)
+  assert.equal(fresh.assessment.verdict, 'running')
+
+  const stale = summarizeSessionEvents([start], { now, staleMs: 5000 })
+  assert.equal(stale.stale, true)
+  assert.equal(stale.active, false)
+  assert.equal(stale.assessment.verdict, 'inactive')
+
+  const closedWithTodos = summarizeSessionEvents([
+    start,
+    { type: 'ledger', event: 'turn_end', ts: '2026-12-27T10:00:05.000Z', status: 'completed', endReason: 'completed', gate: 'verified', visibleChars: 200 },
+  ], { now, todos: [{ content: '补回归测试', status: 'pending' }] })
+  assert.equal(closedWithTodos.state, 'idle')
+  assert.equal(closedWithTodos.openTodos.length, 1)
+  assert.equal(closedWithTodos.assessment.verdict, 'fail')
+
+  const closedUnverified = summarizeSessionEvents([
+    start,
+    { type: 'ledger', event: 'tool_call', ts: '2026-12-27T10:00:02.000Z', name: 'Write' },
+    { type: 'ledger', event: 'turn_end', ts: '2026-12-27T10:00:05.000Z', status: 'completed', endReason: 'completed', gate: 'unverified', visibleChars: 200 },
+  ], { now, todos: [] })
+  assert.equal(closedUnverified.assessment.verdict, 'fail')
+  assert.ok(closedUnverified.assessment.codes.includes('unverified_changes'))
+})
+
+await check('assistant supervision: 全局模式不绑定当前目录且正确注册/卸载 Supervise', async () => {
+  const { enterAssistant, leaveAssistant, uninstallAssistantTools, ROUTER_TOOLS } = await import('../src/assistant.ts')
+  const { createSuperviseTool } = await import('../src/supervise-tool.ts')
+  const { WORKER_EXCLUDED, resolveWorkerTools } = await import('../src/worker-tools.ts')
+  const { isRoundCounted } = await import('../core/assistant/budget.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sup-global-'))
+  const otherDir = await mkdtemp(path.join(tmpdir(), 'geini-sup-other-'))
+  const makeAgent = cwd => new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+
+  assert.ok(WORKER_EXCLUDED.has('Supervise'), '执行 Worker 绝不能拿到编排监督工具')
+  assert.ok(!resolveWorkerTools({ name: 'w' }).has('Supervise'))
+  assert.throws(() => resolveWorkerTools({ name: 'w', tools: ['Supervise'] }), /编排类工具/)
+  assert.equal(isRoundCounted('Supervise'), false, 'Supervise 属于编排动作，不占调查轮次预算')
+  await assert.rejects(() => createSuperviseTool().run({ action: 'scan' }, {}), /只在助理模式下可用/)
+
+  try {
+    const agent = makeAgent(dir)
+    await agent.init()
+    const state = await enterAssistant(agent, { global: true, registry: { projects: [{ name: 'other', path: otherDir }], agents: [] } })
+    assert.equal(state.globalMode, true)
+    assert.equal(state.agent, agent)
+    assert.ok(!state.registry.projects.some(project => path.resolve(project.path) === path.resolve(dir)), 'global 模式不得把当前目录塞进路由表')
+    assert.ok(state.registry.projects.some(project => path.resolve(project.path) === path.resolve(otherDir)))
+    assert.deepEqual(agent.availableTools().map(tool => tool.name).sort(), [...ROUTER_TOOLS].sort())
+    assert.match(agent.system, /Global supervision mode/)
+    await leaveAssistant(agent)
+    assert.ok(!agent.availableTools().some(tool => tool.name === 'Supervise'))
+    assert.ok(!TOOL_BY_NAME.has('Supervise'), '卸载助理工具后普通 Agent 拿不到 Supervise')
+
+    const agent2 = makeAgent(dir)
+    await agent2.init()
+    const state2 = await enterAssistant(agent2, { includeCwd: false, supervise: true })
+    assert.equal(state2.globalMode, true)
+    assert.equal(state2.supervise, true)
+    assert.ok(!state2.registry.projects.some(project => path.resolve(project.path) === path.resolve(dir)))
+    assert.ok(agent2.system.includes('Global supervision mode'))
+    await leaveAssistant(agent2)
+
+    const agent3 = makeAgent(dir)
+    await agent3.init()
+    const state3 = await enterAssistant(agent3)
+    assert.equal(state3.globalMode, false)
+    assert.ok(state3.registry.projects.some(project => path.resolve(project.path) === path.resolve(dir)), '默认 enterAssistant 保持绑定当前目录兼容')
+    await leaveAssistant(agent3)
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    await rm(otherDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant supervision: Route 可指向未注册的已存在目录，全局模式缺 project 报错清晰', async () => {
+  const { prepareDispatch } = await import('../src/assistant-dispatch.ts')
+  const cwdDir = await mkdtemp(path.join(tmpdir(), 'geini-sup-cwd-'))
+  const targetDir = await mkdtemp(path.join(tmpdir(), 'geini-sup-target-'))
+  const state = {
+    agent: { cwd: cwdDir, registry: null },
+    registry: { projects: [], agents: [] },
+    cycle: null,
+    supervise: false,
+  }
+  try {
+    const prepared = await prepareDispatch(state, {
+      supervise: true,
+      tasks: [{ id: 't1', project: targetDir, goal: '在目标目录实现模块并补测试', acceptance: '测试全部通过' }],
+    }, { checkRepeats: false })
+    assert.equal(prepared.targets.get('t1').project.path, path.resolve(targetDir))
+    assert.equal(prepared.supervise, true)
+    assert.ok(state.registry.projects.some(project => path.resolve(project.path) === path.resolve(targetDir)), '已存在目录自动进入内存路由表')
+
+    const relPrepared = await prepareDispatch(state, {
+      tasks: [{ id: 't2', project: path.relative(cwdDir, targetDir), goal: '再做一步改进并验证', acceptance: '测试全部通过' }],
+    }, { checkRepeats: false })
+    assert.equal(relPrepared.targets.get('t2').project.path, path.resolve(targetDir))
+    assert.equal(relPrepared.supervise, false)
+
+    await assert.rejects(
+      () => prepareDispatch(state, { tasks: [{ id: 't3', goal: '无项目目标', acceptance: '验收' }] }, { checkRepeats: false }),
+      /没有指定 project|project/,
+    )
+    await assert.rejects(
+      () => prepareDispatch(state, { tasks: [{ id: 't4', project: path.join(cwdDir, 'missing-dir-xyz'), goal: '目标', acceptance: '验收' }] }, { checkRepeats: false }),
+      /不是存在的目录/,
+    )
+  } finally {
+    await rm(cwdDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    await rm(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant supervision: 扫描外部运行只读不改写磁盘 running 记录，支持 review 与 steer 投递', async () => {
+  const { createSuperviseTool } = await import('../src/supervise-tool.ts')
+  const { saveRunRecord, runFile } = await import('../src/assistant-run-store.ts')
+  const { scanSupervision } = await import('../src/supervision-scan.ts')
+  const { sessionsDir } = await import('../src/config.ts')
+  const wsDir = await mkdtemp(path.join(tmpdir(), 'geini-sup-scanws-'))
+  const ownerSessionId = 'owner-sess-1'
+  const now = Date.now()
+  try {
+    const session = new Session(wsDir, { id: ownerSessionId })
+    await session.appendMessage({ role: 'user', content: '外部会话正在执行' })
+    await session.append({ type: 'ledger', event: 'turn_start', ts: new Date(now - 5000).toISOString(), prompt: '外部会话正在执行' })
+
+    const run = {
+      id: 'run-foreign-1', sessionId: ownerSessionId, title: '外部运行', background: true, action: 'route',
+      status: 'running', createdAt: now - 60000, updatedAt: now,
+      tasks: [
+        {
+          id: 'task-a', spec: { id: 'task-a', goal: '正在写的功能', acceptance: '测试通过' }, project: 'ws', projectPath: wsDir,
+          status: 'running', ok: false, openTodos: [], updatedAt: now, startedAt: now - 60000, recordId: 'run-foreign-1-task-a',
+        },
+        {
+          id: 'task-b', spec: { id: 'task-b', goal: '改了文件就交差', acceptance: '测试全部通过' }, project: 'ws', projectPath: wsDir,
+          status: 'completed', ok: true, verification: 'unverified', text: '代码已改好，还没跑测试。', openTodos: ['补测试'],
+          finishedAt: now - 5000, updatedAt: now - 5000, recordId: 'run-foreign-1-task-b',
+        },
+        {
+          id: 'task-stale', spec: { id: 'task-stale', goal: '很久以前卡在运行中', acceptance: '测试通过' }, project: 'ws', projectPath: wsDir,
+          status: 'running', ok: false, openTodos: [], updatedAt: now - 40 * 60 * 1000, startedAt: now - 50 * 60 * 1000,
+        },
+      ],
+    }
+    await saveRunRecord(wsDir, run)
+    const beforeText = await readFile(runFile(wsDir, 'run-foreign-1'), 'utf8')
+
+    const state = {
+      agent: { cwd: wsDir, session: null, logLedger: async () => {} },
+      registry: { projects: [{ name: 'ws', path: wsDir, description: '' }], agents: [] },
+      runs: null,
+      workerInbox: new Map(),
+    }
+    const scan = await scanSupervision(state, { workspace: wsDir })
+    const wsItems = scan.workspaces.find(item => path.resolve(item.path) === path.resolve(wsDir))?.items ?? []
+    const itemB = wsItems.find(item => item.taskId === 'task-b')
+    assert.ok(itemB && itemB.quality.verdict === 'fail', '改了文件未验证且有未完成待办的外部任务应判 fail')
+    const itemStale = wsItems.find(item => item.taskId === 'task-stale')
+    assert.ok(itemStale && !itemStale.active && itemStale.quality.verdict === 'inactive', '非实时看板的过期 running 记录按失联处理，不自动重放')
+    assert.ok(wsItems.some(item => item.kind === 'session' && item.sessionId === ownerSessionId && item.active), '开放回合的外部会话也要被发现')
+    assert.equal(await readFile(runFile(wsDir, 'run-foreign-1'), 'utf8'), beforeText, 'Supervise 扫描绝不能改写别的进程仍在运行的磁盘记录')
+
+    const tool = createSuperviseTool()
+    const reviewText = await tool.run({ action: 'review', run_id: 'run-foreign-1', task_id: 'task-b' }, { assistant: state })
+    assert.match(reviewText, /质量判定：不达标/)
+    assert.match(reviewText, /补测试/)
+
+    const steerText = await tool.run({ action: 'steer', run_id: 'run-foreign-1', task_id: 'task-b', mode: 'message', note: '先补测试拿到通过证据再提交' }, { assistant: state })
+    assert.match(steerText, new RegExp(ownerSessionId))
+    const inboxFile = path.join(sessionsDir(wsDir), `${ownerSessionId}.supervision.jsonl`)
+    assert.match(await readFile(inboxFile, 'utf8'), /先补测试拿到通过证据再提交/)
+  } finally {
+    await rm(wsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant supervision: 会话监督收件箱标记已读不重复投递', async () => {
+  const { appendSessionDirective, consumeSupervisionDirectives, sessionFileFor } = await import('../src/supervision-inbox.ts')
+  const cwd = await mkdtemp(path.join(tmpdir(), 'geini-sup-inbox-'))
+  const sessionId = 'sup-target-session'
+  try {
+    const session = new Session(cwd, { id: sessionId })
+    await session.appendMessage({ role: 'user', content: '初始任务' })
+    await appendSessionDirective(cwd, sessionId, { message: '[助理监督] 还有未完成测试，先补测试再提交', from: 'test' })
+    await appendSessionDirective(cwd, 'missing-session-xyz', { message: 'x' }).then(
+      () => assert.fail('不存在的会话应拒绝投递'),
+      error => assert.match(error.message, /不存在|找不到|session/i),
+    )
+
+    const mockAgent = { session, messages: [], turn: 1, logLedger: async () => {}, print: () => {} }
+    let resets = 0
+    assert.equal(await consumeSupervisionDirectives(mockAgent, () => { resets += 1 }), true)
+    assert.equal(mockAgent.messages.length, 1)
+    assert.equal(mockAgent.messages[0].role, 'user')
+    assert.match(String(mockAgent.messages[0].content), /还有未完成测试/)
+    assert.equal(resets, 1)
+
+    assert.equal(await consumeSupervisionDirectives(mockAgent), false, '同一回合不能重复投递')
+    mockAgent.turn = 2
+    assert.equal(await consumeSupervisionDirectives(mockAgent), false, '下一回合也不能重投已消费指令')
+    assert.equal(mockAgent.messages.length, 1)
+    assert.ok((await readFile(sessionFileFor(cwd, sessionId), 'utf8')).includes('还有未完成测试'))
+  } finally {
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant supervision: 真实 Agent 试图 end_turn 时被监督指令拦下并继续整改一轮', async () => {
+  const { appendSessionDirective } = await import('../src/supervision-inbox.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sup-e2e-'))
+  const session = new Session(dir, { id: 'sup-e2e-session' })
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+      ledgerSink: () => {},
+    })
+    await agent.init()
+    await session.appendMessage({ role: 'user', content: '上下文初始化' })
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'text', text: '第一版做完了，测试之后再补吧。' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '收到监督意见，已补测试并跑通，验收标准全部满足。' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '多余兜底回复。' }] },
+    ])
+
+    await appendSessionDirective(dir, session.id, { message: '[助理监督] 未完成测试验证，end_turn 不接受，请立即补测试。', from: 'e2e-test' })
+    await agent.send('实现某功能')
+
+    assert.ok(
+      agent.messages.some(message => typeof message.content === 'string' && message.content.includes('end_turn 不接受，请立即补测试')),
+      'Agent 在 end_turn 前必须把监督收件箱里的整改指令注入对话',
+    )
+    const assistantTexts = agent.messages
+      .filter(message => message.role === 'assistant')
+      .map(message => Array.isArray(message.content) ? message.content.map(part => part?.text || '').join('') : String(message.content))
+    assert.ok(assistantTexts.some(text => text.includes('已补测试并跑通')), '注入监督指令后必须继续请求模型整改并产出新结论，而不是直接结束回合')
+    assert.ok(assistantTexts.some(text => text.includes('测试之后再补吧')), '第一次想直接提交的回答也应真实发生过')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 })
+  }
+})
+
+await check('assistant supervision: Worker 内存队列与 steer 对本看板活跃/已结束运行的干预', async () => {
+  const { queueWorkerDirective, drainWorkerDirectives, setSupervisionSource, clearSupervisionSource, consumeSupervisionDirectives } = await import('../src/supervision-inbox.ts')
+  const { steerTarget } = await import('../src/supervision-act.ts')
+  const wsDir = await mkdtemp(path.join(tmpdir(), 'geini-sup-steer-'))
+  try {
+    const inboxState = { workerInbox: new Map() }
+    queueWorkerDirective(inboxState, { taskId: 'task-1', runId: 'run-1', message: '先修失败测试' })
+    assert.deepEqual(drainWorkerDirectives(inboxState, { id: 'task-2' }, 'run-1'), [])
+    assert.deepEqual(drainWorkerDirectives(inboxState, { id: 'task-1' }, 'run-2'), [], 'runId 不匹配的指令不能被其它运行误领')
+
+    const workerAgent = { messages: [], turn: 1, logLedger: async () => {}, print: () => {} }
+    setSupervisionSource(workerAgent, () => drainWorkerDirectives(inboxState, { id: 'task-1' }, 'run-1'))
+    assert.equal(await consumeSupervisionDirectives(workerAgent), true)
+    assert.match(String(workerAgent.messages[0].content), /先修失败测试/)
+    assert.equal(await consumeSupervisionDirectives(workerAgent), false)
+    clearSupervisionSource(workerAgent)
+
+    const continueCalls = []
+    const activeRun = {
+      id: 'run-active-1', sessionId: 's1', status: 'running',
+      tasks: [{ id: 'task-1', status: 'running', ok: false, projectPath: wsDir, spec: { goal: '实现模块', acceptance: '测试通过' } }],
+    }
+    const doneRun = {
+      id: 'run-done-1', sessionId: 's1', status: 'failed',
+      tasks: [{ id: 'task-1', status: 'failed', ok: false, verification: 'unverified', text: '没跑通', openTodos: ['补测试'], projectPath: wsDir, spec: { goal: '实现模块', acceptance: '测试通过' } }],
+    }
+    const boardStub = {
+      cwd: wsDir,
+      findRun: id => (id === activeRun.id ? activeRun : id === doneRun.id ? doneRun : null),
+      continueRun: async (runId, options) => {
+        continueCalls.push({ runId, options })
+        return { id: 'run-continued-1' }
+      },
+      retryRun: async () => ({ id: 'run-retried-1' }),
+    }
+    const state = {
+      agent: { cwd: wsDir, session: null },
+      registry: { projects: [{ name: 'ws', path: wsDir }], agents: [] },
+      runs: boardStub,
+      workerInbox: new Map(),
+    }
+
+    const steerActive = await steerTarget(state, { run_id: 'run-active-1', task_id: 'task-1', note: '先补单测再结束' })
+    assert.match(steerActive, /内存队列/)
+    const queued = drainWorkerDirectives(state, { id: 'task-1' }, 'run-active-1')
+    assert.equal(queued.length, 1)
+    assert.match(queued[0].message, /先补单测再结束/)
+    assert.match(queued[0].message, /end_turn 暂不被接受/)
+
+    await assert.rejects(() => steerTarget(state, { run_id: 'run-active-1', task_id: 'task-1', mode: 'retry' }), /仍在进行中/)
+
+    const steerDone = await steerTarget(state, { run_id: 'run-done-1', task_id: 'task-1', mode: 'auto', note: '按报错逐项修' })
+    assert.match(steerDone, /run-continued-1/)
+    assert.equal(continueCalls.length, 1)
+    assert.equal(continueCalls[0].runId, 'run-done-1')
+    assert.equal(continueCalls[0].options.taskId, 'task-1')
+    assert.equal(continueCalls[0].options.supervise, true)
+    assert.match(continueCalls[0].options.note, /按报错逐项修/)
+    assert.match(continueCalls[0].options.note, /补测试/)
+  } finally {
+    await rm(wsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant supervision: 自动监督闭环只续做客观 fail 任务、尊重轮数上限且不碰取消任务', async () => {
+  const { prepareDispatch } = await import('../src/assistant-dispatch.ts')
+  const { executeRunDispatch } = await import('../src/assistant-run-executor.ts')
+  const { makeTaskStates } = await import('../src/assistant-run-plans.ts')
+  const { normalizeStoredRun } = await import('../core/assistant/runs.ts')
+  const { createTimeline } = await import('../core/assistant/timeline.ts')
+  const wsDir = await mkdtemp(path.join(tmpdir(), 'geini-sup-loop-'))
+  const calls = { a: [], b: [], c: [] }
+  const ledgerEvents = []
+
+  try {
+    const state = {
+      agent: {
+        cwd: wsDir, config: { assistantSupervisionMaxRounds: 1 }, session: null, ctx: {},
+        logLedger: async (event, data) => { ledgerEvents.push({ event, data }) },
+        output: () => {}, rawOutput: () => {},
+      },
+      registry: { projects: [{ name: 'p', path: wsDir }], agents: [] },
+      maxParallel: 1,
+      supervise: true,
+      supervisionMaxRounds: 1,
+      timeline: createTimeline(),
+      spawnWorker: async task => {
+        if (task.id === 'a') {
+          calls.a.push(task)
+          if (calls.a.length === 1) {
+            return { ok: true, status: 'completed', endReason: 'completed', text: '实现了初版功能代码但还没运行测试验证。', verification: 'unverified', openTodos: [] }
+          }
+          return { ok: true, status: 'completed', endReason: 'completed', text: '已按监督意见补齐实现并补充测试，npm test 全部 18 个用例通过。', verification: 'verified', openTodos: [] }
+        }
+        if (task.id === 'b') {
+          calls.b.push(task)
+          return { ok: true, status: 'completed', endReason: 'completed', text: '仍然只改代码不跑测试。', verification: 'unverified', openTodos: [] }
+        }
+        calls.c.push(task)
+        return { ok: false, status: 'cancelled', endReason: 'aborted', text: '', error: '用户主动取消' }
+      },
+    }
+
+    const prepared = await prepareDispatch(state, {
+      supervise: true,
+      tasks: [
+        { id: 'a', project: 'p', goal: '实现任务 A', acceptance: '测试全部通过' },
+        { id: 'b', project: 'p', goal: '实现任务 B', acceptance: '测试全部通过' },
+        { id: 'c', project: 'p', goal: '实现任务 C', acceptance: '测试全部通过' },
+      ],
+    }, { checkRepeats: false })
+    const run = normalizeStoredRun({
+      id: 'run-sup-loop-1', sessionId: 'sess-loop', title: '监督闭环测试', background: true, action: 'route',
+      status: 'queued', createdAt: Date.now(), updatedAt: Date.now(), tasks: makeTaskStates(prepared, 'run-sup-loop-1'),
+    })
+
+    const { report } = await executeRunDispatch({
+      run, prepared, state, ctx: null, controller: new AbortController(), background: true,
+      initialInherited: {}, initialHandoffs: {},
+      isClosing: () => false, isCancelled: () => false, enqueueAsk: async () => 'y',
+      persistNow: async () => {}, persistLater: () => {}, scheduleEmit: () => {},
+    })
+
+    assert.equal(calls.a.length, 2, '任务 A 首轮未验证，应在监督闭环里续做 1 次并通过')
+    assert.equal(calls.b.length, 2, '任务 B 始终未验证，只能自动整改到 maxRounds=1 上限，不能无限循环')
+    assert.equal(calls.c.length, 1, '用户取消的任务绝不能被自动监督重放')
+    assert.ok(state.agent && calls.a[1].continues, '续做任务应携带原任务记录 continues 以便复用对话')
+    const entryA = run.tasks.find(entry => entry.id === 'a')
+    assert.equal(entryA.verification, 'verified')
+    assert.equal(entryA.status, 'completed')
+    assert.match(report, /助理质量监督第 1\/1 轮/)
+    assert.ok(ledgerEvents.some(item => item.event === 'assistant_supervision_round'))
+  } finally {
+    await rm(wsDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant supervision: CLI 全局监督旗标解析与 assistant 子命令组合', async () => {
+  const globalOpts = parseArgs(['-ast', '--assistant-global', '--assistant-supervise'])
+  assert.equal(globalOpts.assistant, true)
+  assert.equal(globalOpts.assistantGlobal, true)
+  assert.equal(globalOpts.assistantSupervise, true)
+
+  const subOpts = parseArgs(['assistant', '--global', '--supervise'])
+  assert.deepEqual(subOpts._, ['assistant'])
+  assert.equal(subOpts.global, true)
+  assert.equal(subOpts.assistantSupervise, true)
 })
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

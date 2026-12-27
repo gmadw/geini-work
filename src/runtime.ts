@@ -3,6 +3,7 @@ import { loadSharedHooks } from './shared-agents.ts'
 import { loadPlugins } from './plugins.ts'
 import { createExtensionRegistry } from './extensions.ts'
 import { loadMcpConfig, loadProjectMcpServers, mergeMcpServers } from './mcp.ts'
+import { BUILTIN_MCP_SERVERS } from '../core/mcp-builtin.ts'
 import { createToolRegistry, TOOL_BY_NAME } from './tools.ts'
 import { createWorktreeTools } from './worktree.ts'
 import { createTaskTool, createTaskManageTool } from './subagent.ts'
@@ -27,10 +28,10 @@ export async function createRuntime({ cwd, enableMcp = true, enablePlugins = tru
     ? await loadPlugins()
     : { plugins: [], extraSkillDirs: [], hooks: {}, mcpServers: {}, commands: {} }
 
-  // 优先级：项目级内置 < 插件 < 用户级 mcp.json。同名时后者覆盖前者，
+  // 优先级：全局内置（context7 / deepwiki）< 项目级内置 < 插件 < 用户级 mcp.json。同名时后者覆盖前者，
   // 后者写 null / { "disabled": true } 还能把前面的同名服务器整个屏蔽掉。
   const projectMcp = enableMcp ? await loadProjectMcpServers(cwd) : {}
-  const servers = mergeMcpServers(projectMcp, plugin.mcpServers, await loadMcpConfig())
+  const servers = mergeMcpServers(BUILTIN_MCP_SERVERS, projectMcp, plugin.mcpServers, await loadMcpConfig())
 
   // 每个 runtime 自带一张工具表：扩展 / MCP / Task / Verify 只注册到这里，
   // 全局表保持内置与助理工具不变，同进程里并存两个 runtime 也不会撞名。

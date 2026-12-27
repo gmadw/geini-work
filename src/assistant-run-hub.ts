@@ -47,6 +47,20 @@ export function boardForAgent(agent) {
   return board
 }
 
+// 只读列出本进程内未销毁的看板：供跨会话监督看到其它会话正在跑的实时进度，不改变它们的生命周期。
+export function liveRunBoardSnapshots() {
+  const seen = new Set()
+  const boards = []
+  const push = board => {
+    if (!board || board.disposed || seen.has(board)) return
+    seen.add(board)
+    boards.push({ cwd: board.cwd, sessionId: board.sessionId, runs: board.runs, board })
+  }
+  for (const board of byKey.values()) push(board)
+  for (const ref of ephemeralBoards) push(ref.deref())
+  return boards
+}
+
 export async function closeAllRunBoards() {
   const boards = [...byKey.values()]
   for (const ref of ephemeralBoards) {

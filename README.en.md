@@ -562,7 +562,14 @@ MCP configuration lives in `~/.geini/mcp.json`:
 }
 ```
 
-Supports stdio, HTTP JSON, and HTTP SSE. Project `./mcp/*.mjs` / `*.mts` files are also registered as built-in servers for the current workspace, but are not started by default. Configuration precedence is: built-in project servers, plugins, user-level; later layers can disable same-name servers with `null` or `disabled:true`.
+Supports stdio, HTTP JSON, and HTTP SSE. Project `./mcp/*.mjs` / `*.mts` files are also registered as built-in servers for the current workspace, but are not started by default. Configuration precedence is: global built-ins, project built-ins, plugins, user-level; later layers replace same-name entries as a whole (provide a complete config when overriding), or remove them from the catalog with `null` / `disabled:true`.
+
+geini also ships two global built-in HTTP MCP servers that need no API key and no local dependencies (visible in every workspace, off and unconnected by default, harmless offline):
+
+- `context7`: latest tech docs and code examples (`https://mcp.context7.com/mcp`); keyless usage has rate limits.
+- `deepwiki`: wiki docs and implementation Q&A for public GitHub repos (`https://mcp.deepwiki.com/mcp`); no private repos, and ships with `call_timeout_ms: 120000` for its slower Q&A tool.
+
+Enable them on demand with `/mcp on context7`, `@context7`, or the Web extensions panel toggle (the panel shows each server's description). `call_timeout_ms` (or `callTimeoutMs`) sets the tool **call** timeout in milliseconds without changing the connect timeout; unset means the default 30s. Override the URL in `~/.geini/mcp.json` or write `"context7": { "disabled": true }` to hide it from the list.
 
 The project ships a built-in memory graph server `mcp/memory.mts` (server name `memory`): it reads and writes `~/.geini/memory-mcp.jsonl` directly, with JSONL format and tool set compatible with MCP `server-memory`, no npm package or npx config needed; `MEMORY_FILE_PATH` overrides the default path. It is off by default; enable it with `/mcp on memory`, `@memory`, or the panel switch. `read_graph`, `search_nodes`, and `open_nodes` are read-only tools; `create_entities`, `create_relations`, `add_observations`, `delete_entities`, `delete_observations`, and `delete_relations` write files and go through write permission confirmation, and are blocked in plan mode. It also exposes `memory://knowledge-graph` (`application/json`, full entities and relations) through MCP resources, supports `resources/subscribe` and resource `title`; every successful write tool pushes `notifications/resources/updated` (matching the official server, including duplicate writes). All 9 tools include `title`, full `annotations` (`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`), `outputSchema`, and `structuredContent`, with return shapes aligned with official `server-memory`; cross-process writes use a JSON file lock with heartbeat, dead-process detection, and stale-lock expiry protection.
 

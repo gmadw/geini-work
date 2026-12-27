@@ -79,7 +79,7 @@ export async function refreshMcpTools(ext, name) {
   const nextTools = []
 
   for (const rawTool of freshTools) {
-    const def = mcpToolDefinition(entry.client, rawTool)
+    const def = mcpToolDefinition(entry.client, rawTool, ext.mcpCatalog.get(name))
     const existing = toolOf(ext, def.name)
     // 只允许替换/删除本服务器自己注册过的工具；与内置或其他服务器撞名时跳过新工具。
     if (existing && !ownedNames.has(def.name)) continue

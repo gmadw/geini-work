@@ -65,6 +65,7 @@ export function createExtensionsRoutes(api) {
                 name: server.name,
                 enabled: server.enabled,
                 tools: server.tools,
+                description: server.description ?? '',
               })),
               errors: failures.map(item => ({
                 name: item.name,

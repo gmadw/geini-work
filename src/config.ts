@@ -147,7 +147,7 @@ function envBool(raw, fallback) {
   return /^(1|true|yes|on)$/i.test(raw.trim())
 }
 
-async function readUserConfig() {
+export async function readUserConfig() {
   let raw
   try {
     raw = await readFile(CONFIG_FILE, 'utf8')

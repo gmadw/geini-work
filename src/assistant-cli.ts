@@ -69,6 +69,9 @@ async function runOnce({ config, cwd, runtime, prompt, resume, allowUnattended, 
 
 export async function runAssistantCommand({ opts, buildConfig }) {
   const config = await buildConfig(opts)
+  // assistant 子命令里 --global 复用 memory 的全局旗标位，但只在本进程配置对象上生效，不落盘。
+  if (opts.global) config.assistantGlobal = true
+  if (opts.assistantSupervise) config.assistantSupervise = true
   const cwd = opts.cwd ? opts.cwd : process.cwd()
   const runtime = await createRuntime({
     cwd,

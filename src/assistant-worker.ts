@@ -2,6 +2,7 @@
 // 从 assistant.js 拆出，让同步 Route 与后台 RunBoard 共用同一条执行路径。
 
 import { Agent } from './agent.ts'
+import { setSupervisionSource, drainWorkerDirectives } from './supervision-inbox.ts'
 import { assertModeForHost } from './permissions.ts'
 import { loadMemory } from './memory.ts'
 import { applyModelEntry, resolveModelEntry } from './model-registry.ts'
@@ -178,6 +179,7 @@ export async function spawnWorker(state, task, {
     await handle.release().catch(() => {})
     throw error
   }
+  setSupervisionSource(worker, () => drainWorkerDirectives(state, task, runId))
   const timeoutMs = Number(requestedTimeout) || Number(state.workerTimeoutMs) || 0
   let timedOut = false
   const timer = timeoutMs > 0

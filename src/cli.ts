@@ -128,6 +128,10 @@ Options:
   -ast, --assistant        start in assistant mode (pure router: plan, dispatch, summarize)
   --assistant-autonomy     let the assistant choose plans and review safety itself;
                            never elevates tool permissions or approves risky actions
+  --assistant-global       start assistant without binding the current directory as a project
+                           (alias in assistant command: --global); supervise active workspaces
+  --assistant-supervise    enable bounded automatic quality review & remediation on Route runs
+                           (config: assistantSupervise, assistantSupervisionMaxRounds)
   -m, --model <name>       model name
   --provider <name>        anthropic | openai | responses
   --base-url <url>         API base URL (with or without /v1)
@@ -217,6 +221,8 @@ export function parseArgs(argv) {
     else if (arg === '--mock') opts.mock = true
     else if (arg === '-ast' || arg === '--assistant') opts.assistant = true
     else if (arg === '--assistant-autonomy') opts.assistantAutonomy = true
+    else if (arg === '--assistant-global') opts.assistantGlobal = true
+    else if (arg === '--assistant-supervise' || arg === '--supervise') opts.assistantSupervise = true
     else if (arg === '--tui') opts.tui = true
     else if (arg === '--no-tui') opts.tui = false
     else if (arg === '--fullscreen' || arg === '-fs') opts.fullscreen = true
@@ -391,7 +397,12 @@ function buildConfigFrom(opts) {
     tui: opts.tui,
     mock: opts.mock,
     assistantAutonomy: opts.assistantAutonomy,
+    assistantGlobal: opts.assistantGlobal,
+    assistantSupervise: opts.assistantSupervise,
   }).then(config => {
+    // 助理监督开关只跟随本次 CLI 调用（或用户级配置文件），不借 --global 写回持久配置。
+    if (opts.assistantGlobal) config.assistantGlobal = true
+    if (opts.assistantSupervise) config.assistantSupervise = true
     // --no-sandbox 是"这一次"的决定：写进配置对象并标来源，启动提示与账本都靠它说清是谁关的。
     if (opts.noSandbox) {
       const base = typeof config.sandbox === 'string' ? { mode: config.sandbox } : (config.sandbox ?? {})

@@ -1,5 +1,7 @@
 // Web 界面词典分片（中文原文 → English）；按文件规模上限拆分，条目来自 B 的完整词典。
 export const WEB_EXTRA_PHRASES = {
+  "查最新技术文档与代码示例（官方文档、SDK、框架用法）；免密钥有限流，需联网": "Latest tech docs and code examples (official docs, SDKs, frameworks); keyless with rate limits, internet required",
+  "查开源 GitHub 仓库 wiki 文档与实现问答；免密钥仅限公开仓库，问答较慢": "Open-source GitHub wiki docs and code Q&A; keyless, public repos only, Q&A can be slow",
   "未连接 · 打开后自动连接": "Not connected · connects automatically when enabled",
   "未开启 · 附到消息后自动连接": "Off · connects automatically when attached to a message",
   "还没有定时任务。创建后会在这里列出下一次触发时间。": "No scheduled tasks yet. Upcoming trigger times will appear here after you create one.",

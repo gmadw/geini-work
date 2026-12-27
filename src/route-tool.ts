@@ -24,13 +24,17 @@ export function createRouteTool() {
           type: 'boolean',
           description: 'true 时立即返回 run_id 在后台并行运行，不阻塞当前回合；进度与结果用 Perceive 或 RouteManage 查看，取消/重试/续做用 RouteManage。默认 false 同步等待。',
         },
+        supervise: {
+          type: 'boolean',
+          description: 'true 时开启本次运行的自动质量监督闭环：初轮结束后对未完成、未完成待办或改了文件未验证的任务自动续做整改（轮数上限 assistantSupervisionMaxRounds，默认 2）。默认跟随配置 assistantSupervise（默认 false）。',
+        },
         tasks: {
           type: 'array',
           items: {
             type: 'object',
             properties: {
               id: { type: 'string', description: 'short id used by depends_on and in the timeline' },
-              project: { type: 'string', description: 'registered project name; defaults to the current workspace' },
+              project: { type: 'string', description: 'registered/discovered project name or existing directory path; defaults to the current workspace when one is bound' },
               agent: { type: 'string', description: 'registered agent profile name; defaults to the built-in worker' },
               model: { type: 'string', description: '模型登记表里的名称或模型 ID；覆盖画像与 Router 模型' },
               goal: { type: 'string', description: 'complete instructions; the worker has no memory of this conversation' },

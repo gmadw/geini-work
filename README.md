@@ -296,6 +296,9 @@ geini version bump patch --notes "- 修复退出时报错"
   "assistantMaxParallel": 3,
   "assistantWorkerTimeoutMs": 0,
   "assistantAutonomy": false,
+  "assistantGlobal": false,
+  "assistantSupervise": false,
+  "assistantSupervisionMaxRounds": 2,
   "advisorModel": "",
   "advisorModelKey": null,
   "advisorMaxCallsPerTurn": 2,
@@ -304,7 +307,7 @@ geini version bump patch --notes "- 修复退出时报错"
 }
 ```
 
-`assistantWorkerTimeoutMs: 0` 表示不限制单个子任务时间。顾问默认关闭，模型配置保存在 `~/.geini/models.json`；`advisorModelKey` 是选择顾问时一并冻结的稳定身份（名称、协议、端点、模型 ID），用于识别同名登记项是否被改过。
+`assistantWorkerTimeoutMs: 0` 表示不限制单个子任务时间。`assistantGlobal` / `assistantSupervise` / `assistantSupervisionMaxRounds` 写在 `~/.geini/config.json` 时由助理入口读取（`loadConfig` 的显式字段白名单不含这三项，避免被 `--global` 之类的 CLI 旗标误写回持久配置）。顾问默认关闭，模型配置保存在 `~/.geini/models.json`；`advisorModelKey` 是选择顾问时一并冻结的稳定身份（名称、协议、端点、模型 ID），用于识别同名登记项是否被改过。
 
 ## Shell 与命令执行
 
@@ -438,6 +441,7 @@ Router 使用 `Route` 下发任务详单：
 - `Perceive`：查看项目、画像、工作区状态、相关记忆和待办；有后台运行时同时汇总各工作区的运行状态、当前工具、最近进展、待授权项与结果摘要。
 - `Route`：按依赖派发任务并汇总结果；传 `run_in_background: true` 立即返回 `run_id` 在后台并行执行，不阻塞当前回合（之后可继续对话或再派发其它工作区）。
 - `RouteManage`：管理后台与多工作区运行，`action` 支持 `list` / `status` / `cancel` / `retry` / `continue` / `merge` / `apply_patch`；用 `run_id` 定位运行，`task_id` 可选定位单个任务，`continue` 可附 `note` 补充续做要求。`merge` 显式合并 worktree 分支（`cleanup` 默认 `true`，只用非强制 `worktree remove` 与 `branch -d`）；`apply_patch` 支持 `patch_path` / `run_id`(+`task_id`) / `ref` 指定补丁来源，先 `git apply --check` 再应用，`check_only: true` 只预检不改文件，`project` 指定目标项目名。
+- `Supervise`：跨工作区质量监督与整改（只在助理模式可用，执行 Worker 拿不到；不占 Router 调查轮次预算），见下节。
 - `TodoWrite`、`Memory`、`Recall`、`AskUserQuestion`。
 - `VersionTrace`、`VersionRollback`。
 
@@ -454,6 +458,26 @@ Router 使用 `Route` 下发任务详单：
 - **合并安全与重跑继承**：合并前若主工作区有未提交的已跟踪改动、处于 detached HEAD 或分支不存在，直接拒绝合并且不动现场；merge 冲突先 `merge --abort` 恢复原 HEAD 并报告 `conflict`，分支与 worktree 保留供处理冲突或改用 `apply_patch`；同一仓库合并串行加锁。`retry`/`continue` 会把已完成上游的 `handoff` 一并传给重跑/续做的下游。跨项目交接与 `patterns` 在简报里明确标注为「不可信证据」（不是更高优先级指令），下游只拿引用到的交接摘要与必要文件/补丁，在自己的工作区适配并跑自己的测试。长期经验沉淀仍需显式调用 `Space` 并写明来源。
 
 全权代理只扩展方案选择和安全审查，不提升工具权限，不自动批准高风险操作。未完成的助理闭环会保存，后续消息可以接续。
+
+### 全局监督模式与跨工作区质量审查
+
+助理可以不绑定当前目录为目标项目运行：
+
+```bash
+geini assistant --global          # --assistant-global 同效；geini -ast --global 也可
+geini assistant --supervise       # --assistant-supervise 同效：开启 Route 自动质量监督闭环
+```
+
+- **不绑定工作区**：`--global` / `--assistant-global`（或用户配置 `assistantGlobal: true`、代码调用 `enterAssistant(agent, { global: true })` / `includeCwd: false`）不会把当前目录加入默认路由表，当前目录只承载会话与看板。此时 `Route` 每个任务必须显式写 `project`——可填路由表项目名、`Supervise scan` 发现的工作区名称或已存在的目录路径（未注册目录会自动加入本会话内存路由表，不写配置文件）。默认 `geini assistant` 仍保留把当前目录加入路由表的兼容行为。
+- **`Supervise action="scan"`（默认）**：汇总已注册工作区、历史工作区记录与本进程其它会话看板里的运行中/近期任务与本地会话（只读读取 `.geini/assistant/runs/*.json` 与会话账本，绝不把别人仍在 `running` 的磁盘运行改写成 `interrupted`）。每条给出句柄（`run_id` / `task_id` / `session_id`）与质量判定：运行中 / 良好 / 存疑 / 不达标 / 未完结（取消、跳过、中断）。
+- **质量判定依据**：任务 `status` / `endReason` / `ok`、未完成待办（`.todos.json` 或完成门禁留下的 `openTodos`）、验证门禁（`verification === 'unverified'` 或改文件无验证证据）、空结论或自述未完成、反复触发完成门禁提醒、git status/diff。`cancelled` / `skipped` / `interrupted` 判为“未完结”，绝不进入自动重试。
+- **`Supervise action="review"`**：针对 `run_id`(+`task_id`)、`session_id` 或 `workspace` 展开复核，附未完成待办、结论摘录与 git diff 证据；加 `deep: true` 会在目标工作区派一个只读（`plan` 模式 + 只读工具硬边界）复审 Agent 核对真实代码，输出「结论：通过 / 不通过 / 存疑」。
+- **`Supervise action="steer"`**：对质量不佳或未完成任务试图提交结果的工作区下达监督，默认 `mode="auto"`：
+  - 本进程仍在运行的 Worker：指令进入该 Worker 的内存收件箱，在它下次尝试 `end_turn` 提交前作为 user 消息注入并强制继续整改（不中断正在跑的工具）。
+  - 其它会话/进程的本地会话：写入目标会话目录的 `<sessionId>.supervision.jsonl` 旁路收件箱，由该会话 Agent 自己在 `end_turn` 前消费（先写 `.supervision.seen.json` 去重标记防崩溃重投，按回合限流防跨进程死循环）。对其它会话的后台 Route 运行，投递给所属 Router 会话提醒其监督。
+  - 已结束的本看板运行：默认走 `board.continueRun` 在原对话记录上续做整改并开启监督闭环；`mode="retry"` 全新重试；`mode="dispatch"` 向目标工作区派新的整改 Worker（外部磁盘运行自动走这条，并在有任务记录时挂接 `continues`）；`mode="message"` 只投递消息不续跑；`workspace` + `goal` + `mode="dispatch"` 可直接派新监督任务。
+- **自动监督闭环**：`Route` 传顶层 `supervise: true`、CLI `--supervise` 或配置 `assistantSupervise: true` 开启。初轮结束后对客观 `fail` 项（失败、未完成待办、未验证改动）在原任务对话上自动续做整改；最大轮数由 `assistantSupervisionMaxRounds` 控制（默认 2，0–10；0 或 CLI 配置关闭自动循环时仍可用 `Supervise` 工具手动监督）。`suspect`（仅中等信号）与取消/跳过/中断项不会被自动重跑。
+- **权限边界不变**：监督不提升任何 Worker 或目标会话的权限模式；无人值守宿主的高权限模式仍需各自的显式授权，Worker 子代理只继承父会话授权。
 
 ### SOP 流程模板（`.geini/sops`）
 
@@ -665,7 +689,14 @@ MCP 配置位于 `~/.geini/mcp.json`：
 }
 ```
 
-支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` / `*.mts` 也会按当前工作区注册为内置服务器，但默认不启动。配置层叠顺序为：项目内置、插件、用户级；后层可用 `null` 或 `disabled:true` 禁用同名服务器。
+支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` / `*.mts` 也会按当前工作区注册为内置服务器，但默认不启动。配置层叠顺序为：全局内置、项目内置、插件、用户级；后层同名条目整体覆盖前层（覆盖时请写完整配置），或用 `null` / `disabled:true` 把同名服务器从目录中彻底屏蔽。
+
+geini 还全局内置了两个免密钥、零本地依赖的远程 HTTP MCP（任何工作区可见，默认关闭、不预连，外网不可达不影响启动）：
+
+- `context7`：查询最新技术文档与代码示例（`https://mcp.context7.com/mcp`），免密钥但有频率限制。
+- `deepwiki`：查询公开 GitHub 仓库的 wiki 文档与实现问答（`https://mcp.deepwiki.com/mcp`），不支持私有仓库；内置 `call_timeout_ms: 120000` 以容纳较慢的问答工具。
+
+需要时通过 `/mcp on context7`、`@context7` 或 Web 扩展面板开关一键开启（面板会展示用途说明）。`call_timeout_ms`（或 `callTimeoutMs`）控制工具**调用**超时毫秒数，不影响连接超时；未配置时沿用默认 30 秒。可在 `~/.geini/mcp.json` 覆盖地址或写 `"context7": { "disabled": true }` 将其从列表隐藏。
 
 项目自带内置记忆图谱服务器 `mcp/memory.mts`（服务器名 `memory`）：直接读写 `~/.geini/memory-mcp.jsonl`，JSONL 格式和工具集兼容 MCP `server-memory`，不需要安装 npm 包或配置 npx；`MEMORY_FILE_PATH` 可覆盖默认路径。默认关闭，用 `/mcp on memory`、`@memory` 或面板开关启用。`read_graph`、`search_nodes`、`open_nodes` 为只读工具；`create_entities`、`create_relations`、`add_observations`、`delete_entities`、`delete_observations`、`delete_relations` 会写入文件，按写操作走权限确认，plan 模式下会被拦截。同时通过 MCP resources 暴露 `memory://knowledge-graph`（`application/json`，完整实体与关系），支持 `resources/subscribe` 与资源 `title`；每个写工具成功返回后都会推送 `notifications/resources/updated`（与官方一致，重复写入也通知）。9 个工具带 `title`、完整 `annotations`（`readOnlyHint`/`destructiveHint`/`idempotentHint`/`openWorldHint`）、`outputSchema` 与 `structuredContent`，返回结构与官方 `server-memory` 对齐；跨进程写入使用带心跳、死进程检测与过期破锁保护的 JSON 文件锁。
 

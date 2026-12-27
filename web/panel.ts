@@ -434,7 +434,7 @@ export function createSidePanel({
     else for (const server of servers) {
       els.mcp.append(extensionRow({
         name: server.name,
-        desc: server.enabled === false ? '未连接 · 打开后自动连接' : `${server.tools.length} 个工具`,
+        desc: `${server.description ? `${server.description} · ` : ''}${server.enabled === false ? '未连接 · 打开后自动连接' : `${server.tools.length} 个工具`}`,
         on: server.enabled !== false,
         type: 'mcp',
       }))

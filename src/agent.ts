@@ -79,7 +79,7 @@ import { executionSummary } from '../core/exec-backend.ts'
 import { applyPostDecision, mergePreDecisions } from '../core/tool-pipeline.ts'
 import { announceSandbox, resolveSandbox } from './sandbox.ts'
 import { bashPreflight, resolveExecution } from './execution.ts'
-import { createTurnGates } from './agent/turn-gates.ts'
+import { createTurnGates, consumeSupervisionDirectives } from './agent/turn-gates.ts'
 import { createBoundedStream, runModelRequest } from './agent/request-runner.ts'
 import { applyOutputPolicy, applyToolPolicy } from './policy.ts'
 
@@ -4209,6 +4209,7 @@ export class Agent {
             this.print(`\n\x1b[33m[model output reached max_tokens: continuing ${outputContinuations}/${maxOutputContinuations}]\x1b[0m`)
             continue
           }
+          if (await consumeSupervisionDirectives(this, () => { unfinishedCompletionNudges = 0 })) continue
           // 待办是宿主持有的未完成事实，不能被模型的一句“稍后继续”覆盖成 completed。
           const openTodos = (this.ctx.todos ?? []).filter(todo => todo?.status !== 'completed')
           if (openTodos.length > 0) {

@@ -5,15 +5,17 @@
 import { registerTool, TOOL_BY_NAME } from './tools.ts'
 import { Session } from './session.ts'
 import { loadAssistantRegistry } from './assistant-config.ts'
+import { readUserConfig } from './config.ts'
 import { createPerceiveTool, createRouteTool } from './assistant-tools.ts'
 import { createRouteManageTool } from './route-manage-tool.ts'
+import { createSuperviseTool } from './supervise-tool.ts'
 import { createCronTool } from './cron-tool.ts'
 import { createSpaceTool } from './space-tool.ts'
 import { createSopTool } from './sop-tool.ts'
 import { createVersionTools } from './versions.ts'
 import { createAskGate, spawnWorker } from './assistant-worker.ts'
 import { boardForAgent } from './assistant-run-hub.ts'
-import { ROUTER_PROMPT, routerAutonomyBlock, routerRegistryBlock } from '../core/assistant/prompt.ts'
+import { ROUTER_PROMPT, routerAutonomyBlock, routerGlobalModeBlock, routerRegistryBlock } from '../core/assistant/prompt.ts'
 import { describeRegistry } from '../core/assistant/registry.ts'
 import { openRoundBudget, observeBatch, roundRefusal } from '../core/assistant/budget.ts'
 import { renderStateBlock } from '../core/assistant/state.ts'
@@ -38,6 +40,7 @@ export const ROUTER_TOOLS = [
   'Perceive',
   'Route',
   'RouteManage',
+  'Supervise',
   'Space',
   'Sop',
   'CronCreate',
@@ -50,13 +53,13 @@ export const ROUTER_TOOLS = [
 ]
 
 // 助理模式装进全局注册表的工具：普通模式的 Agent 不该看见它们。
-export const ROUTER_ONLY_TOOLS = new Set(['Perceive', 'Route', 'RouteManage', 'Space', 'Sop', 'CronCreate', 'VersionTrace', 'VersionRollback'])
+export const ROUTER_ONLY_TOOLS = new Set(['Perceive', 'Route', 'RouteManage', 'Supervise', 'Space', 'Sop', 'CronCreate', 'VersionTrace', 'VersionRollback'])
 
 let installed = null
 
 export function installAssistantTools() {
   if (installed) return installed
-  const tools = [createPerceiveTool(), createRouteTool(), createRouteManageTool(), createCronTool(), createSpaceTool(), createSopTool(), ...createVersionTools()]
+  const tools = [createPerceiveTool(), createRouteTool(), createRouteManageTool(), createSuperviseTool(), createCronTool(), createSpaceTool(), createSopTool(), ...createVersionTools()]
   for (const tool of tools) registerTool(tool)
   installed = tools
   return tools
@@ -133,6 +136,10 @@ function createState(agent, registry, { maxCycles, onTimeline = null, createWork
     maxParallel: config.assistantMaxParallel ?? 3,
     workerTimeoutMs: config.assistantWorkerTimeoutMs ?? 0,
     autonomy: config.assistantAutonomy === true,
+    supervise: config.assistantSupervise === true,
+    supervisionMaxRounds: config.assistantSupervisionMaxRounds ?? 2,
+    globalMode: false,
+    workerInbox: new Map(),
     sink: createSink(agent, timeline, onTimeline),
     askGate: createAskGate(question => agent.ask(question)),
     runs: boardForAgent(agent),
@@ -178,10 +185,18 @@ async function restorePendingCycle(agent) {
   }
 }
 
-export async function enterAssistant(agent, { registry = null, maxCycles, onTimeline = null, runHost = undefined, createWorkerRuntime = undefined }: any = {}) {
+export async function enterAssistant(agent, { registry = null, maxCycles, onTimeline = null, runHost = undefined, createWorkerRuntime = undefined, includeCwd = true, global: globalMode = false, supervise = undefined }: any = {}) {
   installAssistantTools()
-  const resolved = registry ?? (await loadAssistantRegistry({ cwd: agent.cwd }))
+  const userConfig = await readUserConfig().catch(() => ({}))
+  const globalAssistant = globalMode === true || includeCwd === false || agent.config?.assistantGlobal === true || userConfig.assistantGlobal === true
+  const resolved = registry ?? (await loadAssistantRegistry({ cwd: agent.cwd, includeCwd: !globalAssistant }))
   const state = createState(agent, resolved, { maxCycles, onTimeline, createWorkerRuntime })
+  state.globalMode = globalAssistant
+  if (supervise !== undefined) state.supervise = supervise === true
+  else if (agent.config?.assistantSupervise === undefined && userConfig.assistantSupervise === true) state.supervise = true
+  if (agent.config?.assistantSupervisionMaxRounds === undefined && Number.isInteger(userConfig.assistantSupervisionMaxRounds)) {
+    state.supervisionMaxRounds = Math.max(0, Math.min(10, userConfig.assistantSupervisionMaxRounds))
+  }
   await state.runs?.attach({ agent, state, registry: resolved, ...(runHost !== undefined ? { host: runHost } : {}) })
   const restored = await restorePendingCycle(agent)
   if (restored) {
@@ -213,6 +228,7 @@ export async function enterAssistant(agent, { registry = null, maxCycles, onTime
       { name: 'Assistant (router)', content: ROUTER_PROMPT },
       { name: 'Delegated authority', content: routerAutonomyBlock(state.autonomy) },
       { name: 'Routing table', content: routerRegistryBlock(describeRegistry(resolved)) },
+      ...(globalAssistant ? [{ name: 'Global supervision', content: routerGlobalModeBlock() }] : []),
     ],
   }
   await agent.syncSystem(true)

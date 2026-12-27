@@ -14,6 +14,8 @@ import { preview } from '../../core/ledger.ts'
 import { runBuiltinHooks } from '../builtin-hooks.ts'
 import { clearUsageLimit, quotaRecoveryAt, readUsageLimit, recordUsageLimit } from '../usage-recovery.ts'
 
+export { consumeSupervisionDirectives } from '../supervision-inbox.ts'
+
 export function createTurnGates(agent) {
   // 暂停只在无人值守宿主上真的挡人：有人值守时用户看得见循环，也随时能换指令，
   // 硬拦只会让"继续"这类正常请求变成打不开的死结。

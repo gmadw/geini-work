@@ -1,7 +1,10 @@
 // Route 派发计划校验与执行引擎：同步 Route、后台 RunBoard、重试与续做共用。
 // 执行入口默认走 state.spawnWorker，因此测试与宿主仍可覆写它拦截 Worker。
 
+import path from 'node:path'
+import { stat } from 'node:fs/promises'
 import { resolveAgent, resolveProject } from '../core/assistant/registry.ts'
+import { mergeDiscoveredProjects } from '../core/assistant/supervision.ts'
 import { normalizeTasks, taskLevels } from '../core/assistant/plan.ts'
 import { runTaskGraph } from '../core/parallel.ts'
 import { summarizeResult } from '../core/assistant/context.ts'
@@ -29,10 +32,24 @@ export async function prepareDispatch(state, input, { checkRepeats = true }: any
   const targets = new Map()
   const profileErrors = []
   for (const task of tasks) {
-    const project = task.project ? resolveProject(state.registry, task.project) : resolveProject(state.registry, state.agent.cwd)
+    let project = task.project ? resolveProject(state.registry, task.project) : resolveProject(state.registry, state.agent.cwd)
+    if (!project && task.project) {
+      const candidatePath = path.resolve(state.agent.cwd, task.project)
+      try {
+        if ((await stat(candidatePath)).isDirectory()) {
+          const merged = mergeDiscoveredProjects(state.registry.projects, [{ path: candidatePath }])
+          if (merged.added.length) state.registry.projects = merged.projects
+          project = resolveProject(state.registry, candidatePath)
+        }
+      } catch {
+        // 不是存在的目录：沿用下方统一报错，提示先感知或注册。
+      }
+    }
     if (!project) {
       throw new Error(
-        `任务 "${task.id}" 指向的项目 "${task.project}" 不在路由表里：先跑 Perceive 看可用项目，或在 assistant.json 里注册它`,
+        task.project
+          ? `任务 "${task.id}" 指向的项目 "${task.project}" 不在路由表里，也不是存在的目录：先跑 Perceive 或 Supervise action="scan" 查看工作区名称与路径`
+          : `任务 "${task.id}" 没有指定 project，且当前助理未绑定默认项目：请在任务里写明 project（工作区名称或目录路径），先用 Supervise action="scan" 查看正在运行的项目`,
       )
     }
     const agent = task.agent ? resolveAgent(state.registry, task.agent) : null
@@ -99,7 +116,8 @@ export async function prepareDispatch(state, input, { checkRepeats = true }: any
       throw new Error(`任务 "${task.id}" 指向的事项「${task.space}」读不出：${error.message}`)
     }
   }
-  return { tasks, targets, spaceTexts, levels }
+  const supervise = input?.supervise !== undefined ? input.supervise === true : state.supervise === true
+  return { tasks, targets, spaceTexts, levels, supervise }
 }
 
 export async function runDispatch(state, prepared, options: any = {}) {

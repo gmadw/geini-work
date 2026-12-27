@@ -4,6 +4,7 @@
 import { addEntry } from '../core/assistant/timeline.ts'
 import { runCounts } from '../core/assistant/runs.ts'
 import { runDispatch } from './assistant-dispatch.ts'
+import { runSupervisionLoop } from './supervision-loop.ts'
 
 function createBackgroundSink(session, timeline) {
   const buffers = new Map()
@@ -129,6 +130,28 @@ export async function executeRunDispatch({
       },
     })
     report = result.report
+    if ((prepared.supervise === true || state.supervise === true) && !isClosing() && !isCancelled() && !controller.signal.aborted) {
+      const supervised = await runSupervisionLoop({
+        run,
+        prepared,
+        state,
+        ctx,
+        background,
+        controller,
+        initialHandoffs,
+        isClosing,
+        isCancelled,
+        enqueueAsk,
+        persistNow,
+        persistLater,
+        scheduleEmit,
+        sink,
+        saveArtifact: ctx?.saveArtifact ?? state.agent?.ctx?.saveArtifact,
+        maxRounds: state.supervisionMaxRounds ?? state.agent?.config?.assistantSupervisionMaxRounds ?? 2,
+        initialResult: result,
+      })
+      report = supervised.report
+    }
   } finally {
     sink.reset?.()
   }

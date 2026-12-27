@@ -8,6 +8,7 @@ import { toolDefinitions } from './tools.ts'
 export const WORKER_EXCLUDED = new Set([
   'Route',
   'RouteManage',
+  'Supervise',
   'Perceive',
   'Space',
   'CronCreate',

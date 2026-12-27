@@ -253,7 +253,7 @@ export class RunBoard {
     return { ok: true, run }
   }
 
-  async #rerun(kind, runId, { taskId = '', note = '', state = null } = {}) {
+  async #rerun(kind, runId, { taskId = '', note = '', state = null, supervise = undefined } = {}) {
     await this.ready
     const source = this.findRun(runId)
     if (!source) throw new Error(`找不到运行 "${runId}"`)
@@ -261,7 +261,7 @@ export class RunBoard {
     const targetState = state ?? this.state ?? await this.host?.ensureState?.(this.sessionId)
     if (!targetState) throw new Error('当前会话还没有可用的助理上下文：先发起一轮助理对话再操作')
     const derived = kind === 'retry' ? deriveRetrySpecs(source, taskId) : deriveContinueSpecs(source, { taskId, note })
-    const prepared = await prepareDispatch(targetState, { tasks: derived.specs }, { checkRepeats: false })
+    const prepared = await prepareDispatch(targetState, { tasks: derived.specs, supervise }, { checkRepeats: false })
     const label = kind === 'retry' ? '重试' : '续做'
     const { run } = await this.start(prepared, {
       state: targetState,

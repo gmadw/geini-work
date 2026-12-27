@@ -67,13 +67,21 @@ export function formatMcpToolResult(result, { maxStructuredChars = DEFAULT_MCP_S
   return combined || '(empty result)'
 }
 
-export function mcpToolDefinition(client, tool) {
+// 工具调用超时独立于连接超时（timeout_ms）：未配置时不传 timeout，保留客户端默认 30s。
+export function mcpCallTimeoutMs(config: any = {}) {
+  const raw = Number(config?.call_timeout_ms ?? config?.callTimeoutMs)
+  return Number.isFinite(raw) && raw > 0 ? raw : undefined
+}
+
+export function mcpToolDefinition(client, tool, config: any = {}) {
+  const timeout = mcpCallTimeoutMs(config)
   return {
     name: `mcp__${client.name}__${tool.name}`,
     description: `[MCP ${client.name}] ${tool.description ?? ''}`.trim(),
     input_schema: tool.inputSchema ?? { type: 'object', properties: {} },
     readOnly: tool.annotations?.readOnlyHint === true,
     mcpServer: client.name,
-    run: (input, ctx) => client.callTool(tool.name, input, { signal: ctx?.signal }),
+    run: (input, ctx) =>
+      client.callTool(tool.name, input, timeout === undefined ? { signal: ctx?.signal } : { timeout, signal: ctx?.signal }),
   }
 }

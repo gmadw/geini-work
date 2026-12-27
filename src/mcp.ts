@@ -389,7 +389,7 @@ export async function connectServers(servers, { cwd, timeoutMs = DEFAULT_MCP_CON
             // 工具缓存写失败只影响下次连接速度，不能影响本次开启。
           }
         }
-        return { name, client, definitions: listed.map(tool => mcpToolDefinition(client, tool)) }
+        return { name, client, definitions: listed.map(tool => mcpToolDefinition(client, tool, config)) }
       } catch (error) {
         try {
           await client.close()
