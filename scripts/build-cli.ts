@@ -5,10 +5,8 @@ import { fileURLToPath } from 'node:url'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const dist = join(root, 'dist')
-const entry = join(root, 'bin', 'geini.js')
+const entry = join(root, 'bin', 'geini.ts')
 
-// 单文件产物里没有磁盘上的 package.json：把当前版本号在编译期注入，
-// 作为 src/version.js 的兜底值，仍然以 package.json 为唯一事实来源。
 const buildVersion = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version ?? ''
 
 const TARGETS = {
@@ -48,7 +46,7 @@ const bun = findBun()
 if (!bun) {
   console.error('geini: 找不到 bun，无法编译单文件可执行程序。')
   console.error('  安装：https://bun.sh  （或设置 BUN=/path/to/bun）')
-  console.error('  不装 bun 也能用：node bin/geini.js <参数>')
+  console.error('  不装 bun 也能用：node bin/geini.ts <参数>')
   process.exit(1)
 }
 

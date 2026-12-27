@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// 版本发布脚本：查看、检查、递增、写 CHANGELOG，可选提交并打 v<version> 标签。
-// 用法见 --help；文件名不带 .js 后缀以外的约定与 scripts/ 下其他脚本一致。
 
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -17,10 +15,10 @@ import { RELEASE_TYPES, formatDate } from '../core/version.ts'
 const HELP = `geini 版本号管理
 
 用法：
-  node scripts/version.mjs                        显示当前版本
-  node scripts/version.mjs --check                检查 package.json 与 CHANGELOG.md 是否一致
-  node scripts/version.mjs <release> [选项]       递增版本号并写入 CHANGELOG.md
-  node scripts/version.mjs --set <x.y.z> [选项]   指定目标版本号（必须高于当前版本）
+  node scripts/version.ts                        显示当前版本
+  node scripts/version.ts --check                检查 package.json 与 CHANGELOG.md 是否一致
+  node scripts/version.ts <release> [选项]       递增版本号并写入 CHANGELOG.md
+  node scripts/version.ts --set <x.y.z> [选项]   指定目标版本号（必须高于当前版本）
 
 release 类型：${RELEASE_TYPES.join(' | ')}
 
@@ -37,9 +35,9 @@ release 类型：${RELEASE_TYPES.join(' | ')}
   --help                  显示这份帮助
 
 示例：
-  node scripts/version.mjs patch --notes "- 修复退出时偶发报错"
-  node scripts/version.mjs minor --dry-run
-  node scripts/version.mjs --set 1.0.0 --tag
+  node scripts/version.ts patch --notes "- 修复退出时偶发报错"
+  node scripts/version.ts minor --dry-run
+  node scripts/version.ts --set 1.0.0 --tag
 `
 
 function parseArgs(argv) {
@@ -62,7 +60,7 @@ function parseArgs(argv) {
       else if (arg === '--date') opts.date = value
       else if (arg === '--root') opts.root = path.resolve(value)
     } else if (arg.startsWith('-')) {
-      throw new Error(`未知选项：${arg}（node scripts/version.mjs --help 查看用法）`)
+      throw new Error(`未知选项：${arg}（node scripts/version.ts --help 查看用法）`)
     } else {
       opts._.push(arg)
     }

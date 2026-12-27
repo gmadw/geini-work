@@ -68,6 +68,8 @@ export function createTuiState() {
     printedHeader: false,
     printedWidth: 0,
     printedHeight: 0,
+    // 全屏模式把欢迎横幅当作滚动内容的首块（{ raw, text } 行）；document 模式不用。
+    welcomeRows: null,
     // 多标签：null 表示单会话（document 模式永远如此），数组时只读描述符。
     tabs: null,
     activeTab: 0,

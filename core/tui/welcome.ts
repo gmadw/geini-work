@@ -96,3 +96,20 @@ export function renderTuiWelcome(info: any = {}, width = 80, version = '', mode 
   rows.push(boxEdge(boxWidth, '╰', '╯'))
   return rows
 }
+
+// 全屏欢迎横幅作为滚动内容的首块：放得下就整块保留；太高时先去掉字标、只留提示卡，
+// 再不够才截断，避免横幅比正文区还高、把输入框挤出帧外。
+export function renderTuiWelcomeRows(info: any = {}, width = 80, version = '', mode = 'document') {
+  return renderTuiWelcome(info, width, version, mode).map(raw => ({
+    raw,
+    text: raw.replace(/\x1b\[[0-9;]*m/g, ''),
+  }))
+}
+
+export function fitTuiWelcomeRows(rows, maxRows) {
+  if (!Array.isArray(rows) || !rows.length || maxRows <= 0) return []
+  if (rows.length <= maxRows) return rows
+  const boxTop = rows.findIndex(row => String(row?.text ?? '').trimStart().startsWith('╭'))
+  const compact = boxTop > 0 ? [rows[0], ...rows.slice(boxTop)] : rows
+  return compact.length <= maxRows ? compact : compact.slice(0, maxRows)
+}

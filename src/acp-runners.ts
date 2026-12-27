@@ -1,7 +1,9 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { geiniPath } from './config.ts'
 import { DEFAULT_RUNNER_TIMEOUT_MS } from './acp-stdio-client.ts'
+import { withFileLock } from './cron-lock.ts'
 
 const RUNNER_KEYS = ['command', 'args', 'env', 'cwd', 'timeoutMs', 'autoApprove', 'enabled', 'description']
 
@@ -102,16 +104,37 @@ export async function loadAcpRunners({ file = acpRunnersFile() }: any = {}) {
 }
 
 export async function saveAcpRunners(runners, { file = acpRunnersFile() }: any = {}) {
-  const payload = { runners: {} }
+  // 用 null 原型对象：名字 "__proto__" 在普通 {} 上会触发原型 setter 被静默丢掉。
+  const table = Object.create(null)
+  const payload = { runners: table }
   for (const runner of runners) {
     const normalized = normalizeRunner(runner.name, runner)
-    payload.runners[normalized.name] = pickRunnerFields(normalized)
+    table[normalized.name] = pickRunnerFields(normalized)
   }
   await mkdir(path.dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
+  const temp = `${file}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`
   await writeFile(temp, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
-  await rename(temp, file)
-  return { file, runners }
+  try {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await rename(temp, file)
+        return { file, runners }
+      } catch (error) {
+        // Windows 杀软或并发读取会短暂锁住目标文件：短重试与 saveCron 对齐。
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 4) throw error
+        await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)))
+      }
+    }
+  } finally {
+    await rm(temp, { force: true }).catch(() => {
+      // 已 rename 成功时 temp 不存在；清理失败不影响已落盘的配置。
+    })
+  }
+}
+
+async function loadExistingRunners(file) {
+  const loaded = await loadAcpRunners({ file })
+  return loaded.exists ? loaded.runners : []
 }
 
 export async function importAcpRunners({
@@ -120,54 +143,51 @@ export async function importAcpRunners({
   names = null,
   merge = true,
 }: any = {}) {
-  let raw
-  try {
-    raw = await readFile(source, 'utf8')
-  } catch (error) {
-    if (error.code === 'ENOENT') throw new Error(`找不到来源配置 ${source}，请用 --from 指定`)
-    throw new Error(`无法读取来源配置 ${source}：${error.message}`)
-  }
-  const entries = parseRunnerFile(raw, source)
-  const wanted = names ? new Set(names.map(name => String(name).trim())) : null
-
-  let existing = []
-  if (merge) {
-    const loaded = await loadAcpRunners({ file: target })
-    if (loaded.exists) existing = loaded.runners
-  } else {
-    existing = []
-  }
-
-  const byName = new Map(existing.map(runner => [runner.name, runner]))
-  const imported = []
-  const skipped = []
-  for (const [name, value] of Object.entries(entries)) {
-    if (wanted && !wanted.has(name)) continue
-    let runner
+  return withFileLock(`${target}.lock`, async () => {
+    let raw
     try {
-      runner = normalizeRunner(name, value)
+      raw = await readFile(source, 'utf8')
     } catch (error) {
-      skipped.push({ name, reason: error.message })
-      continue
+      if (error.code === 'ENOENT') throw new Error(`找不到来源配置 ${source}，请用 --from 指定`)
+      throw new Error(`无法读取来源配置 ${source}：${error.message}`)
     }
-    byName.set(name, runner)
-    imported.push(runner)
-  }
-  if (imported.length === 0 && skipped.length === 0) {
-    throw new Error(wanted ? `来源配置里没有这些 runner：${[...wanted].join(', ')}` : '来源配置里没有任何 runner')
-  }
+    const entries = parseRunnerFile(raw, source)
+    const wanted = names ? new Set(names.map(name => String(name).trim())) : null
+    const existing = merge ? await loadExistingRunners(target) : []
 
-  const runners = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
-  await saveAcpRunners(runners, { file: target })
-  return { source, target, imported, skipped, runners }
+    const byName = new Map(existing.map(runner => [runner.name, runner]))
+    const imported = []
+    const skipped = []
+    for (const [name, value] of Object.entries(entries)) {
+      if (wanted && !wanted.has(name)) continue
+      let runner
+      try {
+        runner = normalizeRunner(name, value)
+      } catch (error) {
+        skipped.push({ name, reason: error.message })
+        continue
+      }
+      byName.set(name, runner)
+      imported.push(runner)
+    }
+    if (imported.length === 0 && skipped.length === 0) {
+      throw new Error(wanted ? `来源配置里没有这些 runner：${[...wanted].join(', ')}` : '来源配置里没有任何 runner')
+    }
+
+    const runners = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
+    await saveAcpRunners(runners, { file: target })
+    return { source, target, imported, skipped, runners }
+  })
 }
 
 export async function removeAcpRunner(name, { file = acpRunnersFile() }: any = {}) {
-  const loaded = await loadAcpRunners({ file })
-  const kept = loaded.runners.filter(runner => runner.name !== name)
-  if (kept.length === loaded.runners.length) throw new Error(`没有名为 "${name}" 的 runner`)
-  await saveAcpRunners(kept, { file })
-  return { file, removed: name, runners: kept }
+  return withFileLock(`${file}.lock`, async () => {
+    const loaded = await loadAcpRunners({ file })
+    const kept = loaded.runners.filter(runner => runner.name !== name)
+    if (kept.length === loaded.runners.length) throw new Error(`没有名为 "${name}" 的 runner`)
+    await saveAcpRunners(kept, { file })
+    return { file, removed: name, runners: kept }
+  })
 }
 
 export function enabledRunners(runners) {

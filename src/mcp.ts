@@ -6,6 +6,7 @@ import { McpClient } from './mcp-client.ts'
 import { McpHttpClient } from './mcp-http-client.ts'
 import { mcpToolDefinition } from '../core/mcp-tool.ts'
 import { mcpEnvConfig } from '../core/mcp-env.ts'
+import { nodeCommand } from './node-runtime.ts'
 
 export { McpClient } from './mcp-client.ts'
 export { McpHttpClient } from './mcp-http-client.ts'
@@ -305,8 +306,7 @@ export async function loadProjectMcpServers(cwd = process.cwd()) {
       // 文件读不到不影响目录级发现，只是少了描述。
     }
     servers[name] = {
-      command: process.execPath,
-      args: [file],
+      command: nodeCommand(), args: [file],
       ...(description ? { description } : {}), builtin: true,
     }
   }

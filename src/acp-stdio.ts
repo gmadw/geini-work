@@ -2,6 +2,8 @@ import readline from 'node:readline'
 import { Agent } from './agent.ts'
 import { Session } from './session.ts'
 import { MODES, assertModeForHost } from './permissions.ts'
+import { acpQuestionOptions, acpQuestionAnswer } from './acp-question.ts'
+export { acpQuestionOptions, acpQuestionAnswer } from './acp-question.ts'
 
 const PROTOCOL_VERSION = 1
 const AGENT_INFO = { name: 'geini', version: '0.1.0' }
@@ -26,33 +28,7 @@ function promptToText(prompt) {
   return texts.join('\n').trim()
 }
 
-// 协议只给 optionId / name / kind 三个字段：推荐项必须在名字里带标记，
-// 否则宿主界面上看不出模型更倾向哪个方案。
-export function acpQuestionOptions(question) {
-  const options = Array.isArray(question?.options) ? question.options : []
-  const mapped = options.map(option => ({
-    optionId: `opt_${option.index}`,
-    name: option.recommended ? `${option.label}（推荐）` : option.label,
-    kind: 'allow_once',
-  }))
-  // 协议没有自由文本通道，所以这里不提供「其他」输入，只给一个明确的退出项。
-  mapped.push({ optionId: 'cancel', name: '取消', kind: 'reject_once' })
-  return mapped
-}
-
-// 只有明确选中某个选项才算答案；选中取消、超时（result 为 null）、客户端报错都按已取消收尾，
-// 绝不替用户选推荐项。
-export function acpQuestionAnswer(question, result) {
-  const outcome = result?.outcome
-  if (!outcome || outcome.outcome !== 'selected') return { kind: 'cancelled' }
-  const matched = /^opt_(\d+)$/.exec(String(outcome.optionId ?? ''))
-  if (!matched) return { kind: 'cancelled' }
-  const options = Array.isArray(question?.options) ? question.options : []
-  const option = options.find(item => item.index === Number(matched[1]))
-  return option ? { kind: 'option', index: option.index } : { kind: 'cancelled' }
-}
-
-export function createStdioAcpAgent({ cwd, config, runtime, mode = 'default' }) {
+export function createStdioAcpAgent({ cwd, config, runtime, mode = 'default', input = process.stdin, output = process.stdout }: any) {
   // stdio ACP 与 HTTP ACP 是同一类远程执行面：驱动它的是客户端，bypassPermissions 下
   // 连审批面都不会出现。所以策略也对齐——不提供无人值守授权，高权限模式直接拒绝。
   const gate = requested =>
@@ -70,7 +46,13 @@ export function createStdioAcpAgent({ cwd, config, runtime, mode = 'default' }) 
     resolveClosed = resolve
   })
 
-  const write = message => process.stdout.write(JSON.stringify(message) + '\n')
+  const write = message => {
+    try {
+      if (!output.writableEnded && !output.destroyed) output.write(JSON.stringify(message) + '\n')
+    } catch {
+      // 客户端断开导致管道写入失败时走 error/close 统一收尾，不从协议循环里抛未处理异常。
+    }
+  }
   const notify = (method, params) => write({ jsonrpc: '2.0', method, params })
   const respond = (id, result) => write({ jsonrpc: '2.0', id, result })
   const fail = (id, code, message) => write({ jsonrpc: '2.0', id, error: { code, message } })
@@ -83,6 +65,7 @@ export function createStdioAcpAgent({ cwd, config, runtime, mode = 'default' }) 
         resolve(null)
       }, timeout)
       const entry = {
+        sessionId: params?.sessionId ?? null,
         resolve: value => {
           clearTimeout(timer)
           pending.delete(id)
@@ -98,24 +81,33 @@ export function createStdioAcpAgent({ cwd, config, runtime, mode = 'default' }) 
       write({ jsonrpc: '2.0', id, method, params })
     })
 
+  const cancelSessionState = state => {
+    state.cancelled = true
+    state.cancelledThrough = state.promptSeq
+    for (const entry of [...pending.values()]) {
+      if (entry.sessionId === state.sessionId) entry.resolve(null)
+    }
+    state.controller?.abort()
+    state.agent?.abort?.()
+  }
+
   const cleanup = () => {
     if (closed) return
     closed = true
     rl.close()
-    for (const entry of pending.values()) entry.resolve(null)
+    output.off?.('error', cleanup)
+    for (const entry of [...pending.values()]) entry.resolve(null)
     pending.clear()
-    for (const state of sessions.values()) {
-      state.cancelled = true
-      state.controller?.abort()
-      state.agent?.abort?.()
-    }
+    for (const state of sessions.values()) cancelSessionState(state)
     for (const agent of activeAgents) agent.abort?.()
     if (activeRequests.size === 0) resolveClosed()
   }
 
-  const rl = readline.createInterface({ input: process.stdin, terminal: false })
+  const rl = readline.createInterface({ input, terminal: false })
   rl.once('close', cleanup)
-  process.stdin.once('end', cleanup)
+  input.once('end', cleanup)
+  // stdout/输出流 EPIPE 触发 'error' 事件时若没有监听器会直接崩进程；接到 error 走统一关闭。
+  output.on?.('error', cleanup)
 
   rl.on('line', line => {
     if (closed) return
@@ -141,21 +133,18 @@ export function createStdioAcpAgent({ cwd, config, runtime, mode = 'default' }) 
     if (message.id === undefined) {
       if (message.method === 'session/cancel') {
         const state = sessions.get(message.params?.sessionId)
-        if (state) {
-          state.cancelled = true
-          state.controller?.abort()
-          state.agent?.abort?.()
-        }
+        if (state) cancelSessionState(state)
       }
       return
     }
 
     const task = handleRequest(message).catch(error => fail(message.id, -32000, error.message))
     activeRequests.add(task)
-    task.finally(() => {
+    const settled = () => {
       activeRequests.delete(task)
       if (closed && activeRequests.size === 0) resolveClosed()
-    })
+    }
+    task.then(settled, settled)
   })
 
   async function handleRequest(message) {
@@ -194,6 +183,8 @@ export function createStdioAcpAgent({ cwd, config, runtime, mode = 'default' }) 
           sessionCwd,
           mode: sessionMode,
           cancelled: false,
+          promptSeq: 0,
+          cancelledThrough: 0,
           agent: null,
           controller: new AbortController(),
           queue: Promise.resolve(),
@@ -318,8 +309,14 @@ export function createStdioAcpAgent({ cwd, config, runtime, mode = 'default' }) 
           return
         }
 
+        const seq = ++state.promptSeq
         const run = state.queue.then(async () => {
           if (closed) return
+          // 在排入队列后、轮到执行前收到的取消：直接回 cancelled，绝不重置标志后照常跑。
+          if (seq <= state.cancelledThrough) {
+            respond(message.id, { stopReason: 'cancelled' })
+            return
+          }
           state.cancelled = false
           try {
             if (state.agent.aborted || state.agent.signal?.aborted) {

@@ -55,10 +55,16 @@ export function samePath(a, b, platform = process.platform) {
 }
 
 export async function isWritableDir(dir) {
+  // Windows 的 fs.access(W_OK) 只看只读属性、不查 ACL Deny；用排他创建的真实写-删探测验证目录可写且不残留文件。
+  const probe = path.join(dir, `.geini-w-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`)
   try {
-    const info = await stat(dir)
-    if (!info.isDirectory()) return false
-    await access(dir, constants.W_OK)
+    await writeFile(probe, 'probe', { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+  } catch {
+    await unlink(probe).catch(() => {})
+    return false
+  }
+  try {
+    await unlink(probe)
     return true
   } catch {
     return false

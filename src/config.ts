@@ -1,11 +1,13 @@
 
-import { readFile, mkdir, writeFile, rename } from 'node:fs/promises'
+import { readFile, mkdir } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { normalizeAdvisorIdentity } from '../core/advisor.ts'
 import { REASONING_EFFORT_VALUES } from '../core/thinking.ts'
 import { VOICE_DEFAULTS, mergeVoiceConfig } from '../core/voice.ts'
+import { mergeConfigPatch } from '../core/config-patch.ts'
+import { atomicWriteJson, atomicWriteText, queueFileOperation } from './atomic-json.ts'
 
 const DEFAULT_CONFIG_DIR = path.join(homedir(), '.geini')
 export const CONFIG_DIR = process.env.GEINI_CONFIG_FILE
@@ -439,22 +441,17 @@ export async function loadConfig(overrides: any = {}) {
   return validate(merged)
 }
 
-export async function saveConfig(patch) {
-  const current = await readUserConfig()
-  const next = { ...current, ...patch }
-  // 只改名称不带上新身份时，清掉旧指纹：宁可要求重新选择，也不让旧 key 把新条目错认成同一模型。
-  if (Object.hasOwn(patch, 'advisorModel') && !Object.hasOwn(patch, 'advisorModelKey')) {
-    next.advisorModelKey = null
-  }
-  const validated = validate({ ...DEFAULTS, ...next })
-  for (const key of Object.keys(DEFAULTS)) {
-    if (Object.hasOwn(next, key)) next[key] = validated[key]
-  }
-  await mkdir(CONFIG_DIR, { recursive: true })
-  const temp = `${CONFIG_FILE}.${process.pid}.${Date.now()}.tmp`
-  await writeFile(temp, JSON.stringify(next, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
-  await rename(temp, CONFIG_FILE)
-  return next
+export function saveConfig(patch) {
+  return queueFileOperation(CONFIG_FILE, async () => {
+    const next = mergeConfigPatch(await readUserConfig(), patch, DEFAULTS, validate)
+    await mkdir(CONFIG_DIR, { recursive: true })
+    await atomicWriteJson(CONFIG_FILE, next)
+    return next
+  })
+}
+
+export async function restoreUserConfig(backupRaw) {
+  return queueFileOperation(CONFIG_FILE, () => atomicWriteText(CONFIG_FILE, backupRaw ?? '{}\n'))
 }
 
 export function redactConfig(config) {

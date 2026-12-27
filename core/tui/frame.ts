@@ -15,6 +15,7 @@ import { t } from '../i18n.ts'
 import { renderTuiPendingRows } from './paste.ts'
 import { questionListHint, questionTypingHint, renderTuiQuestionRows } from './question.ts'
 import { renderTuiTabBar, tuiTabBarRows, tuiTabSpans } from './tabs.ts'
+import { fitTuiWelcomeRows } from './welcome.ts'
 
 export const SCROLL_GUTTER = 2
 
@@ -194,6 +195,13 @@ function highlightTuiSpan(plain, span, width) {
 
 function renderTuiRow(line, width, span) {
   if (!line) return `${' '.repeat(Math.max(0, width))}${COLORS.reset}`
+  if (line.raw != null) {
+    // 欢迎横幅行自带 ANSI 颜色；未选中时原样输出并按正文宽度补空格。
+    if (!span) {
+      return `${line.raw}${' '.repeat(Math.max(0, width - displayWidth(line.raw)))}${COLORS.reset}`
+    }
+    return `${highlightTuiSpan(clipTuiLine(line.text ?? '', width), span, width)}${COLORS.reset}`
+  }
   if (!line.segments?.length) {
     return `${line.color ?? ''}${highlightTuiSpan(clipTuiLine(line.text, width), span, width)}${COLORS.reset}`
   }
@@ -227,7 +235,9 @@ export function tuiScrollbarLayout(state, now = 0) {
   const popupStart = Math.max(0, Math.min(activeIndex - maxPopup + 1, candidates.length - maxPopup))
   const popup = candidates.slice(popupStart, popupStart + maxPopup)
   const visibleRows = Math.max(1, bodyRows - popup.length - questionRows.length - queueRows.length - docRows.length)
-  const screen = screenRows(state, box.textWidth)
+  const welcome = fitTuiWelcomeRows(state.welcomeRows, Math.max(0, bodyRows - 1))
+  const transcript = screenRows(state, box.textWidth)
+  const screen = welcome.length ? welcome.concat(transcript) : transcript
   const barRows = Math.max(1, visibleRows)
   const geometry = tuiScrollGeometry(
     screen.length,

@@ -1,5 +1,3 @@
-// AI生成
-
 import { mkdtemp, rm, readFile, readdir, readlink, symlink, unlink, writeFile, mkdir, truncate, utimes, appendFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { deflateRawSync } from 'node:zlib'
@@ -265,6 +263,7 @@ import {
   documentRows,
   renderTuiHeader,
   renderTuiWelcome,
+  renderTuiWelcomeRows,
   renderTuiWordmark,
   renderTuiProgressBlock,
   WORDMARK_FULL,
@@ -284,6 +283,7 @@ import {
   COLORS,
   tuiScrollGeometry,
   tuiScrollbarLayout,
+  tuiContentBox,
   tuiSelectionTextFor,
   MAX_POPUP_ROWS,
 } from '../src/tui-render.ts'
@@ -4396,6 +4396,48 @@ await check('gate: an unverified write costs exactly one reminder round and is r
     )
     const actions = events.filter(event => event.event === 'completion_gate').map(event => event.action)
     assert.deepEqual(actions, ['nudge', 'unverified'], '提醒只能给一次，第二次接受但要记成未验证')
+    assert.equal(await readFile(target, 'utf8'), 'ok')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('gate: cron wake skips the completion nudge so the reminder never lands in the task output', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-completion-gate-cron-'))
+  const events = []
+  try {
+    const target = path.join(dir, 'cron-report.txt')
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      wakeReason: 'cron',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+      ledgerSink: (event, data) => events.push({ event, ...data }),
+    })
+    await agent.init()
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'cron-gate-write', name: 'Write', input: { file_path: target, content: 'ok' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '报告已生成' }] },
+    ])
+    await agent.send('生成报告')
+    assert.equal(
+      agent.messages.some(message => typeof message.content === 'string' && message.content.includes(COMPLETION_GATE_NUDGE)),
+      false,
+      '定时任务不该把完成闸门提醒写进会话输出',
+    )
+    const exhausted = agent.messages.some(message =>
+      message.role === 'assistant' &&
+      Array.isArray(message.content) &&
+      message.content.some(block => block?.type === 'text' && block.text === '(mock scenario exhausted)'),
+    )
+    assert.equal(exhausted, false, '跳过提醒后不该为了等证据多请求一次模型')
+    const actions = events.filter(event => event.event === 'completion_gate').map(event => event.action)
+    assert.deepEqual(actions, ['unverified'], '定时任务仍按未验证记账，只是不再发提醒')
     assert.equal(await readFile(target, 'utf8'), 'ok')
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 20 })
@@ -11366,7 +11408,7 @@ async function withFakeTui(fn, options: any = {}) {
   Object.assign(stdout, {
     isTTY: true,
     columns: options.columns ?? 80,
-    rows: 24,
+    rows: options.rows ?? 24,
     write(chunk) {
       writes.push(String(chunk))
       return true
@@ -11399,7 +11441,7 @@ async function withFakeTui(fn, options: any = {}) {
 
   try {
     await waitFor(() => stdin.listenerCount('data') > 0, 'the raw-mode session')
-    await fn({ stdin, stdinCalls, writes, textFrom, waitFor, dir, run })
+    await fn({ stdin, stdout, stdinCalls, writes, textFrom, waitFor, dir, run })
   } finally {
     stdin.emit('data', Buffer.from('\x03'))
     await Promise.race([run, new Promise(resolve => setTimeout(resolve, 1000))])
@@ -12427,6 +12469,143 @@ await check('tui: document mode returns to column zero before repainting', async
     assert.match(bytes, /\r\x1b\[0J/, 'the repaint clears from column zero')
     assert.ok(!/(^|[^\r])\x1b\[0J/.test(bytes), 'no row is cleared from a mid-row column')
   })
+})
+
+// 把 fullscreen 的「定位行 + 清行 + 内容」写入序列重放成当前屏幕，并返回最高写到的行号。
+// 终端会把越界的行压到末行（Windows Terminal 行为），所以这里也按 clamp 记录。
+function replayFullscreenScreen(bytes, rows) {
+  const screen = new Map()
+  let maxRow = 0
+  const hits = [...bytes.matchAll(/\x1b\[(\d+);1H\x1b\[2K/g)]
+  for (let i = 0; i < hits.length; i++) {
+    const row = Number(hits[i][1])
+    maxRow = Math.max(maxRow, row)
+    const start = hits[i].index + hits[i][0].length
+    const end = i + 1 < hits.length ? hits[i + 1].index : bytes.length
+    const text = bytes.slice(start, end).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\s+$/, '')
+    screen.set(Math.min(row, rows), text)
+  }
+  return { screen: Array.from({ length: rows }, (_, i) => screen.get(i + 1) ?? ''), maxRow }
+}
+
+await check('tui: document mode does not paint before the terminal is ready', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tui-doc-ready-'))
+  execFileSync('git', ['init'], { cwd: dir })
+  try {
+    await withFakeTui(async ({ stdout, writes, textFrom, waitFor }) => {
+      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      const bytes = textFrom(0)
+      const initAt = bytes.indexOf('\x1b[?2004h')
+      assert.ok(initAt >= 0, 'raw-mode init marker exists')
+      const before = stripAnsi(bytes.slice(0, initAt))
+      assert.ok(!before.includes('Tips for getting started'), '启动完成前不把欢迎横幅写到主屏')
+      assert.ok(!before.includes('▌'), '启动完成前不把输入框写到主屏')
+      const after = stripAnsi(bytes.slice(initAt))
+      assert.equal(after.match(/Tips for getting started/g)?.length, 1, '清屏后的首帧打印一次欢迎横幅')
+      assert.equal(after.match(/document mode/g)?.length, 1, '提示卡写明 document mode')
+      assert.equal(after.match(/▌ ›/g)?.length, 1, '清屏后的首帧只有一份输入框')
+
+      const sameSize = writes.length
+      stdout.emit('resize')
+      assert.ok(!stripAnsi(textFrom(sameSize)).includes('Tips for getting started'), '尺寸没变的 resize 不重印横幅')
+    }, { dir })
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('tui: fullscreen opens with the welcome banner and a complete input box inside the terminal', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tui-full-ready-'))
+  execFileSync('git', ['init'], { cwd: dir })
+  try {
+    await withFakeTui(async ({ textFrom, waitFor }) => {
+      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      const bytes = textFrom(0)
+      const altAt = bytes.indexOf('\x1b[?1049h')
+      assert.ok(altAt >= 0, 'fullscreen enters the alt screen')
+      assert.ok(!stripAnsi(bytes.slice(0, altAt)).includes('Tips for getting started'), '进入 alt screen 前不把整帧画到主屏')
+      const { screen, maxRow } = replayFullscreenScreen(bytes.slice(altAt), 33)
+      assert.ok(maxRow <= 33, `整帧写入不越过终端高度（最高写到第 ${maxRow} 行）`)
+      const text = screen.join('\n')
+      assert.ok(text.includes('Tips for getting started'), '首帧就有欢迎横幅')
+      assert.ok(text.includes('fullscreen mode'), '提示卡写明 fullscreen mode')
+      assert.ok(screen.some(line => line.includes('█')), '33 行终端显示完整的 GEINI WORK 字标')
+      assert.ok(screen.some(line => line.trim() === '›'), '输入行在画面里')
+      assert.equal(screen.filter(line => /^─+$/.test(line.trim())).length, 3, '头栏分隔线和输入框上下两条线都在')
+    }, { fullscreen: true, dir, rows: 33, columns: 88 })
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('tui: fullscreen resize keeps the banner and input box, and keys or wheel never drop them', async () => {
+  await withFakeTui(async ({ stdin, stdout, writes, textFrom, waitFor }) => {
+    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    const beforeResize = writes.length
+    stdout.columns = 84
+    stdout.rows = 30
+    stdout.emit('resize')
+    await waitFor(() => textFrom(beforeResize).includes('fullscreen mode'), 'the resized frame')
+    const resized = replayFullscreenScreen(textFrom(beforeResize), 30)
+    assert.ok(resized.maxRow <= 30, `resize 后整帧不超过 30 行（最高写到第 ${resized.maxRow} 行）`)
+    assert.ok(resized.screen.join('\n').includes('Tips for getting started'), 'resize 后显示欢迎横幅')
+    assert.ok(resized.screen.some(line => line.trim() === '›'), 'resize 后输入行还在')
+    assert.equal(resized.screen.filter(line => /^─+$/.test(line.trim())).length, 3, 'resize 后输入框上下两条线都在')
+
+    const allFromAlt = () => {
+      const all = textFrom(0)
+      return replayFullscreenScreen(all.slice(all.indexOf('\x1b[?1049h')), 30)
+    }
+    for (const [label, data] of [['Up', '\x1b[A'], ['wheel', '\x1b[<64;10;10M']]) {
+      const mark = writes.length
+      stdin.emit('data', Buffer.from(data))
+      await waitFor(() => textFrom(mark).length > 0, `a redraw after ${label}`)
+      await new Promise(resolve => setTimeout(resolve, 30))
+      const current = allFromAlt()
+      assert.ok(current.maxRow <= 30, `${label} 后不写超过终端高度的行`)
+      assert.ok(current.screen.join('\n').includes('Tips for getting started'), `${label} 后欢迎横幅不消失`)
+      assert.ok(current.screen.some(line => line.trim() === '›'), `${label} 后输入行还在`)
+      assert.equal(current.screen.filter(line => /^─+$/.test(line.trim())).length, 3, `${label} 后输入框两条线都在`)
+    }
+  }, { fullscreen: true, rows: 24, columns: 80 })
+})
+
+await check('tui: fullscreen welcome sails away as the first scrollable block of the transcript', () => {
+  const info = { model: 'm', provider: 'p', mode: 'default', cwd: '/w' }
+  const state = createTuiState()
+  state.width = 80
+  state.height = 24
+  state.welcomeRows = renderTuiWelcomeRows(info, tuiContentBox(80).textWidth, '0.1.0', 'fullscreen')
+  const first = renderTuiFrame(state, info)
+  assert.equal(first.lines.length, 24, 'frame stays exactly terminal height')
+  assert.ok(first.lines.every(line => displayWidth(stripAnsi(line)) === 80), 'every row keeps terminal width')
+  const firstText = first.lines.map(stripAnsi).join('\n')
+  assert.ok(firstText.includes('Tips for getting started'), '24 行终端至少展示提示卡')
+  assert.ok(firstText.includes('fullscreen mode'))
+  assert.ok(first.lines.map(stripAnsi).some(line => line.trim() === '›'), '输入框行还在')
+  assert.equal(first.lines.map(stripAnsi).filter(line => /^─+$/.test(line.trim())).length, 3, '输入框上下两条横线都在')
+
+  appendTuiTranscript(state, 'assistant: short reply\n')
+  const shortText = renderTuiFrame(state, info).lines.map(stripAnsi).join('\n')
+  assert.ok(shortText.includes('short reply'), '短内容仍可见')
+  assert.ok(shortText.includes('Tips for getting started'), '短内容时横幅还在顶部')
+
+  appendTuiTranscript(state, Array.from({ length: 60 }, (_, i) => `line-${i}`).join('\n'))
+  state.bottom = true
+  state.scroll = 0
+  const layout = tuiScrollbarLayout(state)
+  assert.ok(layout.geometry.maxScroll > 0, '转录超出一屏后可滚动')
+  const bottomText = renderTuiFrame(state, info).lines.map(stripAnsi).join('\n')
+  assert.ok(bottomText.includes('line-59'), '贴底看到最新内容')
+  assert.ok(!bottomText.includes('Tips for getting started'), '横幅已经随内容上滚')
+
+  state.bottom = false
+  state.scroll = 0
+  const topText = renderTuiFrame(state, info).lines.map(stripAnsi).join('\n')
+  assert.ok(topText.includes('Tips for getting started'), '滚到顶部能再看欢迎横幅')
+  reduceTuiKey(state, '\x1b[<65;10;10M')
+  assert.equal(state.scroll, 3, '滚轮下滚 3 行')
+  assert.equal(state.bottom, false)
 })
 
 await check('tui: document mode appends settled rows and repaints the tail in place', () => {
@@ -35587,6 +35766,951 @@ await check('mcp trust 开关: REPL/TUI 共用 /mcp trust 命令切换并同步 
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 })
+
+await check('cron: 任务运行中被编辑/新增/删除时，运行回写不覆盖新配置也不复活已删任务', async () => {
+  const { runJobById } = await import('../src/cron.ts')
+  const cronFile = geiniPath('cron.json')
+  const previousRaw = await readFile(cronFile, 'utf8').catch(() => null)
+  const deferred = () => {
+    let resolve
+    const promise = new Promise(r => { resolve = r })
+    return { promise, resolve }
+  }
+  try {
+    await saveCron({ jobs: [] })
+    await addJob({ id: 'cr-race-run', schedule: 'every 1h', prompt: 'old prompt' })
+    await addJob({ id: 'cr-race-del', schedule: 'every 1h', prompt: 'delete me' })
+    const started1 = deferred(), finish1 = deferred()
+    const p1 = runJobById({
+      id: 'cr-race-run',
+      run: async () => { started1.resolve(); await finish1.promise; return 'manual done' },
+    })
+    await started1.promise
+    await updateJob('cr-race-run', { prompt: 'edited while running', name: 'renamed', schedule: 'daily 05:15' })
+    await addJob({ id: 'cr-race-added', schedule: 'every 2h', prompt: 'added during run' })
+    finish1.resolve()
+    await p1
+    let jobs = (await loadCron()).jobs
+    const edited = jobs.find(job => job.id === 'cr-race-run')
+    assert.equal(edited.prompt, 'edited while running', '运行期间的 prompt 编辑不能被旧快照回滚')
+    assert.equal(edited.name, 'renamed')
+    assert.equal(edited.schedule.type, 'daily')
+    assert.equal(edited.lastStatus, 'ok', '本次运行结果仍要如实记录')
+    assert.ok(jobs.some(job => job.id === 'cr-race-added'), '运行期间新增的任务不能被旧快照抹掉')
+
+    const started2 = deferred(), finish2 = deferred()
+    const p2 = runJobById({
+      id: 'cr-race-del',
+      run: async () => { started2.resolve(); await finish2.promise; return 'done' },
+    })
+    await started2.promise
+    await removeJob('cr-race-del')
+    finish2.resolve()
+    await p2
+    assert.equal((await loadCron()).jobs.some(job => job.id === 'cr-race-del'), false, '运行中被删除的任务不能被复活')
+
+    // runDueJobs 路径同理：到点执行期间修改与删除不能被 saveCronChanges 冲掉。
+    const past = Date.now() - 1000
+    await saveCron({
+      jobs: [
+        { id: 'due-edit', schedule: { type: 'every', ms: 3_600_000 }, prompt: 'old', enabled: true, nextRun: past },
+        { id: 'due-del', schedule: { type: 'every', ms: 3_600_000 }, prompt: 'x', enabled: true, nextRun: past },
+      ],
+    })
+    await runDueJobs({
+      run: async (prompt, { job }) => {
+        if (job.id === 'due-edit') {
+          await updateJob('due-edit', { prompt: 'new during due', schedule: 'daily 06:20' })
+          await removeJob('due-del')
+        }
+        return 'due ok'
+      },
+    })
+    jobs = (await loadCron()).jobs
+    assert.equal(jobs.find(job => job.id === 'due-edit')?.prompt, 'new during due')
+    assert.equal(jobs.find(job => job.id === 'due-edit')?.schedule?.time, '06:20', '重排必须按新排期算而不是旧快照')
+    assert.equal(jobs.some(job => job.id === 'due-del'), false)
+  } finally {
+    if (previousRaw === null) await rm(cronFile, { force: true })
+    else await writeFile(cronFile, previousRaw, 'utf8')
+  }
+})
+
+await check('cron: 活进程持有的锁过期破锁不误抢，旧持有者释放不删别人的新锁', async () => {
+  const { runJobById } = await import('../src/cron.ts')
+  const cronFile = geiniPath('cron.json')
+  const previousRaw = await readFile(cronFile, 'utf8').catch(() => null)
+  const deferred = () => {
+    let resolve
+    const promise = new Promise(r => { resolve = r })
+    return { promise, resolve }
+  }
+  try {
+    await saveCron({ jobs: [] })
+    await addJob({ id: 'cr-lock-live', schedule: 'every 1h', prompt: 'long job', turnTimeBudgetMs: 0 })
+    const key = createHash('sha256').update('cr-lock-live').digest('hex').slice(0, 24)
+    const lockFile = geiniPath(`cron-${key}.lock`)
+
+    const started = deferred(), finish = deferred()
+    const p1 = runJobById({
+      id: 'cr-lock-live',
+      run: async () => { started.resolve(); await finish.promise; return 'ok' },
+    })
+    await started.promise
+    // 模拟锁文件 mtime 变老（如系统休眠/时钟回拨/心跳停顿），但持有者进程仍然活着并在跑任务。
+    const oldTime = new Date(Date.now() - 30 * 60_000)
+    await utimes(lockFile, oldTime, oldTime)
+    let bStarted = false
+    const p2 = runJobById({
+      id: 'cr-lock-live',
+      run: async () => { bStarted = true; return 'second' },
+    })
+    const p2Outcome = await p2.then(value => ({ ok: true, value }), error => ({ ok: false, error: error.message }))
+    assert.equal(p2Outcome.ok, false, `持有者进程仍存活时不允许破锁并发重跑（实际：${JSON.stringify(p2Outcome)}）`)
+    assert.equal(bStarted, false)
+
+    // 模拟外部持有者已接管锁文件（写入了新 token）：A 结束时绝不能把 B 的锁删掉。
+    const foreign = JSON.stringify({ id: 'cr-lock-live', pid: process.pid + 99999, token: 'foreign-owner', startedAt: Date.now() })
+    await writeFile(lockFile, foreign, 'utf8')
+    finish.resolve()
+    await p1
+    assert.equal(JSON.parse(await readFile(lockFile, 'utf8')).token, 'foreign-owner', '旧持有者 release 删除了新持有者的锁')
+    await rm(lockFile, { force: true })
+  } finally {
+    await rm(geiniPath(`cron-${createHash('sha256').update('cr-lock-live').digest('hex').slice(0, 24)}.lock`), { force: true })
+    if (previousRaw === null) await rm(cronFile, { force: true })
+    else await writeFile(cronFile, previousRaw, 'utf8')
+  }
+})
+
+await check('cron: 预算/停滞等非正常收尾与被准入闸拦截必须记为失败并给出失败退出码', async () => {
+  const { runJobById } = await import('../src/cron.ts')
+  const { createCronRunner } = await import('../src/cron-runner.ts')
+  const cronFile = geiniPath('cron.json')
+  const previousRaw = await readFile(cronFile, 'utf8').catch(() => null)
+  const jobCwd = await mkdtemp(path.join(tmpdir(), 'geini-cron-outcome-'))
+  const config = {
+    provider: 'openai', baseUrl: 'http://127.0.0.1:1', model: 'mock-model', apiKey: 'sk-synthetic', mock: true, permissionMode: 'default',
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const runner = createCronRunner({
+    getConfig: () => config, getRuntime: () => runtime, cwd: jobCwd,
+    output: () => {}, rawOutput: () => {}, errOutput: () => {},
+  })
+  const originalSend = Agent.prototype.send
+  try {
+    await saveCron({ jobs: [] })
+    await addJob({ id: 'cron-budget-fail', schedule: 'every 1h', prompt: 'x', cwd: jobCwd })
+
+    Agent.prototype.send = async function () {
+      this.lastTurn = { status: 'completed', endReason: 'budget' }
+      return this.messages
+    }
+    await assert.rejects(() => runJobById({ id: 'cron-budget-fail', run: runner }), /budget/, '预算撞墙收尾不能报成功')
+    let job = (await loadCron()).jobs.find(item => item.id === 'cron-budget-fail')
+    assert.equal(job.lastStatus, 'failed')
+    assert.match(job.lastError, /budget/)
+
+    Agent.prototype.send = async function () {
+      this.lastTurn = { status: 'paused', endReason: 'breaker_paused' }
+      return { blocked: true, reason: 'breaker paused for test' }
+    }
+    await assert.rejects(() => runJobById({ id: 'cron-budget-fail', run: runner }), /breaker paused/, '准入闸拦截不能作为普通文本当成 ok')
+    job = (await loadCron()).jobs.find(item => item.id === 'cron-budget-fail')
+    assert.equal(job.lastStatus, 'failed')
+    assert.match(job.lastError, /breaker paused/)
+  } finally {
+    Agent.prototype.send = originalSend
+    if (previousRaw === null) await rm(cronFile, { force: true })
+    else await writeFile(cronFile, previousRaw, 'utf8')
+    await rm(jobCwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('cron: every 0s 与非法 at 全层拒绝，过去 at 在用户创建入口拒绝而底层保留立即到期补跑', async () => {
+  const { readFile } = await import('node:fs/promises')
+  assert.throws(() => normalizeSchedule('every 0s'), /大于 0|> 0|间隔/)
+  assert.throws(() => normalizeSchedule('every 0ms'), /大于 0|> 0|间隔/)
+  assert.throws(() => normalizeSchedule('at not-a-real-date'), /无效|不合法|格式/)
+
+  // 底层 addJob 保留 past-at 立即可到期语义（run-due 补跑与长任务测试依赖），不当成格式错误拦死；
+  // 已过期的历史任务只改名称/禁用也不卡住。
+  await saveCron({ jobs: [] })
+  const immediateDue = await addJob({ id: 'immediate-due-seed', schedule: 'at 2020-01-01T00:00:00Z', prompt: 'due now' })
+  assert.equal(immediateDue.nextRun, Date.parse('2020-01-01T00:00:00Z'))
+  const renamed = await updateJob('immediate-due-seed', { name: 'just rename' })
+  assert.equal(renamed.name, 'just rename')
+  await saveCron({ jobs: [] })
+
+  // 用户 CLI 创建入口：过去时间报错退出非 0 且不写入任务；未来时间正常写入。
+  const isolatedHome = await mkdtemp(path.join(tmpdir(), 'geini-cron-at-home-'))
+  try {
+    const cronEnv = { ...process.env, GEINI_HOME: isolatedHome, GEINI_CONFIG_FILE: path.join(isolatedHome, 'config.json') }
+    const cronCli = (...args) => spawnSync(process.execPath, [path.join(import.meta.dirname, '..', 'bin', 'geini.ts'), 'cron', ...args], { env: cronEnv, encoding: 'utf8', timeout: 30_000 })
+    const pastAdd = cronCli('add', '--id', 'past-reject', '--schedule', 'at 2020-01-01T00:00:00Z', '--prompt', 'past')
+    assert.notEqual(pastAdd.status, 0, 'CLI cron add 过去 at 必须非零退出')
+    assert.match(`${pastAdd.stdout}${pastAdd.stderr}`, /过去|未来/)
+    await assert.rejects(() => readFile(path.join(isolatedHome, 'cron.json'), 'utf8'))
+    const future = new Date(Date.now() + 3_600_000).toISOString()
+    const okAdd = cronCli('add', '--id', 'future-ok', '--schedule', `at ${future}`, '--prompt', 'future ok')
+    assert.equal(okAdd.status, 0, `未来 at 应可创建：${okAdd.stderr}`)
+  } finally {
+    await rm(isolatedHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('cron: CLI run-due 在任务失败时退出码非 0、profile-refresh 未刷新不记 ok，busy 不误报 failed', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-cron-cli-fail-'))
+  const home = path.join(base, 'home')
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
+  const configFile = path.join(home, 'config.json')
+  await mkdir(home, { recursive: true })
+  await writeFile(configFile, JSON.stringify({ permissionMode: 'default', mock: true, model: 'mock', provider: 'openai' }), 'utf8')
+  const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: configFile }
+  const run = (...args) => {
+    const result = spawnSync(process.execPath, [bin, ...args], { env, cwd: base, encoding: 'utf8', timeout: 60_000 })
+    return { status: result.status, out: `${result.stdout ?? ''}${result.stderr ?? ''}` }
+  }
+  try {
+    // 没给 bypass 授权的 bypassPermissions 任务：执行器必抛错，run-due 应如实非零退出。
+    assert.equal(run('cron', 'add', '--id', 'no-grant', '--schedule', 'every 1h', '--prompt', 'x', '--mode', 'bypassPermissions').status, 0)
+    await writeFile(path.join(home, 'cron.json'), JSON.stringify({
+      jobs: [{
+        id: 'no-grant', schedule: { type: 'every', ms: 3_600_000 }, prompt: 'x', enabled: true, nextRun: Date.now() - 1000,
+        permissionMode: 'bypassPermissions',
+      }],
+    }), 'utf8')
+    const dueFailed = run('cron', 'run-due')
+    assert.notEqual(dueFailed.status, 0, `run-due 有任务执行失败却退出 0：${dueFailed.out}`)
+    assert.match(dueFailed.out, /失败|failed/)
+    const afterDue = JSON.parse(await readFile(path.join(home, 'cron.json'), 'utf8'))
+    assert.equal(afterDue.jobs[0].lastStatus, 'failed')
+
+    // profile-refresh 在 USER.md 不存在时不该报 lastStatus ok、不该退出 0。
+    assert.equal(run('cron', 'add', '--id', 'prof', '--schedule', 'daily 03:00', '--kind', 'profile-refresh').status, 0)
+    const profRun = run('cron', 'run', 'prof')
+    assert.notEqual(profRun.status, 0, `USER.md 缺失时 profile-refresh 不应报成功：${profRun.out}`)
+    const afterProf = JSON.parse(await readFile(path.join(home, 'cron.json'), 'utf8'))
+    assert.equal(afterProf.jobs.find(j => j.id === 'prof').lastStatus, 'failed')
+
+    // 锁被占时手动 run 撞车报“正在运行”，run-due 遇 busy 入队不得把入队文案写成 failed。
+    const lockKey = createHash('sha256').update('no-grant').digest('hex').slice(0, 24)
+    await writeFile(path.join(home, `cron-${lockKey}.lock`), JSON.stringify({ id: 'no-grant', pid: process.pid, startedAt: Date.now() }), 'utf8')
+    await writeFile(path.join(home, 'cron.json'), JSON.stringify({
+      jobs: [{
+        id: 'no-grant', schedule: { type: 'every', ms: 3_600_000 }, prompt: 'x', enabled: true, nextRun: Date.now() - 1000,
+        permissionMode: 'bypassPermissions',
+      }],
+    }), 'utf8')
+    const busyDue = run('cron', 'run-due')
+    assert.match(busyDue.out, /入队|正在运行|排队/)
+    assert.doesNotMatch(busyDue.out, /\[cron no-grant\] failed/)
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('acp http: 并发上限 429、客户端断连触发任务中止、关闭清理 active_runs', async () => {
+  const runtime = await createRuntime({ cwd: root, enableMcp: false })
+  const server: any = await createAcpServer({ cwd: root, config: { model: 'mock', mock: true }, runtime, mode: 'default' })
+  const originalSend = Agent.prototype.send
+  const originalAbort = Agent.prototype.abort
+  const gates = []
+  let aborts = 0
+  try {
+    Agent.prototype.send = function () {
+      let release
+      const gate = new Promise(r => { release = r })
+      gates.push({ release, signal: this.signal })
+      return gate.then(() => [])
+    }
+    Agent.prototype.abort = function () { aborts += 1; return originalAbort.apply(this, arguments) }
+    const controllers = Array.from({ length: 4 }, () => new AbortController())
+    const fetches = controllers.map(c => fetch(`${server.url}/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: 'slow', stream: false }),
+      signal: c.signal,
+    }).catch(() => null))
+    const deadline = Date.now() + 10_000
+    while (gates.length < 4 && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+    assert.equal(gates.length, 4, '前 4 个并发请求都应进入执行')
+    const fifth = await fetch(`${server.url}/runs`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ input: 'overflow' }),
+    })
+    assert.equal(fifth.status, 429)
+    controllers[0].abort()
+    const untilAbort = Date.now() + 5_000
+    while (aborts === 0 && Date.now() < untilAbort) await new Promise(r => setTimeout(r, 20))
+    assert.ok(aborts >= 1, 'HTTP 客户端断连必须中止正在运行的 agent')
+    for (const g of gates) g.release()
+    await Promise.allSettled(fetches)
+    const untilIdle = Date.now() + 5_000
+    while (Date.now() < untilIdle) {
+      const health: any = await (await fetch(`${server.url}/health`)).json()
+      if (health.active_runs === 0) break
+      await new Promise(r => setTimeout(r, 30))
+    }
+    assert.equal((await (await fetch(`${server.url}/health`)).json()).active_runs, 0)
+  } finally {
+    Agent.prototype.send = originalSend
+    Agent.prototype.abort = originalAbort
+    await server.close()
+    await shutdownRuntime(runtime)
+  }
+})
+
+await check('acp stdio: session/cancel 能取消同批刚入队的 prompt 和等待权限的运行', async () => {
+  const { spawn: spawnChild } = await import('node:child_process')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-acp-cancel-'))
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
+  const home = path.join(dir, 'home')
+  await mkdir(home, { recursive: true })
+  const env = { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json'), GEINI_MOCK_SCRIPT: path.join(dir, 'mock.json') }
+  await writeFile(env.GEINI_MOCK_SCRIPT, JSON.stringify([
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: path.join(dir, 'x.txt'), content: 'x' } }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'should not finish write' }] },
+  ]), 'utf8')
+  const child = spawnChild(process.execPath, [bin, 'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins'], {
+    cwd: dir, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+  })
+  child.stderr.resume()
+  let buffer = ''
+  const messages = []
+  const waiters = []
+  let autoRejectPerm = true
+  child.stdout.on('data', chunk => {
+    buffer += chunk.toString('utf8')
+    const parts = buffer.split(/\r?\n/)
+    buffer = parts.pop()
+    for (const line of parts) {
+      const t = line.trim()
+      if (!t) continue
+      let parsed = null
+      try { parsed = JSON.parse(t) } catch { /* 非 JSON 噪声忽略 */ }
+      if (parsed) {
+        if (parsed.method === 'session/request_permission' && autoRejectPerm) {
+          child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: parsed.id, result: { outcome: { outcome: 'selected', optionId: 'reject' } } })}\n`)
+        }
+        messages.push(parsed)
+        for (const w of [...waiters]) {
+          if (w.predicate(parsed)) { clearTimeout(w.timer); waiters.splice(waiters.indexOf(w), 1); w.resolve(parsed) }
+        }
+      }
+    }
+  })
+  const nextMessage = (predicate, ms = 10_000) => {
+    const found = messages.find(predicate)
+    if (found) return Promise.resolve(found)
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`等待 ACP 消息超时，最近收到：${JSON.stringify(messages.slice(-4)).slice(0, 500)}`)), ms)
+      waiters.push({ predicate, resolve, timer })
+    })
+  }
+  try {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })}\n`)
+    await nextMessage(m => m.id === 1)
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: dir } })}\n`)
+    const created: any = await nextMessage(m => m.id === 2)
+    const sessionId = created.result.sessionId
+
+    // 同一 chunk 连续写入 prompt(id=3) 与 session/cancel：readline 同 tick 派发所有 line 后才轮到微任务，
+    // run 回调里的 state.cancelled=false 会把这次取消抹掉。
+    const immediateCancel = JSON.stringify({ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId } })
+    const p1 = JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: 'run queued' }] } })
+    child.stdin.write(`${p1}\n${immediateCancel}\n`)
+    const r3: any = await nextMessage(m => m.id === 3)
+    assert.equal(r3.result?.stopReason, 'cancelled', `同批到达的取消被忽略：${JSON.stringify(r3)}`)
+
+    // 再来一次 prompt，它在权限确认（session/request_permission）上挂起时不回复权限、只发 session/cancel：
+    // 取消必须同时释放挂起的权限请求，让 prompt 尽快以 cancelled 收尾而不是等 120s。
+    messages.length = 0
+    autoRejectPerm = false
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'session/prompt', params: { sessionId, prompt: [{ type: 'text', text: 'need perm' }] } })}\n`)
+    await nextMessage(m => m.method === 'session/request_permission', 10_000)
+    child.stdin.write(`${immediateCancel}\n`)
+    const r4: any = await nextMessage(m => m.id === 4, 5_000)
+    assert.equal(r4.result?.stopReason, 'cancelled', `权限挂起期间取消未能及时收尾：${JSON.stringify(r4)}`)
+  } finally {
+    try { child.kill('SIGKILL') } catch { /* 已退出 */ }
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('acp stdio: 分帧/坏行/通知不响应/未实现方法报错/EOF 退出且子进程干净收尾', async () => {
+  const { spawn: spawnChild } = await import('node:child_process')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-acp-frame-'))
+  const home = path.join(dir, 'home')
+  await mkdir(home, { recursive: true })
+  const bin = path.join(import.meta.dirname, '..', 'bin', 'geini.ts')
+  const child = spawnChild(process.execPath, [bin, 'acp', 'stdio', '--mock', '--no-mcp', '--no-plugins'], {
+    cwd: dir, env: { ...process.env, GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') },
+    stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+  })
+  child.stderr.resume()
+  const lines = []
+  let buf = ''
+  child.stdout.on('data', chunk => {
+    buf += chunk.toString('utf8')
+    const parts = buf.split(/\r?\n/)
+    buf = parts.pop()
+    for (const line of parts) { try { lines.push(JSON.parse(line)) } catch { /* 非 JSON 忽略 */ } }
+  })
+  const waitId = async (id, ms = 10_000) => {
+    const until = Date.now() + ms
+    while (Date.now() < until) {
+      const found = lines.find(m => m.id === id)
+      if (found) return found
+      await new Promise(r => setTimeout(r, 20))
+    }
+    throw new Error(`未收到 id=${id} 的响应，收到：${JSON.stringify(lines)}`)
+  }
+  try {
+    const initLine = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+    // 拆成两段碎片 + 非 JSON 噪声 + 无 id 未知通知（通知绝不应收到响应）。
+    child.stdin.write(initLine.slice(0, 17))
+    child.stdin.write(`${initLine.slice(17)}\r\nthis is not json\n\n{"jsonrpc":"2.0","method":"notifications/initialized"}\n`)
+    const initRes: any = await waitId(1)
+    assert.equal(initRes.jsonrpc, '2.0')
+    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 88, method: 'geini/unknown_extension', params: {} })}\n`)
+    const extRes: any = await waitId(88)
+    assert.equal(extRes.error?.code, -32601, '未实现扩展方法必须立即返回 JSON-RPC 错误而不是挂起')
+    assert.equal(lines.filter(m => m.id === undefined && m.result !== undefined).length, 0, '无 id 通知不应产生响应')
+    const exitPromise = new Promise(resolve => child.once('exit', code => resolve(code)))
+    child.stdin.end()
+    assert.equal(await Promise.race([exitPromise, new Promise((_, rej) => setTimeout(() => rej(new Error('EOF 后子进程未在 10s 内退出')), 10_000))]), 0)
+  } finally {
+    try { child.kill('SIGKILL') } catch { /* 已退出 */ }
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('acp runners: Windows .cmd 路径含空格与 shell 元字符参数原样传递，不发生命令注入', async () => {
+  if (process.platform !== 'win32') return
+  const { spawnRunner } = await import('../src/acp-stdio-client.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini acp space-'))
+  const script = path.join(dir, 'dump argv.cjs')
+  await writeFile(script, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))', 'utf8')
+  const cmdFile = path.join(dir, 'my runner.cmd')
+  await writeFile(cmdFile, `@echo off\r\nnode "${path.join(import.meta.dirname, '..', 'bin', 'geini.ts')}" acp stdio --mock --no-mcp --no-plugins %*\r\n`, 'utf8')
+  try {
+    const homeDir = path.join(dir, 'home')
+    await mkdir(homeDir, { recursive: true })
+    await writeFile(path.join(homeDir, 'config.json'), '{}', 'utf8')
+    const acpResult = await runAcpRunner({
+      name: 'space-cmd', command: cmdFile, args: [], cwd: dir, timeoutMs: 60_000,
+      env: { GEINI_HOME: homeDir, GEINI_CONFIG_FILE: path.join(homeDir, 'config.json') },
+    }, 'hello')
+    assert.match(acpResult.text, /Offline run complete/)
+
+    const dumpCmd = path.join(dir, 'argv runner.cmd')
+    await writeFile(dumpCmd, `@echo off\r\nnode "${script}" %*\r\n`, 'utf8')
+    assert.equal(typeof spawnRunner, 'function', 'spawnRunner 未导出或不存在')
+    const child = spawnRunner(dumpCmd, ['hello world', 'a&echo PWNED'], { cwd: dir, env: {} })
+    let out = ''
+    child.stdout.on('data', d => (out += d))
+    child.stderr.on('data', d => (out += d))
+    const code = await new Promise(resolve => child.once('close', resolve))
+    assert.equal(code, 0, `.cmd 启动失败：${out}`)
+    const argv = JSON.parse(out.trim())
+    assert.deepEqual(argv, ['hello world', 'a&echo PWNED'], 'args 被 shell 拆解或路径中的空格导致解析错位')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('acp runners: 请求超时立即终止整个进程树；子进程提前退出立即报错而不是挂满超时', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-acp-tree-'))
+  const pidFile = path.join(dir, 'grandchild.pid')
+  const runnerScript = path.join(dir, 'fake-runner.mjs')
+  await writeFile(runnerScript, `
+import { spawn } from 'node:child_process'
+import readline from 'node:readline'
+import { writeFileSync } from 'node:fs'
+const grand = spawn(process.execPath, ['-e', 'setInterval(() => {}, 100000)'], { stdio: 'ignore', windowsHide: true })
+writeFileSync(process.env.GRANDCHILD_PID_FILE, String(grand.pid))
+process.stdin.resume()
+readline.createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line)
+  const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n')
+  if (msg.method === 'initialize') send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentInfo: { name: 'fake' } } })
+  else if (msg.method === 'session/new') send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 's1' } })
+})
+`, 'utf8')
+  const exitScript = path.join(dir, 'exit-runner.mjs')
+  await writeFile(exitScript, `
+process.stderr.write('api_key=sk-syntheticABCDEFGHIJKLMNOP123456\\n')
+process.exit(7)
+`, 'utf8')
+  const alive = pid => {
+    try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' }
+  }
+  const killByPid = pid => {
+    if (!pid || !alive(pid)) return
+    try {
+      spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { stdio: 'ignore' })
+    } catch { try { process.kill(pid, 'SIGKILL') } catch { /* 已退出 */ } }
+  }
+  let grandPid = null
+  let client = null
+  try {
+    client = new AcpRunnerClient({
+      name: 'hanging', command: process.execPath, args: [runnerScript],
+      env: { GRANDCHILD_PID_FILE: pidFile }, cwd: dir, timeoutMs: 1_500,
+    })
+    await client.start()
+    await client.run('hang forever', { timeoutMs: 600 }).then(() => { throw new Error('本应超时') }, () => {})
+    grandPid = Number(await readFile(pidFile, 'utf8'))
+    const parentPid = client.child.pid
+    // 超时报错返回后，进程树应当已经被终止（最多给 OS 极短回收窗口）。
+    const until = Date.now() + 2_500
+    while ((alive(parentPid) || alive(grandPid)) && Date.now() < until) await new Promise(r => setTimeout(r, 50))
+    assert.equal(alive(parentPid), false, `超时后 runner 主进程仍存活 pid=${parentPid}`)
+    assert.equal(alive(grandPid), false, `超时后孙进程泄漏仍存活 pid=${grandPid}`)
+
+    // 子进程启动即退出（退出码 7）且 stderr 含密钥：pending initialize 应立即报错且脱敏。
+    const startTime = Date.now()
+    const exitClient = new AcpRunnerClient({
+      name: 'exit-early', command: process.execPath, args: [exitScript],
+      cwd: dir, timeoutMs: 60_000,
+    })
+    let earlyError = null
+    await exitClient.start().catch(e => { earlyError = e })
+    await exitClient.close()
+    assert.ok(earlyError, '子进程提前退出应当报错')
+    assert.ok(Date.now() - startTime < 8_000, `子进程已退出却挂满超时（耗时 ${Date.now() - startTime}ms）`)
+    assert.match(earlyError.message, /退出码 7|提前退出|进程/)
+    assert.doesNotMatch(earlyError.message, /sk-syntheticABCDEFGHIJKLMNOP123456/, 'stderr 密钥泄漏进错误消息')
+    assert.doesNotMatch(earlyError.stderr ?? '', /sk-syntheticABCDEFGHIJKLMNOP123456/, 'stderr 密钥泄漏进 error.stderr')
+
+    // JSON-RPC error.data 里的密钥也不能原样进 message。
+    const rpcErrScript = path.join(dir, 'rpc-err.mjs')
+    await writeFile(rpcErrScript, `
+import readline from 'node:readline'
+process.stdin.resume()
+readline.createInterface({ input: process.stdin }).on('line', l => {
+  const m = JSON.parse(l)
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: 'auth failed', data: 'credential sk-dataSecret1234567890abcdef' } }) + '\\n')
+})
+`, 'utf8')
+    const rpcClient = new AcpRunnerClient({ name: 'rpc-err', command: process.execPath, args: [rpcErrScript], cwd: dir, timeoutMs: 10_000 })
+    await rpcClient.start().catch(e => { earlyError = e })
+    await rpcClient.close()
+    assert.doesNotMatch(earlyError.message, /sk-dataSecret1234567890abcdef/, 'error.data 密钥泄漏进错误消息')
+  } finally {
+    if (client) await client.close().catch(() => {})
+    if (grandPid) killByPid(grandPid)
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('acp runners: autoApprove 只批准 allow_once，绝不连坐选择 allow_always', () => {
+  const trust = new AcpRunnerClient({ command: 'x', autoApprove: true })
+  const mixed = trust.permissionOutcome({
+    options: [
+      { optionId: 'always', kind: 'allow_always' },
+      { optionId: 'once', kind: 'allow_once' },
+      { optionId: 'reject', kind: 'reject_once' },
+    ],
+  })
+  assert.deepEqual(mixed, { outcome: 'selected', optionId: 'once' })
+  const onlyAlways = trust.permissionOutcome({
+    options: [
+      { optionId: 'always', kind: 'allow_always' },
+      { optionId: 'reject', kind: 'reject_once' },
+    ],
+  })
+  assert.deepEqual(onlyAlways, { outcome: 'selected', optionId: 'reject' }, '只有 allow_always 时必须拒绝，不替用户授予持久权限')
+})
+
+await check('acp runners: __proto__ 名称写入不丢、并发 remove 不丢更新', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-acp-cfg-'))
+  const file = path.join(dir, 'acp_runners.json')
+  try {
+    await saveAcpRunners([{ name: '__proto__', command: 'x' }], { file })
+    const parsed = JSON.parse(await readFile(file, 'utf8'))
+    assert.ok(Object.hasOwn(parsed.runners, '__proto__'), '__proto__ runner 被写进对象原型而丢失')
+
+    await saveAcpRunners(Array.from({ length: 8 }, (_, i) => ({ name: `r${i}`, command: 'x' })), { file })
+    await Promise.all(Array.from({ length: 8 }, (_, i) => removeAcpRunner(`r${i}`, { file })))
+    const after = JSON.parse(await readFile(file, 'utf8'))
+    assert.deepEqual(Object.keys(after.runners), [], `并发删除互相覆盖导致漏删：${JSON.stringify(Object.keys(after.runners))}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await (async () => {
+  const { spawnSync } = await import('node:child_process')
+  const { existsSync, readFileSync, copyFileSync, readdirSync, statSync } = await import('node:fs')
+  const repoRoot = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
+  const baseEnv = extra => {
+    const env = { ...process.env }
+    for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEINI_API_KEY', 'DEEPSEEK_API_KEY']) delete env[key]
+    return {
+      ...env,
+      OPENAI_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      GEINI_API_KEY: '',
+      DEEPSEEK_API_KEY: '',
+      GEINI_BASE_URL: 'http://127.0.0.1:9/v1',
+      HTTP_PROXY: '',
+      HTTPS_PROXY: '',
+      http_proxy: '',
+      https_proxy: '',
+      NO_PROXY: '*',
+      ...extra,
+    }
+  }
+  const runNodeCli = (args, cwd, env, opts: any = {}) =>
+    spawnSync(process.execPath, args, {
+      cwd,
+      env,
+      encoding: 'utf8',
+      timeout: opts.timeout ?? 60_000,
+      windowsHide: true,
+      maxBuffer: 16 * 1024 * 1024,
+    })
+
+  await check('startup: --version、version、policy、dataset、skill、profile 纯本地命令免模型免 rg 准备', async () => {
+    const { resolveNodeCommand } = await import('../src/node-runtime.ts')
+    assert.equal(resolveNodeCommand({ isBun: false, execPath: '/usr/bin/node' }), '/usr/bin/node')
+    assert.equal(resolveNodeCommand({ isBun: true, env: { GEINI_NODE: 'D:\\node.exe' } }), 'D:\\node.exe')
+    assert.equal(
+      resolveNodeCommand({ isBun: true, env: {}, locate: () => ['C:\\nodejs\\node.cmd', 'C:\\Program Files\\nodejs\\node.exe'] }),
+      'C:\\Program Files\\nodejs\\node.exe',
+    )
+    const { needsRg, needsModelConfig } = await import('../start.ts')
+    for (const argv of [['--version'], ['version'], ['version', 'check'], ['policy', 'check'], ['dataset', 'export'], ['skill'], ['profile']]) {
+      assert.equal(needsModelConfig(argv), false, `start.ts 不应要求 ${argv.join(' ')} 先有模型配置`)
+      assert.equal(needsRg(argv), false, `start.ts 不应为 ${argv.join(' ')} 准备 ripgrep`)
+    }
+    const base = await mkdtemp(path.join(tmpdir(), 'b18 start offline-'))
+    try {
+      const home = path.join(base, 'gh')
+      const env = baseEnv({ GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') })
+      const r = runNodeCli([path.join(repoRoot, 'start.ts'), '--version', '--no-install'], base, env)
+      assert.equal(r.status, 0, `start.ts --version 非交互无模型配置应直接输出：${r.stderr}\n${r.stdout}`)
+      assert.match(r.stdout, /geini work \d+\.\d+\.\d+/, '--version 应输出完整版本号')
+      assert.ok(!r.stdout.includes('首次运行需要配置模型'), '不应进入交互式配置向导')
+    } finally {
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('config: saveConfig 并发写不撞临时文件不丢字段，extraBody 非 JSON 对象拒绝', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'b18-config-'))
+    try {
+      const home = path.join(base, 'gh')
+      const configFile = path.join(home, 'config.json')
+      const script = [
+        `const m = await import(${JSON.stringify(pathToFileURL(path.join(repoRoot, 'src/config.ts')).href)})`,
+        `await m.saveConfig({ model: 'seed' })`,
+        `await Promise.all(Array.from({ length: 12 }, (_, i) => m.saveConfig({ maxContextTokens: 100000 + i * 1000 })))`,
+        `await Promise.all([m.saveConfig({ model: 'merged-a' }), m.saveConfig({ maxContextTokens: 54321 })])`,
+        `const onDisk = JSON.parse(await (await import('node:fs/promises')).readFile(${JSON.stringify(configFile)}, 'utf8'))`,
+        `if (onDisk.maxContextTokens !== 54321 || onDisk.model !== 'merged-a') throw new Error('并发 RMW 丢字段: ' + JSON.stringify({ model: onDisk.model, max: onDisk.maxContextTokens }))`,
+      ].join('\n')
+      const run = runNodeCli(['--input-type=module', '-e', script], base, baseEnv({
+        GEINI_HOME: home,
+        GEINI_CONFIG_FILE: configFile,
+      }))
+      assert.equal(run.status, 0, `并发 saveConfig 应全部成功且不丢字段：\n${run.stderr}\n${run.stdout}`)
+
+      const bad = runNodeCli([path.join(repoRoot, 'bin/geini.ts'), 'config', '--set', 'extraBody={broken'], base, baseEnv({
+        GEINI_HOME: home,
+        GEINI_CONFIG_FILE: configFile,
+      }))
+      assert.notEqual(bad.status, 0, 'extraBody={broken 必须拒绝退出（非 0），不能静默把字符串写进 config.json')
+      assert.match(`${bad.stderr}${bad.stdout}`, /extraBody/)
+      const afterBad = JSON.parse(readFileSync(configFile, 'utf8'))
+      assert.equal(afterBad.extraBody, undefined, '失败的 extraBody 修改不能污染 config.json')
+
+      const good = runNodeCli([path.join(repoRoot, 'bin/geini.ts'), 'config', '--set', 'extraBody={"top_k":20}'], base, baseEnv({
+        GEINI_HOME: home,
+        GEINI_CONFIG_FILE: configFile,
+      }))
+      assert.equal(good.status, 0, `合法 extraBody JSON 对象应允许：${good.stderr}`)
+      assert.deepEqual(JSON.parse(readFileSync(configFile, 'utf8')).extraBody, { top_k: 20 })
+    } finally {
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('config: models.json 同步失败回滚 config.json 且不提前打印已保存', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'b18-config-rollback-'))
+    try {
+      const home = path.join(base, 'gh')
+      const configFile = path.join(home, 'config.json')
+      const modelsFile = path.join(home, 'models.json')
+      const env = baseEnv({ GEINI_HOME: home, GEINI_CONFIG_FILE: configFile })
+      const seed = runNodeCli([path.join(repoRoot, 'bin/geini.ts'), 'config', '--set', 'model=seed-model-abc'], base, env)
+      assert.equal(seed.status, 0, `预置配置失败：${seed.stderr}`)
+      await writeFile(modelsFile, '{ broken json', 'utf8')
+
+      const run = runNodeCli([path.join(repoRoot, 'bin/geini.ts'), 'config', '--set', 'model=should-rollback'], base, env)
+      assert.notEqual(run.status, 0, 'models.json 损坏导致同步失败时命令必须非零退出')
+      assert.ok(!run.stdout.includes('Set configuration in'), `失败前已打印成功文案（误导用户）：\n${run.stdout}`)
+      assert.match(`${run.stderr}${run.stdout}`, /已回滚|回滚/, '错误信息应说明已回滚 config.json')
+      const onDisk = JSON.parse(readFileSync(configFile, 'utf8'))
+      assert.equal(onDisk.model, 'seed-model-abc', `同步失败应回滚 config.json 的 model，实际为 ${onDisk.model}`)
+    } finally {
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('sdk: createHostAgent 并发 send 串行不交叉消息，close 幂等且关闭后拒绝 send', async () => {
+    const base = await mkdtemp(path.join(tmpdir(), 'b18-sdk-'))
+    const repoHome = process.env.GEINI_HOME
+    const repoConfig = process.env.GEINI_CONFIG_FILE
+    process.env.GEINI_HOME = path.join(base, 'home')
+    process.env.GEINI_CONFIG_FILE = path.join(base, 'home', 'config.json')
+    let host = null
+    try {
+      host = await sdk.createHostAgent({
+        cwd: base,
+        config: { mock: true, model: 'mock', provider: 'openai', permissionMode: 'default' },
+        output: () => {},
+        rawOutput: () => {},
+        enableMcp: false,
+        enablePlugins: false,
+      })
+      await Promise.all([host.send('first-sdk-marker-xyz'), host.send('second-sdk-marker-xyz')])
+      const msgs = host.agent.messages
+      const u1 = msgs.findIndex(m => m.role === 'user' && JSON.stringify(m.content).includes('first-sdk-marker-xyz'))
+      const u2 = msgs.findIndex(m => m.role === 'user' && JSON.stringify(m.content).includes('second-sdk-marker-xyz'))
+      assert.ok(u1 >= 0 && u2 > u1, `并发 send 必须保持 FIFO 顺序：u1=${u1}, u2=${u2}`)
+      assert.ok(
+        msgs.slice(u1 + 1, u2).some(m => m.role === 'assistant'),
+        '第二轮 send 的用户消息必须在第一轮 assistant 回复之后才进入会话历史',
+      )
+      const closedHost = host
+      host = null
+      await closedHost.close()
+      await closedHost.close()
+      await assert.rejects(() => closedHost.send('after-close-prompt'), /已关闭|closed/i, 'close() 后再 send 应明确拒绝而不是对已拆资源继续跑')
+    } finally {
+      if (host) await host.close().catch(() => {})
+      if (repoHome === undefined) delete process.env.GEINI_HOME
+      else process.env.GEINI_HOME = repoHome
+      if (repoConfig === undefined) delete process.env.GEINI_CONFIG_FILE
+      else process.env.GEINI_CONFIG_FILE = repoConfig
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('install: Windows isWritableDir 真实写入探测识别 ACL 拒绝写的目录且不残留探测文件', async () => {
+    if (process.platform !== 'win32') return
+    const base = await mkdtemp(path.join(tmpdir(), 'b18-install-write-'))
+    const denied = path.join(base, 'denied')
+    const open = path.join(base, 'open')
+    await mkdir(denied)
+    await mkdir(open)
+    let deniedApplied = false
+    let principal = ''
+    try {
+      principal = spawnSync('whoami.exe', [], { encoding: 'utf8', windowsHide: true }).stdout.trim()
+      const ic = spawnSync('icacls.exe', [denied, '/deny', `${principal}:(W)`], { encoding: 'utf8', windowsHide: true })
+      if (ic.status !== 0 || !principal) return // 环境不支持 ACL 修改时不伪造结论
+      deniedApplied = true
+      const { isWritableDir } = await import('../src/install.ts')
+      assert.equal(await isWritableDir(denied), false, 'ACL 显式拒绝写的目录 isWritableDir 应返回 false（fs.access 在 Windows 只看只读位）')
+      assert.equal(await isWritableDir(open), true, '正常可写目录应返回 true')
+      assert.deepEqual(await readdir(open), [], '写入探测结束后不能留下探测文件')
+      assert.equal(await isWritableDir(path.join(base, 'missing')), false)
+    } finally {
+      if (deniedApplied && principal) {
+        spawnSync('icacls.exe', [denied, '/remove:d', principal], { encoding: 'utf8', windowsHide: true })
+      }
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('entry: Windows 根 .cmd 启动器非零退出透传退出码且不 pause 吞 stdin', async () => {
+    if (process.platform !== 'win32') return
+    const base = await mkdtemp(path.join(tmpdir(), 'b18 cmd space-'))
+    try {
+      const root = path.join(base, 'geini install space')
+      await mkdir(path.join(root, 'bin'), { recursive: true })
+      for (const name of ['geini.cmd', 'geini-web.cmd', 'start.cmd']) {
+        copyFileSync(path.join(repoRoot, name), path.join(root, name))
+      }
+      // 桩子进程不读 stdin、立即退出 7；若启动器带 pause，pause 会从重定向的 stdin 偷读字符并打印按键提示。
+      await writeFile(path.join(root, 'bin', 'geini.ts'), 'process.stdout.write("STUB_RAN\\n");process.exit(7)', 'utf8')
+      await writeFile(path.join(root, 'start.ts'), 'process.stdout.write("STUB_RAN\\n");process.exit(7)', 'utf8')
+      const afterFile = path.join(root, 'after.cjs')
+      await writeFile(afterFile, 'let s="";process.stdin.on("data",c=>s+=c);process.stdin.on("end",()=>process.stdout.write("AFTER:"+JSON.stringify(s)+"\\n"));', 'utf8')
+      const inputFile = path.join(root, 'input.txt')
+      const expectedInput = 'SENTINEL_STDIN_LINE\nSECOND_LINE\n'
+      await writeFile(inputFile, expectedInput, 'utf8')
+      const gbk = new TextDecoder('gbk')
+
+      for (const name of ['geini.cmd', 'geini-web.cmd', 'start.cmd']) {
+        const wrapper = path.join(root, `wrap-${name}.cmd`)
+        await writeFile(wrapper, `@echo off\r\ncall "${path.join(root, name)}"\r\nnode "${afterFile}"\r\nexit /b 7\r\n`, 'ascii')
+        const r = spawnSync('cmd.exe', ['/d', '/s', '/c', `""${wrapper}" < "${inputFile}"`], {
+          encoding: 'buffer',
+          timeout: 20_000,
+          windowsHide: true,
+          windowsVerbatimArguments: true,
+        })
+        const out = gbk.decode(r.stdout)
+        assert.equal(r.status, 7, `${name} 应透传子进程退出码 7（含空格路径）：${out}`)
+        assert.ok(out.includes('STUB_RAN'), `${name} 应实际启动子进程脚本：${out}`)
+        assert.doesNotMatch(out, /press any key|请按任意键/i, `${name} 不应执行 pause 打印按键提示：${out}`)
+        assert.ok(out.includes(`AFTER:${JSON.stringify(expectedInput)}`), `${name} 的 pause 吞掉了后续命令的 stdin：${out}`)
+      }
+    } finally {
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('version: 非 SemVer 合成 package.json 回退注入版本，构建入口与脚本帮助无 .js 残留', async () => {
+    const verMod = await import('../src/version.ts')
+    assert.equal(typeof verMod.parsePackageFile, 'function', 'src/version.ts 应导出 parsePackageFile 供构建兜底与测试共用')
+    const base = await mkdtemp(path.join(tmpdir(), 'b18-version-'))
+    try {
+      const synth = path.join(base, 'package.json')
+      await writeFile(synth, JSON.stringify({ name: 'geini work', version: '3.5' }), 'utf8')
+      assert.equal(verMod.parsePackageFile(synth, '3.5.3').version, '3.5.3', 'Bun 合成 package.json 的 "3.5" 非 SemVer，应回退注入版本')
+      await writeFile(synth, JSON.stringify({ name: 'geini work', version: '4.1.2' }), 'utf8')
+      assert.equal(verMod.parsePackageFile(synth, '9.9.9').version, '4.1.2', '真实 SemVer package.json 仍是唯一事实来源')
+      await writeFile(synth, JSON.stringify({ name: 'geini work' }), 'utf8')
+      assert.equal(verMod.parsePackageFile(synth, '3.5.3').version, '3.5.3', '缺 version 字段的合成 package.json 也应回退注入版本')
+    } finally {
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+    const buildSrc = readFileSync(path.join(repoRoot, 'scripts/build-cli.ts'), 'utf8')
+    assert.ok(buildSrc.includes("'bin', 'geini.ts'"), 'build-cli.ts 入口路径应指向真实存在的 bin/geini.ts')
+    assert.ok(!buildSrc.includes('node bin/geini.js'), 'build-cli.ts 编译完成提示不得指向不存在的 bin/geini.js')
+    const help = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/version.ts'), '--help'], { encoding: 'utf8' }).stdout
+    assert.ok(!help.includes('version.mjs') && help.includes('version.ts'), 'scripts/version.ts --help 文案不得引用不存在的 version.mjs')
+  })
+
+  await check('单文件编译产物: --version 版本完整、Bash tail 与项目 .mts MCP 不再拉起 geini CLI', async () => {
+    if (process.platform !== 'win32') return
+    const where = spawnSync('where.exe', ['bun'], { encoding: 'utf8', windowsHide: true }).stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+    const bunPath = where.find(p => p.toLowerCase().endsWith('.exe')) ?? where[0] ?? (process.env.APPDATA ? path.join(process.env.APPDATA, 'npm', 'bun.cmd') : null)
+    if (!bunPath || !existsSync(bunPath)) return // 无 Bun 环境时由源码路径覆盖并在报告中声明
+    const pkgVersion = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version
+    const base = await mkdtemp(path.join(tmpdir(), 'b18 exe e2e-'))
+    try {
+      const exe = path.join(base, 'geini.exe')
+      const buildCmd = `"${bunPath}" build --compile --target bun-windows-x64 --define "process.env.GEINI_BUILD_VERSION='${pkgVersion}'" "${path.join(repoRoot, 'bin/geini.ts')}" --outfile "${exe}"`
+      const build = spawnSync(buildCmd, {
+        cwd: repoRoot,
+        encoding: 'utf8',
+        timeout: 120_000,
+        shell: true,
+        windowsHide: true,
+      })
+      assert.equal(build.status, 0, `Bun 编译失败：${build.stderr}\n${build.stdout}`)
+      assert.ok(existsSync(exe))
+
+      const runExe = (args, extraEnv, opts: any = {}) =>
+        spawnSync(exe, args, {
+          cwd: opts.cwd ?? base,
+          env: baseEnv(extraEnv),
+          encoding: 'utf8',
+          timeout: opts.timeout ?? 60_000,
+          windowsHide: true,
+          maxBuffer: 16 * 1024 * 1024,
+        })
+
+      const versionOut = runExe(['--version'], { GEINI_HOME: path.join(base, 'gh-v'), GEINI_CONFIG_FILE: path.join(base, 'gh-v', 'config.json') })
+      assert.equal(versionOut.status, 0, `--version 失败：${versionOut.stderr}`)
+      assert.ok(versionOut.stdout.includes(`geini work ${pkgVersion}`), `编译产物版本应完整（期望 ${pkgVersion}）：${versionOut.stdout.trim()}`)
+
+      // 1) Bash tail 在编译产物里也必须拉外部命令，不能 spawn(process.execPath) 把自己拉成 geini REPL。
+      const bashHome = path.join(base, 'gh-bash')
+      const mockFile = path.join(base, 'mock-bash.json')
+      await writeFile(mockFile, JSON.stringify([
+        { content: [{ type: 'tool_use', id: 'toolu_bash_tail', name: 'Bash', input: { command: '(echo one& echo two& echo three) | tail -n 2', shell: 'cmd' } }] },
+        { content: [{ type: 'text', text: 'BASH_DONE_MARKER' }] },
+      ]), 'utf8')
+      const bashRun = runExe(['--mock', '--mode', 'bypassPermissions', '--allow-unattended', 'bypassPermissions', '--no-mcp', '--no-plugins', '-p', 'run tail'], {
+        GEINI_HOME: bashHome,
+        GEINI_CONFIG_FILE: path.join(bashHome, 'config.json'),
+        GEINI_MOCK_SCRIPT: mockFile,
+      })
+      assert.equal(bashRun.status, 0, `编译产物 Bash mock 运行失败：${bashRun.stderr}\n${bashRun.stdout.slice(0, 500)}`)
+      assert.ok(bashRun.stdout.includes('BASH_DONE_MARKER'), `应跑完 mock 回合：${bashRun.stdout.slice(-500)}`)
+      const bashSessionsDir = path.join(bashHome, 'projects')
+      const findJsonl = rootDir => {
+        if (!existsSync(rootDir)) return []
+        const out = []
+        for (const name of readdirSync(rootDir)) {
+          const full = path.join(rootDir, name)
+          if (statSync(full).isDirectory()) out.push(...findJsonl(full))
+          else if (name.endsWith('.jsonl')) out.push(full)
+        }
+        return out
+      }
+      const bashFiles = findJsonl(bashSessionsDir)
+      assert.ok(bashFiles.length > 0, '编译产物应产生会话记录')
+      const toolResultsFromFile = file => {
+        const out = []
+        for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+          if (!line.trim()) continue
+          try {
+            const event = JSON.parse(line)
+            const content = event.message?.content
+            if (Array.isArray(content)) {
+              for (const block of content) if (block.type === 'tool_result') out.push({ text: String(block.content ?? ''), isError: Boolean(block.is_error) })
+            }
+          } catch {
+            // 忽略会话文件里的非 JSON 尾行。
+          }
+        }
+        return out
+      }
+      const bashResults = toolResultsFromFile(bashFiles[0])
+      const tailText = bashResults.map(r => r.text).join('\n')
+      assert.ok(bashResults.length > 0 && /two\s+three/.test(tailText), `tail 工具结果应包含相邻的 two/three 行：${JSON.stringify(bashResults)}`)
+      assert.ok(!tailText.includes('Type /help for commands') && !tailText.includes('请按任意键'), `tail 工具结果不应是 geini 自身 REPL 输出：${tailText.slice(0, 600)}`)
+
+      // 2) 项目内置 .mts MCP 在编译产物里必须用真实 Node 运行，不能拿 Bun exe 当 node 执行 .mts。
+      const ghMcp = path.join(base, 'gh-mcp')
+      const markerFile = path.join(base, 'mcp-started.marker')
+      await mkdir(path.join(base, 'mcp'), { recursive: true })
+      const serverCode = [
+        `import { createInterface } from 'node:readline'`,
+        `import { writeFileSync } from 'node:fs'`,
+        `writeFileSync(${JSON.stringify(markerFile)}, 'started')`,
+        `const rl = createInterface({ input: process.stdin, terminal: false })`,
+        `rl.on('line', line => {`,
+        `  let msg`,
+        `  try { msg = JSON.parse(line) } catch { return }`,
+        `  if (msg.id === undefined) return`,
+        `  const reply = result => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\\n')`,
+        `  if (msg.method === 'initialize') reply({ protocolVersion: msg.params?.protocolVersion ?? '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'probe', version: '1.0.0' } })`,
+        `  else if (msg.method === 'tools/list') reply({ tools: [{ name: 'ping', description: 'ping', inputSchema: { type: 'object', properties: {} } }] })`,
+        `  else if (msg.method === 'tools/call') reply({ content: [{ type: 'text', text: 'mcp-pong-from-mts' }] })`,
+        `  else reply({})`,
+        `})`,
+      ].join('\n')
+      await writeFile(path.join(base, 'mcp', 'probe.mts'), serverCode, 'utf8')
+      const mcpMockFile = path.join(base, 'mock-mcp.json')
+      await writeFile(mcpMockFile, JSON.stringify([
+        { content: [{ type: 'tool_use', id: 'toolu_mcp_ping', name: 'mcp__probe__ping', input: {} }] },
+        { content: [{ type: 'text', text: 'MCP_TURN_DONE_MARKER' }] },
+      ]), 'utf8')
+      const mcpRun = runExe(['--mock', '--mode', 'bypassPermissions', '--allow-unattended', 'bypassPermissions', '--no-plugins', '-p', '@probe 请调用 ping'], {
+        GEINI_HOME: ghMcp,
+        GEINI_CONFIG_FILE: path.join(ghMcp, 'config.json'),
+        GEINI_MOCK_SCRIPT: mcpMockFile,
+        MCP_START_MARKER: markerFile,
+      }, { cwd: base, timeout: 90_000 })
+      assert.ok(existsSync(markerFile), `.mts MCP 脚本本体应被执行并写入启动标记：${mcpRun.stdout.slice(-600)}\n${mcpRun.stderr.slice(-600)}`)
+      assert.equal(mcpRun.status, 0, `MCP 回合应正常结束：${mcpRun.stderr.slice(-600)}`)
+      const mcpFiles = findJsonl(path.join(ghMcp, 'projects'))
+      const mcpResults = mcpFiles.length ? toolResultsFromFile(mcpFiles[0]) : []
+      assert.ok(mcpResults.some(r => !r.isError && r.text.includes('mcp-pong-from-mts')), `MCP ping 工具应返回 pong 文本：${JSON.stringify(mcpResults)}`)
+    } finally {
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+})()
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 

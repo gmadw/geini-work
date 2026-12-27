@@ -2,6 +2,7 @@
 // 定时任务的执行器：CLI 的 `geini cron daemon / run` 与 `geini web` 内置调度器共用同一套
 // 闸门、授权留痕与会话续跑逻辑，避免两个入口各写一份权限判断。
 import { stat } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
 import { Agent } from './agent.ts'
 import { Session } from './session.ts'
 import {
@@ -135,6 +136,9 @@ export async function runBuiltinJob(job, { cwd, output = text => process.stdout.
         ? `[cron ${job.id}] 画像近期活动已刷新 → ${result.file}（近 ${result.activity.days} 天 ${result.activity.workspaces.length} 个活跃工作区 / ${result.activity.spaces.length} 个事项）`
         : `[cron ${job.id}] 画像近期活动未刷新：${result.reason === 'missing' ? '还没有 USER.md（先跑一次 geini profile）' : result.reason}`,
     )
+    if (!result.refreshed) {
+      throw new Error(`画像近期活动未刷新（${result.reason}）：${result.reason === 'missing' ? '请先运行 geini profile 生成 USER.md 后再刷新' : '请检查 USER.md 文件状态'}`)
+    }
     return 'ok'
   }
   throw new Error(`未知的 cron 任务类型 "${job.kind}"`)
@@ -214,7 +218,9 @@ export function createCronRunner({
     const runtime = typeof getRuntime === 'function' ? await getRuntime() : getRuntime
     // 绑定会话的任务才能续跑：历史、待办与 Assistant 的闭环状态都落在会话文件里。
     const sessionId = job?.sessionId ?? null
-    const session = sessionId ? new Session(jobCwd, { id: sessionId }) : new Session(jobCwd, { id: `cron-${Date.now().toString(36)}` })
+    const session = sessionId
+      ? new Session(jobCwd, { id: sessionId })
+      : new Session(jobCwd, { id: `cron-${Date.now().toString(36)}-${randomBytes(3).toString('hex')}` })
     if (job && typeof job === 'object') {
       // 旧任务没记工作区：跑过一次就把实际用的目录固定到任务上，宿主以后从哪启动都不会跑偏。
       if (!String(job.cwd ?? '').trim()) job.cwd = jobCwd
@@ -280,25 +286,40 @@ export function createCronRunner({
         output(`[goal] continuing ${existing.status} goal from session ${sessionId}`)
       }
     }
-    let blocked = null
     try {
+      let goalReason = null
       if (job?.assistant) {
         const { enterAssistant, runAssistantTurn } = await import('./assistant.ts')
         await enterAssistant(agent)
         await runAssistantTurn(agent, prompt)
-      } else {
+      } else if (job?.goalContinue) {
         const maxContinues = Number(job?.maxContinues) > 0 ? Math.floor(Number(job.maxContinues)) : DEFAULT_GOAL_CONTINUES
-        const outcome = job?.goalContinue
-          ? (await runGoalLoop(agent, prompt, { maxContinues })).outcome
-          : await agent.send(prompt)
+        goalReason = (await runGoalLoop(agent, prompt, { maxContinues })).reason ?? null
+      } else {
+        const outcome = await agent.send(prompt)
         // 被钩子、跨轮熔断或目标预算挡下的任务不能记成 'ok'：无人值守时这是唯一能看出来的痕迹。
-        if (outcome?.blocked) blocked = `blocked: ${outcome.reason ?? 'blocked'}`
+        if (outcome?.blocked) throw new Error(`blocked: ${outcome.reason ?? 'blocked'}`)
+      }
+      const endReason = agent.lastTurn?.endReason
+      // 预算撞墙（budget）、轮次/续跑上限（round_cap/continuation_cap）、停滞（stalled）、
+      // 待办未清（unfinished_todos）等非正常收尾都不算跑成功；只有 completed / waiting 是正常收尾。
+      if (endReason === 'aborted' || (signal?.aborted && endReason && endReason !== 'completed' && endReason !== 'waiting')) {
+        const abortError = new Error('cron 任务已被宿主关闭中止')
+        abortError.name = 'AbortError'
+        throw abortError
+      }
+      const abnormalEnd = endReason && !['completed', 'waiting'].includes(endReason)
+      const goalUnfinished = goalReason && goalReason !== 'goal_complete' && !(goalReason === 'no_goal' && !abnormalEnd)
+      if (abnormalEnd || goalUnfinished) {
+        throw new Error(`cron 任务未正常完成（${[
+          abnormalEnd ? `endReason=${endReason}` : '',
+          goalUnfinished ? `goalReason=${goalReason}` : '',
+        ].filter(Boolean).join(', ')}）`)
       }
     } finally {
       // 不管这一轮成功、失败还是被挡下，都把已经写盘的交付物记进会话。
       await produced.finalize(session)
     }
-    if (blocked) return blocked
     // 静默轮要报出来：任务成功但没有需要用户读的内容，与"跑完什么也没干"不是一回事。
     return agent.lastTurn?.silent ? 'ok (silent)' : 'ok'
   }

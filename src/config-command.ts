@@ -1,5 +1,6 @@
 import readline from 'node:readline/promises'
 import { emitKeypressEvents } from 'node:readline'
+import { readFile } from 'node:fs/promises'
 import {
   CONFIG_FILE,
   DEFAULT_BASE_URLS,
@@ -9,6 +10,7 @@ import {
   REASONING_EFFORTS,
   loadConfig,
   saveConfig,
+  restoreUserConfig,
   redactConfig,
 } from './config.ts'
 import { probeModel } from './model-probe.ts'
@@ -182,7 +184,7 @@ export async function runConfigWizard({ current, input = process.stdin, output =
     process.stdout.write('Configuration unchanged.\n')
     return null
   }
-  return saveConfig(patch)
+  return saveAndSync(patch)
 }
 
 function configPatchFrom(opts, current) {
@@ -200,13 +202,34 @@ function configPatchFrom(opts, current) {
   return patch
 }
 
+async function saveAndSync(patch) {
+  const backupRaw = await readFile(CONFIG_FILE, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
+  const saved = await saveConfig(patch)
+  try {
+    const registry = await syncModelRegistry(saved, patch)
+    return { saved, registry }
+  } catch (error) {
+    // 回滚失败时给出明确提示，不覆盖原始同步错误。
+    let rolledBack = true
+    await restoreUserConfig(backupRaw).catch(() => {
+      rolledBack = false
+    })
+    throw new Error(rolledBack
+      ? `同步模型登记表失败，已回滚 config.json 到修改前内容：${error.message}`
+      : `同步模型登记表失败，且回滚 config.json 失败，请手工检查 ${CONFIG_FILE}：${error.message}`)
+  }
+}
+
 export async function runConfigCommand(opts) {
   if (opts.set) {
     const patch = parseSet(opts.set)
-    const saved = await saveConfig(patch)
+    const { saved, registry } = await saveAndSync(patch)
     process.stdout.write(`Set configuration in ${CONFIG_FILE}\n`)
     process.stdout.write(JSON.stringify(redactConfig(saved), null, 2) + '\n')
-    reportRegistry(await syncModelRegistry(saved, patch))
+    reportRegistry(registry)
     return 0
   }
 
@@ -214,10 +237,10 @@ export async function runConfigCommand(opts) {
   const patch: any = configPatchFrom(opts, current)
   if (Object.keys(patch).length === 0) {
     if (process.stdin.isTTY && process.stdout.isTTY) {
-      const saved = await runConfigWizard({ current })
-      if (saved) {
+      const result = await runConfigWizard({ current })
+      if (result) {
         process.stdout.write(`Configuration saved to ${CONFIG_FILE}\n`)
-        reportRegistry(await syncModelRegistry(saved, saved))
+        reportRegistry(result.registry)
       }
     } else {
       process.stdout.write(`Config file: ${CONFIG_FILE}\n`)
@@ -234,9 +257,9 @@ export async function runConfigCommand(opts) {
       if (detected.thinkingMode && patch.thinkingMode === undefined) patch.thinkingMode = detected.thinkingMode
     }
   }
-  const saved = await saveConfig(patch)
+  const { saved, registry } = await saveAndSync(patch)
   process.stdout.write(`Configuration saved to ${CONFIG_FILE}\n`)
   process.stdout.write(JSON.stringify(redactConfig(saved), null, 2) + '\n')
-  reportRegistry(await syncModelRegistry(saved, patch))
+  reportRegistry(registry)
   return 0
 }

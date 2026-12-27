@@ -67,13 +67,32 @@ export async function createHostAgent({
     })
     await agent.init()
     if (messages.length) agent.restoreMessages(messages)
+    // 串行化 send：Agent.send 直接改写 this.round / inputAbort / turnFailures，并发 send 会互踩并交叉消息。
+    // close 等待在跑的一轮收尾后再拆 runtime，且只执行一次；关闭后拒绝新的 send。
+    let closed = false
+    let tail = Promise.resolve()
+    let closePromise = null
     return {
       agent,
       runtime,
       session: target,
       config,
-      send: (prompt, options) => agent.send(prompt, options),
-      close: () => shutdownRuntime(runtime),
+      send: (prompt, options) => {
+        if (closed) return Promise.reject(new Error('Host agent 已关闭，不能继续 send'))
+        const run = tail.then(() => {
+          if (closed) throw new Error('Host agent 已关闭，不能继续 send')
+          return agent.send(prompt, options)
+        })
+        tail = run.then(() => undefined, () => undefined)
+        return run
+      },
+      close: () => {
+        if (closePromise) return closePromise
+        closed = true
+        const finish = () => shutdownRuntime(runtime)
+        closePromise = tail.then(finish, finish)
+        return closePromise
+      },
     }
   } catch (error) {
     // 装配失败也要把已开的 runtime 关掉，避免宿主拿到半成品后泄漏子进程。

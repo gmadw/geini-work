@@ -763,7 +763,7 @@ geini plugin remove <name>
 
 ## 嵌入为 SDK（二次开发）
 
-除命令行与浏览器工作台外，geini 可以作为库嵌入自己的宿主程序（Electron、IDE 插件、自研前端的后端）。入口是 `src/sdk.ts`，在 `package.json` 的 `exports` 里映射为 `geini-work`（`.` 与 `./sdk`）；直接引用源码路径 `import … from './src/sdk.ts'` 同样可用，零运行时依赖、Node ≥ 22.18 直接跑，无需构建。
+除命令行与浏览器工作台外，geini 可以作为库嵌入自己的宿主程序（Electron、IDE 插件、自研前端的后端）。入口是 `src/sdk.ts`，在 `package.json` 的 `exports` 里映射为 `geini work`（`.` 与 `./sdk`）；直接引用源码路径 `import … from './src/sdk.ts'` 同样可用，零运行时依赖、Node ≥ 22.18 直接跑，无需构建。
 
 ```ts
 import { createHostAgent } from './src/sdk.ts'

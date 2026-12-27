@@ -28,8 +28,10 @@ import {
   renderTuiDocument,
   renderTuiFrame,
   renderTuiWelcome,
+  renderTuiWelcomeRows,
   sanitizeTuiText,
   summarizeToolInput,
+  tuiContentBox,
   tuiSelectionTextFor,
 } from './tui-render.ts'
 import { applyAwaiting, applyToolEnd, applyToolStart, applyTodos, applyTurnStart, createProgressState, progressSnapshot } from '../core/progress.ts'
@@ -67,6 +69,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
 
   let closed = false
   let finished = false
+  let started = false
   let finish
   const done = new Promise(resolve => {
     finish = resolve
@@ -129,9 +132,9 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
   let resizeTimer = null
 
   // 单 writer：所有输出先标脏，约 16ms 合并成一次绘制；非活动标签只追加输出，
-  // 不排版也不绘制，切回来时整帧重画。
+  // 不排版也不绘制，切回来时整帧重画；终端初始化完成前（started）同样不画。
   const requestDraw = (lane, options: any = {}) => {
-    if (closed || lane.closed) return
+    if (!started || closed || lane.closed) return
     if (lane !== activeLane()) return
     if (options.force) {
       if (drawTimer) {
@@ -144,7 +147,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     if (drawTimer) return
     drawTimer = setTimeout(() => {
       drawTimer = null
-      if (closed) return
+      if (!started || closed) return
       const current = activeLane()
       if (current) drawLane(current, {})
     }, DRAW_INTERVAL_MS)
@@ -181,14 +184,13 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     state.activeTab = active
     const info = laneInfo(lane)
     const now = Date.now()
+    // 欢迎横幅是滚动内容的首块（见 tuiScrollbarLayout）：画在正文区内随转录上滚，不拼到整帧外。
+    const { textWidth } = tuiContentBox(state.width)
+    state.welcomeRows = renderTuiWelcomeRows(info, textWidth, VERSION, 'fullscreen')
     const frame = renderTuiFrame(state, info, now)
     state.drawAt = now
-    // 首帧画欢迎横幅（GEINI WORK 字标 + 提示卡），之后滚进历史不再重画。
-    // 全屏模式整帧重绘，用 state.printedHeader 保证横幅每个标签只画一次。
-    const welcome = state.printedHeader ? [] : renderTuiWelcome(info, state.width, VERSION, 'fullscreen')
-    state.printedHeader = true
     state.scroll = frame.scroll
-    const lines = [...welcome, ...frame.lines]
+    const lines = frame.lines
     const changes = diffTuiFrame(state.lastFrame, lines)
     let buffer = ''
     if (changes.length) {
@@ -197,7 +199,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     for (const change of changes) {
       buffer += `${ESC}${change.row};1H${ESC}2K${change.text}`
     }
-    buffer += `${ESC}0m${ESC}${frame.cursorRow + welcome.length};${frame.cursorColumn + 1}H${ESC}?25h`
+    buffer += `${ESC}0m${ESC}${frame.cursorRow};${frame.cursorColumn + 1}H${ESC}?25h`
     state.lastFrame = lines
     process.stdout.write(buffer)
   }
@@ -1172,8 +1174,6 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     state.scrollDrag = null
     clearTuiSelection(state.selection)
     state.lastFrame = []
-    // 横幅随新宽度重画：字标在窄窗口会降级为 GEINI，提示卡也要重新折行。
-    state.printedHeader = false
     if (fullscreen) {
       requestDraw(lane, { force: true })
       return
@@ -1206,6 +1206,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     }
     first.state.lastFrame = []
     applyMouseReporting(true)
+    started = true
     requestDraw(first, { force: true })
     spinnerTimer = setInterval(() => {
       if (closed) return

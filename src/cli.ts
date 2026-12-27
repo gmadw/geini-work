@@ -414,7 +414,8 @@ function buildConfigFrom(opts) {
 }
 
 async function runCronCommand(opts) {
-  const { addJob, loadCron, runDueJobs, runJobById, latestActivityAt, resolveJobCwd, parseDuration } = await import('./cron.ts')
+  const { addJob, loadCron, runDueJobs, runJobById, latestActivityAt, resolveJobCwd, parseDuration, assertFutureAt, normalizeSchedule } = await import('./cron.ts')
+  const { describeCronResult } = await import('./cron-scheduler.ts')
   const cwd = opts.cwd ? path.resolve(opts.cwd) : process.cwd()
   const action = opts._[1] ?? 'list'
 
@@ -458,6 +459,8 @@ async function runCronCommand(opts) {
     if (!opts.kind && !opts.prompt) throw new Error('cron add needs --prompt (or --kind memory-consolidate | memory-mirror | skill-propose | profile-refresh)')
     // 授权跟着任务走：写在 cron.json 里，list 能看见，改任务就能撤销。
     const unattendedApproval = grantFromOpts(opts)
+    // 过去的一次性时刻拒绝放在用户 CLI 入口；底层 addJob 保留 past-at 立即到期能力供补跑与内部测试使用。
+    if (opts.schedule) assertFutureAt(normalizeSchedule(opts.schedule))
     const job: any = await addJob({
       id: opts.id,
       schedule: opts.schedule,
@@ -528,8 +531,10 @@ async function runCronCommand(opts) {
         lastActivityAt: async job => latestActivityAt(await resolveJobCwd(job, { fallbackCwd: cwd })),
       })
       if (results.length === 0) process.stdout.write('(nothing due)\n')
-      else process.stdout.write(results.map(r => `[cron ${r.id}] ${r.ok ? (r.output ?? 'ok') : 'failed'}`).join('\n') + '\n')
-      return 0
+      else process.stdout.write(results.map(r => `[cron ${r.id}] ${describeCronResult(r)}`).join('\n') + '\n')
+      // 只有真正执行失败的算失败退出码；busy 入队、队列过期跳过与宿主关闭中止都不是执行失败。
+      const failed = results.some(r => !r.ok && !r.aborted && r.queued !== 'busy' && !r.skipped)
+      return failed ? 1 : 0
     }
 
     const interval = Math.max(5, opts.interval ?? 60) * 1000
@@ -540,7 +545,7 @@ async function runCronCommand(opts) {
         lastActivityAt: async job => latestActivityAt(await resolveJobCwd(job, { fallbackCwd: cwd })),
       })
       for (const result of results) {
-        process.stdout.write(`[cron ${result.id}] ${result.ok ? (result.output ?? 'ok') : 'failed'}\n`)
+        process.stdout.write(`[cron ${result.id}] ${describeCronResult(result)}\n`)
       }
       await new Promise(resolve => setTimeout(resolve, interval))
     }

@@ -24,17 +24,20 @@ export const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.
 
 const FALLBACK_NAME = 'geini work'
 
-function parsePackageFile(file) {
+export function parsePackageFile(file, injectedVersion = process.env.GEINI_BUILD_VERSION ?? '') {
+  const injected = String(injectedVersion ?? '').trim()
+  // Bun --compile 会把包内 package.json 重写成 B:\~BUN\package.json 且把 3.5.3 截成非 SemVer 的 "3.5"：只认严格 SemVer。
+  const semver = value => /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(value)
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    const ownVersion = typeof parsed.version === 'string' ? parsed.version.trim() : ''
     return {
       name: typeof parsed.name === 'string' && parsed.name.trim() ? parsed.name : FALLBACK_NAME,
-      version: typeof parsed.version === 'string' ? parsed.version.trim() : '',
+      version: semver(ownVersion) ? ownVersion : injected,
       pkg: parsed,
     }
   } catch {
     // 打包产物里 package.json 可能不在磁盘上：退回构建时注入的版本号，或留空。
-    const injected = process.env.GEINI_BUILD_VERSION ?? ''
     return { name: FALLBACK_NAME, version: injected, pkg: null }
   }
 }

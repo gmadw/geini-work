@@ -82,12 +82,14 @@ export function isModelConfigured(config) {
   return Boolean(String(config?.model ?? '').trim() && String(config?.apiKey ?? '').trim())
 }
 
+const LOCAL_ONLY_SUBCOMMANDS = ['config', 'sessions', 'memory', 'version', 'policy', 'dataset', 'skill', 'profile']
+
 export function needsRg(argv) {
   const opts = parseArgs(argv)
-  if (opts.help) return false
+  if (opts.help || opts.version || argv.includes('--version')) return false
   const sub = opts._[0]
   if (!sub) return true
-  if (['config', 'sessions', 'memory'].includes(sub)) return false
+  if (LOCAL_ONLY_SUBCOMMANDS.includes(sub)) return false
   if (sub === 'cron') return !['list', 'add'].includes(opts._[1] ?? 'list')
   if (sub === 'acp') return !['call'].includes(opts._[1])
   return true
@@ -95,11 +97,11 @@ export function needsRg(argv) {
 
 export function needsModelConfig(argv) {
   const opts = parseArgs(argv)
-  if (opts.help || opts.mock) return false
+  if (opts.help || opts.mock || opts.version || argv.includes('--version')) return false
 
   const sub = opts._[0]
   if (!sub) return true
-  if (['config', 'sessions', 'memory'].includes(sub)) return false
+  if (LOCAL_ONLY_SUBCOMMANDS.includes(sub)) return false
   if (sub === 'cron') return !['list', 'add'].includes(opts._[1] ?? 'list')
   if (sub === 'acp') return opts._[1] !== 'call'
   return true

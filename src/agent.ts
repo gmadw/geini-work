@@ -21,7 +21,7 @@ import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../cor
 import { createOtelExporter, resolveOtelOptions } from './otel-exporter.ts'
 import { workspaceBoundaryError } from './workspace-boundary.ts'
 import { canonicalSubDirs, workspaceRootBlocks, applyAgentSubDirs, loadWorkspaceSubDirs } from './workspace-roots.ts'
-import { classifyTurn } from '../core/assistant/silence.ts'
+import { classifyTurn, isSystemWake } from '../core/assistant/silence.ts'
 import { mapWithLimit } from '../core/parallel.ts'
 import {
   budgetLedgerRemaining,
@@ -4246,11 +4246,13 @@ export class Agent {
           // 完成闸门：改过文件却没拿到通过的验证证据就收尾，宿主先要一次证据，再接受并记账。
           // 最后一次验证尝试若晚于通过的验证且未通过，不能用更早的 pass 冒充当前已验证。
           const effectiveLastVerifySeq = lastVerifySeq >= lastVerifyAttemptSeq ? lastVerifySeq : 0
+          // 系统事件唤醒（cron 等）无人在旁回应提醒：跳过 nudge 那一轮，不注入 [harness]、不多请求模型，仍按未验证记账。
+          const systemWake = isSystemWake(this.wakeReason)
           const gate = gateCompletion({
             writes: turnWrites,
             lastWriteSeq,
             lastVerifySeq: effectiveLastVerifySeq,
-            nudged: gateNudged,
+            nudged: gateNudged || systemWake,
           })
           if (gate.action === 'nudge') {
             gateNudged = true
@@ -4276,7 +4278,7 @@ export class Agent {
               writes: turnWrites,
               lastVerifySeq: effectiveLastVerifySeq,
             })
-            this.print('\n\x1b[33m[completion gate: accepted an unverified completion claim (ledger records verified=false)]\x1b[0m')
+            if (!systemWake) this.print('\n\x1b[33m[completion gate: accepted an unverified completion claim (ledger records verified=false)]\x1b[0m')
           } else if (gate.verified === true) {
             gateOutcome = 'verified'
             await this.logLedger('completion_gate', {

@@ -1,8 +1,8 @@
 
 import { open, readFile, readdir, stat, writeFile, mkdir, rename, rm } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { CONFIG_DIR, geiniPath, sessionsDir } from './config.ts'
+import { acquireJobLock, withCronFileLock } from './cron-lock.ts'
 import { MODES, parseUnattendedGrant } from './permissions.ts'
 import { Session, assertSessionId } from './session.ts'
 import { idleDue } from '../core/cron-idle.ts'
@@ -38,155 +38,8 @@ function normalizeBudget(value, key, { integer = false }: any = {}) {
   return parsed
 }
 
-function cronLockFile(id) {
-  const key = createHash('sha256').update(String(id)).digest('hex').slice(0, 24)
-  return geiniPath(`cron-${key}.lock`)
-}
-
-async function acquireJobLock(job) {
-  await mkdir(CONFIG_DIR, { recursive: true })
-  const file = cronLockFile(job.id)
-  const staleMs = Math.max(60_000, Number(job.turnTimeBudgetMs ?? CRON_DEFAULT_BUDGETS.turnTimeBudgetMs) + 5 * 60_000)
-  for (;;) {
-    try {
-      await writeFile(file, JSON.stringify({ id: job.id, pid: process.pid, startedAt: Date.now() }), { flag: 'wx' })
-      return async () => rm(file, { force: true })
-    } catch (error) {
-      if (error.code !== 'EEXIST') throw error
-      const info = await stat(file).catch(() => null)
-      if (info && Date.now() - info.mtimeMs > staleMs) {
-        await rm(file, { force: true })
-        continue
-      }
-      return null
-    }
-  }
-}
-
-const UNIT_MS = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }
-
-function normalizeDaily(value) {
-  const time = String(value).trim()
-  if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
-    throw new Error(`bad daily time "${time}" (use HH:MM)`)
-  }
-  return time
-}
-
-function normalizeMonthDay(value) {
-  const day = Number(value)
-  if (!Number.isInteger(day) || day < 1 || day > 31) {
-    throw new Error(`bad monthly day "${value}" (use 1-31)`)
-  }
-  return day
-}
-
-// 1 = 周一 … 7 = 周日。用 ISO 的编号而不是 JS 的 0 = 周日，界面上少一次换算。
-function normalizeWeekday(value) {
-  const weekday = Number(value)
-  if (!Number.isInteger(weekday) || weekday < 1 || weekday > 7) {
-    throw new Error(`bad weekly weekday "${value}" (use 1-7, Monday to Sunday)`)
-  }
-  return weekday
-}
-
-export function parseDuration(text) {
-  const match = String(text).trim().match(/^(\d+)\s*(ms|s|m|h|d)$/i)
-  if (!match) throw new Error(`bad duration "${text}" (use forms like 30m, 2h, 1d)`)
-  return Number(match[1]) * UNIT_MS[match[2].toLowerCase()]
-}
-
-export function normalizeSchedule(raw) {
-  if (typeof raw === 'string') {
-    const text = raw.trim()
-    if (text.startsWith('every ')) return { type: 'every', ms: parseDuration(text.slice(6)) }
-    if (text.startsWith('daily ')) return { type: 'daily', time: normalizeDaily(text.slice(6)) }
-    if (text.startsWith('weekly ')) {
-      const [weekday, time] = text.slice(7).trim().split(/\s+/)
-      return { type: 'weekly', weekday: normalizeWeekday(weekday), time: normalizeDaily(time) }
-    }
-    if (text.startsWith('monthly ')) {
-      const [day, time] = text.slice(8).trim().split(/\s+/)
-      return { type: 'monthly', day: normalizeMonthDay(day), time: normalizeDaily(time) }
-    }
-    if (text.startsWith('at ')) return { type: 'at', at: new Date(text.slice(3)).toISOString() }
-    throw new Error(`unrecognized schedule "${text}"`)
-  }
-  if (raw?.type === 'every' && Number.isFinite(raw.ms) && raw.ms > 0) return { type: 'every', ms: raw.ms }
-  if (raw?.type === 'daily') return { type: 'daily', time: normalizeDaily(raw.time) }
-  if (raw?.type === 'weekly') {
-    return { type: 'weekly', weekday: normalizeWeekday(raw.weekday), time: normalizeDaily(raw.time) }
-  }
-  if (raw?.type === 'monthly') {
-    return { type: 'monthly', day: normalizeMonthDay(raw.day), time: normalizeDaily(raw.time) }
-  }
-  if (raw?.type === 'at') return { type: 'at', at: new Date(raw.at).toISOString() }
-  if (raw?.every) return { type: 'every', ms: parseDuration(raw.every) }
-  if (raw?.daily) return { type: 'daily', time: normalizeDaily(raw.daily) }
-  if (raw?.weekly) {
-    return { type: 'weekly', weekday: normalizeWeekday(raw.weekday), time: normalizeDaily(raw.weekly) }
-  }
-  if (raw?.monthly) {
-    return { type: 'monthly', day: normalizeMonthDay(raw.day), time: normalizeDaily(raw.monthly) }
-  }
-  if (raw?.at) return { type: 'at', at: new Date(raw.at).toISOString() }
-  throw new Error('schedule needs one of every / daily / weekly / monthly / at')
-}
-
-function clockParts(time) {
-  const [hours, minutes] = normalizeDaily(time).split(':').map(Number)
-  return { hours, minutes }
-}
-
-function nextWeeklyRun(weekday, time, from) {
-  const { hours, minutes } = clockParts(time)
-  const next = new Date(from)
-  next.setHours(hours, minutes, 0, 0)
-  // 7（周日）换算成 0，其余与 Date.getDay() 一致。
-  const target = weekday % 7
-  let days = (target - next.getDay() + 7) % 7
-  if (days === 0 && next.getTime() <= from) days = 7
-  next.setDate(next.getDate() + days)
-  return next.getTime()
-}
-
-// 每月 N 日：没有 N 日的月份按当月最后一天跑（31 日在二月落到 28/29 日）。
-function nextMonthlyRun(day, time, from) {
-  const { hours, minutes } = clockParts(time)
-  const base = new Date(from)
-  for (let offset = 0; offset < 24; offset += 1) {
-    const year = base.getFullYear()
-    const month = base.getMonth() + offset
-    const lastDay = new Date(year, month + 1, 0).getDate()
-    const candidate = new Date(year, month, Math.min(day, lastDay), hours, minutes, 0, 0)
-    if (candidate.getTime() > from) return candidate.getTime()
-  }
-  return null
-}
-
-function nextRunOf(schedule, from) {
-  if (schedule.type === 'every') return from + schedule.ms
-  if (schedule.type === 'at') return Date.parse(schedule.at)
-  if (schedule.type === 'daily') {
-    const { hours, minutes } = clockParts(schedule.time)
-    const next = new Date(from)
-    next.setHours(hours, minutes, 0, 0)
-    if (next.getTime() <= from) next.setDate(next.getDate() + 1)
-    return next.getTime()
-  }
-  if (schedule.type === 'weekly') return nextWeeklyRun(schedule.weekday, schedule.time, from)
-  if (schedule.type === 'monthly') return nextMonthlyRun(schedule.day, schedule.time, from)
-  return null
-}
-
-// deadline（毫秒时间戳）之后不再排期：下一次触发越过截止日期就返回 null，任务随之停用。
-export function computeNextRun(schedule, from = Date.now(), deadline = null) {
-  const next = nextRunOf(schedule, from)
-  if (next === null) return null
-  const limit = deadline === null || deadline === undefined ? null : Number(deadline)
-  if (limit !== null && Number.isFinite(limit) && next > limit) return null
-  return next
-}
+import { computeNextRun, normalizeSchedule } from './cron-schedule.ts'
+export { normalizeSchedule, computeNextRun, parseDuration, assertFutureAt } from './cron-schedule.ts'
 
 export async function loadCron() {
   let raw
@@ -415,43 +268,49 @@ function buildJob({
 }
 
 export async function addJob(spec) {
-  const job = buildJob(spec)
-  const data = await loadCron()
-  data.jobs = data.jobs.filter(item => item.id !== job.id).concat(job)
-  await saveCron(data)
-  return job
+  return withCronFileLock(async () => {
+    const job = buildJob(spec)
+    const data = await loadCron()
+    data.jobs = data.jobs.filter(item => item.id !== job.id).concat(job)
+    await saveCron(data)
+    return job
+  })
 }
 
 // 编辑一条已有任务：只换内容，id、创建时间与上次运行时间原样保留。
 // 改完重新排期并重新启用——跑完的一次性任务与越过截止日期的任务都是这样停用的，
 // 用户回来改时间就是想让它再跑。
 export async function updateJob(id, patch) {
-  const data = await loadCron()
-  const current = data.jobs.find(item => item.id === id)
-  if (!current) throw new Error(`没有 id 为 "${id}" 的定时任务`)
-  const job: any = buildJob({
-    ...current,
-    ...patch,
-    id,
-    createdAt: current.createdAt ?? Date.now(),
-    enabled: patch.enabled ?? true,
+  return withCronFileLock(async () => {
+    const data = await loadCron()
+    const current = data.jobs.find(item => item.id === id)
+    if (!current) throw new Error(`没有 id 为 "${id}" 的定时任务`)
+    const job: any = buildJob({
+      ...current,
+      ...patch,
+      id,
+      createdAt: current.createdAt ?? Date.now(),
+      enabled: patch.enabled ?? true,
+    })
+    if (current.lastRun !== undefined) job.lastRun = current.lastRun
+    for (const key of ['lastStatus', 'lastResult', 'lastError', 'lastDurationMs', 'lastSessionId']) {
+      if (current[key] !== undefined) job[key] = current[key]
+    }
+    data.jobs = data.jobs.map(item => (item.id === id ? job : item))
+    await saveCron(data)
+    return job
   })
-  if (current.lastRun !== undefined) job.lastRun = current.lastRun
-  for (const key of ['lastStatus', 'lastResult', 'lastError', 'lastDurationMs', 'lastSessionId']) {
-    if (current[key] !== undefined) job[key] = current[key]
-  }
-  data.jobs = data.jobs.map(item => (item.id === id ? job : item))
-  await saveCron(data)
-  return job
 }
 
 export async function removeJob(id) {
-  const data = await loadCron()
-  const current = data.jobs.find(item => item.id === id)
-  if (!current) throw new Error(`没有 id 为 "${id}" 的定时任务`)
-  data.jobs = data.jobs.filter(item => item.id !== id)
-  await saveCron(data)
-  return current
+  return withCronFileLock(async () => {
+    const data = await loadCron()
+    const current = data.jobs.find(item => item.id === id)
+    if (!current) throw new Error(`没有 id 为 "${id}" 的定时任务`)
+    data.jobs = data.jobs.filter(item => item.id !== id)
+    await saveCron(data)
+    return current
+  })
 }
 
 // 跑完之后重排：不重复任务与越过截止日期的重复任务都停用，而不是留一个 nextRun 为空的启用任务。
@@ -493,35 +352,39 @@ export function takePendingRun(job, now = Date.now()) {
 
 // 并发轮询会各拿着一份 cron.json 副本：排队请求是唯一会被"别人"写的字段，
 // 保存时以磁盘上的为准（除非本次调用明确取走或重排了它），否则先跑完的那次会把队列冲掉。
-async function saveCronChanges(data, pendingWrites) {
-  let fresh
-  try {
-    fresh = await loadCron()
-  } catch {
-    fresh = { jobs: [] }
-  }
-  const mine = new Map(data.jobs.map(job => [job.id, job]))
-  const mergePending = (job, diskJob) => {
-    const next = { ...job }
-    if (pendingWrites.has(job.id)) {
-      const pending = pendingWrites.get(job.id)
-      if (pending) next.pendingRun = pending
-      else delete next.pendingRun
-    } else if (diskJob?.pendingRun) {
-      next.pendingRun = diskJob.pendingRun
+// 执行结果回写合并：以磁盘最新任务列表为底，只合并本次运行写出的结果字段与 pendingRun，
+// 不覆盖运行期间的编辑、不抹掉新增任务、不复活已删除任务。读盘失败时宁可跳过回写也不写空 jobs。
+async function saveCronChanges(data, pendingWrites, finishedIds, { rescheduleNextRun = true, now = Date.now() }: any = {}) {
+  await withCronFileLock(async () => {
+    let fresh: any
+    try {
+      fresh = await loadCron()
+    } catch {
+      return // cron.json 损坏或暂不可读：绝不用空任务列表覆盖磁盘。
     }
-    return next
-  }
-  const jobs = fresh.jobs.map(diskJob => {
-    const updated = mine.get(diskJob.id)
-    if (!updated) return diskJob
-    return mergePending(updated, diskJob)
+    const localById = new Map<string, any>(data.jobs.map((job: any) => [job.id, job]))
+    const outcomeKeys = ['lastRun', 'lastStatus', 'lastDurationMs', 'lastResult', 'lastError', 'lastSessionId']
+    const jobs = fresh.jobs.map((diskJob: any) => {
+      const local = localById.get(diskJob.id)
+      if (!local || (!finishedIds?.has(diskJob.id) && !pendingWrites.has(diskJob.id))) return diskJob
+      const next: any = { ...diskJob }
+      if (finishedIds?.has(diskJob.id)) {
+        for (const key of outcomeKeys) {
+          if (key in local) next[key] = local[key]
+          else delete next[key]
+        }
+        if (!String(diskJob.cwd ?? '').trim() && local.cwd) next.cwd = local.cwd
+        if (rescheduleNextRun) reschedule(next, Math.max(now, Date.now()))
+      }
+      if (pendingWrites.has(diskJob.id)) {
+        const pending = pendingWrites.get(diskJob.id)
+        if (pending) next.pendingRun = pending
+        else delete next.pendingRun
+      }
+      return next
+    })
+    await saveCron({ ...fresh, jobs })
   })
-  const known = new Set(fresh.jobs.map(job => job.id))
-  for (const job of data.jobs) {
-    if (!known.has(job.id)) jobs.push(mergePending(job, null))
-  }
-  await saveCron({ ...fresh, jobs })
 }
 
 const LAST_TEXT_MAX = 500
@@ -548,6 +411,7 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
   const data = await loadCron()
   const results = []
   const pendingWrites = new Map()
+  const finishedIds = new Set()
   const aborted = () => Boolean(signal?.aborted)
 
   for (const job of data.jobs) {
@@ -598,6 +462,7 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
         }
         job.lastRun = queuedStarted
         reschedule(job, Math.max(now, Date.now()))
+        finishedIds.add(job.id)
         continue
       }
       const started = Date.now()
@@ -658,6 +523,7 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
         if (completed || !aborted()) {
           job.lastRun = started
           reschedule(job, Math.max(now, Date.now()))
+          finishedIds.add(job.id)
         }
       }
     } finally {
@@ -665,7 +531,7 @@ export async function runDueJobs({ run, now = Date.now(), persist = true, lastAc
     }
   }
 
-  if (persist && results.length > 0) await saveCronChanges(data, pendingWrites)
+  if (persist && results.length > 0) await saveCronChanges(data, pendingWrites, finishedIds, { now })
   return results
 }
 
@@ -676,20 +542,22 @@ export async function runJobById({ id, run }) {
   const release = await acquireJobLock(job)
   if (!release) throw new Error(`cron 任务 "${id}" 正在运行，不能重入`)
   const started = Date.now()
+  const ids = new Set([job.id])
   try {
     try {
       const output = await run(job.prompt, { job })
       const durationMs = Date.now() - started
       job.lastRun = started
       recordOutcome(job, { ok: true, output, durationMs })
-      reschedule(job, Date.now())
-      await saveCron(data)
+      await saveCronChanges({ jobs: [job] }, new Map(), ids).catch(() => {
+        // 结果回写失败不抹掉已完成的执行结果。
+      })
       return { id: job.id, started, durationMs, output }
     } catch (error) {
       job.lastRun = started
       recordOutcome(job, { ok: false, error: error.message, durationMs: Date.now() - started })
-      // 失败也要留痕：手动触发失败时任务仍保持到期，下一次轮询会再试。
-      await saveCron(data).catch(() => {
+      // 失败也要留痕：手动触发失败时任务仍保持到期（不重排 nextRun），下一次轮询会再试。
+      await saveCronChanges({ jobs: [job] }, new Map(), ids, { rescheduleNextRun: false }).catch(() => {
         // 保存失败不能盖掉真正的执行错误。
       })
       throw error

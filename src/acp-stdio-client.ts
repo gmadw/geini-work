@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process'
 import readline from 'node:readline'
-import { statSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
-import path from 'node:path'
 import { resolveInsideAny } from './path-guard.ts'
+import { redactSecrets } from '../core/insights/guards.ts'
+import { spawnRunner, killProcessTree } from './acp-spawn.ts'
+export { spawnRunner } from './acp-spawn.ts'
 
 const PROTOCOL_VERSION = 1
 // 远端 agent 一次任务常常要跑几分钟，默认比 HTTP 版宽，单个 runner 可覆盖。
@@ -18,46 +18,9 @@ export class AcpRunnerError extends Error {
     super(message)
     this.name = 'AcpRunnerError'
     this.code = code
-    this.stderr = stderr
+    // stderr 可能带 API key / token：写入错误对象前先脱敏，防止随工具结果落进会话 JSONL。
+    this.stderr = redactSecrets(stderr)
   }
-}
-
-// Windows 上 .cmd/.bat 不能直接被执行，只能通过 shell 拉起；参数来自用户写的配置，
-// 提示词走 stdin，不经过命令行，所以这里不存在注入面。
-// npm 安装的 CLI 往往只有 .cmd/.ps1 两个 shim：CreateProcess 找不到裸名字，
-// 必须按 PATHEXT 自己解析，否则 spawn 直接 ENOENT（.ps1 不能直接执行，跳过）。
-function resolveCommand(command, env) {
-  if (process.platform !== 'win32') return command
-  if (command.includes('/') || command.includes('\\')) return command
-  const pathEnv = env.PATH || env.Path || ''
-  const exts = ['.exe', '.cmd', '.bat', '.com']
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue
-    for (const ext of exts) {
-      const candidate = path.join(dir, command + ext)
-      try {
-        if (statSync(candidate).isFile()) return candidate
-      } catch {
-        // 这个目录里没有候选文件，继续下一个。
-      }
-    }
-  }
-  return command
-}
-
-function spawnRunner(command, args, { cwd, env }) {
-  const mergedEnv = { ...process.env, ...env }
-  const resolved = resolveCommand(command, mergedEnv)
-  const options: any = {
-    cwd,
-    env: mergedEnv,
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true,
-  }
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved)) {
-    return spawn(resolved, args, { ...options, shell: true })
-  }
-  return spawn(resolved, args, options)
 }
 
 /**
@@ -134,6 +97,15 @@ export class AcpRunnerClient {
       this.child.once('exit', (code, signal) => resolve({ code, signal }))
       this.child.once('error', error => resolve({ code: null, signal: null, error }))
     })
+    // 子进程提前退出时立刻唤醒并拒绝所有 pending 请求：此前只有 error 事件触发 failAll，
+    // 正常非零退出（如登录失败 process.exit(7)）会让 initialize 挂满整个 timeoutMs（默认 600s）。
+    this.exitInfo.then(info => {
+      if (this.closed) return
+      this.failAll(new AcpRunnerError(
+        `runner "${this.name}" 子进程提前退出${exitInfoText(info, this.stderrTail)}`,
+        { stderr: this.stderrTail },
+      ))
+    })
     this.child.stderr.on('data', chunk => {
       this.stderrTail = (this.stderrTail + chunk.toString()).slice(-STDERR_KEEP)
     })
@@ -205,7 +177,11 @@ export class AcpRunnerClient {
       new Promise(resolve => setTimeout(() => resolve(null), 1000)),
     ])
     if (!exited) {
-      this.killTree()
+      await this.killTree()
+      await Promise.race([
+        this.exitInfo,
+        new Promise(resolve => setTimeout(() => resolve(null), 1500)),
+      ])
     }
     // 有些 .cmd shim 会 fork 出真正的进程：只杀 cmd.exe 会留下它的子进程占着管道，
     // 父进程的事件循环也就退不掉。这里把管道一起销毁，并且不再让子进程挂住本进程。
@@ -215,23 +191,7 @@ export class AcpRunnerClient {
   }
 
   killTree() {
-    if (!this.child) return
-    if (process.platform === 'win32' && this.child.pid) {
-      try {
-        spawn('taskkill', ['/pid', String(this.child.pid), '/t', '/f'], {
-          stdio: 'ignore',
-          windowsHide: true,
-        }).unref()
-        return
-      } catch {
-        // taskkill 不可用时退回单个进程 kill。
-      }
-    }
-    try {
-      this.child.kill('SIGKILL')
-    } catch {
-      // 进程已经消失时 kill 会失败，忽略即可。
-    }
+    return killProcessTree(this.child)
   }
 
   request(method, params, timeoutMs = this.timeoutMs) {
@@ -241,21 +201,22 @@ export class AcpRunnerClient {
         return
       }
       const id = this.nextId++
-      const timer = setTimeout(async () => {
+      const timer = setTimeout(() => {
         this.pending.delete(id)
         try {
           this.notify('session/cancel', { sessionId: this.sessionId })
         } catch {
           // 子进程已经退出，取消通知发不出去，超时本身仍要报告。
         }
-        const info = await Promise.race([
-          this.exitInfo,
-          new Promise(inner => setTimeout(() => inner(null), 1500)),
-        ])
-        reject(new AcpRunnerError(
-          `runner "${this.name}" 在 ${Math.round(timeoutMs / 1000)}s 内没有响应 ${method}${exitInfoText(info, this.stderrTail)}`,
-          { stderr: this.stderrTail },
-        ))
+        // 超时说明对方已不再按协议响应：直接终止进程树（之前只等 1.5s 不杀进程，超时后子进程继续泄漏运行）。
+        this.killTree().then(() => {
+          reject(new AcpRunnerError(
+            `runner "${this.name}" 在 ${Math.round(timeoutMs / 1000)}s 内没有响应 ${method}${exitInfoText(null, this.stderrTail)}`,
+            { stderr: this.stderrTail },
+          ))
+        }, () => {
+          reject(new AcpRunnerError(`runner "${this.name}" 在 ${Math.round(timeoutMs / 1000)}s 内没有响应 ${method}`))
+        })
       }, timeoutMs)
       this.pending.set(id, {
         resolve: value => {
@@ -312,7 +273,7 @@ export class AcpRunnerClient {
       if (message.error) {
         const detail = typeof message.error.data === 'string' ? `：${message.error.data}` : ''
         entry.reject(new AcpRunnerError(
-          `runner "${this.name}" 返回错误：${message.error.message ?? 'unknown error'}${detail}`,
+          redactSecrets(`runner "${this.name}" 返回错误：${message.error.message ?? 'unknown error'}${detail}`),
           { code: message.error.code ?? null, stderr: this.stderrTail },
         ))
       } else entry.resolve(message.result)
@@ -406,12 +367,15 @@ export class AcpRunnerClient {
   }
 
   // 协议只接受「选中某个选项」；没有可用选项时返回 cancelled，绝不替用户做决定。
+  // autoApprove 也只选 allow_once（本次授权）；只有 allow_always 时退回拒绝，不替用户做持久/连坐授权。
   permissionOutcome(params) {
     const options = Array.isArray(params?.options) ? params.options : []
-    const wanted = this.readOnly ? 'reject' : this.autoApprove ? 'allow' : 'reject'
-    const option = options.find(item => String(item?.kind ?? '').startsWith(wanted))
-    if (!option) return { outcome: 'cancelled' }
-    return { outcome: 'selected', optionId: option.optionId }
+    const reject = options.find(item => item?.kind === 'reject_once')
+      ?? options.find(item => String(item?.kind ?? '').startsWith('reject'))
+    const rejected = reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' }
+    if (this.readOnly || !this.autoApprove) return rejected
+    const once = options.find(item => item?.kind === 'allow_once')
+    return once ? { outcome: 'selected', optionId: once.optionId } : rejected
   }
 }
 
@@ -426,11 +390,12 @@ async function readTextFile(target, line, limit) {
 }
 
 function exitInfoText(info, stderrTail) {
+  const clean = redactSecrets(stderrTail ?? '')
   const parts = []
-  if (info?.error) parts.push(`启动失败：${info.error.message}`)
+  if (info?.error) parts.push(`启动失败：${redactSecrets(info.error.message)}`)
   else if (info && info.code !== null) parts.push(`进程退出码 ${info.code}`)
   else if (info) parts.push('进程已退出')
-  if (stderrTail.trim()) parts.push(`stderr 末尾：${stderrTail.trim().split('\n').slice(-3).join(' | ')}`)
+  if (clean.trim()) parts.push(`stderr 末尾：${clean.trim().split('\n').slice(-3).join(' | ')}`)
   return parts.length ? `（${parts.join('；')}）` : ''
 }
 
