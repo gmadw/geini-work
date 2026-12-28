@@ -107,7 +107,7 @@ export const DEFAULTS = {
   lessonsInjection: true,
   lessonBudgetChars: 600,
   insightsMaxSessions: 60,
-  aciStrictEdit: false,
+  aciStrictEdit: false, aciEditFeedback: true,
   aciStaticDiagnostics: true,
   symbolTools: true,
   lessonsOnline: false,
@@ -300,7 +300,7 @@ function validate(config) {
     }
     config.turnCostBudget = value
   }
-  for (const key of ['memoryRanking', 'lessonsInjection', 'memoryAutoWrite', 'memoryAutoCompact', 'streamUsage', 'assistantAutonomy', 'aciStrictEdit', 'aciStaticDiagnostics', 'symbolTools', 'lessonsOnline', 'verifyStrict', 'handoffAudit', 'computePolicy', 'aspectVerifiers']) {
+  for (const key of ['memoryRanking', 'lessonsInjection', 'memoryAutoWrite', 'memoryAutoCompact', 'streamUsage', 'assistantAutonomy', 'aciStrictEdit', 'aciEditFeedback', 'aciStaticDiagnostics', 'symbolTools', 'lessonsOnline', 'verifyStrict', 'handoffAudit', 'computePolicy', 'aspectVerifiers']) {
     if (typeof config[key] !== 'boolean') throw new Error(`${key} 必须是布尔值`)
   }
   if (!['legacy', 'bm25'].includes(config.memoryRankingMode)) throw new Error('memoryRankingMode 必须是 legacy 或 bm25')

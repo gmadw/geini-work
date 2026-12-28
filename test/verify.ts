@@ -35299,6 +35299,97 @@ await check('third batch: aspect verifiers combine dynamic behavior, contract an
   assert.equal(outside.aspects.contract.verdict, 'fail')
 })
 
+await check('fourth batch: lever registry and fixtures cover every switch with paired configs', async () => {
+  const { LEVER_DEFINITIONS, buildLeverJobs, parseLeverSelection, resolveLeverConfig } = await import('../core/levers.ts')
+  const { leverFixture } = await import('../scripts/lever-fixtures.ts')
+  const { acceptanceCommands } = await import('../core/best-of-n.ts')
+  assert.equal(LEVER_DEFINITIONS.length, 12)
+  assert.equal(new Set(LEVER_DEFINITIONS.map(lever => lever.id)).size, LEVER_DEFINITIONS.length)
+  for (const lever of LEVER_DEFINITIONS) {
+    const fixture = leverFixture(lever.id)
+    assert.equal(fixture.driver, lever.driver, `${lever.id} fixture driver`)
+    assert.ok(fixture.grade, `${lever.id} external grade`)
+    for (const strategy of ['legacy', 'next']) {
+      const config = resolveLeverConfig(lever.id, strategy)
+      assert.equal(Object.values(config.agent).includes('$ROLE'), false)
+      assert.ok(config.task)
+    }
+    if (lever.id === 'best-of-n') assert.ok(acceptanceCommands(fixture.task.acceptance).length > 0)
+  }
+  assert.equal(parseLeverSelection('all').length, 12)
+  assert.throws(() => parseLeverSelection('missing'), /未知杠杆/)
+  const jobs = buildLeverJobs(['aci-edit-feedback', 'best-of-n'], 1)
+  assert.equal(jobs.length, 4)
+  assert.deepEqual(jobs.map(job => job.strategy), ['next', 'legacy', 'next', 'legacy'])
+})
+
+await check('fourth batch: phase3-ab list and dry-run stay offline and emit the lever matrix', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const repoRoot = path.resolve(fileURLToPath(import.meta.url), '../..')
+  const listed = spawnSync(process.execPath, ['scripts/phase3-ab.ts', '--list-levers'], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 })
+  assert.equal(listed.status, 0, listed.stderr)
+  assert.match(listed.stdout, /aci-edit-feedback/)
+  assert.match(listed.stdout, /best-of-n/)
+  const dry = spawnSync(process.execPath, [
+    'scripts/phase3-ab.ts', '--levers', 'aci-edit-feedback,best-of-n', '--only', 'parallel-prompt', '--reps', '1', '--dry-run',
+  ], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 })
+  assert.equal(dry.status, 0, dry.stderr)
+  const plan = JSON.parse(dry.stdout)
+  assert.equal(plan.jobs.length, 6)
+  const treatment = plan.jobs.find(job => job.lever === 'best-of-n' && job.strategy === 'next')
+  const baseline = plan.jobs.find(job => job.lever === 'best-of-n' && job.strategy === 'legacy')
+  assert.equal(treatment.task.bestOf, 2)
+  assert.equal(baseline.task.bestOf, 0)
+  assert.doesNotMatch(dry.stdout, /Summary written/)
+})
+
+await check('fourth batch: phase3-ab report renders lever scenarios and mechanism evidence', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const repoRoot = path.resolve(fileURLToPath(import.meta.url), '../..')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-lever-report-'))
+  const base = {
+    scenario: 'lever:aci-edit-feedback', lever: 'aci-edit-feedback', seed: 1, model: 'mock', setupValid: true,
+    verifyAttempted: true, verifyAttempts: 1, verifiedAtLeastOnce: true, passedFirstVerify: true,
+    reworkAfterVerify: false, inputTokens: 60, outputTokens: 40, inputTokensAll: 60, wallMs: 100,
+  }
+  const runs = [
+    { ...base, strategy: 'legacy', tokensTotal: 100, modelCalls: 1, taskSuccess: true, mechanism: { editFeedback: false } },
+    { ...base, strategy: 'next', tokensTotal: 120, modelCalls: 2, taskSuccess: false, mechanism: { editFeedback: true } },
+  ]
+  await writeFile(path.join(dir, 'results.json'), JSON.stringify(runs), 'utf8')
+  const out = path.join(dir, 'report.md')
+  const generated = spawnSync(process.execPath, [
+    'scripts/phase3-ab-report.ts', '--dir', dir, '--out', path.relative(repoRoot, out),
+  ], { cwd: repoRoot, encoding: 'utf8', timeout: 60_000 })
+  assert.equal(generated.status, 0, generated.stderr)
+  const report = await readFile(out, 'utf8')
+  assert.match(report, /aci-edit-feedback/)
+  assert.match(report, /Edit 失配反馈/)
+  assert.match(report, /editFeedback=\[false\]/)
+  assert.match(report, /editFeedback=\[true\]/)
+})
+
+await check('fourth batch: lever workers execute every driver without network access', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const repoRoot = path.resolve(fileURLToPath(import.meta.url), '../..')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-lever-workers-'))
+  const env = { ...process.env, AB_MODEL_JSON: JSON.stringify({ mock: true, model: 'mock', provider: 'openai', baseUrl: 'mock://', apiKey: '' }) }
+  const run = async lever => {
+    const out = path.join(dir, `${lever}.json`)
+    const result = spawnSync(process.execPath, [
+      'scripts/phase3-lever-worker.ts', '--lever', lever, '--strategy', 'next', '--seed', '1', '--out', path.relative(repoRoot, out),
+    ], { cwd: repoRoot, env, encoding: 'utf8', timeout: 60_000 })
+    assert.equal(result.status, 0, `${lever}: ${result.stderr}`)
+    return JSON.parse(await readFile(out, 'utf8'))
+  }
+  assert.equal((await run('handoff-audit')).mechanism.auditBlocked, true)
+  assert.equal((await run('verify-strict')).mechanism.cleanContinuation, true)
+  assert.ok((await run('summarizer-model')).mechanism.summarizerModelCalls > 0)
+  assert.equal((await run('aspect-verifiers')).mechanism.aspectsPresent, true)
+  assert.equal((await run('best-of-n')).sendError, null)
+  assert.equal((await run('aci-edit-feedback')).mechanism.editFeedback, true)
+})
+
 await check('assistant supervision: CLI 全局监督旗标解析与 assistant 子命令组合', async () => {
   const globalOpts = parseArgs(['-ast', '--assistant-global', '--assistant-supervise'])
   assert.equal(globalOpts.assistant, true)

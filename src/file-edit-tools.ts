@@ -32,7 +32,7 @@ export async function editTool(input, ctx) {
     throw new Error(unreadEditMessage(file, original, oldStr))
   }
   const count = original.split(oldStr).length - 1
-  if (count === 0) throw new Error(editMismatchMessage(file, original, oldStr))
+  if (count === 0) throw new Error(ctx.config?.aciEditFeedback === false ? `old_string not found in ${file}` : editMismatchMessage(file, original, oldStr))
   if (count > 1 && !replaceAll) {
     throw new Error(`old_string matched ${count} times; add context or set replace_all`)
   }

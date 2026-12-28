@@ -1,3 +1,4 @@
+// AI生成
 // Phase 3 真实模型 A/B 调度与报告：配对派发子进程 worker，聚合 tokens/task、验证后返工率与任务成功率。
 // 用法：node scripts/phase3-ab.mjs [--model deepseek-flash-hr] [--reps 6] [--concurrency 2] [--only recall,memory] [--tag run1]
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -9,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 process.chdir(rootDir)
 const { loadModelRegistry, findModelEntry } = await import('../src/model-registry.ts')
+const { LEVER_DEFINITIONS, buildLeverJobs, parseLeverSelection, resolveLeverConfig } = await import('../core/levers.ts')
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, cur, i, arr) => {
   if (cur.startsWith('--')) acc.push([cur.slice(2), arr[i + 1] && !arr[i + 1].startsWith('--') ? arr[i + 1] : 'true'])
@@ -21,8 +23,29 @@ const concurrency = Number(args.concurrency || 2)
 const tag = String(args.tag || 'main').replace(/[^A-Za-z0-9._-]/g, '_')
 const allScenarios = ['recall', 'parallel-prompt', 'memory', 'mcp-sched']
 const scenarios = args.only ? String(args.only).split(',') : allScenarios
+const leverIds = args.levers ? parseLeverSelection(args.levers) : []
+if (args['list-levers']) {
+  console.log(LEVER_DEFINITIONS.map(lever => `${lever.id}\t${lever.driver}\t${lever.label}`).join('\n'))
+  process.exit(0)
+}
 const outDir = path.join(rootDir, '.tmp', 'phase3-ab', `${tag}-${modelName.replace(/[^A-Za-z0-9._-]/g, '_')}`)
 await mkdir(outDir, { recursive: true })
+
+const jobs = []
+for (const scenario of scenarios) {
+  for (let seed = 1; seed <= reps; seed++) {
+    const strategies = seed % 2 === 0 ? ['legacy', 'next'] : ['next', 'legacy']
+    for (const strategy of strategies) jobs.push({ scenario, strategy, seed })
+  }
+}
+jobs.push(...buildLeverJobs(leverIds, reps))
+if (args['dry-run']) {
+  console.log(JSON.stringify({ model: modelName, reps, jobs: jobs.map(job => ({ ...job, ...requireLeverConfig(job) })) }, null, 2))
+  process.exit(0)
+}
+function requireLeverConfig(job) {
+  return job.lever ? resolveLeverConfig(job.lever, job.strategy) : {}
+}
 
 const { models } = await loadModelRegistry()
 const entry = findModelEntry(models, modelName)
@@ -36,21 +59,14 @@ const modelJson = JSON.stringify({
   apiKey: overrideKey || entry.apiKey,
 })
 
-const jobs = []
-for (const scenario of scenarios) {
-  for (let seed = 1; seed <= reps; seed++) {
-    const strategies = seed % 2 === 0 ? ['legacy', 'next'] : ['next', 'legacy']
-    for (const strategy of strategies) jobs.push({ scenario, strategy, seed })
-  }
-}
-
 function runWorker(job) {
-  const baseName = `${job.scenario}-${job.strategy}-s${job.seed}`
+  const baseName = `${job.scenario}-${job.strategy}-s${job.seed}`.replace(/[^A-Za-z0-9._-]/g, '_')
   const outFile = path.join(outDir, `${baseName}.json`)
   const attemptOnce = attempt => new Promise<any>((resolve, reject) => {
     const child = spawn(process.execPath, [
-      path.join(rootDir, 'scripts/phase3-ab-worker.ts'),
+      path.join(rootDir, job.lever ? 'scripts/phase3-lever-worker.ts' : 'scripts/phase3-ab-worker.ts'),
       '--scenario', job.scenario, '--strategy', job.strategy, '--seed', String(job.seed), '--out', path.relative(rootDir, outFile),
+      ...(job.lever ? ['--lever', job.lever] : []),
     ], {
       cwd: rootDir,
       env: { ...process.env, AB_MODEL_JSON: modelJson },
@@ -143,6 +159,7 @@ for (const scenario of scenarios) {
       outputTokensMean: Math.round(mean(pool.map(r => r.outputTokens || 0))),
       inputAllMean: Math.round(mean(pool.map(r => r.inputTokensAll || 0))),
       modelCallsMean: Number(mean(pool.map(r => r.modelCalls || 0)).toFixed(2)),
+      roleModelCallsMean: Number(mean(pool.map(r => r.roleModelCalls || 0)).toFixed(2)),
       wallMsMean: Math.round(mean(pool.map(r => r.wallMs || 0))),
       taskSuccessRate: pct(successes, n),
       taskSuccessCount: `${successes}/${n}`,
@@ -162,6 +179,6 @@ for (const scenario of scenarios) {
   }
 }
 
-await writeFile(path.join(outDir, 'summary.json'), JSON.stringify({ model: entry.model, modelEntry: entry.name, tag, reps, durationMin: Number(((Date.now() - startedAt) / 60000).toFixed(2)), summary, results }, null, 2))
+await writeFile(path.join(outDir, 'summary.json'), JSON.stringify({ model: entry.model, modelEntry: entry.name, tag, reps, levers: leverIds, durationMin: Number(((Date.now() - startedAt) / 60000).toFixed(2)), summary, results }, null, 2))
 console.log(`\nSummary written to ${path.join(outDir, 'summary.json')} (${((Date.now() - startedAt) / 60000).toFixed(1)} min)`)
 console.log(JSON.stringify(summary, null, 2))

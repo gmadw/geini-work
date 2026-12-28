@@ -1,3 +1,4 @@
+// AI生成
 // Phase 3 真实模型 A/B 报告生成器：从主实验原始 results.json 计算统计量、精确检验与机制指标，输出 docs/phase3-ab.md。
 // 用法：node scripts/phase3-ab-report.mjs [--dir .tmp/phase3-ab/main3-deepseek-flash-hr] [--out docs/phase3-ab.md]
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
@@ -18,6 +19,7 @@ const recallDir = args.recallDir || dir
 const recallRaw = recallDir === dir ? baseRaw : JSON.parse(readFileSync(path.join(recallDir, 'results.json'), 'utf8'))
 const raw = [...baseRaw.filter(r => r.scenario !== 'recall'), ...recallRaw.filter(r => r.scenario === 'recall')]
 const clean = raw.filter(r => !r.infraFailed && !r.sendError)
+const { LEVER_DEFINITIONS } = await import('../core/levers.ts')
 
 const sum = a => a.reduce((s, x) => s + x, 0)
 const mean = a => (a.length ? sum(a) / a.length : 0)
@@ -56,7 +58,15 @@ function fisherP(a, b, c, d) {
   return Math.min(1, total)
 }
 
-const scenarios = ['recall', 'parallel-prompt', 'memory', 'mcp-sched']
+const scenarios = raw.length ? [...new Set(raw.map(result => result.scenario))] : ['recall', 'parallel-prompt', 'memory', 'mcp-sched']
+const leverMechanismKeys = {
+  'aci-edit-feedback': ['editFeedback'], 'aci-strict-edit': ['strictUnreadBlock'],
+  'aci-static-diagnostics': ['staticDiagnostics'], 'symbol-tools': ['symbolCalls'],
+  'lessons-online': ['onlineHint'], 'summarizer-model': ['summarizerModelCalls'],
+  'verify-strict': ['cleanContinuation', 'continues', 'status'], 'handoff-audit': ['auditBlocked'],
+  'compute-policy': ['computeLevels'], 'aspect-verifiers': ['aspectsPresent'],
+  'verifier-model': ['criticModelCalls'], 'best-of-n': ['bestOfWinner'],
+}
 const meta = {
   recall: {
     dim: '提示词维度（子项 A：压缩摘要 Recall 指引）',
@@ -87,7 +97,15 @@ const meta = {
 const lines = []
 const summaryRows = []
 for (const sc of scenarios) {
-  const m = meta[sc]
+  const leverId = sc.startsWith('lever:') ? sc.slice(6) : ''
+  const lever = LEVER_DEFINITIONS.find(item => item.id === leverId)
+  const m = meta[sc] ?? (lever ? {
+    dim: `设计杠杆（${lever.driver}）`,
+    title: lever.label,
+    knob: `\`${lever.id}\`：legacy vs next（配置见 results.json）`,
+    mech: pool => (leverMechanismKeys[lever.id] ?? []).map(key => `${key}=${JSON.stringify(pool.map(item => item.mechanism?.[key]))}`).join('；'),
+  } : null)
+  if (!m) continue
   const arms: any = {}
   for (const st of ['legacy', 'next']) {
     arms[st] = clean.filter(r => r.scenario === sc && r.strategy === st).sort((a, b) => a.seed - b.seed)
@@ -150,8 +168,8 @@ function pctStr(a, b) {
 const header = [
   '# 第三阶段真实模型 A/B 验收报告', '',
   `- 生成时间：${new Date().toISOString()}`,
-  `- 真实模型：\`deepseek-flash\`（官方 Anthropic Messages 端点 \`https://api.deepseek.com/anthropic\`），\`thinkingMode: "off"\`，\`permissionMode: "bypassPermissions"\`。`,
-  `- 实验设计：单因子/策略包配对 A/B，按 seed 1–12 配对（同一 seed 两臂任务夹具、目标值、提示完全一致，只切换对比开关）；每个子进程独立 \`GEINI_HOME\`、独立临时工作区、独立全局工具表，排除跨运行污染；交替派发顺序抵消时间漂移。`,
+  `- 真实模型：\`${clean[0]?.model ?? 'unknown'}\`（端点与密钥不写入报告；配置见 results.json）。`,
+  '- 实验设计：单因子/策略包配对 A/B，按 seed 配对（同一 seed 两臂任务夹具、目标值、提示完全一致，只切换对比开关）；每个子进程独立 `GEINI_HOME`、独立临时工作区、独立全局工具表，排除跨运行污染；交替派发顺序抵消时间漂移。',
   '- 防作弊与防误判措施：',
   '  1. `verify.mjs` 只写入**格式结构校验**（键存在、类型、排序、非空），绝不写入标准答案；精确取值只在 worker 内存中的外部 grader 比对磁盘产物。试跑中曾发现模型 `Read verify.mjs` 读取内嵌答案，移除内嵌答案后所有场景才进入正式统计。',
   '  2. Recall 场景要求目标随机码在真实压缩后既不出现在模型上下文摘要里、也不出现在 400 字搜索片段里（脚本自动校验 `setupValid`，不合格样本剔除）。',
@@ -165,6 +183,6 @@ const header = [
 ]
 const notesPath = path.join(dir, 'conclusions.md')
 const tail = existsSync(notesPath) ? ['---', '', readFileSync(notesPath, 'utf8').trim(), ''] : []
-writeFileSync(path.join(rootDir, outPath), [...header, ...lines, ...tail].join('\n'), 'utf8')
+writeFileSync(path.resolve(rootDir, outPath), [...header, ...lines, ...tail].join('\n'), 'utf8')
 console.log(`Wrote ${outPath}; clean runs=${clean.length}/${raw.length}`)
 console.log(JSON.stringify(summaryRows, null, 2))
