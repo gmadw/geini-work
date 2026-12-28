@@ -13,10 +13,10 @@ import { loadTaskRecord, saveTaskRecord } from './task-record.ts'
 import { resolveWorkerTools } from './worker-tools.ts'
 import { createSubagentTrace } from './subagent-trace.ts'
 import { acquireWorkerRuntime } from './assistant-worker-runtime.ts'
-import { workerScopeBlock } from '../core/assistant/handoff.ts'
+import { stripHandoffBlock, workerScopeBlock } from '../core/assistant/handoff.ts'
 import { buildWorkerBriefExtras, captureWorkerHandoff, filterWorkerToolsForScope, prepareWorkerExecution } from './assistant-handoff-store.ts'
 
-export function assistantText(agent) {
+function rawAssistantText(agent) {
   return agent.messages
     .filter(message => message.role === 'assistant' && Array.isArray(message.content))
     .flatMap(message => message.content)
@@ -24,6 +24,10 @@ export function assistantText(agent) {
     .map(block => block.text)
     .join('\n')
     .trim()
+}
+
+export function assistantText(agent) {
+  return stripHandoffBlock(rawAssistantText(agent))
 }
 
 function workerEvents(agent, source, onProgress, emitEvents) {
@@ -93,6 +97,9 @@ export async function spawnWorker(state, task, {
   // 执行 Agent 的运行时按执行目录隔离（worktree 任务用 worktree 路径）：本项目的 MCP / 扩展只进该本地注册表，结束后统一关闭。
   const handle = await acquireWorkerRuntime(router, scope.execProject, { createRuntimeFn: state.createWorkerRuntime })
   const { runtime, mcpWarnings } = handle
+  // 未指定项目会话的只读子任务通常是附件/资料分析；原始 Read 预览与中间过程不再刷进用户时间线，
+  // 进度仍通过看板的 tool_start/tool_end 上报，最终结论由 Router 汇总交付。
+  const quietReadOnly = state.unassigned === true && task.readOnly === true
   let worker = null
   let allowed = null
   let record = null
@@ -144,11 +151,11 @@ export async function spawnWorker(state, task, {
       artifactsDir: router.artifactsDir,
       output: text => {
         trackText(text)
-        outputSink.line(source, text)
+        if (!quietReadOnly) outputSink.line(source, text)
       },
       rawOutput: text => {
         trackText(text)
-        outputSink.delta(source, text)
+        if (!quietReadOnly) outputSink.delta(source, text)
       },
       ask: askGate,
       events: workerEvents(router, source, reportProgress, emitEvents),
@@ -308,11 +315,13 @@ export async function spawnWorker(state, task, {
     await router.logLedger('subagent_end', result)
     try {
       // finally 在 return 值交回调用方之前执行，写回 outcomeBox.result 即可随 outcome 一起带回 dispatch。
+      // 交接解析必须用未剥离的原始文本；面向用户的结论已经由 assistantText 去掉交接 JSON 块。
+      const rawText = worker ? rawAssistantText(worker) : String(outcomeBox.result?.text ?? '')
       outcomeBox.result && (outcomeBox.result.handoff = await captureWorkerHandoff({
         scope,
         task,
         worker,
-        outcome: { ok: outcomeBox.result.ok === true, text: outcomeBox.result.text || assistantText(worker), error: outcomeBox.result.error },
+        outcome: { ok: outcomeBox.result.ok === true, text: rawText, error: outcomeBox.result.error },
         runId,
         recordId,
       }))

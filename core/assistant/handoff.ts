@@ -56,6 +56,18 @@ export function normalizeHandoff(raw: any) {
   }
 }
 
+const HANDOFF_KEYS = ['changes', 'patterns', 'constraints', 'evidenceRefs']
+
+function isHandoffJson(value) {
+  try {
+    const parsed = JSON.parse(value)
+    return Boolean(parsed && typeof parsed === 'object' && !Array.isArray(parsed) && HANDOFF_KEYS.some(key => Array.isArray(parsed[key])))
+  } catch {
+    // 普通代码块不是合法 JSON，保持原样。
+    return false
+  }
+}
+
 export function parseHandoffBlock(value) {
   const source = String(value ?? '')
   const matches = [...source.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/g)]
@@ -63,7 +75,7 @@ export function parseHandoffBlock(value) {
     try {
       const parsed = JSON.parse(matches[index][1].trim())
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
-      if (!['changes', 'patterns', 'constraints', 'evidenceRefs'].some(key => Array.isArray(parsed[key]))) continue
+      if (!HANDOFF_KEYS.some(key => Array.isArray(parsed[key]))) continue
       return {
         changes: strList(parsed.changes, 30, 300),
         patterns: strList(parsed.patterns, 20, 300),
@@ -75,6 +87,13 @@ export function parseHandoffBlock(value) {
     }
   }
   return {}
+}
+
+// 交接 JSON 只给宿主与下游 handoff_from 用，不该进入面向用户的报告/答复正文。
+export function stripHandoffBlock(value) {
+  const source = String(value ?? '')
+  const stripped = source.replace(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/g, (whole, body) => (isHandoffJson(body.trim()) ? '' : whole))
+  return stripped.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
 const MERGE_LABELS = { pending: '待合并', merged: '已合并', conflict: '合并冲突', refused: '合并被拒（目标现场未动）', failed: '合并失败' }

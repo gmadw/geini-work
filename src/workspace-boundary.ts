@@ -93,7 +93,8 @@ export async function workspaceBoundaryError({ name, input = {}, cwd, boundary =
       const hint = inRead
         ? '该路径位于 read_roots 只读引用范围内，跨项目写入默认拒绝'
         : error.message
-      return `[workspace_boundary] 拒绝 ${name} ${full}：${hint}（可写根目录 workspaceRoot 是 ${workspaceRoot}）。要把改动落到其它项目，请另派 project 指向该项目的任务或用 worktree + RouteManage merge / apply_patch。`
+      const hintTail = String(boundary.writeHint ?? '').trim() || '要把改动落到其它项目，请另派 project 指向该项目的任务或用 worktree + RouteManage merge / apply_patch。'
+      return `[workspace_boundary] 拒绝 ${name} ${full}：${hint}（可写根目录 workspaceRoot 是 ${workspaceRoot}）。${hintTail}`
     }
   }
 

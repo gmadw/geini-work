@@ -2320,9 +2320,11 @@ function paintAssistant() {
   paintHeadTools()
   if (!els.assistantToggle) return
   els.assistantToggle.setAttribute('aria-pressed', String(state.assistant))
-  els.assistantToggle.title = state.assistant
-    ? '助理模式已开启：下一条消息由 Router 编排'
-    : '助理模式：只做编排，把任务派发给项目与子 Agent'
+  els.assistantToggle.title = state.unassigned
+    ? '未指定项目会话：可直接读取附件并生成 outputs 文件，复杂任务再派发子 Agent'
+    : state.assistant
+      ? '助理模式已开启：下一条消息由 Router 编排'
+      : '助理模式：只做编排，把任务派发给项目与子 Agent'
   if (els.assistantAutonomy) {
     els.assistantAutonomy.hidden = !state.assistant
     els.assistantAutonomy.setAttribute('aria-pressed', String(state.assistantAutonomy))

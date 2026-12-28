@@ -1420,6 +1420,13 @@ export class Agent {
   // 一轮轮白烧到轮次上限。
   blockedToolMessage(name) {
     if (this.role === 'router') {
+      if (this.ctx.assistant?.unassigned) {
+        const allowed = [...(this.allowedTools ?? [])].join('、')
+        return (
+          `Tool "${name}" is not allowed. 未指定项目会话只开放：${allowed}。` +
+          '读附件用 Read/Glob/Grep/ViewMedia，交付文件写到 outputs/ 用 Write/Edit；需要修改真实项目或运行命令再用 Route，并显式指定 project。不要换个工具重试。'
+        )
+      }
       return (
         `Tool "${name}" is not allowed. 你是 Router，只做编排，没有执行能力：` +
         '把这件事写成 Route 的任务 goal 派发给执行 Agent，不要自己执行，也不要换个工具重试。'

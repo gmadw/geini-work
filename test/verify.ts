@@ -33164,7 +33164,7 @@ await check('assistant runs: Web 桥接 closeBoards 释放登记看板、落盘 
 await check('assistant phase2: specExtras/normalizeTasks/handoff_from 依赖与成环、交接块解析与简报预算', async () => {
   const { normalizeTasks } = await import('../core/assistant/plan.ts')
   const { taskLevels } = await import('../core/assistant/plan.ts')
-  const { normalizeHandoff, parseHandoffBlock, renderHandoffBrief, workerScopeBlock } = await import('../core/assistant/handoff.ts')
+  const { normalizeHandoff, parseHandoffBlock, stripHandoffBlock, renderHandoffBrief, workerScopeBlock } = await import('../core/assistant/handoff.ts')
   const { normalizeStoredRun, serializeRun, taskView } = await import('../core/assistant/runs.ts')
   const { deriveRetrySpecs, deriveContinueSpecs } = await import('../src/assistant-run-plans.ts')
 
@@ -33205,6 +33205,9 @@ await check('assistant phase2: specExtras/normalizeTasks/handoff_from 依赖与�
     '```',
   ].join('\n'))
   assert.deepEqual(parsed, { changes: ['改 A'], patterns: ['用令牌桶'], constraints: ['单机'], evidenceRefs: ['a.js:1'] })
+    const rawWithHandoff = '最终结论：指标稳定\n\n```json\n{"changes":["改 A"],"patterns":["用令牌桶"]}\n```'
+    assert.equal(stripHandoffBlock(rawWithHandoff), '最终结论：指标稳定', '交接 JSON 不应进入面向用户的结论正文')
+    assert.equal(stripHandoffBlock('普通代码：\n```json\n{"ok":true}\n```'), '普通代码：\n```json\n{"ok":true}\n```', '普通 JSON 代码块必须原样保留')
 
   const normalizedHandoff = normalizeHandoff({ mergeStatus: 'bogus', patchScope: 'weird', changes: ['x', ''] })
   assert.equal(normalizedHandoff.mergeStatus, 'none')
@@ -34614,11 +34617,96 @@ await check('assistant supervision: 未指定项目会话的 read_only 任务可
     await agent.init()
     const assistant = await enterAssistant(agent, { global: true, registry: { projects: [], agents: [] } })
     assert.equal(assistant.unassigned, true)
-    assert.match(agent.system, /未指定项目会话启动/)
-    assert.match(agent.system, /省略 project 并设置 read_only: true/)
+    assert.match(agent.system, /未指定项目会话（直接助理模式）/)
+    assert.match(agent.system, /直接用 Read 读取即可/)
   } finally {
     await leaveAssistant(agent).catch(() => {})
     uninstallAssistantTools()
+  }
+})
+
+await check('assistant supervision: 未指定项目会话直接读写附件与 outputs，不再把读文件派给 Worker', async () => {
+  const { enterAssistant, leaveAssistant, uninstallAssistantTools, UNASSIGNED_DIRECT_TOOLS } = await import('../src/assistant.ts')
+  const { unassignedWorkspaceDir, unassignedOutputsDir } = await import('../src/unassigned-workspace.ts')
+  const anchor = path.resolve(unassignedWorkspaceDir())
+  const uploadsDir = path.join(anchor, '.geini', 'uploads')
+  const outputsDir = path.resolve(unassignedOutputsDir())
+  const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  const uploadRel = `.geini/uploads/verify-${stamp}.md`
+  const uploadAbs = path.join(anchor, uploadRel)
+  const outputRel = `outputs/verify-${stamp}.md`
+  const outputAbs = path.join(anchor, outputRel)
+  const forbiddenAbs = path.join(uploadsDir, `forbidden-${stamp}.md`)
+  await mkdir(uploadsDir, { recursive: true })
+  await writeFile(uploadAbs, '# 测试附件\n\n关键结论：必须完整回答附件内容\n', 'utf8')
+  const printed: string[] = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: anchor,
+    session: null,
+    mode: 'bypassPermissions',
+    output: text => printed.push(String(text)),
+    rawOutput: text => printed.push(String(text)),
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const state = await enterAssistant(agent, { registry: { projects: [], agents: [] } })
+    // 即使宿主没显式传 global，未指定项目会话也必须按全局模式运行并带 Supervise；
+    assert.equal(state.globalMode, true, '未指定项目会话自动进入跨工作区全局模式')
+    const names = agent.availableTools().map(tool => tool.name)
+    for (const tool of UNASSIGNED_DIRECT_TOOLS) assert.ok(names.includes(tool), `未指定项目会话应开放直接工具 ${tool}`)
+    assert.ok(names.includes('Supervise') && names.includes('RouteManage'), '仍保留跨工作区扫描、监督与整改能力')
+    assert.ok(!names.includes('Bash'), '直接助理模式仍不开放命令执行')
+    assert.match(agent.system, /Global supervision mode/)
+    assert.match(agent.system, /未指定项目会话（直接助理模式）/)
+    assert.match(agent.system, /不要向用户索要附件内容/)
+    assert.match(agent.system, /写到 outputs\/<文件名>/)
+    assert.equal(path.resolve(agent.workspaceBoundary.workspaceRoot), outputsDir, '写边界固定在会话 outputs 目录')
+
+    agent.toolBudget.reset()
+    agent.toolBudget.observe([{ name: 'Read' }, { name: 'Write' }, { name: 'Glob' }])
+    assert.equal(state.budget.rounds, 0, '直接读写工具不占 Router 调查轮次，避免读附件被 6 轮预算挡掉')
+
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'read-1', name: 'Read', input: { file_path: uploadRel } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '评估结论：关键结论必须完整回答附件内容。' }] },
+    ])
+    await agent.send('读取附件并给出结论')
+    assert.match(printed.join(''), /评估结论：关键结论必须完整回答附件内容/)
+    assert.ok(
+      agent.messages.some(message => message.role === 'user' && Array.isArray(message.content)
+        && message.content.some(block => block.type === 'tool_result' && String(block.content).includes('关键结论：必须完整回答附件内容'))),
+      'Router 必须直接读到附件内容，而不是向用户索要或只派 Worker',
+    )
+
+    const written = await agent.runTool({
+      id: 'write-1',
+      name: 'Write',
+      input: { file_path: outputRel, content: '# 报告\n\n完整结论\n' },
+    })
+    assert.notEqual(written.is_error, true, `outputs 内写入应放行：${String(written.content)}`)
+    assert.equal(await readFile(outputAbs, 'utf8'), '# 报告\n\n完整结论\n')
+
+    const denied = await agent.runTool({
+      id: 'write-2',
+      name: 'Write',
+      input: { file_path: `.geini/uploads/forbidden-${stamp}.md`, content: 'x' },
+    })
+    assert.equal(denied.is_error, true)
+    assert.match(String(denied.content), /workspace_boundary/)
+    assert.match(String(denied.content), /outputs\//)
+    await assert.rejects(() => readFile(forbiddenAbs, 'utf8'), '不能覆盖或写入附件目录')
+
+    const escaped = await agent.runTool({ id: 'read-2', name: 'Read', input: { file_path: '../config.json' } })
+    assert.equal(escaped.is_error, true, '直接读取仍受会话边界限制，不能读配置目录')
+  } finally {
+    await leaveAssistant(agent).catch(() => {})
+    uninstallAssistantTools()
+    await rm(uploadAbs, { force: true }).catch(() => {})
+    await rm(outputAbs, { force: true }).catch(() => {})
+    await rm(forbiddenAbs, { force: true }).catch(() => {})
   }
 })
 

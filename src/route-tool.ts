@@ -34,7 +34,7 @@ export function createRouteTool() {
             type: 'object',
             properties: {
               id: { type: 'string', description: 'short id used by depends_on and in the timeline' },
-              project: { type: 'string', description: 'registered/discovered project name or existing directory path; defaults to the current workspace when one is bound; in an unassigned session omit it with read_only: true to read session attachments' },
+              project: { type: 'string', description: 'registered/discovered project name or existing directory path; defaults to the current workspace when one is bound; in an unassigned session prefer direct Read/Glob/Grep, or omit it with read_only: true for delegated attachment reading' },
               agent: { type: 'string', description: 'registered agent profile name; defaults to the built-in worker' },
               model: { type: 'string', description: '模型登记表里的名称或模型 ID；覆盖画像与 Router 模型' },
               goal: { type: 'string', description: 'complete instructions; the worker has no memory of this conversation' },
@@ -66,7 +66,7 @@ export function createRouteTool() {
               },
               read_only: {
                 type: 'boolean',
-                description: '只读侦察（scout）角色：强制 plan 模式、只放行 readOnly 工具并在工具层拦截非只读调用；适合跨项目只读分析实现供其它项目借鉴。未指定项目会话里可省略 project 读取本会话 .geini/uploads 附件',
+                description: '只读侦察（scout）角色：强制 plan 模式、只放行 readOnly 工具并在工具层拦截非只读调用；适合跨项目只读分析实现供其它项目借鉴。未指定项目会话优先直接用 Read 读附件；确需派发时只读任务可省略 project 读取本会话 .geini/uploads',
               },
               read_roots: {
                 type: 'array',

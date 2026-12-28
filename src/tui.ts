@@ -739,7 +739,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       if (fullscreen) {
         const tab: any = openNewTab(lane, { unassigned })
         tab.append(`\n· ${t('新会话 {id} · cwd {cwd}', { id: tab.session.id, cwd: unassigned ? t('未指定项目') : tab.cwd })}\n`)
-        if (unassigned) tab.append(`\n[assistant] ${t('助理模式：只做编排，任务派发给项目与子 Agent。')}\n`)
+        if (unassigned) tab.append(`\n[assistant] ${t('未指定项目会话：可直接读取附件并生成 outputs 文件，复杂任务再派发子 Agent。')}\n`)
         return false
       }
       const fresh = new Session(targetCwd)

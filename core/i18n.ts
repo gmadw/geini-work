@@ -121,6 +121,8 @@ registerPhrases({
   '已取消（仅影响当前标签）': 'Cancelled (this tab only)',
   '助理模式：只做编排，任务派发给项目与子 Agent。':
     'Assistant mode: orchestration only; tasks are dispatched to projects and sub-agents.',
+  '未指定项目会话：可直接读取附件并生成 outputs 文件，复杂任务再派发子 Agent。':
+    'Unassigned-project session: read attachments and write files under outputs/ directly; complex tasks are dispatched to sub-agents.',
   '未指定项目': 'No project specified',
   '未指定项目 · 点击选择目录': 'No project specified · Click to choose a directory',
   '新建未指定项目会话': 'New session without a project',

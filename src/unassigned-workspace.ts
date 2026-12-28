@@ -13,6 +13,12 @@ export function unassignedWorkspaceDir() {
   return path.join(CONFIG_DIR, 'unassigned-workspace')
 }
 
+// 未指定项目会话的交付目录：Router 与 Worker 只能把生成的文件写到这里，
+// 附件仍留在 .geini/uploads，读写边界由 workspaceBoundary 强制。
+export function unassignedOutputsDir() {
+  return path.join(unassignedWorkspaceDir(), 'outputs')
+}
+
 export function isUnassignedWorkspace(dir) {
   if (!dir) return false
   const resolved = path.resolve(String(dir))
@@ -22,9 +28,16 @@ export function isUnassignedWorkspace(dir) {
     : resolved === anchor
 }
 
+export async function ensureUnassignedOutputsDir() {
+  const dir = unassignedOutputsDir()
+  await mkdir(dir, { recursive: true })
+  return dir
+}
+
 export async function ensureUnassignedWorkspaceDir() {
   const dir = unassignedWorkspaceDir()
   await mkdir(dir, { recursive: true })
+  await ensureUnassignedOutputsDir()
   return dir
 }
 

@@ -15,12 +15,12 @@ import { createSopTool } from './sop-tool.ts'
 import { createVersionTools } from './versions.ts'
 import { createAskGate, spawnWorker } from './assistant-worker.ts'
 import { boardForAgent } from './assistant-run-hub.ts'
-import { ROUTER_PROMPT, routerAutonomyBlock, routerGlobalModeBlock, routerRegistryBlock } from '../core/assistant/prompt.ts'
+import { ROUTER_PROMPT, routerAutonomyBlock, routerGlobalModeBlock, routerRegistryBlock, routerUnassignedBlock } from '../core/assistant/prompt.ts'
 import { describeRegistry } from '../core/assistant/registry.ts'
 import { openRoundBudget, observeBatch, roundRefusal } from '../core/assistant/budget.ts'
 import { renderStateBlock } from '../core/assistant/state.ts'
 import { listSpaces } from './spaces.ts'
-import { isUnassignedWorkspace } from './unassigned-workspace.ts'
+import { ensureUnassignedOutputsDir, isUnassignedWorkspace, unassignedOutputsDir } from './unassigned-workspace.ts'
 import { listSops } from './sop-store.ts'
 import { addEntry, badge, createTimeline } from '../core/assistant/timeline.ts'
 import { runGoalLoop } from './goal-loop.ts'
@@ -52,6 +52,9 @@ export const ROUTER_TOOLS = [
   'VersionTrace',
   'VersionRollback',
 ]
+
+// 未指定项目会话是“直接助理模式”：附件直接读、交付文件写到会话 outputs/，不再为了读文件强制派 Worker。
+export const UNASSIGNED_DIRECT_TOOLS = ['Read', 'Glob', 'Grep', 'ViewMedia', 'Write', 'Edit']
 
 // 助理模式装进全局注册表的工具：普通模式的 Agent 不该看见它们。
 export const ROUTER_ONLY_TOOLS = new Set(['Perceive', 'Route', 'RouteManage', 'Supervise', 'Space', 'Sop', 'CronCreate', 'VersionTrace', 'VersionRollback'])
@@ -145,7 +148,11 @@ function createState(agent, registry, { maxCycles, onTimeline = null, createWork
     askGate: createAskGate(question => agent.ask(question)),
     runs: boardForAgent(agent),
     createWorkerRuntime,
-    previous: { allowedTools: agent.allowedTools, promptOverrides: agent.promptOverrides ?? null },
+    previous: {
+      allowedTools: agent.allowedTools,
+      promptOverrides: agent.promptOverrides ?? null,
+      workspaceBoundary: agent.workspaceBoundary ?? null,
+    },
   }
   state.spawnWorker = (task, options) => spawnWorker(state, task, options)
   return state
@@ -189,11 +196,22 @@ async function restorePendingCycle(agent) {
 export async function enterAssistant(agent, { registry = null, maxCycles, onTimeline = null, runHost = undefined, createWorkerRuntime = undefined, includeCwd = true, global: globalMode = false, supervise = undefined }: any = {}) {
   installAssistantTools()
   const userConfig = await readUserConfig().catch(() => ({}))
-  const globalAssistant = globalMode === true || includeCwd === false || agent.config?.assistantGlobal === true || userConfig.assistantGlobal === true
+  const unassignedSession = isUnassignedWorkspace(agent.cwd)
+  // 未指定项目会话固定按全局模式加载路由表：会话锚点不能作为默认可写项目，同时保留跨工作区监督能力。
+  const globalAssistant = unassignedSession || globalMode === true || includeCwd === false || agent.config?.assistantGlobal === true || userConfig.assistantGlobal === true
+  if (unassignedSession) await ensureUnassignedOutputsDir()
   const resolved = registry ?? (await loadAssistantRegistry({ cwd: agent.cwd, includeCwd: !globalAssistant }))
   const state = createState(agent, resolved, { maxCycles, onTimeline, createWorkerRuntime })
   state.globalMode = globalAssistant
-  state.unassigned = isUnassignedWorkspace(agent.cwd)
+  state.unassigned = unassignedSession
+  if (unassignedSession) {
+    // 读写边界：附件/产物可读，只有 outputs/ 可写；其它目录的 Write/Edit 由宿主在 authorize 之前拦住。
+    agent.workspaceBoundary = {
+      workspaceRoot: unassignedOutputsDir(),
+      readRoots: [agent.cwd, agent.artifactsDir].filter(Boolean),
+      writeHint: '未指定项目会话只能把交付文件写到 outputs/ 目录（例如 outputs/报告.md）。',
+    }
+  }
   if (supervise !== undefined) state.supervise = supervise === true
   else if (agent.config?.assistantSupervise === undefined && userConfig.assistantSupervise === true) state.supervise = true
   if (agent.config?.assistantSupervisionMaxRounds === undefined && Number.isInteger(userConfig.assistantSupervisionMaxRounds)) {
@@ -208,16 +226,18 @@ export async function enterAssistant(agent, { registry = null, maxCycles, onTime
   }
   agent.ctx.assistant = state
   agent.role = 'router'
-  agent.allowedTools = new Set(ROUTER_TOOLS)
+  agent.allowedTools = new Set([...ROUTER_TOOLS, ...(unassignedSession ? UNASSIGNED_DIRECT_TOOLS : [])])
   // 轮次预算装在 Agent 上：拒绝发生在 runTool 里，模型拿到的是配对的 tool_result 而不是抛错。
   // 预算只拒调查类调用；Route / TodoWrite / Memory / AskUserQuestion / CronCreate 永远放行。
+  const directTools = unassignedSession ? new Set(UNASSIGNED_DIRECT_TOOLS) : null
   agent.toolBudget = {
     // Agent 在每轮开头调 reset：预算的语义是"这一轮"，不是整个会话。
     reset: () => {
       state.budget = openRoundBudget()
     },
-    observe: calls => observeBatch(state.budget, calls),
+    observe: calls => observeBatch(state.budget, directTools ? (calls ?? []).filter(call => !directTools.has(call?.name)) : calls),
     refuse: name => {
+      if (directTools?.has(name)) return ''
       const refusal = roundRefusal(state.budget, name)
       if (refusal) {
         void agent.logLedger('router_round_budget', { action: 'refuse', tool: name, rounds: state.budget.rounds })
@@ -228,9 +248,10 @@ export async function enterAssistant(agent, { registry = null, maxCycles, onTime
   agent.promptOverrides = {
     extraBlocks: [
       { name: 'Assistant (router)', content: ROUTER_PROMPT },
+      ...(unassignedSession ? [{ name: 'Unassigned project session', content: routerUnassignedBlock() }] : []),
       { name: 'Delegated authority', content: routerAutonomyBlock(state.autonomy) },
       { name: 'Routing table', content: routerRegistryBlock(describeRegistry(resolved)) },
-      ...(globalAssistant ? [{ name: 'Global supervision', content: routerGlobalModeBlock({ unassigned: state.unassigned }) }] : []),
+      ...(globalAssistant ? [{ name: 'Global supervision', content: routerGlobalModeBlock({ unassigned: unassignedSession }) }] : []),
     ],
   }
   await agent.syncSystem(true)
@@ -244,6 +265,7 @@ export async function leaveAssistant(agent) {
   agent.role = 'coder'
   agent.toolBudget = null
   agent.allowedTools = state?.previous.allowedTools ?? null
+  agent.workspaceBoundary = state?.previous.workspaceBoundary ?? null
   agent.promptOverrides = state?.previous.promptOverrides ?? null
   await agent.syncSystem(true)
 }
