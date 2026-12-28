@@ -1,3 +1,4 @@
+// AI生成
 import { mkdtemp, rm, readFile, readdir, readlink, symlink, unlink, writeFile, mkdir, truncate, utimes, appendFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { deflateRawSync } from 'node:zlib'
@@ -85,6 +86,9 @@ import {
   cachedToolsFor,
 } from '../src/mcp.ts'
 import { extractSymbols, familyOf, toPosix } from '../mcp/_lib/symbols.mts'
+import { distillSessionRepairs, mergeVerifiedRepairs, repairHintFor } from '../core/insights/repairs.ts'
+import { onlineRepairFeedback } from '../src/online-repairs.ts'
+import { insightsCacheFile } from '../src/insights.ts'
 import { loadPlugins } from '../src/plugins.ts'
 import {
   installPlugin,
@@ -477,6 +481,85 @@ await check('Edit refuses identical strings', async () => {
     () => executeTool('Edit', { file_path: 'dup.txt', old_string: 'aaa', new_string: 'aaa' }, ctx),
     /identical/,
   )
+})
+
+await check('aci: strict Edit returns a numbered target and requires Read', async () => {
+  const strictCtx = { cwd: root, todos: [], config: { aciStrictEdit: true, aciStaticDiagnostics: false } }
+  await writeFile(path.join(root, 'strict.txt'), 'const value = 1\n', 'utf8')
+  await assert.rejects(
+    () => executeTool('Edit', { file_path: 'strict.txt', old_string: 'value = 1', new_string: 'value = 2' }, strictCtx),
+    /has not been Read[\s\S]*1\tconst value = 1/,
+  )
+  assert.equal(await readFile(path.join(root, 'strict.txt'), 'utf8'), 'const value = 1\n')
+  await executeTool('Read', { file_path: 'strict.txt' }, strictCtx)
+  await executeTool('Edit', { file_path: 'strict.txt', old_string: 'value = 1', new_string: 'value = 2' }, strictCtx)
+  assert.match(await readFile(path.join(root, 'strict.txt'), 'utf8'), /value = 2/)
+})
+
+await check('aci: Edit mismatch returns actual nearby lines and difference details', async () => {
+  await writeFile(path.join(root, 'mismatch.txt'), 'alpha\n  const value = 1\nomega\n', 'utf8')
+  await assert.rejects(
+    () => executeTool('Edit', { file_path: 'mismatch.txt', old_string: 'const  value = 1', new_string: 'const value = 2' }, ctx),
+    /closest 1: lines 2-2[\s\S]*空白字符[\s\S]*2\t  const value = 1/,
+  )
+})
+
+await check('aci: static diagnostics report only newly introduced issues', async () => {
+  await executeTool('Write', { file_path: 'dep.ts', content: 'export const dep = 1\n' }, ctx)
+  const output = await executeTool('Write', {
+    file_path: 'broken.ts',
+    content: "import { dep } from './dep'\nexport const broken = (1\n",
+  }, ctx)
+  assert.match(output, /\.ts \/ \.mts 扩展名/)
+  assert.match(output, /括号不配对/)
+  const jsonOutput = await executeTool('Write', { file_path: 'broken.json', content: '{"ok": }' }, ctx)
+  assert.match(jsonOutput, /JSON 无法解析/)
+  const unchanged = await executeTool('Edit', {
+    file_path: 'broken.ts', old_string: 'export const broken', new_string: 'export const fixed',
+  }, ctx)
+  assert.doesNotMatch(unchanged, /static diagnostics/)
+  const regexOutput = await executeTool('Write', { file_path: 'regex.ts', content: 'export const pattern = /[)]/g\n' }, ctx)
+  assert.doesNotMatch(regexOutput, /static diagnostics/)
+})
+
+await check('aci: RepoOutline and FindSymbol expose built-in navigation', async () => {
+  await executeTool('Write', { file_path: 'navigation.ts', content: 'export const navigationTarget = 1\n' }, ctx)
+  const outline = await executeTool('RepoOutline', { path: 'navigation.ts' }, ctx)
+  assert.match(outline, /navigation\.ts/)
+  assert.match(outline, /const\tnavigationTarget/)
+  const found = await executeTool('FindSymbol', { name: 'navigationTarget', path: 'navigation.ts' }, ctx)
+  assert.match(found, /navigation\.ts:1\tconst\tnavigationTarget/)
+  await assert.rejects(
+    () => executeTool('FindSymbol', { name: 'navigationTarget', path: 'navigation.ts' }, { ...ctx, config: { symbolTools: false } }),
+    /symbolTools=false/,
+  )
+})
+
+await check('insights: online repairs require verified turns and match the failure', async () => {
+  const events = gate => [
+    { type: 'ledger', event: 'turn_start', turn: 1 },
+    { type: 'ledger', event: 'tool_call', turn: 1, round: 1, id: 'bad', name: 'Edit', input: { file_path: 'a.ts', old_string: 'bad' } },
+    { type: 'ledger', event: 'tool_result', turn: 1, round: 1, id: 'bad', ok: false, blockedBy: 'error', error: 'old_string not found in a.ts' },
+    { type: 'ledger', event: 'tool_call', turn: 1, round: 2, id: 'read', name: 'Read', input: { file_path: 'a.ts' } },
+    { type: 'ledger', event: 'tool_result', turn: 1, round: 2, id: 'read', ok: true },
+    { type: 'ledger', event: 'tool_call', turn: 1, round: 3, id: 'good', name: 'Edit', input: { file_path: 'a.ts', old_string: 'actual' } },
+    { type: 'ledger', event: 'tool_result', turn: 1, round: 3, id: 'good', ok: true },
+    { type: 'ledger', event: 'turn_end', turn: 1, gate },
+  ]
+  const repairs = distillSessionRepairs(events('verified'), { session: 's1', workspace: root })
+  assert.equal(repairs.length, 1)
+  assert.equal(distillSessionRepairs(events('unverified'), { session: 's2', workspace: root }).length, 0)
+  const merged = mergeVerifiedRepairs([{ session: 's1', repairs }])
+  const hint = repairHintFor(merged, { tool: 'Edit', error: 'old_string not found in b.ts' })
+  assert.match(hint, /verified repair history/)
+  assert.match(hint, /先 Read 目标文件/)
+  assert.equal(repairHintFor(merged, { tool: 'Write', error: 'old_string not found in b.ts' }), '')
+
+  const repairRoot = await mkdtemp(path.join(tmpdir(), 'geini-repair-cache-'))
+  const cache = insightsCacheFile(repairRoot)
+  await mkdir(path.dirname(cache), { recursive: true })
+  await writeFile(cache, JSON.stringify({ version: 1, files: {}, repairs: merged }), 'utf8')
+  assert.match(await onlineRepairFeedback(repairRoot, { tool: 'Edit', error: 'old_string not found in b.ts' }), /已验证修复路径/)
 })
 
 await check('Glob matches ** patterns', async () => {
@@ -32410,6 +32493,11 @@ await check('otel: 默认关闭不静默外发、不导出 prompt/input 原文�
     assert.equal(resolveOtelOptions({}, dir, { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:9' }).enabled, false, '仅存在端点环境变量不自动开启外发')
     assert.equal(resolveOtelOptions({ otel: { enabled: false } }, dir, { GEINI_OTEL_ENABLED: '' }).enabled, false)
     assert.equal(createOtelExporter({ enabled: false }), null)
+    assert.equal(
+      resolveOtelOptions({ otel: { enabled: true, endpoint: 'http://127.0.0.1:4318' } }, dir, { OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: 'http://ambient.invalid/v1/traces' }).endpoint,
+      'http://127.0.0.1:4318/v1/traces',
+      '显式 config.otel.endpoint 优先于环境 traces endpoint',
+    )
 
     let seq = 0
     const events = [

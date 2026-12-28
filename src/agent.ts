@@ -1,3 +1,4 @@
+// AI生成
 import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.ts'
 import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } from './permissions.ts'
 import { buildSystemPromptParts, buildStableSystemParts, buildRuntimeContextParts } from './system-prompt.ts'
@@ -60,6 +61,7 @@ import { loadAssistantRegistry } from './assistant-config.ts'
 import { resolveAgent as resolveProfile } from '../core/assistant/registry.ts'
 import { resolveWorkerTools } from './worker-tools.ts'
 import { lessonContext } from './insights.ts'
+import { onlineRepairFeedback } from './online-repairs.ts'
 import { lessonsForInjection, renderLessonLine } from '../core/insights/lessons.ts'
 import { normalizeAnswer } from '../core/question.ts'
 import {
@@ -1238,7 +1240,8 @@ export class Agent {
     // 目标是 coder 会话的状态机：Router 只做派发，不该自己维护目标。
     const list = allowed.filter(tool =>
       (tool.name !== 'Advisor' || (this.advisorEnabled && this.role !== 'router'))
-      && (tool.name !== 'Goal' || this.role !== 'router'))
+      && (tool.name !== 'Goal' || this.role !== 'router')
+      && (!['RepoOutline', 'FindSymbol'].includes(tool.name) || this.config.symbolTools !== false))
     // 工具段夹在 system 与消息之间：顺序必须确定，否则注册时序一变就击穿前缀缓存。
     // MCP 工具只发索引形态（名称 + 一句话 + ToolSearch 提示），完整 schema 按需取回。
     return [...list].sort((left, right) => left.name.localeCompare(right.name)).map(toolIndexForm)
@@ -3416,6 +3419,8 @@ export class Agent {
       if (this.signal.aborted || error?.name === 'AbortError') return result
       throw error
     } finally {
+      if (result?.is_error && this.config.lessonsOnline === true && (!blockedBy || blockedBy === 'error'))
+        result.content = `${String(result.content ?? '')}${await onlineRepairFeedback(this.ctx.cwd, { tool: name, error: result.content })}`
       const content = result ? String(result.content ?? '') : ''
       const ok = result ? !result.is_error : false
       if (!ok) {

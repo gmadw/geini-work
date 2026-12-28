@@ -1,3 +1,4 @@
+// AI生成
 import { StringDecoder } from 'node:string_decoder'
 import { Agent } from './agent.ts'
 import { applyAdvisorOption } from './advisor.ts'

@@ -1,3 +1,4 @@
+// AI生成
 import {
   clipTuiLine,
   displayWidth,
@@ -242,7 +243,9 @@ export function tuiScrollbarLayout(state, now = 0) {
   const geometry = tuiScrollGeometry(
     screen.length,
     visibleRows,
-    state.bottom ? Number.MAX_SAFE_INTEGER : state.scroll,
+    state.selection?.dragging && Number.isInteger(state.selection.viewportStart)
+      ? state.selection.viewportStart
+      : state.bottom ? Number.MAX_SAFE_INTEGER : state.scroll,
     barRows,
   )
   return {

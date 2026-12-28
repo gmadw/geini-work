@@ -1,11 +1,13 @@
+// AI生成
 // 单会话账本 → SessionDigest：可缓存、可跨会话聚合的中间产物。
 // 只保留计数与结构化 token：prompt、助手原文、工具原始入参、错误原文一律不进 digest。
 
 import { groupTurns, sumUsage, sumCost } from '../ledger.ts'
 import { bucketKey, commandVerb, inferBlockedBy, relativeTarget, stableKey } from './util.ts'
 import { classifyError, errorSignature } from './signatures.ts'
+import { distillSessionRepairs } from './repairs.ts'
 
-export const DIGEST_VERSION = 2
+export const DIGEST_VERSION = 3
 
 const WRITE_TOOLS = new Set(['Edit', 'Write'])
 const READ_TOOL = 'Read'
@@ -157,6 +159,7 @@ export function digestSession(entries, { session = '', workspace = '', mtimeMs =
     firstTs: timestamps[0] ?? '',
     lastTs: timestamps[timestamps.length - 1] ?? '',
     turns,
+    repairs: distillSessionRepairs(entries, { session, workspace }),
     totals: {
       turns: turns.length,
       rounds: turns.reduce((total, turn) => total + turn.rounds, 0),

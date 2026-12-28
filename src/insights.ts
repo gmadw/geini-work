@@ -1,3 +1,4 @@
+// AI生成
 // 跨会话洞察的 IO 适配：扫会话文件、按 mtime+size 复用 digest、生成报告。
 // 纯计算都在 core/insights/**，这里只负责读盘、缓存与命令输出。
 
@@ -9,6 +10,7 @@ import { readLedgerEvents } from './ledger.ts'
 import { DIGEST_VERSION, digestSession } from '../core/insights/digest.ts'
 import { aggregateInsights } from '../core/insights/aggregate.ts'
 import { distillLessons } from '../core/insights/lessons.ts'
+import { mergeVerifiedRepairs } from '../core/insights/repairs.ts'
 import { measureEffects } from '../core/insights/effect.ts'
 import { pendingCandidates } from '../core/insights/candidates.ts'
 import { renderInsightsMarkdown, renderInsightsText } from '../core/insights/render.ts'
@@ -35,7 +37,16 @@ export async function loadLessons(cwd) {
   }
 }
 
-async function saveLessons(cwd, lessons, now) {
+export async function loadRepairs(cwd) {
+  try {
+    const parsed = JSON.parse(await readFile(insightsCacheFile(cwd), 'utf8'))
+    return Array.isArray(parsed?.repairs) ? parsed.repairs : []
+  } catch {
+    return []
+  }
+}
+
+async function saveLessons(cwd, lessons, now, repairs) {
   const file = insightsCacheFile(cwd)
   let parsed
   try {
@@ -49,6 +60,7 @@ async function saveLessons(cwd, lessons, now) {
   await writeCache(file, {
     files: parsed.files ?? {},
     lessons,
+    repairs,
     lessonsGeneratedAt: parsed.lessonsGeneratedAt,
   })
 }
@@ -68,7 +80,7 @@ export async function refreshInsights({ cwd = process.cwd(), maxAgeMs = 6 * 3600
 
     const { digests, stats } = await loadDigests({ cwd })
     const lessons = distillLessons(digests, { now })
-    await saveLessons(cwd, lessons, now)
+    await saveLessons(cwd, lessons, now, mergeVerifiedRepairs(digests))
     return { refreshed: true, lessons: lessons.length, stats }
   } catch (error) {
     // 刷新是旁路：磁盘忙、权限问题都不该让一次正常会话变成失败退出。
@@ -218,7 +230,7 @@ export async function buildInsights({
   const lessons = distillLessons(digests, { now })
   const effects = measureEffects(digests, lessons)
   // 经验写回缓存，下一次会话启动只读缓存就能注入，不必重扫会话。
-  if (cache) await saveLessons(cwd, lessons, now)
+  if (cache) await saveLessons(cwd, lessons, now, mergeVerifiedRepairs(digests))
   // propose 只写候选文件：报告本身不该改动长期记忆。
   const proposed = propose ? await proposeCandidates(cwd, lessons, { now }) : null
   const candidates = proposed ? pendingCandidates(proposed.state) : []
@@ -242,7 +254,7 @@ export async function buildInsights({
 export async function consolidateMemory({ cwd = process.cwd(), maxSessions = 60, now = Date.now() }: any = {}) {
   const { digests, stats } = await loadDigests({ cwd, maxSessions })
   const lessons = distillLessons(digests, { now })
-  await saveLessons(cwd, lessons, now)
+  await saveLessons(cwd, lessons, now, mergeVerifiedRepairs(digests))
   const proposed = await proposeCandidates(cwd, lessons, { now })
   return {
     sessions: stats.files,

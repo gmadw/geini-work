@@ -1,3 +1,4 @@
+// AI生成
 
 import { readFile, mkdir } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
@@ -106,6 +107,10 @@ export const DEFAULTS = {
   lessonsInjection: true,
   lessonBudgetChars: 600,
   insightsMaxSessions: 60,
+  aciStrictEdit: false,
+  aciStaticDiagnostics: true,
+  symbolTools: true,
+  lessonsOnline: false,
   // 双记忆：显式"记住"自动写入，以及条目膨胀时的确定性压缩。
   memoryAutoWrite: true,
   memoryAutoCompact: true,
@@ -288,7 +293,7 @@ function validate(config) {
     }
     config.turnCostBudget = value
   }
-  for (const key of ['memoryRanking', 'lessonsInjection', 'memoryAutoWrite', 'memoryAutoCompact', 'streamUsage', 'assistantAutonomy']) {
+  for (const key of ['memoryRanking', 'lessonsInjection', 'memoryAutoWrite', 'memoryAutoCompact', 'streamUsage', 'assistantAutonomy', 'aciStrictEdit', 'aciStaticDiagnostics', 'symbolTools', 'lessonsOnline']) {
     if (typeof config[key] !== 'boolean') throw new Error(`${key} 必须是布尔值`)
   }
   if (!['legacy', 'bm25'].includes(config.memoryRankingMode)) throw new Error('memoryRankingMode 必须是 legacy 或 bm25')

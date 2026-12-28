@@ -1,5 +1,6 @@
+// AI生成
 export function createTuiSelection() {
-  return { anchor: null, focus: null, dragging: false, dragged: false }
+  return { anchor: null, focus: null, dragging: false, dragged: false, viewportStart: null }
 }
 
 export function clearTuiSelection(selection) {
@@ -9,6 +10,7 @@ export function clearTuiSelection(selection) {
   selection.focus = null
   selection.dragging = false
   selection.dragged = false
+  selection.viewportStart = null
   return had
 }
 
@@ -16,11 +18,12 @@ export function hasTuiSelection(selection) {
   return Boolean(selection?.anchor && selection?.focus)
 }
 
-export function startTuiSelection(selection, row, column) {
+export function startTuiSelection(selection, row, column, viewportStart = null) {
   selection.anchor = { row, column }
   selection.focus = { row, column }
   selection.dragging = true
   selection.dragged = false
+  selection.viewportStart = viewportStart
 }
 
 export function extendTuiSelection(selection, row, column) {

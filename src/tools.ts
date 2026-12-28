@@ -1,9 +1,12 @@
+// AI生成
 
 import { spawn } from 'node:child_process'
 import { createReadStream } from 'node:fs'
-import { readFile, writeFile, mkdir, readdir, stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import readline from 'node:readline'
+import { editTool, writeTool } from './file-edit-tools.ts'
+import { createSymbolTools } from './symbol-tools.ts'
 import { resolveRgPath, runRipgrep } from './ripgrep.ts'
 import { wrapWithSandbox } from './sandbox.ts'
 import { dockerArgv, sshArgv } from '../core/exec-backend.ts'
@@ -25,7 +28,7 @@ import { mediaReferencesFromPaths } from './media.ts'
 import { headTailPreview } from '../core/tool-output.ts'
 import { formatLongBashOutput } from './bash-output.ts'
 import { initToolRegistry, TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions } from './tool-registry.ts'
-import { resolveWorkspaceReadPath, resolveWorkspaceWritePath, displayToolPath } from './workspace-roots.ts'
+import { resolveWorkspaceReadPath, displayToolPath } from './workspace-roots.ts'
 
 export { TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions }
 
@@ -100,39 +103,14 @@ async function readTool(input, ctx) {
     if (lineNumber > offset && selected.length < limit) selected.push(`${lineNumber}\t${line}`)
   }
 
+  if (!ctx.readFiles) ctx.readFiles = new Set()
+  ctx.readFiles.add(file)
   const numbered = selected.join('\n')
   const note =
     total > offset + limit
       ? `\n\n[... ${total - offset - limit} more lines; use offset=${offset + limit + 1} ...]`
       : ''
   return truncate(numbered + note)
-}
-
-async function writeTool(input, ctx) {
-  const file = resolveWorkspaceWritePath(ctx.cwd, input.file_path)
-  await mkdir(path.dirname(file), { recursive: true })
-  await writeFile(file, input.content, 'utf8')
-  return `Wrote ${input.content.length} bytes to ${file}`
-}
-
-async function editTool(input, ctx) {
-  const file = await resolveWorkspaceReadPath(ctx.cwd, ctx.subDirs, input.file_path)
-  const { old_string: oldStr, new_string: newStr, replace_all: replaceAll } = input
-  if (typeof oldStr !== 'string' || oldStr.length === 0) {
-    throw new Error('old_string must be a non-empty string')
-  }
-  if (oldStr === newStr) throw new Error('old_string and new_string are identical')
-
-  const original = await readFile(file, 'utf8')
-  const count = original.split(oldStr).length - 1
-  if (count === 0) throw new Error(`old_string not found in ${file}`)
-  if (count > 1 && !replaceAll) {
-    throw new Error(`old_string matched ${count} times; add context or set replace_all`)
-  }
-
-  const next = original.split(oldStr).join(newStr)
-  await writeFile(file, next, 'utf8')
-  return `Updated ${file} (${replaceAll ? count : 1} replacement(s))`
 }
 
 async function globTool(input, ctx) {
@@ -708,6 +686,7 @@ export const TOOLS = [
     },
     run: toolSearchTool,
   },
+  ...createSymbolTools(),
   ...WEB_TOOLS,
   ...DB_TOOLS,
 ]

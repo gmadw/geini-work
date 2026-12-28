@@ -1,3 +1,4 @@
+// AI生成
 // 可选 OTel 导出（零第三方依赖）：把会话账本事件组装成 OTLP spans，POST 到 OTLP/HTTP JSON 端点或写本地 JSONL。
 // 安全默认：默认关闭；只有 config.otel.enabled=true 或 GEINI_OTEL_ENABLED=1 显式开启才会创建导出器。
 // 单独设置 OTEL_EXPORTER_OTLP_ENDPOINT 不会自动开启外发，避免环境里有端点变量就静默把遥测发出去。
@@ -21,11 +22,15 @@ function parseOtlpHeaders(raw) {
 }
 
 function normalizeEndpoint(config: any = {}, env: any = {}) {
-  const explicitTraces = config.otel?.tracesEndpoint ?? env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
-  if (typeof explicitTraces === 'string' && explicitTraces.trim()) return explicitTraces.trim()
-  const base = config.otel?.endpoint ?? env.OTEL_EXPORTER_OTLP_ENDPOINT
-  if (typeof base !== 'string' || !base.trim()) return null
-  return `${base.trim().replace(/\/+$/, '')}/v1/traces`
+  const configTraces = config.otel?.tracesEndpoint
+  if (typeof configTraces === 'string' && configTraces.trim()) return configTraces.trim()
+  const configBase = config.otel?.endpoint
+  if (typeof configBase === 'string' && configBase.trim()) return `${configBase.trim().replace(/\/+$/, '')}/v1/traces`
+  const envTraces = env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT
+  if (typeof envTraces === 'string' && envTraces.trim()) return envTraces.trim()
+  const envBase = env.OTEL_EXPORTER_OTLP_ENDPOINT
+  if (typeof envBase !== 'string' || !envBase.trim()) return null
+  return `${envBase.trim().replace(/\/+$/, '')}/v1/traces`
 }
 
 export function resolveOtelOptions(config: any = {}, cwd = process.cwd(), env = process.env) {
