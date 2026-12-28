@@ -1,3 +1,4 @@
+// AI生成
 // 跨项目结构化交接与只读侦察的纯模型：spec 新字段、任务交接摘要、下游简报与工具边界提示。
 // 平台无关：不读文件、不跑 git、不读全局环境变量；落盘与 git 由 src/assistant-* 模块负责。
 
@@ -49,6 +50,7 @@ export function normalizeHandoff(raw: any) {
     evidenceRefs: strList(raw.evidenceRefs, 30, 300),
     artifact: text(raw.artifact, 600),
     verification: raw.verification === 'verified' || raw.verification === 'unverified' ? raw.verification : null,
+    verificationCommands: strList(raw.verificationCommands, 10, 500),
     mergeStatus,
     mergeError: text(raw.mergeError, 600),
     summary: text(raw.summary, 600),

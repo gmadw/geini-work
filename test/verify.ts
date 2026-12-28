@@ -35071,6 +35071,143 @@ await check('assistant supervision: 自动监督闭环只续做客观 fail 任�
   }
 })
 
+await check('second batch: compaction and handoff summaries use the dedicated model', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-summary-offload-'))
+  const registryFile = path.join(dir, 'models.json')
+  const previousRegistry = process.env.GEINI_MODEL_REGISTRY
+  process.env.GEINI_MODEL_REGISTRY = registryFile
+  try {
+    await writeFile(registryFile, JSON.stringify({ models: [{ name: 'cheap', provider: 'openai', baseUrl: 'http://cheap.invalid/v1', model: 'cheap-id' }] }), 'utf8')
+    const requests = []
+    const cheapClient = {
+      mock: false,
+      createMessage: async payload => {
+        requests.push(payload)
+        return { content: [{ type: 'text', text: 'cheap handoff summary' }] }
+      },
+    }
+    const factory = config => {
+      assert.equal(config.model, 'cheap-id')
+      return cheapClient
+    }
+    const agent = new Agent({
+      config: { model: 'main', provider: 'openai', baseUrl: 'http://main.invalid/v1', mock: false, summarizerModel: 'cheap', maxContextTokens: 100_000 },
+      cwd: dir, output: () => {}, rawOutput: () => {}, ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map(), memory: [] }, advisorClientFactory: factory,
+    })
+    const summary = await agent.summarizeOlder([{ role: 'user', content: 'old conversation' }], 'old conversation')
+    assert.match(summary, /cheap handoff summary/)
+    assert.equal(requests.length, 1)
+    assert.equal(agent.client.mock, false)
+
+    const { captureWorkerHandoff } = await import('../src/assistant-handoff-store.ts')
+    const handoff = await captureWorkerHandoff({
+      scope: { project: { name: 'p', path: dir }, execProject: { path: dir }, worktreeInfo: null, sharedBaseCommit: null },
+      task: { id: 'h', goal: 'test handoff' },
+      worker: {
+        artifactTrace: new Map(), config: { summarizerModel: 'cheap' }, advisorClientFactory: factory,
+        lastTurn: { gate: 'verified' }, signal: null, logLedger: async () => {},
+      },
+      outcome: { ok: true, text: 'full worker conclusion', verification: 'verified' },
+      trace: [{ name: 'Bash', arg: 'npm test', ok: true }],
+    })
+    assert.equal(handoff.summary, 'cheap handoff summary')
+    assert.deepEqual(handoff.verificationCommands, ['npm test'])
+    assert.equal(requests.length, 2)
+  } finally {
+    if (previousRegistry === undefined) delete process.env.GEINI_MODEL_REGISTRY
+    else process.env.GEINI_MODEL_REGISTRY = previousRegistry
+  }
+})
+
+await check('second batch: handoff audit checks patch files, symbols and verified evidence', async () => {
+  const { auditHandoff } = await import('../core/assistant/handoff-audit.ts')
+  const { buildWorkerBriefExtras } = await import('../src/assistant-handoff-store.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-handoff-audit-'))
+  const patch = 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n+export interface Foo {}\n'
+  const patchPath = path.join(dir, 'patch.diff')
+  await writeFile(patchPath, patch, 'utf8')
+  const valid = {
+    taskId: 'up', runId: 'r', projectPath: dir, patchPath,
+    files: ['a.ts'], changes: ['新增接口 Foo'], verification: 'verified', verificationCommands: ['npm test'],
+  }
+  assert.equal(auditHandoff(valid, patch).ok, true)
+  const invalid = { ...valid, files: ['missing.ts'], verificationCommands: [] }
+  const result = auditHandoff(invalid, patch)
+  assert.equal(result.ok, false)
+  assert.match(result.errors.join('\n'), /missing\.ts/)
+  assert.match(result.errors.join('\n'), /没有宿主记录的真实验证命令/)
+  const extras = await buildWorkerBriefExtras(
+    { handoffFrom: ['up'] },
+    { project: { path: dir }, execProject: { path: dir } },
+    { up: valid }, dir, null, { audit: true },
+  )
+  assert.equal(extras.handoffs.length, 1)
+  await assert.rejects(
+    () => buildWorkerBriefExtras(
+      { handoffFrom: ['up'] },
+      { project: { path: dir }, execProject: { path: dir } },
+      { up: invalid }, dir, null, { audit: true },
+    ),
+    /handoff 核验失败/,
+  )
+})
+
+await check('second batch: unattended strict refinement uses a clean context and keeps failures failed', async () => {
+  const { prepareDispatch } = await import('../src/assistant-dispatch.ts')
+  const { executeRunDispatch } = await import('../src/assistant-run-executor.ts')
+  const { makeTaskStates } = await import('../src/assistant-run-plans.ts')
+  const { normalizeStoredRun } = await import('../core/assistant/runs.ts')
+  const { createTimeline } = await import('../core/assistant/timeline.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-clean-refine-'))
+  const patchPath = path.join(dir, 'current.diff')
+  await writeFile(patchPath, 'diff --git a/a.ts b/a.ts\n+++ b/a.ts\n+export const fix = 1\n', 'utf8')
+  const calls = { a: [], b: [] }
+  const state = {
+    agent: {
+      cwd: dir, config: { verifyStrict: true, assistantSupervisionMaxRounds: 1 }, unattended: true,
+      session: null, ctx: {}, logLedger: async () => {}, output: () => {}, rawOutput: () => {},
+    },
+    registry: { projects: [{ name: 'p', path: dir }], agents: [] },
+    maxParallel: 1, supervise: false, supervisionMaxRounds: 1, timeline: createTimeline(),
+    spawnWorker: async task => {
+      calls[task.id].push(task)
+      const passed = task.id === 'a' && calls.a.length > 1
+      return {
+        ok: true, status: 'completed', endReason: 'completed', text: passed ? '已修复并验证' : '仍未验证',
+        verification: passed ? 'verified' : 'unverified', openTodos: [],
+        handoff: { patchPath, files: ['a.ts'] },
+      }
+    },
+  }
+  const prepared = await prepareDispatch(state, {
+    tasks: [
+      { id: 'a', project: 'p', goal: '修复 A', acceptance: 'npm test 通过' },
+      { id: 'b', project: 'p', goal: '修复 B', acceptance: 'npm test 通过' },
+    ],
+  }, { checkRepeats: false })
+  const run = normalizeStoredRun({
+    id: 'run-clean', sessionId: 'sess-clean', title: 'clean refine', background: true, action: 'route',
+    status: 'queued', createdAt: Date.now(), updatedAt: Date.now(), tasks: makeTaskStates(prepared, 'run-clean'),
+  })
+  await executeRunDispatch({
+    run, prepared, state, ctx: null, controller: new AbortController(), background: true,
+    initialInherited: {}, initialHandoffs: {}, isClosing: () => false, isCancelled: () => false,
+    enqueueAsk: async () => 'y', persistNow: async () => {}, persistLater: () => {}, scheduleEmit: () => {},
+  })
+  assert.equal(calls.a.length, 2)
+  assert.equal(calls.b.length, 2)
+  assert.equal(calls.a[1].continues, '')
+  assert.equal(calls.a[1].dependsOn.length, 0)
+  assert.match(calls.a[1].goal, /干净上下文严格整改/)
+  assert.match(calls.a[1].goal, /diff --git a\/a\.ts/)
+  assert.equal(run.tasks.find(entry => entry.id === 'a').status, 'completed')
+  const failed = run.tasks.find(entry => entry.id === 'b')
+  assert.equal(failed.status, 'failed')
+  assert.equal(failed.ok, false)
+  assert.match(failed.error, /严格验证未通过/)
+})
+
 await check('assistant supervision: CLI 全局监督旗标解析与 assistant 子命令组合', async () => {
   const globalOpts = parseArgs(['-ast', '--assistant-global', '--assistant-supervise'])
   assert.equal(globalOpts.assistant, true)

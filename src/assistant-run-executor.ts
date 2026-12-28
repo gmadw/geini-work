@@ -1,3 +1,4 @@
+// AI生成
 // RunBoard 单次运行的执行体：把派发结果收敛到运行/任务终态，并负责后台运行的流式文本落盘。
 // 状态不变量集中在 core/assistant/runs.ts；这里只做宿主侧的调度与持久化回调。
 
@@ -5,6 +6,7 @@ import { addEntry } from '../core/assistant/timeline.ts'
 import { runCounts } from '../core/assistant/runs.ts'
 import { runDispatch } from './assistant-dispatch.ts'
 import { runSupervisionLoop } from './supervision-loop.ts'
+import { cleanRefinementEnabled } from './clean-refinement.ts'
 
 function createBackgroundSink(session, timeline) {
   const buffers = new Map()
@@ -130,7 +132,7 @@ export async function executeRunDispatch({
       },
     })
     report = result.report
-    if ((prepared.supervise === true || state.supervise === true) && !isClosing() && !isCancelled() && !controller.signal.aborted) {
+    if ((prepared.supervise === true || state.supervise === true || cleanRefinementEnabled(state)) && !isClosing() && !isCancelled() && !controller.signal.aborted) {
       const supervised = await runSupervisionLoop({
         run,
         prepared,

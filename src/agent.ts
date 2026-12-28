@@ -61,6 +61,7 @@ import { loadAssistantRegistry } from './assistant-config.ts'
 import { resolveAgent as resolveProfile } from '../core/assistant/registry.ts'
 import { resolveWorkerTools } from './worker-tools.ts'
 import { lessonContext } from './insights.ts'
+import { responseText, summarizerClientFor } from './model-summarizer.ts'
 import { onlineRepairFeedback } from './online-repairs.ts'
 import { lessonsForInjection, renderLessonLine } from '../core/insights/lessons.ts'
 import { normalizeAnswer } from '../core/question.ts'
@@ -2453,7 +2454,8 @@ export class Agent {
     this.throwIfAborted()
     const localBasis = Array.isArray(summarizable) ? summarizable : olderMessages
     const modelAnchor = anchor ? stripHostSummary(anchor) : ''
-    if (this.client.mock) return mergeModelSummary(modelAnchor, localSummary(localBasis))
+    const summaryClient = await summarizerClientFor(this, this.client)
+    if (summaryClient.mock) return mergeModelSummary(modelAnchor, localSummary(localBasis))
     const prefix = modelAnchor
       ? `上一版模型摘要仅供理解上下文，不要复述或改写：\n${modelAnchor}\n\n请只摘要下面这段新增对话，仍使用约定的五个分区；宿主会按分区确定性合并：\n`
       : ''
@@ -2465,18 +2467,14 @@ export class Agent {
       const body = degradeSummary(rendered, stage)
       if (budget > 0 && estimateTokens(prefix + body) > budget) continue
       try {
-        const response = await this.client.createMessage({
+        const response = await summaryClient.createMessage({
           system: SUMMARY_SYSTEM_PROMPT,
           messages: [{ role: 'user', content: `${prefix}${body}` }],
           tools: [],
           signal: this.signal,
         })
         this.throwIfAborted()
-        const text = (response.content ?? [])
-          .filter(block => block.type === 'text')
-          .map(block => block.text)
-          .join('\n')
-          .trim()
+        const text = responseText(response)
         if (stage !== 'full') {
           await this.logLedger('compaction_summary_degraded', { stage, chars: body.length })
         }

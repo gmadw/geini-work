@@ -1,3 +1,4 @@
+// AI生成
 // Route 执行 Agent（Worker）的构造与生命周期：模型覆盖、权限继承、隔离 runtime、续用记录、验证闸门与台账。
 // 从 assistant.ts 拆出，让同步 Route 与后台 RunBoard 共用同一条执行路径。
 
@@ -216,7 +217,7 @@ export async function spawnWorker(state, task, {
       worker.messages = record.messages.map(message => ({ ...message }))
       await worker.logLedger('task_resume', { from: record.id, messages: worker.messages.length })
     }
-    const briefExtras = await buildWorkerBriefExtras(task, scope, handoffs, router.cwd, state.registry)
+    const briefExtras = await buildWorkerBriefExtras(task, scope, handoffs, router.cwd, state.registry, { audit: router.config?.handoffAudit === true })
     await worker.send(buildTaskBrief(task, { project: scope.execProject, agent: profile, todos, results, space, carry, ...briefExtras }))
     const text = assistantText(worker)
     const turn = worker.lastTurn
@@ -324,6 +325,7 @@ export async function spawnWorker(state, task, {
         outcome: { ok: outcomeBox.result.ok === true, text: rawText, error: outcomeBox.result.error },
         runId,
         recordId,
+        trace,
       }))
     } catch {
       // 交接落盘失败不改变任务本身的成败结论；失败任务已记 task record，worker 账本也保留 trace。
