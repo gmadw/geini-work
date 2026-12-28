@@ -1,5 +1,6 @@
 import { apiUrl } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
+import { isTransientStreamError } from '../stream-errors.ts'
 import { dashScopeThinkingFields } from '../thinking.ts'
 import { parseToolArguments } from './tool-args.ts'
 
@@ -283,31 +284,37 @@ export async function callDashScopeStream(config, payload, onDelta, { signal }: 
   let usage = {}
   let stopReason = null
   let done = false
+  let interrupted = false
 
-  for await (const { data } of sseMessages(response.body, { signal })) {
-    if (!data || data === '[DONE]') {
-      done = true
-      break
+  try {
+    for await (const { data } of sseMessages(response.body, { signal })) {
+      if (!data || data === '[DONE]') {
+        done = true
+        break
+      }
+      let event
+      try {
+        event = JSON.parse(data)
+      } catch {
+        continue
+      }
+      text = appendText(text, eventText(event), emit)
+      reasoning = appendReasoning(reasoning, eventReasoning(event))
+      encrypted = appendReasoning(encrypted, eventEncrypted(event))
+      for (const [index, call] of eventCalls(event).entries()) {
+        const slot = calls.get(index) ?? { id: call.id, name: call.function?.name ?? '', _json: '' }
+        if (call.id) slot.id = call.id
+        if (call.function?.name) slot.name = call.function.name
+        slot._json += call.function?.arguments ?? ''
+        calls.set(index, slot)
+      }
+      if (event.usage) usage = event.usage
+      const finish = eventFinish(event)
+      if (finish) stopReason = finish
     }
-    let event
-    try {
-      event = JSON.parse(data)
-    } catch {
-      continue
-    }
-    text = appendText(text, eventText(event), emit)
-    reasoning = appendReasoning(reasoning, eventReasoning(event))
-    encrypted = appendReasoning(encrypted, eventEncrypted(event))
-    for (const [index, call] of eventCalls(event).entries()) {
-      const slot = calls.get(index) ?? { id: call.id, name: call.function?.name ?? '', _json: '' }
-      if (call.id) slot.id = call.id
-      if (call.function?.name) slot.name = call.function.name
-      slot._json += call.function?.arguments ?? ''
-      calls.set(index, slot)
-    }
-    if (event.usage) usage = event.usage
-    const finish = eventFinish(event)
-    if (finish) stopReason = finish
+  } catch (error) {
+    if (!isTransientStreamError(error, { signal })) throw error
+    interrupted = true
   }
 
   if (reasoning || encrypted) {
@@ -327,7 +334,7 @@ export async function callDashScopeStream(config, payload, onDelta, { signal }: 
     id: 'dashscope_stream',
     role: 'assistant',
     content: blocks,
-    stop_reason: done || stopReason ? mapFinish(stopReason) : 'stream_interrupted',
+    stop_reason: interrupted || !(done || stopReason) ? 'stream_interrupted' : mapFinish(stopReason),
     usage,
   }
 }

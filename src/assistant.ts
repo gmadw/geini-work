@@ -20,6 +20,7 @@ import { describeRegistry } from '../core/assistant/registry.ts'
 import { openRoundBudget, observeBatch, roundRefusal } from '../core/assistant/budget.ts'
 import { renderStateBlock } from '../core/assistant/state.ts'
 import { listSpaces } from './spaces.ts'
+import { isUnassignedWorkspace } from './unassigned-workspace.ts'
 import { listSops } from './sop-store.ts'
 import { addEntry, badge, createTimeline } from '../core/assistant/timeline.ts'
 import { runGoalLoop } from './goal-loop.ts'
@@ -192,6 +193,7 @@ export async function enterAssistant(agent, { registry = null, maxCycles, onTime
   const resolved = registry ?? (await loadAssistantRegistry({ cwd: agent.cwd, includeCwd: !globalAssistant }))
   const state = createState(agent, resolved, { maxCycles, onTimeline, createWorkerRuntime })
   state.globalMode = globalAssistant
+  state.unassigned = isUnassignedWorkspace(agent.cwd)
   if (supervise !== undefined) state.supervise = supervise === true
   else if (agent.config?.assistantSupervise === undefined && userConfig.assistantSupervise === true) state.supervise = true
   if (agent.config?.assistantSupervisionMaxRounds === undefined && Number.isInteger(userConfig.assistantSupervisionMaxRounds)) {
@@ -228,7 +230,7 @@ export async function enterAssistant(agent, { registry = null, maxCycles, onTime
       { name: 'Assistant (router)', content: ROUTER_PROMPT },
       { name: 'Delegated authority', content: routerAutonomyBlock(state.autonomy) },
       { name: 'Routing table', content: routerRegistryBlock(describeRegistry(resolved)) },
-      ...(globalAssistant ? [{ name: 'Global supervision', content: routerGlobalModeBlock() }] : []),
+      ...(globalAssistant ? [{ name: 'Global supervision', content: routerGlobalModeBlock({ unassigned: state.unassigned }) }] : []),
     ],
   }
   await agent.syncSystem(true)

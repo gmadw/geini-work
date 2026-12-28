@@ -6,6 +6,13 @@ import { estimateTokens, messageTokens, messagesTokens, toolResultTokens } from 
 import { usableBudget } from '../../core/budget.ts'
 import { preview } from '../../core/ledger.ts'
 import { redactOutputSecrets } from '../../core/policy.ts'
+import { isTransientStreamError } from '../../core/stream-errors.ts'
+
+function transportErrorDetail(error) {
+  const own = String(error?.message ?? error ?? '').trim()
+  const cause = String(error?.cause?.message ?? '').trim()
+  return cause && cause !== own ? `${own || cause}（${cause}）` : own || cause || 'unknown error'
+}
 
 // 每次模型请求使用独立的 AbortController：预算超时不能污染父会话的取消信号，
 // 否则执行预算一撞墙，连最后的收尾请求也会被一起取消。
@@ -63,6 +70,7 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
   })
   let response
   let contextRetryUsed = false
+  let transientAttempts = 0
   // 凭据与 URL token 可能跨多个 SSE delta：在原始未发射文本上保留尾部缓冲，只发射与全文脱敏结果
   // 前缀一致的部分，避免半截密钥先上屏、剩余半截再拼成完整密钥（流式凭据实时脱敏契约）。
   let streamRawTail = ''
@@ -124,6 +132,34 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
       }
       // 显式配额耗尽：记下恢复时间，别让下一次启动（或下一个 cron 任务）再白撞一次。
       await agent.turnGates.noteUsageLimit(error)
+      // 传输层断连（undici 的 terminated / fetch failed / socket closed 等）与断流同等处理：
+      // 未输出正文时自动重试；已输出正文不重放，并给用户可读的错误，而不是裸的 "terminated"。
+      if (isTransientStreamError(error, { signal: agent.signal })) {
+        transientAttempts += 1
+        const detail = transportErrorDetail(error)
+        if (transientAttempts <= 2 && !streamed) {
+          await agent.logLedger('model_stream_retry', {
+            round: rounds,
+            attempt: transientAttempts,
+            error: preview(detail, 300),
+          })
+          agent.print('\n\x1b[33m[model stream interrupted: retrying]\x1b[0m')
+          await new Promise(resolve => setTimeout(resolve, 100 * transientAttempts))
+          continue
+        }
+        await agent.logLedger('model_stream_failed', {
+          round: rounds,
+          attempts: transientAttempts,
+          streamed,
+          error: preview(detail, 300),
+        })
+        throw new Error(
+          streamed
+            ? `模型连接中断：已输出部分内容后流式响应断开（${detail}）。请重试，或检查网络/代理后继续。`
+            : `模型连接中断：连续 ${transientAttempts} 次未能完成流式响应（${detail}）。已自动重试 ${transientAttempts - 1} 次，请检查网络或代理后重试。`,
+          { cause: error },
+        )
+      }
       // 上游拒绝超长请求时，滚动摘要旧消息并在同一轮重试；已输出正文则不盲目重放。
       if (contextRetryUsed || streamed || !isContextOverflowError(error)) throw error
       contextRetryUsed = true

@@ -15,6 +15,7 @@ import { loadMemory } from './memory.ts'
 import { resolveWorkerTools } from './worker-tools.ts'
 import { resolveModelEntry } from './model-registry.ts'
 import { validateTaskScopes } from './assistant-handoff-store.ts'
+import { isUnassignedWorkspace, UNASSIGNED_LABEL } from './unassigned-workspace.ts'
 
 const ARTIFACT_THRESHOLD = 2000
 const DEFAULT_MAX_PARALLEL = 3
@@ -31,9 +32,19 @@ export async function prepareDispatch(state, input, { checkRepeats = true }: any
 
   const targets = new Map()
   const profileErrors = []
+  const unassignedProject = isUnassignedWorkspace(state.agent?.cwd)
+    ? {
+        name: UNASSIGNED_LABEL,
+        path: path.resolve(state.agent.cwd),
+        description: '当前未指定项目会话目录（仅只读附件）',
+      }
+    : null
   for (const task of tasks) {
     let project = task.project ? resolveProject(state.registry, task.project) : resolveProject(state.registry, state.agent.cwd)
-    if (!project && task.project) {
+    if (!project && unassignedProject && task.readOnly && (!task.project || task.project === UNASSIGNED_LABEL)) {
+      project = unassignedProject
+    }
+    if (!project && task.project && task.project !== UNASSIGNED_LABEL) {
       const candidatePath = path.resolve(state.agent.cwd, task.project)
       try {
         if ((await stat(candidatePath)).isDirectory()) {
@@ -49,7 +60,9 @@ export async function prepareDispatch(state, input, { checkRepeats = true }: any
       throw new Error(
         task.project
           ? `任务 "${task.id}" 指向的项目 "${task.project}" 不在路由表里，也不是存在的目录：先跑 Perceive 或 Supervise action="scan" 查看工作区名称与路径`
-          : `任务 "${task.id}" 没有指定 project，且当前助理未绑定默认项目：请在任务里写明 project（工作区名称或目录路径），先用 Supervise action="scan" 查看正在运行的项目`,
+          : unassignedProject
+            ? `任务 "${task.id}" 没有指定 project：未指定项目会话只能省略 project 运行 read_only 任务（读取本会话 .geini/uploads 附件）；要写入或操作真实工作区，请写明 project（工作区名称或目录路径），或先让用户选择目录`
+            : `任务 "${task.id}" 没有指定 project，且当前助理未绑定默认项目：请在任务里写明 project（工作区名称或目录路径），先用 Supervise action="scan" 查看正在运行的项目`,
       )
     }
     const agent = task.agent ? resolveAgent(state.registry, task.agent) : null

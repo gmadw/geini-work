@@ -1,5 +1,6 @@
 import { apiUrl } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
+import { isTransientStreamError } from '../stream-errors.ts'
 
 // Z.AI / 智谱的 Agent Chat：POST /api/v1/agents。
 // 这是"预置智能体对话"接口，只有 agent_id + messages + custom_variables，
@@ -164,32 +165,38 @@ export async function callZaiAgentStream(config, payload, onDelta, { signal }: a
   let usage = {}
   let stopReason = null
   let done = false
+  let interrupted = false
 
-  for await (const { data } of sseMessages(response.body, { signal })) {
-    if (!data || data === '[DONE]') {
-      done = true
-      break
+  try {
+    for await (const { data } of sseMessages(response.body, { signal })) {
+      if (!data || data === '[DONE]') {
+        done = true
+        break
+      }
+      let event
+      try {
+        event = JSON.parse(data)
+      } catch {
+        continue
+      }
+      const delta = choiceText(event)
+      if (delta) {
+        text += delta
+        emit({ type: 'text', text: delta })
+      }
+      if (event.usage) usage = event.usage
+      if (event.choices?.[0]?.finish_reason) stopReason = event.choices[0].finish_reason
     }
-    let event
-    try {
-      event = JSON.parse(data)
-    } catch {
-      continue
-    }
-    const delta = choiceText(event)
-    if (delta) {
-      text += delta
-      emit({ type: 'text', text: delta })
-    }
-    if (event.usage) usage = event.usage
-    if (event.choices?.[0]?.finish_reason) stopReason = event.choices[0].finish_reason
+  } catch (error) {
+    if (!isTransientStreamError(error, { signal })) throw error
+    interrupted = true
   }
 
   return {
     id: 'zai-agent_stream',
     role: 'assistant',
     content: text ? [{ type: 'text', text }] : [],
-    stop_reason: done || stopReason ? mapFinish(stopReason) : 'stream_interrupted',
+    stop_reason: interrupted || !(done || stopReason) ? 'stream_interrupted' : mapFinish(stopReason),
     usage,
   }
 }

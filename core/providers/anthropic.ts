@@ -1,6 +1,7 @@
 
 import { apiUrl, providerHeaders } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
+import { isTransientStreamError } from '../stream-errors.ts'
 import { anthropicThinkingFields } from '../thinking.ts'
 import { parseToolArguments } from './tool-args.ts'
 
@@ -315,13 +316,21 @@ export async function callAnthropicStream(config: any, payload, onDelta = undefi
   }
 
   const assembler = createAssembler(onDelta)
-  for await (const { data: payload } of sseMessages(response.body, { signal })) {
-    if (!payload || payload === '[DONE]') continue
-    try {
-      assembler.handle(JSON.parse(payload))
-    } catch (error) {
-      if (error instanceof LlmError) throw error
+  let interrupted = false
+  try {
+    for await (const { data: payload } of sseMessages(response.body, { signal })) {
+      if (!payload || payload === '[DONE]') continue
+      try {
+        assembler.handle(JSON.parse(payload))
+      } catch (error) {
+        if (error instanceof LlmError) throw error
+      }
     }
+  } catch (error) {
+    if (!isTransientStreamError(error, { signal })) throw error
+    interrupted = true
   }
-  return assembler.result()
+  const result = assembler.result()
+  if (interrupted) result.stop_reason = 'stream_interrupted'
+  return result
 }

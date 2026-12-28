@@ -1,6 +1,7 @@
 
 import { apiUrl, providerHeaders } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
+import { isTransientStreamError } from '../stream-errors.ts'
 import { responsesThinkingFields } from '../thinking.ts'
 import { thinkingProfile } from '../thinking-profiles.ts'
 import { parseToolArguments } from './tool-args.ts'
@@ -206,6 +207,7 @@ export async function callResponsesStream(config, payload, onDelta, { signal }: 
   let model
   let completed = null
   let terminal = false
+  let interrupted = false
 
   const emit = delta => {
     try {
@@ -214,81 +216,87 @@ export async function callResponsesStream(config, payload, onDelta, { signal }: 
     }
   }
 
-  for await (const { data: payload } of sseMessages(response.body, { signal })) {
-    if (!payload || payload === '[DONE]') continue
-    let event
-    try {
-      event = JSON.parse(payload)
-    } catch {
-      continue
-    }
-    const index = event.output_index ?? 0
-
-    switch (event.type) {
-      case 'response.created':
-        id = event.response?.id ?? id
-        model = event.response?.model ?? model
-        break
-
-      case 'response.output_item.added':
-        items[index] = { ...event.item }
-        break
-
-      case 'response.reasoning_text.delta': {
-        if (!items[index]) items[index] = { type: 'reasoning', content: [] }
-        const item = items[index]
-        if (!Array.isArray(item.content)) item.content = []
-        if (!item.content[0]) item.content[0] = { type: 'reasoning_text', text: '' }
-        item.content[0].text = (item.content[0].text ?? '') + (event.delta ?? '')
-        break
+  try {
+    for await (const { data: payload } of sseMessages(response.body, { signal })) {
+      if (!payload || payload === '[DONE]') continue
+      let event
+      try {
+        event = JSON.parse(payload)
+      } catch {
+        continue
       }
+      const index = event.output_index ?? 0
 
-      case 'response.output_text.delta': {
-        if (!items[index]) items[index] = { type: 'message', content: [] }
-        const item = items[index]
-        if (!Array.isArray(item.content)) item.content = []
-        if (!item.content[0]) item.content[0] = { type: 'output_text', text: '' }
-        item.content[0].text = (item.content[0].text ?? '') + (event.delta ?? '')
-        emit({ type: 'text', text: event.delta ?? '' })
-        break
-      }
+      switch (event.type) {
+        case 'response.created':
+          id = event.response?.id ?? id
+          model = event.response?.model ?? model
+          break
 
-      case 'response.function_call_arguments.delta': {
-        if (!items[index]) {
-          items[index] = { type: 'function_call', call_id: event.item_id, name: '', arguments: '' }
+        case 'response.output_item.added':
+          items[index] = { ...event.item }
+          break
+
+        case 'response.reasoning_text.delta': {
+          if (!items[index]) items[index] = { type: 'reasoning', content: [] }
+          const item = items[index]
+          if (!Array.isArray(item.content)) item.content = []
+          if (!item.content[0]) item.content[0] = { type: 'reasoning_text', text: '' }
+          item.content[0].text = (item.content[0].text ?? '') + (event.delta ?? '')
+          break
         }
-        const item = items[index]
-        item.arguments = (item.arguments ?? '') + (event.delta ?? '')
-        if (!item.call_id && event.item_id) item.call_id = event.item_id
-        break
+
+        case 'response.output_text.delta': {
+          if (!items[index]) items[index] = { type: 'message', content: [] }
+          const item = items[index]
+          if (!Array.isArray(item.content)) item.content = []
+          if (!item.content[0]) item.content[0] = { type: 'output_text', text: '' }
+          item.content[0].text = (item.content[0].text ?? '') + (event.delta ?? '')
+          emit({ type: 'text', text: event.delta ?? '' })
+          break
+        }
+
+        case 'response.function_call_arguments.delta': {
+          if (!items[index]) {
+            items[index] = { type: 'function_call', call_id: event.item_id, name: '', arguments: '' }
+          }
+          const item = items[index]
+          item.arguments = (item.arguments ?? '') + (event.delta ?? '')
+          if (!item.call_id && event.item_id) item.call_id = event.item_id
+          break
+        }
+
+        case 'response.output_item.done':
+          items[index] = { ...event.item }
+          break
+
+        case 'response.completed':
+          completed = event.response
+          terminal = true
+          break
+
+        case 'response.incomplete':
+          completed = event.response
+          terminal = true
+          // 某些网关只发 response.incomplete、不带 incomplete_details；不能因此回落成正常 end_turn。
+          completed = { ...(completed ?? {}), incomplete_details: completed?.incomplete_details ?? { reason: 'incomplete' } }
+          break
+
+        case 'response.failed':
+          throw new LlmError(`Responses API failed: ${failureMessage(event.response?.error ?? { message: 'response.failed' })}`, { body: event.response ?? event })
+
+        case 'error':
+          throw new LlmError(`Responses API error: ${failureMessage(event.error ?? event)}`, { body: event.error ?? event })
+
+        default:
+          break
       }
-
-      case 'response.output_item.done':
-        items[index] = { ...event.item }
-        break
-
-      case 'response.completed':
-        completed = event.response
-        terminal = true
-        break
-
-      case 'response.incomplete':
-        completed = event.response
-        terminal = true
-        // 某些网关只发 response.incomplete、不带 incomplete_details；不能因此回落成正常 end_turn。
-        completed = { ...(completed ?? {}), incomplete_details: completed?.incomplete_details ?? { reason: 'incomplete' } }
-        break
-
-      case 'response.failed':
-        throw new LlmError(`Responses API failed: ${failureMessage(event.response?.error ?? { message: 'response.failed' })}`, { body: event.response ?? event })
-
-      case 'error':
-        throw new LlmError(`Responses API error: ${failureMessage(event.error ?? event)}`, { body: event.error ?? event })
-
-      default:
-        break
     }
+  } catch (error) {
+    if (!isTransientStreamError(error, { signal })) throw error
+    interrupted = true
   }
+  if (interrupted) terminal = false
 
   const finalOutput = completed?.output ?? items.filter(Boolean)
   // completed 里带 usage（含 input_tokens_details.cached_tokens），丢了就再也拿不到缓存命中。

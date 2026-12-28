@@ -1,6 +1,7 @@
 
 import { apiUrl, providerHeaders } from '../api-url.ts'
 import { sseMessages } from '../sse.ts'
+import { isTransientStreamError } from '../stream-errors.ts'
 import { chatThinkingFields } from '../thinking.ts'
 import { parseToolArguments } from './tool-args.ts'
 
@@ -201,6 +202,7 @@ export async function callChatCompletionsStream(config, payload, onDelta, { sign
   const blocks: any[] = []
   let stopReason = 'end_turn'
   let done = false
+  let interrupted = false
   let id = 'chatcmpl'
   let model
   let usage = {}
@@ -212,64 +214,70 @@ export async function callChatCompletionsStream(config, payload, onDelta, { sign
     }
   }
 
-  for await (const { data: payload } of sseMessages(response.body, { signal })) {
-    if (payload === '[DONE]') {
-      done = true
-      break
-    }
-    let event
-    try {
-      event = JSON.parse(payload)
-    } catch {
-      continue
-    }
-    id = event.id ?? id
-    model = event.model ?? model
-    // 开启 include_usage 后，最后一帧只有 usage、choices 为空，必须在 continue 之前取。
-    if (event.usage) usage = event.usage
-
-    const choice = event.choices?.[0]
-    if (!choice) continue
-    const delta = choice.delta ?? {}
-
-    // 只收集思维链与加密思考，不通过 onDelta 当正文输出：它们是回传历史用的内部块。
-    if (delta.reasoning_content || delta.encrypted_content) {
-      let thinkingBlock = blocks.find(block => block.type === 'thinking')
-      if (!thinkingBlock) {
-        thinkingBlock = { type: 'thinking', thinking: '' }
-        blocks.push(thinkingBlock)
+  try {
+    for await (const { data: payload } of sseMessages(response.body, { signal })) {
+      if (payload === '[DONE]') {
+        done = true
+        break
       }
-      if (delta.reasoning_content) thinkingBlock.thinking += delta.reasoning_content
-      if (typeof delta.encrypted_content === 'string' && delta.encrypted_content) {
-        thinkingBlock.encrypted = (thinkingBlock.encrypted ?? '') + delta.encrypted_content
+      let event
+      try {
+        event = JSON.parse(payload)
+      } catch {
+        continue
       }
-    }
+      id = event.id ?? id
+      model = event.model ?? model
+      // 开启 include_usage 后，最后一帧只有 usage、choices 为空，必须在 continue 之前取。
+      if (event.usage) usage = event.usage
 
-    if (delta.content) {
-      let textBlock = blocks.find(block => block.type === 'text')
-      if (!textBlock) {
-        textBlock = { type: 'text', text: '' }
-        blocks.push(textBlock)
+      const choice = event.choices?.[0]
+      if (!choice) continue
+      const delta = choice.delta ?? {}
+
+      // 只收集思维链与加密思考，不通过 onDelta 当正文输出：它们是回传历史用的内部块。
+      if (delta.reasoning_content || delta.encrypted_content) {
+        let thinkingBlock = blocks.find(block => block.type === 'thinking')
+        if (!thinkingBlock) {
+          thinkingBlock = { type: 'thinking', thinking: '' }
+          blocks.push(thinkingBlock)
+        }
+        if (delta.reasoning_content) thinkingBlock.thinking += delta.reasoning_content
+        if (typeof delta.encrypted_content === 'string' && delta.encrypted_content) {
+          thinkingBlock.encrypted = (thinkingBlock.encrypted ?? '') + delta.encrypted_content
+        }
       }
-      textBlock.text += delta.content
-      emit({ type: 'text', text: delta.content })
-    }
 
-    for (const call of delta.tool_calls ?? []) {
-      const index = call.index ?? 0
-      let toolBlock = blocks.find(block => block.type === 'tool_use' && block._index === index)
-      if (!toolBlock) {
-        toolBlock = { type: 'tool_use', id: call.id, name: '', input: {}, _index: index, _json: '' }
-        blocks.push(toolBlock)
+      if (delta.content) {
+        let textBlock = blocks.find(block => block.type === 'text')
+        if (!textBlock) {
+          textBlock = { type: 'text', text: '' }
+          blocks.push(textBlock)
+        }
+        textBlock.text += delta.content
+        emit({ type: 'text', text: delta.content })
       }
-      if (call.id) toolBlock.id = call.id
-      if (call.function?.name) toolBlock.name = call.function.name
-      if (call.function?.arguments) toolBlock._json += call.function.arguments
-    }
 
-    if (choice.finish_reason) stopReason = mapFinish(choice.finish_reason)
+      for (const call of delta.tool_calls ?? []) {
+        const index = call.index ?? 0
+        let toolBlock = blocks.find(block => block.type === 'tool_use' && block._index === index)
+        if (!toolBlock) {
+          toolBlock = { type: 'tool_use', id: call.id, name: '', input: {}, _index: index, _json: '' }
+          blocks.push(toolBlock)
+        }
+        if (call.id) toolBlock.id = call.id
+        if (call.function?.name) toolBlock.name = call.function.name
+        if (call.function?.arguments) toolBlock._json += call.function.arguments
+      }
+
+      if (choice.finish_reason) stopReason = mapFinish(choice.finish_reason)
+    }
+  } catch (error) {
+    if (!isTransientStreamError(error, { signal })) throw error
+    interrupted = true
   }
 
+  if (interrupted) done = false
   if (!done) stopReason = 'stream_interrupted'
   const content: any[] = blocks.map(block => {
     if (block.type === 'tool_use') return { type: 'tool_use', id: block.id, name: block.name, ...parseToolArguments(block._json) }

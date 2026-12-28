@@ -2492,14 +2492,15 @@ export class Agent {
   // 自由摘要把文件路径当低熵内容静默丢弃，是压缩最常丢的那一类信息。
   noteToolOutcome({ name, input, ok, blockedBy, round }) {
     const arg = summarizeInput(name, input).trim()
+    const artifactKey = `${name} ${arg}`.trim()
     const key = toolKey(name, input)
     if (ok && WRITE_TOOL_NAMES.has(name)) {
-      const seen = this.artifactTrace.get(key)
+      const seen = this.artifactTrace.get(artifactKey)
       if (seen) {
         seen.count += 1
         seen.lastRound = round
       } else {
-        this.artifactTrace.set(key, { tool: name, target: arg, count: 1, firstRound: round, lastRound: round })
+        this.artifactTrace.set(artifactKey, { tool: name, target: arg, count: 1, firstRound: round, lastRound: round })
       }
       return
     }
@@ -4113,7 +4114,7 @@ export class Agent {
           break
         }
         if (response?.stop_reason === 'stream_interrupted') {
-          throw new Error('Model stream ended before the response completed')
+          throw new Error('Model stream ended before the response completed（流式响应在完成前断开，可能是网络或上游网关中断，请重试）')
         }
 
         // 后台回注在 tool_use 配对未闭合前先排队（见 injectBackgroundNote）。置位必须在 push 之前，
@@ -4632,6 +4633,8 @@ function summarizeInput(name, input: any = {}) {
 }
 
 // 失败计数与工件轨迹必须用同一个键，否则"记了两次失败"和"挡住第三次"会对不上。
+// 必须包含完整参数指纹：Route 等工具的参数决定失败原因，只按工具名计数会误伤"改了参数重试"。
 function toolKey(name, input = {}) {
-  return `${name} ${summarizeInput(name, input).trim()}`
+  const fingerprint = createHash('sha256').update(JSON.stringify(input ?? {})).digest('hex').slice(0, 12)
+  return `${name} ${summarizeInput(name, input).trim()} ${fingerprint}`.trim()
 }

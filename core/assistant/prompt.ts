@@ -143,12 +143,19 @@ export function routerRegistryBlock(registryText) {
   return `# Routing table\n\n${body}\n\nRoute 的 project 可填这里列出的项目名、Supervise scan 发现的工作区名称或存在的目录路径；agent 画像只能填这里列出的名字（不填则用默认 worker）。`
 }
 
-export function routerGlobalModeBlock() {
+export function routerGlobalModeBlock({ unassigned = false }: any = {}) {
   return [
     '# Global supervision mode（未绑定当前目录为目标项目）',
     '',
-    '当前助理以跨工作区监督模式启动：当前工作目录没有作为默认可路由项目加入路由表，它只承载你的会话与运行看板。',
-    '- 用 Route 派发任务时必须给每个任务显式指定 project（已注册项目名、Supervise scan 发现的工作区名称，或存在的目录绝对/相对路径）；未指定 project 会直接报错。',
+    unassigned
+      ? '当前助理以未指定项目会话启动：当前会话目录只保存本会话文件、运行看板与上传附件（用户消息里的 .geini/uploads/… 相对路径），它不是可写项目。'
+      : '当前助理以跨工作区监督模式启动：当前工作目录没有作为默认可路由项目加入路由表，它只承载你的会话与运行看板。',
+    unassigned
+      ? '- 若任务只是读取本会话上传的附件（.geini/uploads/…）做分析、总结或对照，省略 project 并设置 read_only: true；宿主会把只读任务绑定到当前会话目录，且只放行只读工具。'
+      : '- 用 Route 派发任务时必须给每个任务显式指定 project（已注册项目名、Supervise scan 发现的工作区名称，或存在的目录绝对/相对路径）；未指定 project 会直接报错。',
+    ...(unassigned
+      ? ['- 要在真实工作区写代码或生成文件时，必须给任务显式指定 project（已注册项目名、Supervise scan 发现的工作区名称，或存在的目录绝对/相对路径）；未指定 project 的写任务会直接报错。']
+      : []),
     '- 审查其它工作区的完成度与质量：先用 Supervise action="scan" 查看正在运行与近期提交的任务/会话，再对可疑对象用 action="review"（必要时 deep: true）核对证据，最后用 action="steer" 下达整改要求。',
     '- 进入具体工作区执行整改的执行 Agent 仍受其工作区边界与权限模式约束；你作为 Router 本身依然不写代码。',
   ].join('\n')

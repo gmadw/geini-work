@@ -872,6 +872,152 @@ await check('agent loop: persistent stream interruption fails loudly', async () 
   assert.equal(calls, 3, '重试两次后必须显式报错，不能静默完成')
 })
 
+await check('agent loop: transient terminated stream errors retry and recover', async () => {
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+  })
+  await agent.init()
+  let calls = 0
+  const terminated = () => Object.assign(new TypeError('terminated'), {
+    cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+  })
+  agent.client.createMessageStream = async () => {
+    calls++
+    if (calls <= 2) throw terminated()
+    return { content: [{ type: 'text', text: '重试成功' }], stop_reason: 'end_turn' }
+  }
+  await agent.send('go')
+  assert.equal(calls, 3, '传输层 terminated 应自动重试两次后成功')
+})
+
+await check('agent loop: persistent terminated stream errors fail with a readable message', async () => {
+  const events: any[] = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    ledgerSink: (event, data) => events.push({ event, ...data }),
+  })
+  await agent.init()
+  let calls = 0
+  agent.client.createMessageStream = async () => {
+    calls++
+    throw new TypeError('terminated')
+  }
+  await assert.rejects(
+    () => agent.send('go'),
+    error => {
+      assert.match((error as Error).message, /模型连接中断/)
+      assert.match((error as Error).message, /terminated/)
+      assert.notEqual((error as Error).message, 'terminated', '不能把裸 terminated 直接抛给用户')
+      return true
+    },
+  )
+  assert.equal(calls, 3, '持续断连重试两次后必须报错')
+  assert.equal(events.filter(event => event.event === 'model_stream_retry').length, 2)
+  assert.equal(events.filter(event => event.event === 'model_stream_failed').length, 1)
+})
+
+await check('agent loop: terminated after emitting text is not replayed', async () => {
+  const printed: string[] = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: text => printed.push(String(text)),
+    ask: async () => 'y',
+  })
+  await agent.init()
+  let calls = 0
+  agent.client.createMessageStream = async (request: any) => {
+    calls++
+    request.onDelta?.({ type: 'text', text: '已经输出的半截正文' })
+    throw new TypeError('terminated')
+  }
+  await assert.rejects(() => agent.send('go'), /模型连接中断/)
+  assert.equal(calls, 1, '已经输出正文后不能重试，避免重复展示半截回答')
+  assert.equal(printed.join('').split('已经输出的半截正文').length - 1, 1, '半截正文只能输出一次')
+})
+
+await check('provider stream: mid-stream terminated response becomes stream_interrupted with partial content', async () => {
+  const { callAnthropicStream } = await import('../core/providers/anthropic.ts')
+  const originalFetch = globalThis.fetch
+  const encoder = new TextEncoder()
+  let pulls = 0
+  globalThis.fetch = async () => new Response(new ReadableStream({
+    pull(controller) {
+      pulls++
+      if (pulls === 1) {
+        controller.enqueue(encoder.encode([
+          'data: {"type":"message_start","message":{"id":"m1","model":"m"}}',
+          'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}',
+          'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"半截"}}',
+        ].join('\n\n') + '\n\n'))
+        return
+      }
+      controller.error(Object.assign(new TypeError('terminated'), {
+        cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+      }))
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  try {
+    const response = await callAnthropicStream({ apiKey: 'k', model: 'm', baseUrl: 'http://example.test' }, { model: 'm', messages: [], tools: [], max_tokens: 10 })
+    assert.equal(response.stop_reason, 'stream_interrupted', '传输层断流应转成可重试的 stream_interrupted')
+    assert.equal(response.content?.[0]?.text, '半截', '已经收到的正文必须保留，供已输出场景直接报错而不是重复生成')
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
+
+await check('agent: changed tool arguments are not blocked by the same-call failure gate', async () => {
+  const registry = createToolRegistry()
+  const calls: string[] = []
+  registry.register({
+    name: 'mcp__demo__probe',
+    readOnly: true,
+    description: 'probe',
+    input_schema: { type: 'object' },
+    run: async input => {
+      calls.push(String(input?.action ?? ''))
+      throw new Error(`bad ${input?.action ?? ''}`)
+    },
+  })
+  const events: any[] = []
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: root,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+    runtime: { hooks: {}, skills: new Map(), registry },
+    ledgerSink: (event, data) => events.push({ event, ...data }),
+  })
+  await agent.init()
+  const results = await agent.runToolBatch([
+    { id: 'p1', name: 'mcp__demo__probe', input: { action: 'a' } },
+    { id: 'p2', name: 'mcp__demo__probe', input: { action: 'b' } },
+    { id: 'p3', name: 'mcp__demo__probe', input: { action: 'c' } },
+  ])
+  assert.deepEqual(calls, ['a', 'b', 'c'], '参数不同就是不同调用，不能被同参数失败闸门误拦')
+  const outcomes = events.filter(event => event.event === 'tool_result')
+  assert.deepEqual(outcomes.map(event => event.blockedBy), ['error', 'error', 'error'])
+  assert.ok(!String(results[2].content).includes('宿主不再放行'))
+})
+
 await check('agent: missing MCP tool explains the disabled server and how to enable it', () => {
   const agent = new Agent({
     config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
@@ -34420,6 +34566,59 @@ await check('assistant supervision: Route 可指向未注册的已存在目录�
   } finally {
     await rm(cwdDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     await rm(targetDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('assistant supervision: 未指定项目会话的 read_only 任务可省略 project 读取附件', async () => {
+  const { prepareDispatch } = await import('../src/assistant-dispatch.ts')
+  const { enterAssistant, leaveAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
+  const { unassignedWorkspaceDir, UNASSIGNED_LABEL } = await import('../src/unassigned-workspace.ts')
+  const anchor = path.resolve(unassignedWorkspaceDir())
+  const state = {
+    agent: { cwd: anchor, registry: null },
+    registry: { projects: [], agents: [] },
+    cycle: null,
+    supervise: false,
+  }
+  const prepared = await prepareDispatch(state, {
+    tasks: [{ id: 't1', goal: '读取本会话上传的附件并总结', acceptance: '给出结论', read_only: true }],
+  }, { checkRepeats: false })
+  assert.equal(prepared.targets.get('t1').project.path, anchor, 'read_only 任务省略 project 时绑定到本会话附件目录')
+  assert.equal(prepared.targets.get('t1').project.name, UNASSIGNED_LABEL)
+  assert.ok(!state.registry.projects.some(project => project.name === UNASSIGNED_LABEL), '隐式会话目录不能混入路由表')
+
+  const retrySpec = await prepareDispatch(state, {
+    tasks: [{ id: 't2', project: UNASSIGNED_LABEL, goal: '继续读取附件', acceptance: '给出结论', read_only: true }],
+  }, { checkRepeats: false })
+  assert.equal(retrySpec.targets.get('t2').project.path, anchor, '运行记录重试写入的未指定项目标签也要能解析')
+
+  await assert.rejects(
+    () => prepareDispatch(state, {
+      tasks: [{ id: 't3', goal: '把结果写到真实项目', acceptance: '文件存在' }],
+    }, { checkRepeats: false }),
+    /只能省略 project 运行 read_only 任务/,
+    '未指定项目会话的写任务仍必须显式指定 project',
+  )
+
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: anchor,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const assistant = await enterAssistant(agent, { global: true, registry: { projects: [], agents: [] } })
+    assert.equal(assistant.unassigned, true)
+    assert.match(agent.system, /未指定项目会话启动/)
+    assert.match(agent.system, /省略 project 并设置 read_only: true/)
+  } finally {
+    await leaveAssistant(agent).catch(() => {})
+    uninstallAssistantTools()
   }
 })
 
