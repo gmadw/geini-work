@@ -55,6 +55,7 @@ export const LATE_GRACE_MS = 2 * 60_000
 // 列表上的状态：跑过（已执行）、还没跑（未执行）、到点没跑（已过期）。
 // 「已过期」看的是下一次触发时间——调度器不在跑（web 关了、daemon 没开）时它才会停在过去。
 export function jobState(job, now = Date.now()) {
+  if (job?.running === true) return { key: 'running', label: '运行中' }
   const nextRun = job.nextRun === null || job.nextRun === undefined ? null : Number(job.nextRun)
   const lastRun = Number(job.lastRun) || 0
   if (

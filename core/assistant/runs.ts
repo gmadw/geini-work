@@ -244,7 +244,7 @@ export function boardSnapshot(runs = [], { sessionId = '', projects = [], pendin
         name: project.name,
         path: project.path,
         description: project.description ?? '',
-        counts: { active: 0, running: 0, completed: 0, failed: 0, interrupted: 0, cancelled: 0, total: 0 },
+        counts: { active: 0, running: 0, completed: 0, failed: 0, interrupted: 0, cancelled: 0, skipped: 0, total: 0 },
         runIds: [],
       })
     }
@@ -268,7 +268,8 @@ export function boardSnapshot(runs = [], { sessionId = '', projects = [], pendin
       active: uniqueTasks.filter(task => isTaskActive(task.status)).length,
       running: uniqueTasks.filter(task => task.status === 'running').length,
       completed: uniqueTasks.filter(task => task.status === 'completed').length,
-      failed: uniqueTasks.filter(task => task.status === 'failed' || task.status === 'skipped').length,
+      failed: uniqueTasks.filter(task => task.status === 'failed').length,
+      skipped: uniqueTasks.filter(task => task.status === 'skipped').length,
       interrupted: uniqueTasks.filter(task => task.status === 'interrupted').length,
       cancelled: uniqueTasks.filter(task => task.status === 'cancelled').length,
       total: uniqueTasks.length,

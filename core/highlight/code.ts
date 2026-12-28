@@ -118,6 +118,15 @@ export function codeConfig(language) {
   return CONFIG[language] ?? {}
 }
 
+// 只向前检查紧邻空白字符：遇到非空白首字符立即返回，避免 lastIndexOf + slice 在长单行上 O(n^2)。
+function hasOnlyIndentBefore(text, index) {
+  for (let p = index - 1; p >= 0; p--) {
+    const ch = text[p]
+    if (ch === '\n' || ch === '\r') return true
+    if (ch !== ' ' && ch !== '\t') return false
+  }
+  return true
+}
 export function scanCode(text, config) {
   const { out, emit, flush, plain } = collector()
   const lines = (config.lines ?? []).map(entry => (typeof entry === 'string' ? { marker: entry } : entry))
@@ -144,10 +153,7 @@ export function scanCode(text, config) {
       if (caseInsensitive) {
         if (text.slice(index, index + marker.length).toLowerCase() !== marker.toLowerCase()) continue
       } else if (!text.startsWith(marker, index)) continue
-      if (lineStart) {
-        const start = text.lastIndexOf('\n', index - 1) + 1
-        if (!/^[ \t]*$/.test(text.slice(start, index))) continue
-      }
+      if (lineStart && !hasOnlyIndentBefore(text, index)) continue
       if (spaced && index > 0 && !/\s/.test(text[index - 1])) continue
       if (word && /[A-Za-z0-9_]/.test(text[index + marker.length] ?? '')) continue
       let end = text.indexOf('\n', index)

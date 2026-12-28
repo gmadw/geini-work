@@ -13897,6 +13897,30 @@ await check('arch: guard detects cycles, layer breaks, new oversized files and g
   await rm(dir, { recursive: true, force: true })
 })
 
+await check('arch: oversize baseline allows bounded tolerance growth and compares AGENTS baseline numbers', async () => {
+  const { analyzeArchitecture, OVERSIZE_BUDGET, OVERSIZE_GROWTH_TOLERANCE } = await import('../scripts/arch-check.ts')
+  assert.ok(OVERSIZE_GROWTH_TOLERANCE >= 5, 'tolerance should cover ordinary small fixes')
+  const budget = OVERSIZE_BUDGET['src/repl.ts']
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-arch-tol-'))
+  try {
+    await mkdir(path.join(dir, 'src'), { recursive: true })
+    const big = 'export const n = 1\n'
+    await writeFile(path.join(dir, 'src', 'repl.ts'), big.repeat(budget + Math.floor(OVERSIZE_GROWTH_TOLERANCE / 2)))
+    const within = await analyzeArchitecture(dir)
+    assert.deepEqual(within.sizeViolations, [], 'baseline + half tolerance growth is allowed')
+
+    await writeFile(path.join(dir, 'src', 'repl.ts'), big.repeat(budget + OVERSIZE_GROWTH_TOLERANCE + 1))
+    const over = await analyzeArchitecture(dir)
+    assert.ok(over.sizeViolations.some(v => v.rule === 'oversize-growth'), 'growth beyond tolerance still fails')
+
+    await writeFile(path.join(dir, 'AGENTS.md'), '- **文件规模**：既有超限文件（基线：`src/repl.ts` ' + budget + '）\n')
+    const docCheck = await analyzeArchitecture(dir)
+    assert.equal(docCheck.agentsDoc.mismatches.length, 0, 'AGENTS baseline number matches budget regardless of current line count')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 await check('arch: TUI formatDuration is a leaf shared by frame and progress', async () => {
   const frame = await import('../core/tui/frame.ts')
   const duration = await import('../core/tui/duration.ts')
@@ -37571,6 +37595,745 @@ await check('B19 minimal VT screen matrix verifies footer rules, CJK cursor colu
   }, { columns: 60, rows: 20 })
   const lastRaw = capturedCalls.filter(c => c[0] === 'setRawMode').at(-1)
   assert.deepEqual(lastRaw, ['setRawMode', false], '退出时恢复 raw mode = false')
+})
+
+
+await check('B20 streaming half table header is not emitted into document stable scrollback', () => {
+  return (async () => {
+    const { createTuiState, renderTuiDocument } = await import('../core/tui/render.ts')
+    const strip = v => String(v).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    const state = createTuiState()
+    state.width = 60
+    state.busy = true
+    const emitted = []
+    for (const chunk of ['intro line\n', '| name | qty |\n', '| --- | --- |\n', '| apple | 3 |\n']) {
+      state.transcript += chunk
+      const plan = renderTuiDocument(state, { model: 'm' })
+      for (const row of plan.newStable) emitted.push(strip(row))
+      state.printedStable += plan.newStable.length
+    }
+    state.busy = false
+    for (const row of renderTuiDocument(state, { model: 'm' }).newStable) emitted.push(strip(row))
+    const body = emitted.slice(emitted.findIndex(l => l.includes('intro line')))
+    assert.ok(!body.some(l => l.includes('| name | qty |')), 'B20-01 半张表表头不得提前印入稳定滚动区：' + JSON.stringify(body))
+    const topRows = body.filter(l => l.includes('┌') && l.includes('┬'))
+    const bottomRows = body.filter(l => l.includes('└') && l.includes('┴'))
+    assert.equal(topRows.length, 1, 'B20-01 增量输出必须恰好画一次盒表顶框：' + JSON.stringify(body))
+    assert.equal(bottomRows.length, 1, 'B20-01 增量输出必须恰好画一次盒表底框：' + JSON.stringify(body))
+  })()
+})
+
+await check('B20 TUI table splitRow keeps code-span pipes and backslash parity', async () => {
+  const { parseTuiTable, renderTuiTable } = await import('../core/tui/table.ts')
+  const { displayWidth } = await import('../core/text/width.ts')
+  const codeTable = parseTuiTable(['| fn | x |', '| --- | --- |', '| `a|b` | 1 |'], 0)
+  assert.ok(codeTable, 'code-span table parses')
+  assert.deepEqual(codeTable.rows, [['`a|b`', '1']], 'B20-02 行内代码中的竖线不得当成列分隔符')
+
+  const bs = String.fromCharCode(92)
+  const parity = parseTuiTable(['| a' + bs + bs + '| b |', '| --- | --- |'], 0)
+  assert.ok(parity, 'double-backslash before pipe must act as separator and parse as table')
+  assert.equal(parity.header.length, 2, 'B20-02 两个反斜杠后竖线是分隔符，不是转义竖线：' + JSON.stringify(parity.header))
+
+  const escaped = parseTuiTable(['| a' + bs + '| b | c |', '| --- | --- |'], 0)
+  assert.ok(escaped && escaped.header.length === 2, 'single escaped pipe stays inside first cell')
+
+  const box = renderTuiTable(codeTable, 60)
+  assert.ok(box.every(line => displayWidth(line) === displayWidth(box[0])), 'code-pipe table rows keep equal display width')
+})
+
+await check('B20 TUI table parser keeps all-empty body rows instead of ending table early', async () => {
+  const { parseTuiTable } = await import('../core/tui/table.ts')
+  const emptyRow = parseTuiTable(['| a | b |', '| --- | --- |', '| | |', '| 1 | 2 |'], 0)
+  assert.equal(emptyRow.rows.length, 2, 'B20-03 全空单元格行仍是合法表体行，不应提前终止表格')
+  assert.deepEqual(emptyRow.rows[1], ['1', '2'])
+})
+await check('B20 markdown highlighter avoids O(n^2) slicing on long single lines', async () => {
+  const { highlight } = await import('../core/highlight/index.ts')
+  const sample = '# 标题\n- 项目 \`code\` **加粗** [链接](https://example.com) 普通文本\n\`\`\`js\nconst a = 1\n\`\`\`\n未闭合 [ 链接 [ 括号\n'
+  const toks = highlight(sample, 'markdown')
+  assert.equal(toks.map(t => t.text).join(''), sample, 'markdown tokens must cover source verbatim')
+  assert.ok(toks.some(t => t.type === 'keyword' && t.text.includes('# 标题')), 'heading highlighted')
+  assert.ok(toks.some(t => t.type === 'string' && t.text === '\`code\`'), 'inline code highlighted')
+
+  const bench = (text) => {
+    highlight('['.repeat(1000), 'markdown')
+    let best = Infinity
+    for (let i = 0; i < 4; i++) {
+      const t0 = performance.now()
+      highlight(text, 'markdown')
+      best = Math.min(best, performance.now() - t0)
+    }
+    return best
+  }
+  const small = bench('['.repeat(10000))
+  const large = bench('['.repeat(50000))
+  assert.ok(large < Math.max(small * 2.5, 30), 'B20-04 markdown 高亮长行应近线性：10k=' + small.toFixed(1) + 'ms 50k=' + large.toFixed(1) + 'ms')
+})
+
+await check('B20 cmd highlighter lineStart check avoids O(n^2) backscan on long lines', async () => {
+  const { highlight } = await import('../core/highlight/index.ts')
+  const sample = 'rem first\n@echo off\n:: label\necho a::b\n  REM tail comment\n'
+  const toks = highlight(sample, 'cmd')
+  assert.equal(toks.map(t => t.text).join(''), sample, 'cmd tokens cover source verbatim')
+  assert.ok(toks.filter(t => t.type === 'comment').length >= 3, 'rem/@rem/:: line-start comments highlighted')
+
+  const bench = text => {
+    highlight('a::'.repeat(500), 'cmd')
+    let best = Infinity
+    for (let i = 0; i < 4; i++) {
+      const t0 = performance.now()
+      highlight(text, 'cmd')
+      best = Math.min(best, performance.now() - t0)
+    }
+    return best
+  }
+  const small = bench('a::'.repeat(4000))
+  const large = bench('a::'.repeat(20000))
+  assert.ok(large < Math.max(small * 2.5, 30), 'B20-05 cmd lineStart 高亮应近线性：12k chars=' + small.toFixed(1) + 'ms 60k chars=' + large.toFixed(1) + 'ms')
+})
+
+await check('B20 mermaid SVG polygon paths start with M so decision/radar/milestone shapes render', async () => {
+  const { createSvgCanvas } = await import('../core/mermaid/canvas-svg.ts')
+  const { mermaidSvg } = await import('../core/mermaid/index.ts')
+  const canvas = createSvgCanvas()
+  canvas.polygon([[10, 20], [30, 20], [20, 30]])
+  const direct = canvas.done()
+  assert.match(direct, /d="M10 20L30 20L20 30Z"/, 'B20-06 polygon path d must start with M command: ' + direct.slice(-300))
+
+  const cases = {
+    flowchart: 'flowchart TD\n  A[开始] --> B{判断}',
+    gantt: 'gantt\n  section s\n    m :milestone, m1, 2024-01-01, 0d',
+    radar: 'radar-beta\n  axis a["性能"]\n  axis b["成本"]\n  axis c["体验"]\n  curve x["本期"]{4,3,5}',
+  }
+  for (const [name, source] of Object.entries(cases)) {
+    const r = mermaidSvg(source, 'mermaid', { width: 720 })
+    assert.ok(r && r.svg, name + ' produces SVG')
+    const ds = [...r.svg.matchAll(/\sd="([^"]*)"/g)].map(m => m[1])
+    assert.ok(ds.length > 0 && ds.every(d => /^M/.test(d)), 'B20-06 ' + name + ' all path d start with M: ' + JSON.stringify(ds.filter(d => !/^M/.test(d))))
+    const closedShapes = ds.filter(d => /Z$/.test(d) && (d.match(/L/g) || []).length >= 2)
+    assert.ok(closedShapes.length >= 1, 'B20-06 ' + name + ' must draw closed multi-point polygon shapes in SVG')
+  }
+})
+
+await check('B20 mermaid labels and escapeXml never emit XML 1.0 illegal chars or throw on bad entities', async () => {
+  const { cleanLabel, escapeXml } = await import('../core/mermaid/text.ts')
+  const { mermaidSvg } = await import('../core/mermaid/index.ts')
+  const validXmlChar = ch => {
+    const c = ch.codePointAt(0)
+    return c === 0x9 || c === 0xa || c === 0xd || (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) || (c >= 0x10000 && c <= 0x10ffff)
+  }
+  assert.ok([...escapeXml('a\x01b\x07c\x00d')].every(validXmlChar), 'B20-07 escapeXml strips XML 1.0 illegal control characters')
+  assert.doesNotThrow(() => cleanLabel('&#1114112;'), 'B20-07 out-of-range numeric entity must not throw')
+  assert.ok([...cleanLabel('&#0;')].every(validXmlChar), 'B20-07 &#0; must not decode into illegal NUL character')
+
+  const sources = [
+    'sequenceDiagram\n  A->>B: hi\x07there\n',
+    'sequenceDiagram\n  A->>B: &#1114112;\n',
+    'pie\n  "&#1114112;" : 3\n  "B" : 2\n',
+    'gantt\n  section s\n  "&#1114112;" : a1, 2024-01-01, 1d\n',
+  ]
+  for (const source of sources) {
+    let out
+    assert.doesNotThrow(() => { out = mermaidSvg(source, 'mermaid') }, 'B20-07 mermaidSvg must not throw on malformed entities/control chars: ' + JSON.stringify(source))
+    assert.ok(out && [...out.svg].every(validXmlChar), 'B20-07 SVG output must satisfy XML 1.0 Char production')
+  }
+})
+
+await check('B20 mermaid SVG marker ids are unique across multiple inline diagrams in one document', async () => {
+  const { mermaidSvg } = await import('../core/mermaid/index.ts')
+  const a = mermaidSvg('flowchart LR\n  A --> B', 'mermaid').svg
+  const b = mermaidSvg('flowchart LR\n  C --> D', 'mermaid').svg
+  const idsA = [...a.matchAll(/<marker id="([^"]+)"/g)].map(m => m[1])
+  const idsB = [...b.matchAll(/<marker id="([^"]+)"/g)].map(m => m[1])
+  assert.ok(idsA.length && idsB.length, 'both diagrams define arrow markers')
+  assert.ok(!idsA.some(id => idsB.includes(id)), 'B20-08 two separate SVG canvases must not emit colliding marker ids: ' + idsA + ' vs ' + idsB)
+  for (const svg of [a, b]) {
+    const refs = [...svg.matchAll(/url\(#([^)]+)\)/g)].map(m => m[1])
+    for (const ref of refs) assert.ok(idsOf(svg).includes(ref), 'marker reference resolves inside its own SVG: ' + ref)
+  }
+  function idsOf(svg) { return [...svg.matchAll(/ id="([^"]+)"/g)].map(m => m[1]) }
+})
+
+await check('B20 mermaid bidirectional arrows draw both start and end arrowheads in SVG and ASCII', async () => {
+  const { createSvgCanvas } = await import('../core/mermaid/canvas-svg.ts')
+  const { mermaidSvg, mermaidAscii } = await import('../core/mermaid/index.ts')
+  const c = createSvgCanvas()
+  c.polyline([[0, 0], [20, 0], [20, 20]], { arrow: 'both' })
+  const svg = c.done()
+  assert.ok(svg.includes('marker-start=') && svg.includes('marker-end='), 'B20-09 polyline arrow:both emits marker-start and marker-end')
+
+  const flow = mermaidSvg('flowchart LR\n  A <--> B', 'mermaid').svg
+  assert.ok(flow.includes('marker-start=') && flow.includes('marker-end='), 'B20-09 bidirectional edge SVG has both arrowheads')
+  const ascii = mermaidAscii('flowchart LR\n  A <--> B', 'mermaid', { width: 60 }).rows.join('\n')
+  assert.ok(ascii.includes('◀') && ascii.includes('▶'), 'B20-09 bidirectional edge ASCII must show both ◀ and ▶: ' + ascii)
+})
+
+await check('B20 mermaid single-slice pie wedge renders visible full circle rather than degenerate arc', async () => {
+  const { mermaidSvg } = await import('../core/mermaid/index.ts')
+  const svg = mermaidSvg('pie\n  "Only": 10\n', 'mermaid').svg
+  const hasCircle = /<ellipse[^>]*rx="92"/.test(svg) || /<circle[^>]*r="92"/.test(svg)
+  const slicePaths = [...svg.matchAll(/<path[^>]*d="([^"]*A[^"]*)"/g)].map(m => m[1]).filter(d => d.includes('Z'))
+  const multiArc = slicePaths.some(d => (d.match(/A/g) || []).length >= 2)
+  assert.ok(hasCircle || multiArc, 'B20-10 100% single pie slice must draw full circle (circle primitive or 2 arcs): ' + JSON.stringify(slicePaths))
+})
+
+await check('B20 mermaid textPx uses shared wide-cell width for emoji labels', async () => {
+  const { textPx } = await import('../core/mermaid/text.ts')
+  assert.equal(textPx('🎯'), textPx('中'), 'emoji and CJK are both wide cells so textPx measures them equally')
+  assert.ok(textPx('中文') > textPx('ab'), 'CJK labels measured wider than narrow latin')
+})
+
+
+await check('B22 pasted images pre-check max count and 25MiB size before uploading', async () => {
+  const mod = await import('../web/paste-image.ts')
+  const originalFetch = globalThis.fetch
+  try {
+    const mkFiles = (n, size = 100) => Array.from({ length: n }, (_, i) => ({ name: 'img' + i + '.png', type: 'image/png', size }))
+    const runCase = async (files, extra: any = {}) => {
+      let fetches = 0
+      const fakeFetch = async () => { fetches += 1; return { ok: true, json: async () => ({ name: 'u.png', path: '/ws/u.png', rel: 'u.png', size: 100 }) } }
+      globalThis.fetch = fakeFetch as any
+      const added = []
+      const toasts = []
+      const state = { attachments: extra.existing || [], pasteUploads: 0, pasteChain: Promise.resolve(), pasteImageSeq: 0 }
+      mod.queuePastedImages(files, {
+        state, headers: () => ({}),
+        addAttachment: item => { added.push(item); return true },
+        showToast: t => toasts.push(String(t)),
+        fetchImpl: fakeFetch,
+        existingMediaCount: extra.existingMediaCount,
+      })
+      await state.pasteChain
+      return { fetches, added, toasts: toasts.join('\n'), pending: state.pasteUploads }
+    }
+    const six = await runCase(mkFiles(6))
+    assert.equal(six.fetches, 5, 'B22-02 一次粘贴 6 张图片最多只上传前 5 张，实际 ' + six.fetches)
+    assert.equal(six.added.length, 5)
+    assert.ok(six.toasts.includes('5'), 'B22-02 超 5 张在粘贴阶段给出上限提示而不是等发送整批失败：' + six.toasts)
+    assert.equal(six.pending, 0)
+
+    const withExisting = await runCase(mkFiles(4), { existingMediaCount: 2, existing: [{ kind: 'file', name: 'a.png' }, { kind: 'file', name: 'b.png' }] })
+    assert.equal(withExisting.fetches, 3, 'B22-02 已有 2 张媒体附件时本批最多再传 3 张，实际 ' + withExisting.fetches)
+
+    const mixed = await runCase([...mkFiles(1, 26 * 1024 * 1024), ...mkFiles(1, 100)])
+    assert.equal(mixed.fetches, 1, 'B22-02 超 25MiB 图片不上传、其余合法图片照常上传，实际上传次数 ' + mixed.fetches)
+    assert.equal(mixed.added.length, 1)
+    assert.ok(mixed.toasts.includes('25') || /MiB|MB/.test(mixed.toasts), 'B22-02 超大小图片提示明确原因：' + mixed.toasts)
+  } finally { globalThis.fetch = originalFetch }
+})
+
+await check('B22 async paste upload after session switch neither misattaches nor overwrites new input', async () => {
+  const originalFetch = globalThis.fetch
+  try {
+    const mod = await import('../web/paste-image.ts')
+    const fakeFetch = async () => ({ ok: true, json: async () => ({ name: 'u.png', path: '/ws/u.png', rel: 'u.png', size: 100 }) })
+    globalThis.fetch = fakeFetch as any
+    const added = []
+    const toasts = []
+    const state: any = { attachments: [], sessionId: 's1', cwd: '/ws', pasteUploads: 0, pasteChain: Promise.resolve(), pasteImageSeq: 0 }
+    mod.queuePastedImages([{ name: 'a.png', type: 'image/png', size: 100 }], {
+      state, headers: () => ({}),
+      addAttachment: item => { added.push(item); return true },
+      showToast: t => toasts.push(String(t)),
+      isStillCurrent: () => false,
+    })
+    await state.pasteChain
+    assert.equal(added.length, 0, 'B22-03 切会话后上传完成的图片不得挂到新会话附件栏')
+    assert.equal(state.pasteUploads, 0, 'B22-03 跳过挂载后 pasteUploads 计数仍归零')
+
+    // 默认不传 isStillCurrent 时按调用时快照的 sessionId/cwd 自动判断（app.ts 调用路径即走默认分支）
+    state.sessionId = 'sA'
+    state.cwd = '/wsA'
+    state.pasteUploads = 0
+    mod.queuePastedImages([{ name: 'b.png', type: 'image/png', size: 100 }], {
+      state, headers: () => ({}),
+      addAttachment: item => { added.push(item); return true },
+      showToast: t => toasts.push(String(t)),
+    })
+    state.sessionId = 'sB'
+    state.cwd = '/wsB'
+    await state.pasteChain
+    assert.equal(added.length, 0, 'B22-03 未显式传守卫时按 state 快照比对也不得串会话挂附件')
+    assert.equal(state.pasteUploads, 0)
+
+    // 直接提取 app.ts 中真实 savePastedDocument 函数体执行，测试长文本上传会话守卫
+    const appSrc = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+    const f0 = appSrc.indexOf('async function savePastedDocument')
+    const f1 = appSrc.indexOf('function handleInputPaste', f0)
+    assert.ok(f0 !== -1 && f1 > f0, 'app.ts 保留原位 savePastedDocument')
+    const { normalizePastedDocument, pasteDocumentName } = await import('../web/paste-doc.ts')
+    const runSave = new Function('deps', 'with (deps) { return (' + appSrc.slice(f0, f1) + '); }') as any
+
+    const runDoc = async (switchMidway: boolean, okResp: boolean, raw: string) => {
+      const addedDoc = []
+      const insertedDoc = []
+      const toastDoc = []
+      const st: any = { sessionId: 'sA', cwd: '/wsA', pasteUploads: 1 }
+      globalThis.fetch = (async () => {
+        if (switchMidway) { st.sessionId = 'sB'; st.cwd = '/wsB' }
+        return { ok: okResp, status: okResp ? 200 : 500, statusText: 'ERR', json: async () => (okResp ? { name: 'paste-1.md', path: '/wsA/p.md', rel: '.geini/uploads/p.md', size: raw.length } : { error: 'disk full' }) }
+      }) as any
+      await runSave({
+        state: st, headers: () => ({}), normalizePastedDocument, pasteDocumentName,
+        addAttachment: item => { addedDoc.push(item); return true },
+        insertInputText: t => { insertedDoc.push(t) },
+        showToast: t => { toastDoc.push(String(t)) },
+      })(raw, 1)
+      assert.equal(st.pasteUploads, 0, 'B22-03 finally 对称清理 pasteUploads')
+      return { addedDoc, insertedDoc, toastDoc }
+    }
+
+    const swOk = await runDoc(true, true, 'long body\nline2')
+    assert.equal(swOk.addedDoc.length, 0, 'B22-03 切会话后长文本临时文档不挂进新会话')
+    assert.ok(swOk.toastDoc.some(t => t.includes('已切换会话')))
+
+    const swFail = await runDoc(true, false, 'failed body')
+    assert.equal(swFail.insertedDoc.length, 0, 'B22-03 切会话后长文本上传失败不得把旧会话原文插进新会话输入框')
+
+    const stayFail = await runDoc(false, false, 'keep body')
+    assert.deepEqual(stayFail.insertedDoc, ['keep body'], '仍在原会话时失败原文回填输入框的旧契约保留')
+  } finally { globalThis.fetch = originalFetch }
+})
+
+await check('B22 restored tool cards pair tool_result errors/previews and app wiring uses mapping', async () => {
+  const mod = await import('../web/tool-pairing.ts')
+  const messages = [
+    { role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Read', input: { file_path: 'a' } }, { type: 'tool_use', id: 't2', name: 'Read', input: { file_path: 'b' } }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok body' }, { type: 'tool_result', tool_use_id: 't2', is_error: true, content: [{ type: 'text', text: 'ENOENT missing' }] }] },
+  ]
+  const map = mod.collectToolResults(messages)
+  const bad = mod.restoredToolCardFinish({ id: 't2' }, map)
+  const ok = mod.restoredToolCardFinish({ id: 't1' }, map)
+  assert.equal(bad.isError, true, 'B22-04 失败的 tool_result 必须映射成 isError=true')
+  assert.ok(bad.preview.includes('ENOENT'), 'B22-04 失败预览带结果正文而不是空串：' + bad.preview)
+  assert.equal(ok.isError, false)
+  assert.ok(ok.preview.includes('ok body'), 'B22-04 成功工具卡也有可展开预览')
+  const huge = mod.collectToolResults([{ role: 'assistant', content: [{ type: 'tool_use', id: 'h' }] }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'h', content: 'x'.repeat(20000) }] }])
+  assert.ok(huge.get('h').preview.length <= 4200, 'B22-04 超长工具结果预览截断有上限')
+  const appSrc = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+  assert.ok(appSrc.includes('restoredToolCardFinish('), 'app.ts renderMessages 必须调用 restoredToolCardFinish 替换硬编码 isError:false')
+})
+
+await check('B22 mermaid theme change invalidates SVG cache and refreshes mounted frames', async () => {
+  const { installDom } = await import('./fixtures/dom-stub.mjs')
+  const dom = installDom()
+  try {
+    const lightVars = { '--paper': '#ffffff', '--ink': '#111111', '--ink-2': '#333333', '--line': '#cccccc', '--line-strong': '#aaaaaa', '--accent': '#0f7a5f', '--accent-soft': '#e4f2ec', '--warn': '#aa5500', '--ui': 'sans-serif', '--mono': 'monospace' }
+    const darkVars = { ...lightVars, '--paper': '#101418', '--ink': '#eeeeee', '--ink-2': '#cccccc' }
+    const gObj: any = globalThis
+gObj.getComputedStyle = () => ({ getPropertyValue: (name: string) => (document.documentElement.getAttribute('data-theme') === 'dark' ? darkVars : lightVars)[name] ?? '' })
+    const mod = await import('../web/mermaid.ts')
+    const source = 'flowchart LR\n  A["theme probe ' + Date.now() + '"] --> B[ok]'
+    document.documentElement.setAttribute('data-theme', 'light')
+    const f1 = mod.renderMermaid(source, 'mermaid')
+    assert.ok(f1.querySelector('figure').getAttribute('data-svg').includes('#ffffff'), 'light SVG uses light paper')
+    const host = document.createElement('div')
+    host.append(f1)
+    document.documentElement.setAttribute('data-theme', 'dark')
+    const f2 = mod.renderMermaid(source, 'mermaid')
+    assert.ok(f2.querySelector('figure').getAttribute('data-svg').includes('#101418'), 'B22-05 切主题后重新 renderMermaid 不得命中旧主题缓存')
+    assert.equal(typeof mod.refreshMermaidTheme, 'function', '导出 refreshMermaidTheme')
+    mod.refreshMermaidTheme(host)
+    const frames = host.querySelectorAll('.mermaid-frame')
+    assert.equal(frames.length, 1, '刷新已有图框不叠加重复图框')
+    assert.ok(frames[0].querySelector('figure').getAttribute('data-svg').includes('#101418'), 'B22-05 页面已挂载的 Mermaid 图在主题切换后重绘为新主题配色')
+  } finally { dom.restore() }
+})
+
+await check('B22 rejected submit rollback restores draft and removes optimistic bubble safely', async () => {
+  const mod = await import('../web/submit-rollback.ts')
+  assert.equal(typeof mod.rollbackRejectedSubmit, 'function', '导出 rollbackRejectedSubmit')
+  let bubbleRemoved = 0
+  let resized = 0
+  const input = { value: '' }
+  const bubble = { remove() { bubbleRemoved++ } }
+  mod.rollbackRejectedSubmit({ inputEl: input, bubbleNode: bubble, rawText: 'my draft', resizeInput: () => { resized++ } })
+  assert.equal(input.value, 'my draft', 'B22-06 空输入框恢复未发出去的用户草稿')
+  assert.equal(bubbleRemoved, 1, 'B22-06 服务端未接收时移除乐观气泡不留幽灵消息')
+  assert.equal(resized, 1)
+  const newer = { value: 'user typed newer text' }
+  mod.rollbackRejectedSubmit({ inputEl: newer, bubbleNode: bubble, rawText: 'old draft', resizeInput: () => {} })
+  assert.equal(newer.value, 'user typed newer text', 'B22-06 等待期间用户新敲的文字不被旧草稿覆盖')
+  const appSrc = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+  assert.ok(appSrc.includes('rollbackRejectedSubmit('), 'app.ts submitMessage 失败分支接线 rollbackRejectedSubmit')
+})
+
+await check('B22 replayed stream DONE keeps original aborted outcome instead of ok:true', async () => {
+  const { handleTaskEventsStream } = await import('../src/web-task-stream.ts')
+  const task = {
+    id: 's1', busy: false, failed: false, seq: 5,
+    frames: [{ seq: 5, event: 'done', data: { ok: false, aborted: true, sessionId: 's1' } }],
+    subscribers: new Map(), pending: new Map(),
+  }
+  const chunks = []
+  const res = { writableEnded: false, writeHead() {}, flushHeaders() {}, write(c) { chunks.push(String(c)); return true }, end() { this.writableEnded = true } }
+  handleTaskEventsStream({ headers: {} }, res, new URL('http://127.0.0.1/api/events?id=s1'), task, 's1')
+  const text = chunks.join('')
+  const doneLines = text.split('\n').filter(l => l.startsWith('data: ')).map(l => JSON.parse(l.slice(6)))
+  const done = doneLines.at(-1)
+  assert.ok(done && done.ok === false && done.aborted === true, 'B22-07 中止任务的重放 done 必须保持 ok:false/aborted:true，实际 ' + JSON.stringify(done))
+})
+
+await check('B22 request epoch guard rejects stale resume responses and is wired into app resume', async () => {
+  const mod = await import('../web/request-gate.ts')
+  assert.equal(typeof mod.createRequestEpoch, 'function', '导出 createRequestEpoch')
+  const gate = mod.createRequestEpoch()
+  const first = gate.next()
+  const second = gate.next()
+  assert.equal(gate.isCurrent(first), false)
+  assert.equal(gate.isCurrent(second), true)
+  gate.invalidate()
+  assert.equal(gate.isCurrent(second), false)
+  const appSrc = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+  const r0 = appSrc.indexOf('async function resume(id)')
+  const r1 = appSrc.indexOf('\nasync function ', r0 + 10)
+  const resumeBody = appSrc.slice(r0, r1 > r0 ? r1 : r0 + 3000)
+  assert.ok(resumeBody.includes('.next()') && resumeBody.includes('.isCurrent('), 'B22-01 resume() 必须在发起时取代际票据并在 await 后校验 isCurrent')
+})
+
+await check('B23 modal Tab focus trap wraps inside modal and cron restores opener focus', async () => {
+  const nav = await import('../web/focus-nav.ts')
+  assert.equal(typeof nav.trapModalTab, 'function', '导出 trapModalTab 供各 aria-modal 弹窗共用')
+  const focused = []
+  const items = ['b1', 'b2', 'b3'].map(id => ({
+    tagName: 'BUTTON', disabled: false, hidden: false, tabIndex: 0,
+    getAttribute: () => null, closest: () => null,
+    focus() { focused.push(id) },
+  }))
+  const root: any = {
+    contains: el => items.includes(el),
+    querySelectorAll: () => items,
+  }
+  const evt = (shiftKey, target) => ({ key: 'Tab', shiftKey, target, prevented: false, preventDefault() { this.prevented = true } })
+  const e1 = evt(true, items[0])
+  trapCall: {
+    assert.equal(nav.trapModalTab(e1, root), true)
+    break trapCall
+  }
+  assert.equal(e1.prevented, true, 'Shift+Tab 在首元素上必须拦截')
+  assert.deepEqual(focused, ['b3'], 'Shift+Tab 从首元素回绕到末元素')
+  focused.length = 0
+  const e2 = evt(false, items[2])
+  assert.equal(nav.trapModalTab(e2, root), true)
+  assert.deepEqual(focused, ['b1'], 'Tab 从末元素回绕到首元素')
+  focused.length = 0
+  const e3 = evt(false, items[1])
+  assert.equal(nav.trapModalTab(e3, root), false, '中间元素普通 Tab 交还浏览器默认移动')
+  assert.equal(e3.prevented, false)
+  const e4 = evt(true, { tagName: 'BUTTON' })
+  assert.equal(nav.trapModalTab(e4, root), true, '焦点意外落到弹窗外时拉回弹窗')
+  assert.deepEqual(focused, ['b3'])
+
+  const [cm, prov, acp] = await Promise.all([
+    readFile(new URL('../web/cron-modal.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/provider.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/acp.ts', import.meta.url), 'utf8'),
+  ])
+  for (const [name, src] of [['cron-modal', cm], ['provider', prov], ['acp', acp]]) {
+    assert.ok(src.includes('trapModalTab('), name + ' 弹窗接入 Tab 焦点陷阱')
+  }
+  assert.ok(/opener/.test(cm) && /focus\(/.test(cm), 'cron 弹窗关闭时归还 opener 焦点')
+})
+
+await check('B23 cron model menu Arrow navigation and Tab close contract', async () => {
+  const nav = await import('../web/focus-nav.ts')
+  assert.equal(typeof nav.nextOptionIndex, 'function', '导出纯函数 nextOptionIndex 供菜单方向键计算目标下标')
+  assert.equal(nav.nextOptionIndex(0, 3, 'ArrowDown'), 1)
+  assert.equal(nav.nextOptionIndex(2, 3, 'ArrowDown'), 0, 'ArrowDown 到底部循环回第一项')
+  assert.equal(nav.nextOptionIndex(0, 3, 'ArrowUp'), 2, 'ArrowUp 在顶部循环到最后一项')
+  assert.equal(nav.nextOptionIndex(2, 3, 'Home'), 0)
+  assert.equal(nav.nextOptionIndex(0, 3, 'End'), 2)
+  assert.equal(nav.nextOptionIndex(1, 3, 'Enter'), -1, '非导航键返回 -1 由原生按钮 click 处理')
+
+  const cm = await readFile(new URL('../web/cron-modal.ts', import.meta.url), 'utf8')
+  const k0 = cm.indexOf("els.modelMenu.addEventListener('keydown'")
+  assert.ok(k0 !== -1, '模型菜单 keydown 处理器存在')
+  const block = cm.slice(k0, k0 + 900)
+  assert.ok(block.includes("'ArrowDown'") && block.includes("'ArrowUp'"), '模型菜单支持上下方向键移动焦点')
+  assert.ok(block.includes("event.key === 'Tab'") && (block.includes('closeModelMenu()') || block.includes('hidden')), '模型菜单按 Tab 时关闭菜单不遮挡表单')
+})
+
+await check('B23 board snapshot counts and chips keep skipped and cancelled distinct from failed', async () => {
+  const { boardSnapshot } = await import('../core/assistant/runs.ts')
+  const view = await import('../web/workspace-board-view.ts')
+  const now = Date.now()
+  const runs = [{
+    id: 'r1', title: 'demo', status: 'completed', createdAt: now, updatedAt: now,
+    tasks: [
+      { id: 't1', status: 'skipped', project: 'p1', projectPath: '/ws/p1', text: '' },
+      { id: 't2', status: 'cancelled', project: 'p1', projectPath: '/ws/p1', text: '' },
+      { id: 't3', status: 'failed', project: 'p1', projectPath: '/ws/p1', text: '', error: 'boom' },
+    ],
+  }]
+  const snap = boardSnapshot(runs, { projects: [{ name: 'p1', path: '/ws/p1' }] })
+  const ws = snap.workspaces.find(item => item.path === '/ws/p1')
+  assert.equal(ws.counts.failed, 1, 'B23-03 skipped 任务不得计入 failed 失败徽标')
+  assert.equal(ws.counts.skipped, 1, 'B23-03 skipped 单列计数')
+  assert.equal(ws.counts.cancelled, 1, 'B23-03 cancelled 计数保留')
+  assert.equal(typeof view.workspaceChipData, 'function', '导出纯函数 workspaceChipData 生成状态徽标数据')
+  const chipKeys = view.workspaceChipData(ws).map(c => c.key)
+  assert.ok(chipKeys.includes('cancelled'), '只有取消/失败等非运行任务时徽标区不显示「暂无后台运行」且包含已取消')
+
+  const cancelledOnly = { ...ws, counts: { ...ws.counts, failed: 0, running: 0, interrupted: 0, completed: 0 } }
+  assert.ok(view.workspaceChipData(cancelledOnly).some(c => c.key === 'cancelled'), '纯取消任务卡片有已取消徽标而非空徽标占位')
+
+  const summary = view.summaryText({ activeRuns: 0, pendingPermissions: [], workspaces: [ws] })
+  assert.notEqual(summary, '暂无后台运行', 'B23-03 有历史运行记录时摘要不得写「暂无后台运行」误导用户')
+})
+
+await check('B23 WCAG AA contrast tokens meet 4.5 on light tinted surfaces and dark theme', async () => {
+  const css = await readFile(new URL('../web/style.css', import.meta.url), 'utf8')
+  const parseVars = (startPattern) => {
+    const m = startPattern.exec(css)
+    assert.ok(m, 'CSS 块存在: ' + startPattern)
+    const body = css.slice(m.index + m[0].length, css.indexOf('}', m.index + m[0].length))
+    const map: any = {}
+    for (const line of body.split('\n')) {
+      const mm = /^\s*(--[\w-]+)\s*:\s*([^;]+);/.exec(line)
+      if (mm) map[mm[1]] = mm[2].trim()
+    }
+    return map
+  }
+  const lum = hex => {
+    const n = parseInt(hex.slice(1), 16)
+    const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+    return 0.2126 * f((n >> 16) & 255) + 0.7152 * f((n >> 8) & 255) + 0.0722 * f(n & 255)
+  }
+  const ratio = (a, b) => { const l1 = lum(a), l2 = lum(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05) }
+  const mixBg = (fgHex, pct, bgHex) => {
+    const f = parseInt(fgHex.slice(1), 16), b = parseInt(bgHex.slice(1), 16)
+    const c = [16, 8, 0].map(sh => Math.round(((f >> sh) & 255) * pct + ((b >> sh) & 255) * (1 - pct)))
+    return '#' + c.map(x => x.toString(16).padStart(2, '0')).join('')
+  }
+  const light = parseVars(/:root\s*\{/)
+  for (const fg of ['--ink', '--ink-2', '--ink-3']) {
+    for (const bg of ['--paper', '--rail', '--bg', '--hover', '--active', '--accent-soft']) {
+      assert.ok(ratio(light[fg], light[bg]) >= 4.5, 'B23-04 浅色 ' + fg + ' on ' + bg + ' 对比度不足 4.5: ' + ratio(light[fg], light[bg]).toFixed(2))
+    }
+  }
+  for (const bgName of ['--paper', '--rail', '--hover']) {
+    const mixed = mixBg(light['--amber'], 0.16, light[bgName])
+    assert.ok(ratio(light['--amber'], mixed) >= 4.5, 'B23-04 浅色等待授权/警告琥珀徽标 on 16% 混合底 (' + bgName + ') 对比度不足 4.5: ' + ratio(light['--amber'], mixed).toFixed(2))
+  }
+  const dark = parseVars(/:root\[data-theme="dark"\]\s*\{/)
+  for (const fg of ['--ink', '--ink-2', '--ink-3']) {
+    for (const bg of ['--paper', '--rail', '--bg', '--hover', '--active']) {
+      assert.ok(ratio(dark[fg], dark[bg]) >= 4.5, '深色 ' + fg + ' on ' + bg + ' 对比度不足 4.5')
+    }
+  }
+})
+
+await check('B23 permission bar returns focus after answering or hiding', async () => {
+  const appSrc = await readFile(new URL('../web/app.ts', import.meta.url), 'utf8')
+  const a0 = appSrc.indexOf('function showPermission(')
+  const a1 = appSrc.indexOf('async function answerPermission', a0)
+  assert.ok(a0 !== -1 && a1 > a0, 'showPermission/hidePermission 位于 app.ts 内')
+  const runFns = new Function('deps', 'with (deps) { return { showPermission: (' + appSrc.slice(a0, appSrc.indexOf('function hidePermission', a0)) + '), hidePermission: (' + appSrc.slice(appSrc.indexOf('function hidePermission', a0), a1) + ') }; }') as any
+
+  let activeEl: any = null
+  const makeEl = id => { const node: any = { id, isConnected: true, focus() { activeEl = node } }; return node }
+  const inputEl = { id: 'input', focus() { activeEl = inputEl } } as any
+  const otherBtn = makeEl('other')
+  const permY = makeEl('perm-y')
+  const bar: any = {
+    classList: { remove: c => { if (c === 'hidden') bar.hiddenNow = false }, add: c => { if (c === 'hidden') bar.hiddenNow = true }, contains: c => (c === 'hidden' ? bar.hiddenNow : false) },
+    contains: node => node === permY || node === bar,
+    hiddenNow: true,
+  }
+  const els = { permission: bar, permissionQuestion: { textContent: '' }, input: inputEl }
+  const state = { permissionId: null }
+  const fakeDoc = { get activeElement() { return activeEl } }
+  const { showPermission, hidePermission } = runFns({ els, state, document: fakeDoc, scrollToBottom: () => {} })
+
+  activeEl = otherBtn
+  showPermission({ id: 'p1', question: 'allow?' })
+  activeEl = permY
+  hidePermission()
+  assert.equal(bar.hiddenNow, true)
+  assert.equal(activeEl, otherBtn, 'B23-05 作答收起权限条后焦点归还给弹出前的控件而非掉到 body')
+
+  activeEl = inputEl
+  showPermission({ id: 'p2', question: 'again?' })
+  hidePermission()
+  assert.equal(activeEl, inputEl, '输入框原焦点在权限收起后恢复')
+})
+
+await check('B23 MicRecorder cleans up tracks and AudioContext when setup fails after getUserMedia', async () => {
+  const { MicRecorder } = await import('../web/voice.ts')
+  const navDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const winDesc = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const mrDesc = Object.getOwnPropertyDescriptor(globalThis, 'MediaRecorder')
+  try {
+    let stops = 0, ctxClosed = 0
+    const tracks = [{ stop() { stops++ } }, { stop() { stops++ } }]
+    const stream = { getTracks: () => tracks }
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { mediaDevices: { getUserMedia: async () => stream } } })
+
+    class BadSourceCtx {
+      sampleRate = 48000
+      createScriptProcessor() { return { connect() {}, disconnect() {} } }
+      createMediaStreamSource() { throw new Error('source boom') }
+      close() { ctxClosed++; return Promise.resolve() }
+    }
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { AudioContext: BadSourceCtx } })
+    const r1 = new MicRecorder()
+    await assert.rejects(r1.start(), /source boom/)
+    assert.equal(stops, 2, 'B23-06 createMediaStreamSource 抛错后所有麦克风轨道必须停止')
+    assert.equal(ctxClosed, 1, 'B23-06 失败时已创建的 AudioContext 必须关闭')
+    assert.equal(r1._stream, null, 'B23-06 失败后 recorder 不残留 _stream 引用')
+
+    // 第二条失败路径：回退 MediaRecorder 构造抛错也要对称释放
+    stops = 0
+    class MrFallbackCtx {
+      sampleRate = 48000
+      close() { return Promise.resolve() }
+    }
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { AudioContext: MrFallbackCtx } })
+    Object.defineProperty(globalThis, 'MediaRecorder', { configurable: true, value: class { constructor() { throw new Error('mr init failed') } } })
+    const r2 = new MicRecorder()
+    await assert.rejects(r2.start(), /mr init failed/)
+    assert.equal(stops, 2, 'B23-06 MediaRecorder 构造失败时同样停止全部轨道')
+    assert.equal(r2._stream, null)
+  } finally {
+    if (navDesc) Object.defineProperty(globalThis, 'navigator', navDesc); else delete (globalThis as any).navigator
+    if (winDesc) Object.defineProperty(globalThis, 'window', winDesc); else delete (globalThis as any).window
+    if (mrDesc) Object.defineProperty(globalThis, 'MediaRecorder', mrDesc); else delete (globalThis as any).MediaRecorder
+  }
+})
+
+await check('B23 cron grant CLI updates existing job in place without wiping schedule or prompt', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const fsp = await import('node:fs/promises')
+  const osMod = await import('node:os')
+  const pMod = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const tmp = await fsp.mkdtemp(pMod.join(osMod.tmpdir(), 'geini-b23-grant-'))
+  const bin = fileURLToPath(new URL('../bin/geini.ts', import.meta.url))
+  const env: any = { ...process.env, GEINI_HOME: tmp, GEINI_CONFIG_FILE: pMod.join(tmp, 'config.json'), HOME: tmp, USERPROFILE: tmp }
+  await fsp.writeFile(pMod.join(tmp, 'config.json'), JSON.stringify({ permissionMode: 'default', mock: true }), 'utf8')
+  const run = args => spawnSync(process.execPath, [bin, ...args], { env, cwd: tmp, encoding: 'utf8', timeout: 30_000 })
+  try {
+    const created = run(['cron', 'add', '--id', 'keep-me', '--schedule', 'daily 09:00', '--prompt', 'ORIGINAL_GOAL'])
+    assert.equal(created.status, 0, '创建原始任务失败: ' + created.stderr)
+    const beforeJob = JSON.parse(await fsp.readFile(pMod.join(tmp, 'cron.json'), 'utf8')).jobs.find(j => j.id === 'keep-me')
+
+    // 弹窗原先指引的旧命令形状：仅 --id + --allow-unattended（不带 --schedule/--prompt）也必须原地生效
+    const granted = run(['cron', 'add', '--id', 'keep-me', '--allow-unattended', 'bypassPermissions'])
+    assert.equal(granted.status, 0, 'B23-07 弹窗指引的仅 --id + --allow-unattended 命令必须能直接执行，实际报错: ' + (granted.stderr || granted.stdout).slice(0, 200))
+    let job = JSON.parse(await fsp.readFile(pMod.join(tmp, 'cron.json'), 'utf8')).jobs.find(j => j.id === 'keep-me')
+    assert.equal(job.prompt, 'ORIGINAL_GOAL', 'B23-07 原地授权不得覆盖原任务 prompt')
+    assert.equal(job.schedule?.type, 'daily', 'B23-07 原地授权不得重置原任务 schedule')
+    assert.equal(job.permissionMode, 'bypassPermissions', 'B23-07 授权 bypassPermissions 时同步写入对应 permissionMode 否则全局 default 下仍被拒')
+    assert.deepEqual(job.unattendedApproval, ['bypassPermissions'])
+    assert.equal(job.nextRun, beforeJob.nextRun, 'B23-07 原地授权不得重算或推迟下一次排期')
+    assert.equal(job.enabled, beforeJob.enabled)
+
+    const grant2 = run(['cron', 'grant', 'keep-me', '--allow-unattended', 'acceptEdits', '--mode', 'acceptEdits'])
+    assert.equal(grant2.status, 0, 'cron grant 子命令可用: ' + grant2.stderr)
+    job = JSON.parse(await fsp.readFile(pMod.join(tmp, 'cron.json'), 'utf8')).jobs.find(j => j.id === 'keep-me')
+    assert.deepEqual(job.unattendedApproval, ['acceptEdits'])
+    assert.equal(job.permissionMode, 'acceptEdits')
+    assert.equal(job.prompt, 'ORIGINAL_GOAL')
+
+    const missing = run(['cron', 'grant', 'no-such-job', '--allow-unattended', 'acceptEdits'])
+    assert.notEqual(missing.status, 0, '对不存在的任务授权必须失败而非静默成功')
+    const cm = await readFile(new URL('../web/cron-modal.ts', import.meta.url), 'utf8')
+    assert.ok(cm.includes('cron grant ') && !cm.includes('cron add --id \${editing.id}'), '弹窗文案改用不破坏任务的 cron grant 命令')
+  } finally {
+    await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
+  }
+})
+
+await check('B23 cron running state shows text badge and read-only lock check detects live locks', async () => {
+  const { jobState } = await import('../web/cron-format.ts')
+  const now = Date.now()
+  const runningState = jobState({ id: 'j', enabled: true, nextRun: now + 3_600_000, running: true }, now)
+  assert.deepEqual(runningState, { key: 'running', label: '运行中' }, 'B23-08 job.running 时列表状态显示运行中文字而非仅看动画')
+
+  const { isCronJobRunning, cronLockFile } = await import('../src/cron-lock.ts')
+  const assertFn = typeof isCronJobRunning === 'function'
+  assert.ok(assertFn, '导出只读 isCronJobRunning(job, lockFile?) 供看板查询运行中状态')
+  const fsp = await import('node:fs/promises')
+  const osMod = await import('node:os')
+  const pMod = await import('node:path')
+  const tmp = await fsp.mkdtemp(pMod.join(osMod.tmpdir(), 'b23-lock-probe-'))
+  const lockPath = pMod.join(tmp, 'probe.lock')
+  try {
+    assert.equal(await isCronJobRunning({ id: 'x' }, lockPath), false, '无锁文件时不运行')
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: process.pid, token: 't' }))
+    assert.equal(await isCronJobRunning({ id: 'x' }, lockPath), true, '当前存活 pid 持有新鲜锁时判定运行中')
+    const stale = new Date(Date.now() - 60 * 60_000)
+    await fsp.utimes(lockPath, stale, stale)
+    await fsp.writeFile(lockPath, JSON.stringify({ pid: 99999999, token: 't' }))
+    assert.equal(await isCronJobRunning({ id: 'x' }, lockPath), false, 'pid 已死的过期锁不算运行中')
+    assert.equal(typeof cronLockFile, 'function')
+  } finally {
+    await fsp.rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
+  }
+
+  const [wsSrc, paneSrc, css] = await Promise.all([
+    readFile(new URL('../src/web-server.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/cron-pane.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/style.css', import.meta.url), 'utf8'),
+  ])
+  assert.ok(wsSrc.includes('isCronJobRunning('), 'publicCronJobView 下发 running 字段')
+  assert.ok(paneSrc.includes('aria-busy') && css.includes('.cron-state.is-running'), '补跑进行时设置 aria-busy 且运行状态有文字色样式（非纯动画）')
+})
+
+await check('B23 cron delete two-step confirmation updates aria-label and restores it', async () => {
+  const pane = await import('../web/cron-pane.ts')
+  assert.equal(typeof pane.deleteConfirmLabel, 'function', '导出纯函数 deleteConfirmLabel(baseLabel, confirming)')
+  const normal = pane.deleteConfirmLabel('删除 备份任务', false)
+  const confirm = pane.deleteConfirmLabel('删除 备份任务', true)
+  assert.notEqual(confirm, normal, '二次确认态 aria-label 与初始态不同')
+  assert.ok(confirm.includes('确认删除') && confirm.includes('备份任务'))
+  assert.equal(pane.deleteConfirmLabel('删除 备份任务', false), normal, '取消确认后恢复原标签')
+
+  const src = await readFile(new URL('../web/cron-pane.ts', import.meta.url), 'utf8')
+  assert.ok(src.includes("setAttribute('aria-label'"), 'askRemove/disarm 同步写 aria-label 而不只改 title')
+})
+
+await check('B23 i18n phrase maps have no conflicting overrides and keep labels and spaces correct', async () => {
+  const core = await import('../core/i18n.ts')
+  const webI18n = await import('../web/i18n.ts')
+  const files = [
+    ['i18n-zh-en.ts', 'WEB_PHRASES'],
+    ['i18n-zh-en-2.ts', 'WEB_PHRASES_2'],
+    ['i18n-app.ts', 'WEB_APP_PHRASES'],
+    ['i18n-app-2.ts', 'WEB_APP_PHRASES_2'],
+    ['i18n-extra.ts', 'WEB_EXTRA_PHRASES'],
+    ['i18n-extra-2.ts', 'WEB_EXTRA_PHRASES_2'],
+    ['i18n-timeline.ts', 'WEB_TIMELINE_PHRASES'],
+    ['i18n-workspaces.ts', 'WEB_WORKSPACE_PHRASES'],
+  ]
+  const owner = new Map()
+  const conflicts = []
+  for (const [file, exportName] of files) {
+    const m = await import('../web/' + file)
+    for (const [k, v] of Object.entries(m[exportName])) {
+      if (owner.has(k) && owner.get(k).val !== v) conflicts.push({ key: k, a: owner.get(k).file, b: file, v1: owner.get(k).val, v2: v })
+      else owner.set(k, { file, val: v })
+    }
+  }
+  assert.deepEqual(conflicts.map(c => c.key), [], 'B23-10 跨文件词典不得对同一中文键给出冲突英文值')
+
+  const prevLang = core.getLanguage()
+  try {
+    core.setLanguage('en')
+    assert.equal(webI18n.translateWebText('可选'), 'Optional', '截止日期旁的「可选」译作 Optional 而非菜单 Options')
+    assert.equal(webI18n.translateWebText('会话'), 'Session')
+    assert.equal(webI18n.translateWebText('会话列表'), 'Sessions')
+    assert.equal(typeof webI18n.renderOriginal, 'function', '导出纯函数 renderOriginal 便于校验片段拼接空格')
+    const part1 = webI18n.renderOriginal('无人值守授权：', 'en')
+    const part2 = webI18n.renderOriginal('（只写在这一条任务上）。写文件与命令不再等人批准， 但仍受限于你为 geini 启用了哪些工具。', 'en')
+    assert.ok(part1.endsWith(' '), '冒号译文与 <b>always allow</b> 之间保留空格: ' + JSON.stringify(part1))
+    assert.ok(part2.startsWith(' ('), '</b> 后括号说明译文以前导空格开头: ' + JSON.stringify(part2))
+  } finally {
+    core.setLanguage(prevLang)
+  }
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  assert.ok(html.includes('aria-label="会话列表"'), '会话侧边栏 landmark 使用「会话列表」区别于单条会话')
 })
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

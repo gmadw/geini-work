@@ -27,10 +27,6 @@ export const WEB_EXTRA_PHRASES_2 = {
   "语音配置": "voice config",
   "文件": "File",
   "文件已保存": "File saved",
-  "（只写在这一条任务上）。写文件与命令不再等人批准， 但仍受限于你为 geini 启用了哪些工具。": "(for this task only). File writes and commands no longer wait for approval, but are still limited to the tools you have enabled for geini.",
-  "归档记录是只读的：新建会话后再让助理排期": "Archived records are read-only: start a new chat before asking the assistant to schedule tasks",
-  "任务还在跑：等它收尾或先停下，再让助理创建定时任务": "A task is still running: wait for it to finish or stop it before asking the assistant to create a scheduled task",
-  "助理模式已开启：补上任务内容与执行时间": "Assistant mode on: fill in the task content and run time",
   "当前工作区": "Current workspace",
   // 产出文件空态与顶栏、输入坞的静态属性
   "产出文件（含图片），点击可预览。": "Output files (including images); click to preview.",

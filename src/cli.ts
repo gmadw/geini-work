@@ -452,6 +452,19 @@ async function runCronCommand(opts) {
     return 0
   }
 
+  const grantOnlyId = action === 'grant'
+    ? String(opts._[2] || opts.id || '').trim()
+    : action === 'add' && opts.id && !opts.schedule && !opts.idle ? String(opts.id).trim() : ''
+  if (grantOnlyId) {
+    const approval = grantFromOpts(opts)
+    if (!approval.length) throw new Error('cron grant 需要 --allow-unattended <acceptEdits|bypassPermissions>')
+    const mode = opts.permissionMode ?? (approval.includes('bypassPermissions') ? 'bypassPermissions' : approval.includes('acceptEdits') ? 'acceptEdits' : null)
+    const { setJobGrant } = await import('./cron-grant.ts')
+    await setJobGrant(grantOnlyId, { approval, mode })
+    process.stdout.write(`Granted ${grantOnlyId}: mode=${mode ?? '(unchanged)'}, unattendedApproval=${JSON.stringify(approval)}（仅更新授权，原任务内容与排期未改动）\n`)
+    return 0
+  }
+
   if (action === 'add') {
     // 空闲任务没有固定时刻：--idle 30m 表示"用户安静 30 分钟后跑，一天最多一次"。
     const idleMs = opts.idle ? parseDuration(String(opts.idle)) : null

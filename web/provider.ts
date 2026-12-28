@@ -7,6 +7,7 @@ import { createTuning } from './provider-tuning.ts'
 import { PROVIDER_LABELS, createModelRegistry } from './model-registry.ts'
 import { createBaseUrlMenu, DEFAULT_BASE_URLS, rewireUrl } from './base-url-menu.ts'
 import { displayNameFor } from './model-name.ts'
+import { trapModalTab } from './focus-nav.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -474,6 +475,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     nameAuto = false
   })
   els.type.addEventListener('change', onTypeChange)
+  els.panel.addEventListener('keydown', event => { trapModalTab(event, els.panel) })
   els.tabList.addEventListener('click', () => switchTab('list'))
   els.tabAdd.addEventListener('click', () => switchTab('add'))
   els.tabVoice?.addEventListener('click', () => switchTab('voice'))

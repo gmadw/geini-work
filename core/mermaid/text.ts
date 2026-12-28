@@ -6,12 +6,10 @@ import { charWidth, displayWidth } from '../text/width.ts'
 export const FONT_SIZE = 12.5
 export const LINE_HEIGHT = 18
 
-const WIDE = /[\u1100-\u115f\u2e80-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/
-
 export function textPx(text, size = FONT_SIZE) {
   let width = 0
   for (const char of String(text ?? '')) {
-    width += WIDE.test(char) ? size : size * 0.56
+    width += charWidth(char) === 2 ? size : size * 0.56
   }
   return width
 }
@@ -33,6 +31,18 @@ export function cellClip(text, max) {
   return out
 }
 
+// XML 1.0 Char 合法区间之外的码点（NUL、控制字符、代理区、非字符）不能进 SVG。
+function isXmlChar(code) {
+  return code === 0x9 || code === 0xa || code === 0xd
+    || (code >= 0x20 && code <= 0xd7ff)
+    || (code >= 0xe000 && code <= 0xfffd)
+    || (code >= 0x10000 && code <= 0x10ffff)
+}
+
+function safeEntityChar(code, raw) {
+  return isXmlChar(code) ? String.fromCodePoint(code) : ' '
+}
+
 // mermaid 的标签里允许带引号、<br/> 与 HTML 实体；先归一成一行纯文本。
 export function cleanLabel(raw) {
   let text = String(raw ?? '').trim()
@@ -45,7 +55,7 @@ export function cleanLabel(raw) {
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
-    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-fA-F]+);|&#(\d+);/g, (raw, hex, dec) => safeEntityChar(Number.parseInt(hex ?? dec, hex ? 16 : 10), raw))
     .replace(/&amp;/g, '&')
     .replace(/\s+/g, ' ')
     .trim()
@@ -61,7 +71,11 @@ export function stripDecorations(raw) {
 }
 
 export function escapeXml(text) {
-  return String(text ?? '')
+  let clean = ''
+  for (const ch of String(text ?? '')) {
+    if (isXmlChar(ch.codePointAt(0))) clean += ch
+  }
+  return clean
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')

@@ -30,10 +30,12 @@ export function summaryText(snap) {
   if (!snap) return t('暂无后台运行')
   const pending = snap.pendingPermissions?.length ?? 0
   const running = snap.activeRuns ?? 0
+  const totalTasks = (snap.workspaces ?? []).reduce((sum, ws) => sum + (Number(ws.counts?.total) || 0), 0)
   const parts = []
   if (running) parts.push(t('{active} 个运行中', { active: running }))
   if (pending) parts.push(t('{pending} 项待授权', { pending }))
-  return parts.length ? parts.join(' · ') : t('暂无后台运行')
+  if (parts.length) return parts.join(' · ')
+  return totalTasks > 0 ? t('共 {count} 个后台任务，当前无运行中任务', { count: totalTasks }) : t('暂无后台运行')
 }
 
 export function paintBadge(badge, snap) {
@@ -226,6 +228,18 @@ function runNode(run, ui, actions) {
   return block
 }
 
+export function workspaceChipData(ws) {
+  const c = ws?.counts ?? {}
+  const rows = [
+    ['running', '运行中', c.running, 'is-running'],
+    ['interrupted', '已中断', c.interrupted, 'is-interrupted'],
+    ['failed', '失败', c.failed, 'is-failed'],
+    ['cancelled', '已取消', c.cancelled, 'is-cancelled'],
+    ['completed', '已完成', c.completed, 'is-completed'],
+  ]
+  return rows.filter(([, , value]) => Number(value) > 0).map(([key, labelKey, value, cls]) => ({ key, labelKey, value, cls }))
+}
+
 function workspaceCard(ws, ui, actions) {
   const card = el('article', 'ws-card')
   const head = el('div', 'ws-card-head')
@@ -234,14 +248,8 @@ function workspaceCard(ws, ui, actions) {
   path.title = ws.path || ''
   head.append(path)
   const badges = el('div', 'ws-counts')
-  const chips = [
-    [ws.counts?.running, t('运行中'), 'is-running'],
-    [ws.counts?.interrupted, t('已中断'), 'is-interrupted'],
-    [ws.counts?.failed, t('失败'), 'is-failed'],
-    [ws.counts?.completed, t('已完成'), 'is-completed'],
-  ]
-  for (const [value, text, cls] of chips) {
-    if (value) badges.append(el('span', `ws-count-chip ${cls}`, `${text} ${value}`))
+  for (const chip of workspaceChipData(ws)) {
+    badges.append(el('span', `ws-count-chip ${chip.cls}`, `${t(chip.labelKey)} ${chip.value}`))
   }
   if (!badges.childNodes.length) badges.append(el('span', 'ws-count-idle', t('暂无后台运行')))
   head.append(badges)

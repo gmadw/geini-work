@@ -37,10 +37,15 @@ import { createWorkspaceDialog } from './workspace-dialog.ts'
 import { createWorkspaceDirs } from './workspace-dirs.ts'
 import { recoverTaskStream, shouldRecoverStream } from './stream-recovery.ts'
 import { runWebAdvisorCommand } from './advisor-command.ts'
+import { refreshMermaidTheme } from './mermaid.ts'
+import { createRequestEpoch } from './request-gate.ts'
+import { collectToolResults, restoredToolCardFinish } from './tool-pairing.ts'
+import { rollbackRejectedSubmit } from './submit-rollback.ts'
 
 const $ = selector => document.querySelector(selector)
 let workspaceDialog = null
 let workspaceDirs = null
+const resumeEpoch = createRequestEpoch()
 
 const els = {
   shell: $('#shell'),
@@ -1138,11 +1143,13 @@ function currentTurn() {
 
 function appendUser(text) {
   els.intro.remove()
-  els.log.append(createUserMessage(text))
+  const node = createUserMessage(text)
+  els.log.append(node)
   state.turn = null
   state.openToolHost = null
   syncQnav()
   scrollToBottom(true)
+  return node
 }
 
 function queueText(chunk) {
@@ -1333,6 +1340,7 @@ async function refreshSessions() {
 async function newChat() {
   // 运行中新建会话不等于停止：只把当前页切走，旧任务继续在后台跑。
   const detached = state.busy
+  resumeEpoch.invalidate()
   detachStream()
   try {
     const result = await api('/api/clear', { method: 'POST', body: {} })
@@ -1355,6 +1363,7 @@ async function newChat() {
 
 async function resume(id) {
   if (!id) return
+  const ticket = resumeEpoch.next()
   if (id === state.sessionId && state.stream) {
     closeOverlays()
     return
@@ -1362,6 +1371,7 @@ async function resume(id) {
   detachStream()
   try {
     const result = await api('/api/resume', { method: 'POST', body: { id } })
+    if (!resumeEpoch.isCurrent(ticket)) return
     const moved = result.switched === true && result.cwd
     setReadOnly(false)
     state.sessionId = result.sessionId ?? id
@@ -1392,6 +1402,7 @@ async function resume(id) {
     sidePanel.mergeFiles(result.files, { full: true })
     if (result.cwd) await refreshState()
     else paintSessions()
+    if (!resumeEpoch.isCurrent(ticket)) return
     closeOverlays()
     if (moved) showToast(`已切换到会话原工作区：${shortPath(result.cwd)}`)
     else if (result.running) showToast('这个任务还在后台运行，已接入实时输出')
@@ -1621,6 +1632,7 @@ function renderMessages(messages, { keepProgress = false, timeline = [], produce
   stopSpeaking()
   clearLog({ keepProgress })
   const failed = failedToolIds(messages)
+  const toolResults = collectToolResults(messages)
   const list = messages ?? []
   // 每轮产出的汇总框要跟着历史一起重建：只靠实时流收尾时补一次的话，
   // 切回会话、刷新页面之后中间栏就只剩对话，改动清单整个消失。
@@ -1674,7 +1686,7 @@ function renderMessages(messages, { keepProgress = false, timeline = [], produce
       if (block.type !== 'tool_use') continue
       if (!failed.has(block.id)) sidePanel.noteTool(block.name, block.input)
       const card = createToolCard({ name: block.name, label: toolLabel(block.input) })
-      card.finish({ isError: false, preview: '' })
+      card.finish(restoredToolCardFinish(block, toolResults))
       turn.addTool(card)
     }
   }
@@ -1806,11 +1818,11 @@ async function sendInterject() {
   }
 }
 
-async function submitMessage(payload, bubble, summary = '', media = []) {
+async function submitMessage(payload, bubble, summary = '', media = [], rawText = bubble) {
   els.input.value = ''
   resizeInput()
   if (!state.sessionTitle) state.sessionTitle = bubble.slice(0, 32)
-  appendUser(bubble)
+  const bubbleNode = appendUser(bubble)
   if (summary) addMarker(`已附加：${summary}`)
 
   if (!state.sessionId) {
@@ -1834,6 +1846,7 @@ async function submitMessage(payload, bubble, summary = '', media = []) {
   } catch (error) {
     if (state.stream?.controller === controller) state.stream = null
     markTask(task.id, false)
+    if (error.name !== 'AbortError' && task.id === state.sessionId) rollbackRejectedSubmit({ inputEl: els.input, bubbleNode, rawText, resizeInput })
     if (error.name !== 'AbortError') addError(`请求失败：${error.message}`)
     return
   }
@@ -1846,6 +1859,7 @@ async function submitMessage(payload, bubble, summary = '', media = []) {
     }
     if (state.stream?.controller === controller) state.stream = null
     markTask(task.id, false)
+    if (task.id === state.sessionId) rollbackRejectedSubmit({ inputEl: els.input, bubbleNode, rawText, resizeInput })
     addError(detail)
     return
   }
@@ -1980,7 +1994,12 @@ async function stop() {
   }
 }
 
+let permissionReturnFocus = null
 function showPermission({ id, question, tool }) {
+  if (els.permission.classList.contains('hidden')) {
+    const active = document.activeElement
+    permissionReturnFocus = active && active !== document.body && !els.permission.contains(active) ? active : els.input
+  }
   state.permissionId = id
   els.permissionQuestion.textContent = tool ? `${tool} · ${question}` : question
   els.permission.classList.remove('hidden')
@@ -1988,8 +2007,13 @@ function showPermission({ id, question, tool }) {
 }
 
 function hidePermission() {
+  const wasOpen = !els.permission.classList.contains('hidden')
   state.permissionId = null
   els.permission.classList.add('hidden')
+  if (!wasOpen) return
+  const target = permissionReturnFocus && permissionReturnFocus.isConnected !== false ? permissionReturnFocus : els.input
+  permissionReturnFocus = null
+  target?.focus?.({ preventScroll: true })
 }
 
 async function answerPermission(answer) {
@@ -3800,6 +3824,9 @@ function insertInputText(text) {
 }
 
 async function savePastedDocument(raw, seq) {
+  const originSessionId = state.sessionId
+  const originCwd = state.cwd
+  const stillHere = () => state.sessionId === originSessionId && state.cwd === originCwd
   const doc = normalizePastedDocument(raw)
   if (!doc.text) return
   const name = pasteDocumentName(seq)
@@ -3817,8 +3844,13 @@ async function savePastedDocument(raw, seq) {
     try {
       payload = await response.json()
     } catch {
+      // 非 JSON 响应按 HTTP 状态处理。
     }
     if (!response.ok) throw new Error(payload?.error ?? `${response.status} ${response.statusText}`)
+    if (!stillHere()) {
+      showToast('已切换会话：临时文档已保存到原工作区，未挂到当前会话附件栏')
+      return
+    }
     addAttachment({
       kind: 'paste',
       name,
@@ -3829,14 +3861,17 @@ async function savePastedDocument(raw, seq) {
       chars: doc.chars,
     }, 'chat')
   } catch (error) {
-    // 落盘失败不能把粘贴的内容弄丢：放回光标处，让用户还能照常发送。
+    if (!stillHere()) {
+      showToast(`已切换会话，原会话临时文档保存失败（${error.message}），原文未写入当前输入框`)
+      return
+    }
+    // 落盘失败且仍在原会话时不能把粘贴的内容弄丢：放回光标处。
     insertInputText(raw)
     showToast(`临时文档保存失败：${error.message}，内容已放回输入框`)
   } finally {
     state.pasteUploads -= 1
   }
 }
-
 function handleInputPaste(event) {
   if (state.readOnly) return
   const images = clipboardImageFiles(event.clipboardData)
@@ -4519,7 +4554,7 @@ els.assistantAutonomy?.addEventListener('click', () => toggleAssistantAutonomy()
 // 点开 ACP 或模型设置会弹出一张全屏面板，组里的列表顺手收起。
 els.acp?.addEventListener('click', () => headClusters.closeAll())
 els.model?.addEventListener('click', () => headClusters.closeAll())
-els.themeToggle.addEventListener('click', () => flipTheme(els.themeToggle))
+els.themeToggle.addEventListener('click', () => { flipTheme(els.themeToggle); refreshMermaidTheme() })
 els.panelToggle.addEventListener('click', () => togglePanel())
 els.panelClose.addEventListener('click', () => togglePanel(false))
 els.timelineOpen.addEventListener('click', () => {

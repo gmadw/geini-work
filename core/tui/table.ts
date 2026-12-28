@@ -3,30 +3,63 @@ import { displayWidth, wrapSanitizedLines } from '../text/width.ts'
 const DELIMITER_CELL = /^:?-+:?$/
 const MAX_WORD_WIDTH = 30
 
+// 判断 text[pos]（须为 |）前面连续反斜杠数是否为奇数。
+function pipeEscaped(text, pos) {
+  let count = 0
+  for (let i = pos - 1; i >= 0 && text[i] === '\\'; i--) count++
+  return count % 2 === 1
+}
+
 function splitRow(line) {
   let text = line.trim()
   if (text.startsWith('|')) text = text.slice(1)
-  if (text.endsWith('|') && !text.endsWith('\\|')) text = text.slice(0, -1)
+  const lastPipe = text.length - 1
+  if (lastPipe >= 0 && text[lastPipe] === '|' && !pipeEscaped(text, lastPipe)) text = text.slice(0, -1)
   const cells = []
   let cell = ''
-  for (let index = 0; index < text.length; index++) {
+  let tickRunActive = 0
+  let index = 0
+  while (index < text.length) {
     const char = text[index]
-    if (char === '\\' && text[index + 1] === '|') {
-      cell += '|'
+    if (char === '\\') {
+      let run = 0
+      while (text[index + run] === '\\') run++
+      if (text[index + run] === '|') {
+        if (run % 2 === 1) {
+          cell += '\\'.repeat(run - 1) + '|'
+        } else {
+          cell += '\\'.repeat(run)
+          cells.push(cell.trim())
+          cell = ''
+        }
+        index += run + 1
+        continue
+      }
+      cell += '\\'.repeat(run)
+      index += run
+      continue
+    }
+    if (char === '`') {
+      let run = 0
+      while (text[index + run] === '`') run++
+      if (tickRunActive === 0) tickRunActive = run
+      else if (tickRunActive === run) tickRunActive = 0
+      cell += '`'.repeat(run)
+      index += run
+      continue
+    }
+    if (char === '|' && tickRunActive === 0) {
+      cells.push(cell.trim())
+      cell = ''
       index++
       continue
     }
-    if (char === '|') {
-      cells.push(cell.trim())
-      cell = ''
-      continue
-    }
     cell += char
+    index++
   }
   cells.push(cell.trim())
   return cells
 }
-
 function fitCells(cells, columns) {
   const out = cells.slice(0, columns)
   while (out.length < columns) out.push('')
@@ -53,7 +86,6 @@ export function parseTuiTable(lines, start) {
     const line = lines[end]
     if (!line.includes('|')) break
     const cells = splitRow(line)
-    if (!cells.some(cell => cell)) break
     rows.push(fitCells(cells, header.length))
     end++
   }

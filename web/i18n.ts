@@ -68,7 +68,7 @@ const SKIP_SELECTOR = [
   '.frame-text',
 ].join(',')
 
-function renderOriginal(raw, language, scope = '') {
+export function renderOriginal(raw, language, scope = '') {
   if (language !== 'en') return raw
   const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw)
   if (!match) return raw
@@ -123,10 +123,10 @@ function localizeAttr(el, attr) {
   const current = el.getAttribute(attr) ?? ''
   const stored = map.get(attr)
   if (stored === undefined || /[\u4e00-\u9fff]/.test(current)) map.set(attr, current)
-  else if (current !== stored && current !== renderOriginal(stored, 'en')) map.set(attr, current)
+  else if (current !== stored && current !== renderOriginal(stored, 'en', scopeOf(el))) map.set(attr, current)
   const original = map.get(attr)
   if (original === undefined) return
-  const next = localizeString(original)
+  const next = localizeString(original, scopeOf(el))
   if (current !== next) el.setAttribute(attr, next)
 }
 

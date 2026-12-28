@@ -6,7 +6,7 @@ export const WEB_PHRASES_2 = {
   "跟随当前配置": "Follow current config",
   "每次运行时都开启新会话": "Start a new session on every run",
   "开启：每次触发都从一条新会话开始；关闭：在当前会话上续跑。": "On: each trigger starts a new session; off: continue in the current session.",
-  "无人值守授权：": "Unattended grant:",
+  "无人值守授权：": "Unattended grant: ",
   "（只写在这一条任务上）。写文件与命令不再等人批准， 但仍受限于你为 geini 启用了哪些工具。": " (stored on this task only). File writes and commands no longer wait for approval, but remain limited to the tools enabled for geini.",
   "创建后写入 cron.json，由本机 geini web、geini TUI/REPL 或 geini cron daemon 触发。": "Saved to cron.json on creation and triggered by local geini web, geini TUI/REPL, or geini cron daemon.",
   "创建任务": "Create task",

@@ -171,7 +171,8 @@ export function handleTaskEventsStream(req, res, url, task, defaultSessionId) {
     }
   }
   if (!task.busy) {
-    writeSseEvent(res, E.DONE, { ok: !task.failed, sessionId: task.id, replayed: true }, task.seq)
+    const lastDone = [...(task.frames ?? [])].reverse().find(frame => frame.event === E.DONE)
+    writeSseEvent(res, E.DONE, { ...(lastDone?.data ?? { ok: !task.failed }), sessionId: task.id, replayed: true }, task.seq)
     if (!res.writableEnded) res.end()
     return
   }

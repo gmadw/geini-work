@@ -1191,7 +1191,9 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       }
 
       if (target !== agent.cwd) { await agent.ctx.setCwd(target); await agent.setSubDirs(await loadWorkspaceSubDirs(target)) }
-      agent.session = new Session(target, { id }); agent.artifactsDir = agent.session.artifactsDir; agent.ctx.artifactsDir = agent.artifactsDir
+      agent.session = new Session(target, { id });
+agent.artifactsDir = agent.session.artifactsDir;
+agent.ctx.artifactsDir = agent.artifactsDir
       agent.goal = ''; agent.goalRestatedAt = 0
       agent.restoreMessages(messages)
       if (onResume) onResume(agent.session, messages)

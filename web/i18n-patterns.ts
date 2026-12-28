@@ -82,7 +82,7 @@ export const WEB_PATTERNS = [
   [/^确定删除工作区「(.+)」及其 (\d+) 个任务？此操作不可撤销。$/, (_, name, count) => `Delete workspace "${name}" and its ${count} task(s)? This cannot be undone.`],
   [/^运行时使用当前模型 · (.+)$/, 'Use current model at runtime · $1'],
   [/^(\d+) 日$/, 'Day $1'],
-  [/^这条任务没有无人值守授权：触发时写文件与跑命令都会被拒绝。要放行，在终端用 geini cron add --id (.+) --allow-unattended bypassPermissions 重新登记。$/, (_, id) => `This task has no unattended grant: file writes and commands are denied when triggered. To allow them, re-register it in a terminal with geini cron add --id ${id} --allow-unattended bypassPermissions.`],
+  [/^这条任务没有无人值守授权：触发时写文件与跑命令都会被拒绝。要放行且不改动任务内容，在终端运行 geini cron grant (.+) --allow-unattended bypassPermissions --mode bypassPermissions。$/, (_, id) => `This task has no unattended grant: writes and commands are denied when triggered. To grant without changing the task, run geini cron grant ${id} --allow-unattended bypassPermissions --mode bypassPermissions in a terminal.`],
   [/^每天 (\d{1,2}:\d{2})$/, 'Daily $1'],
   [/^每(周[一二三四五六日?]) (\d{1,2}:\d{2})$/, (_, day, time) => `Every ${translatePhrase(day)} at ${time}`],
   [/^每月 (\d+) 日 (\d{1,2}:\d{2})$/, 'Monthly on day $1 at $2'],

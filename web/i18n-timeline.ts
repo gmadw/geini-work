@@ -21,7 +21,6 @@ export const WEB_TIMELINE_PHRASES = {
   "费用": "Cost",
   "未配置单价": "No pricing configured",
   "详情": "Details",
-  "失败": "Failed",
   "读取失败": "Failed to read",
   "读取账本…": "Loading ledger…",
   "没有可回放的帧。": "No frames to replay.",

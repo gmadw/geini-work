@@ -246,9 +246,12 @@ function pushEntryRows(out, entry, bodyWidth) {
     }
     const source = index === 0 && tool ? (lines[0] ? `${tool}  ${lines[0].trimStart()}` : tool) : line
     const wrapped = wrapCached(source, bodyWidth)
+    // 表格表头先于分隔行到达时还没法识别成盒表；运行中把这些候选行保持为 live，
+    // 避免原始表头提前进入稳定滚动区、随后盒表顶框又被 printedStable 游标跳过。
+    const candidate = entry.role === 'assistant' && startsTableLine(line)
     for (let piece = 0; piece < wrapped.length; piece++) {
       const head = index === 0 && piece === 0 ? prefix : PAD
-      out.push({ text: head + wrapped[piece], role: entry.role, color, first: head !== PAD })
+      out.push({ text: head + wrapped[piece], role: entry.role, color, first: head !== PAD, tableCandidate: candidate || undefined })
     }
   }
   if (code) {
@@ -308,7 +311,7 @@ export function documentRows(state, width) {
       completeEnd = Math.max(0, rows.length - 1)
     }
     if (state.busy) {
-      while (completeEnd > 0 && (rows[completeEnd - 1]?.table || rows[completeEnd - 1]?.volatile)) completeEnd--
+      while (completeEnd > 0 && (rows[completeEnd - 1]?.table || rows[completeEnd - 1]?.tableCandidate || rows[completeEnd - 1]?.volatile)) completeEnd--
     }
   }
   return { rows, completeEnd, pendingCount }

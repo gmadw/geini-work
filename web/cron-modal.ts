@@ -4,6 +4,7 @@ import { icon } from './view.ts'
 import { INTERVALS, formatSchedule, pad } from './cron-format.ts'
 import { createTimeField } from './time-menu.ts'
 import { createSelectField } from './select-menu.ts'
+import { nextOptionIndex, trapModalTab } from './focus-nav.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -112,6 +113,7 @@ export function createCronModal({
   }
 
   let opened = false
+  let opener: any = null
   let submitting = false
   // 正在编辑的那条任务；null 表示新建。
   let editing = null
@@ -246,10 +248,14 @@ export function createCronModal({
     els.modelMenu.replaceChildren(...options)
   }
 
-  function syncModelLabel() {
-    els.modelLabel.textContent = modelValue || '跟随当前配置'
+  function closeModelMenu() {
     els.modelMenu.classList.add('hidden')
     els.model.setAttribute('aria-expanded', 'false')
+  }
+
+  function syncModelLabel() {
+    els.modelLabel.textContent = modelValue || '跟随当前配置'
+    closeModelMenu()
   }
 
   async function loadModels() {
@@ -288,6 +294,8 @@ export function createCronModal({
 
   function open(job = null) {
     if (opened) return
+    const active = document.activeElement
+    if (active && active !== document.body) opener = active
     opened = true
     editing = job
     resetForm()
@@ -311,7 +319,7 @@ export function createCronModal({
     }
     els.perm.textContent = editing.unattendedApproval?.length
       ? '这条任务带着无人值守授权：always allow（只写在这一条任务上）。触发时写文件与跑命令不再等人批准。'
-      : `这条任务没有无人值守授权：触发时写文件与跑命令都会被拒绝。要放行，在终端用 geini cron add --id ${editing.id} --allow-unattended bypassPermissions 重新登记。`
+      : `这条任务没有无人值守授权：触发时写文件与跑命令都会被拒绝。要放行且不改动任务内容，在终端运行 geini cron grant ${editing.id} --allow-unattended bypassPermissions --mode bypassPermissions。`
   }
 
   function fillForm(job) {
@@ -356,9 +364,11 @@ export function createCronModal({
     anchorPicker.close()
     deadlineModePicker.close()
     els.root.classList.add('hidden')
-    els.modelMenu.classList.add('hidden')
-    els.model.setAttribute('aria-expanded', 'false')
+    closeModelMenu()
     onClose?.()
+    const target = opener && typeof opener.focus === 'function' ? opener : document.querySelector('#cron-manual')
+    opener = null
+    target?.focus?.({ preventScroll: true })
   }
 
   function readSchedule() {
@@ -476,31 +486,32 @@ export function createCronModal({
     els.model.focus()
   })
   els.modelMenu.addEventListener('keydown', event => {
-    if (event.key === 'Escape') {
+    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
       event.preventDefault()
-      event.stopPropagation()
-      els.modelMenu.classList.add('hidden')
-      els.model.setAttribute('aria-expanded', 'false')
-      els.model.focus()
+      const options = [...els.modelMenu.querySelectorAll('.switch-option')]
+      const next = nextOptionIndex(options.indexOf(document.activeElement), options.length, event.key)
+      if (next >= 0 && options[next]) options[next].focus()
+      return
+    }
+    if (event.key === 'Tab' || event.key === 'Escape') {
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation() }
+      closeModelMenu()
+      if (event.key === 'Escape') els.model.focus()
     }
   })
   els.root.addEventListener('mousedown', event => {
     if (event.target === els.root) close()
     else if (!event.target.closest('.cron-model-field')) {
-      els.modelMenu.classList.add('hidden')
-      els.model.setAttribute('aria-expanded', 'false')
+      closeModelMenu()
     }
   })
   els.root.addEventListener('keydown', event => {
+    if (trapModalTab(event, els.root)) return
     if (event.key === 'Escape' && els.modelMenu.classList.contains('hidden')) {
       event.stopPropagation()
       close()
     }
   })
 
-  return {
-    open,
-    close,
-    isOpen: () => opened,
-  }
+  return { open, close, isOpen: () => opened }
 }

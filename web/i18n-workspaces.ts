@@ -1,6 +1,7 @@
 // Web 界面词典分片：多工作区运行看板（中文原文 → English）。
 export const WEB_WORKSPACE_PHRASES = {
   '工作区': 'Workspace',
+  '共 {count} 个后台任务，当前无运行中任务': '{count} background tasks, none currently running',
   '刷新工作区看板': 'Refresh workspace board',
   '后台任务待授权': 'Background task approvals',
   '多工作区运行列表': 'Workspace runs',

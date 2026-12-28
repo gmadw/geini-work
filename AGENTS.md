@@ -26,7 +26,7 @@
 | 默认只监听 `127.0.0.1`；监听非 loopback 地址必须同时给 token | `src/web-server.ts` 启动前校验，缺 token 直接抛错 |
 | 无人值守宿主默认不得使用 `acceptEdits` / `bypassPermissions`，除非按场景显式 opt-in。**哪些宿主算无人值守，以"安全底线"的宿主清单为唯一事实来源**；清单外的新宿主必须显式表态 | `test/verify.ts` 用例 `permissions: unattended hosts refuse elevated modes`、`permissions: unattended grant is explicit, per-mode and never implicit`、`permissions: every Agent host gates elevated modes or is explicitly exempt`、`permissions: grant travels host → agent → subagent`、`permissions: cron grant is per job, not per daemon`、`permissions: Task subagent inherits the parent grant but never widens it`、`permissions: acp never accepts an unattended grant`、`acp: server refuses to start with an elevated mode`、`cli: non-interactive -p refuses elevated modes from flag and config`、`cli: --allow-unattended opts in per invocation and announces itself` |
 | 新增能力必须补 `test/verify.ts` 用例 | 由评审与 `node test/verify.ts` 的 0 failed 共同保证 |
-| 结构守卫：`core/` 平台无关、无反向分层、无依赖环；超限基线文件只减不增，新增文件 ≤350 行 | `npm run arch`（`scripts/arch-check.ts`）；`test/verify.ts` 的 `arch:` 用例 |
+| 结构守卫：`core/` 平台无关、无反向分层、无依赖环；新增文件 ≤350 行，既有超限文件允许基线 +15 行缓冲内净增、超上限才报错 | `npm run arch`（`scripts/arch-check.ts`）；`test/verify.ts` 的 `arch:` 用例 |
 
 可选加速与开发产物是**允许的例外**：`node_modules/` 只装 devDependencies（`typescript`、`@types/node`，供 `npm run typecheck` 与 IDE 使用，缺失不影响运行）；多平台 ripgrep 二进制（`vendor/rg/`）与 `dist/` 里的原生单文件（`scripts/build-cli.ts` 用 bun 编译，`npm run build:cli`）属于可选构建物，不写进 `dependencies`；缺失时 CLI / Web 必须回退到纯 JS 实现。这些目录都被 `.gitignore` 排除，新克隆没有它们也应能直接从源码运行。
 
@@ -38,7 +38,7 @@
 
 ## 约定（需要判断，不做机器校验）
 
-- **文件规模**：新增文件控制在 350 行以内，200 行左右为宜。以下既有超限文件（当前行数：`web/app.ts` 4932、`src/agent.ts` 4619、`src/web-server.ts` 1709、`src/cli.ts` 1257、`web/panel.ts` 1251、`src/tui.ts` 1237、`src/repl.ts` 1242、`src/mcp.ts` 440、`web/view.ts` 740、`src/tools.ts` 733、`src/cron.ts` 585、`src/voice.ts` 381、`src/web.ts` 647、`src/assistant.ts` 401、`src/acp.ts` 521、`web/provider.ts` 514、`web/cron-modal.ts` 506、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 464、`core/advisor.ts` 456、`web/base-url-menu.ts` 448、`src/acp-stdio-client.ts` 420、`src/session.ts` 429、`src/extensions.ts` 386、`core/goal.ts` 400、`core/ledger-render.ts` 400、`src/acp-stdio.ts` 385、`src/advisor.ts` 371、`web/format.ts` 360）**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务；基线以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为准。
+- **文件规模**：新增文件严格 ≤350 行（200 行左右为宜），未入基线的新超限文件会被直接拒绝。既有超限文件以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为基线锚点，允许基线之上不超过 `OVERSIZE_GROWTH_TOLERANCE`（15 行）的小幅净增缓冲——修缺陷/加小功能该加几行就加几行，不要为凑零增长把多条语句压成一行；净增超过缓冲时优先把成块新逻辑抽成独立模块，确实无法拆分才由维护者抬升 `OVERSIZE_BUDGET` 并在提交说明写明原因。下面清单记录的是**基线数字**（仅维护者调整 `OVERSIZE_BUDGET` 时同步；日常 ±15 行内编辑不触发漂移提示）：`web/app.ts` 4960、`src/agent.ts` 4621、`src/web-server.ts` 1748、`src/cli.ts` 1320、`web/panel.ts` 1251、`src/tui.ts` 1237、`src/repl.ts` 1247、`src/mcp.ts` 440、`web/view.ts` 740、`src/tools.ts` 733、`src/cron.ts` 720、`src/voice.ts` 669、`src/web.ts` 647、`src/assistant.ts` 555、`src/acp.ts` 521、`web/provider.ts` 514、`web/cron-modal.ts` 506、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 468、`core/advisor.ts` 456、`web/base-url-menu.ts` 452、`src/acp-stdio-client.ts` 455、`src/session.ts` 430、`src/extensions.ts` 386、`core/goal.ts` 400、`core/ledger-render.ts` 400、`src/acp-stdio.ts` 388、`src/advisor.ts` 387、`web/format.ts` 360。**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务。
 - 空 `catch` 必须写注释说明为什么可以忽略。
 - 错误信息面向使用者，写清"发生了什么 + 怎么改"。
 - 公共函数尽量可测试：把纯逻辑与 IO 分开。

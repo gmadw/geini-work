@@ -1,9 +1,8 @@
 // ACP 协作面板：左页看已有的 runner，右页添一条（同名覆盖 = 编辑）。
 // 读写的是终端助手同一份 acp_runners.json，面板本身不缓存任何东西。
 import { icon, showToast } from './view.ts'
-
+import { trapModalTab } from './focus-nav.ts'
 const $ = selector => document.querySelector(selector)
-
 function badge(text, kind = '') {
   const node = document.createElement('span')
   node.className = `acp-badge${kind ? ` ${kind}` : ''}`
@@ -322,6 +321,7 @@ export function createAcpPanel({ api }) {
   els.approve.addEventListener('click', () => {
     els.approve.setAttribute('aria-checked', String(!approveOn()))
   })
+  els.panel.addEventListener('keydown', event => { trapModalTab(event, els.panel) })
   els.tabList.addEventListener('click', () => switchTab('list'))
   els.tabAdd.addEventListener('click', () => switchTab('add'))
   // 两页之间的箭头切换：tablist 的常规键盘约定。

@@ -127,3 +127,20 @@ export async function withFileLock(lockFile, fn, { staleMs = 30_000, timeoutMs =
 export async function withCronFileLock(fn) {
   return withFileLock(geiniPath('cron-json.lock'), fn)
 }
+
+
+// 只读探测任务执行锁是否仍有效（心跳未过期且持有者 pid 存活）：不破锁、不改 mtime。
+export async function isCronJobRunning(job, lockFile = '') {
+  const file = lockFile || cronLockFile(job?.id ?? '')
+  const rawBudget = Number(job?.turnTimeBudgetMs)
+  const baseBudget = Number.isFinite(rawBudget) && rawBudget > 0 ? rawBudget : 10 * 60_000
+  const staleMs = Math.max(60_000, baseBudget + 5 * 60_000)
+  const info = await stat(file).catch(() => null)
+  if (!info || Date.now() - info.mtimeMs > staleMs) return false
+  try {
+    const held = JSON.parse(await readFile(file, 'utf8'))
+    return processAlive(Number(held?.pid))
+  } catch {
+    return false
+  }
+}

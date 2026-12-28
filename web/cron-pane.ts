@@ -4,6 +4,10 @@ import { icon, showToast } from './view.ts'
 import { formatSchedule, jobState, shortDate, shortNext } from './cron-format.ts'
 
 const $ = selector => document.querySelector(selector)
+export function deleteConfirmLabel(baseLabel, confirming) {
+  return confirming ? String(baseLabel).replace(/^删除/, '再按一次确认删除') : baseLabel
+}
+
 // 删除不可撤销：第一次点击只是把手，3 秒内再点一次才真删。
 const CONFIRM_MS = 3000
 
@@ -22,6 +26,7 @@ export function createCronPane({ api, onManual, onAssistant, onEdit, onOpenSessi
   function disarm() {
     if (!armed) return
     clearTimeout(armed.timer)
+    if (armed.aria != null) armed.button.setAttribute('aria-label', armed.aria)
     delete armed.button.dataset.confirm
     armed.button.title = armed.title
     armed = null
@@ -73,16 +78,22 @@ export function createCronPane({ api, onManual, onAssistant, onEdit, onOpenSessi
     const title = button.title
     button.dataset.confirm = 'true'
     button.title = '再点一次确认删除'
-    armed = { button, title, timer: setTimeout(disarm, CONFIRM_MS) }
+    const baseAria = button.getAttribute('aria-label') || `删除 ${labelOf(job)}`
+    button.setAttribute('aria-label', deleteConfirmLabel(baseAria, true))
+    armed = { button, title, aria: baseAria, timer: setTimeout(disarm, CONFIRM_MS) }
   }
 
   // 补跑：只补「到点没跑」的那一次，跑完照常重新排期。
   // 请求会一直等到这一轮跑完：按钮原地转圈就是它唯一的进度提示，跑完再刷新列表。
-  async function runNow(job, button) {
+  async function runNow(job, button, stateEl = null) {
     if (button.dataset.busy === 'true') return
     button.dataset.busy = 'true'
     button.disabled = true
     button.classList.add('is-busy')
+    button.setAttribute('aria-busy', 'true')
+    const baseAria = button.getAttribute('aria-label')
+    button.setAttribute('aria-label', `正在运行 ${labelOf(job)}`)
+    if (stateEl) { stateEl.textContent = '运行中'; stateEl.className = 'cron-state is-running' }
     try {
       await api('/api/cron/run', { method: 'POST', body: { id: job.id } })
       showToast(`已补跑：${labelOf(job)}`)
@@ -91,6 +102,8 @@ export function createCronPane({ api, onManual, onAssistant, onEdit, onOpenSessi
     } finally {
       button.disabled = false
       button.classList.remove('is-busy')
+      button.removeAttribute('aria-busy')
+      if (baseAria != null) button.setAttribute('aria-label', baseAria)
       delete button.dataset.busy
       await refresh()
     }
@@ -174,7 +187,7 @@ export function createCronPane({ api, onManual, onAssistant, onEdit, onOpenSessi
     // 过期未执行与执行失败的行把「补跑」放在最前：这是这一行唯一的出路，不该排在编辑、删除后面。
     if (late || failed) {
       const run = toolButton('restore', `补跑 ${label}`, 'cron-run')
-      run.addEventListener('click', () => runNow(job, run))
+      run.addEventListener('click', () => runNow(job, run, stateEl))
       tools.append(run)
     }
     // 内置任务（kind）没有 prompt，弹窗那张表单只认 prompt 任务：它只有删除。

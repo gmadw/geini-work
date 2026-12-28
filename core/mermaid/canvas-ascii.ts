@@ -199,20 +199,33 @@ export function createAsciiCanvas() {
         putChar(x, y, char)
       }
     }
-    const hx = Math.abs(right - left) >= Math.abs(bottom - top) ? right - Math.sign(right - left) * inset : right
+    const horizontal = Math.abs(right - left) >= Math.abs(bottom - top)
+    const hx = horizontal ? right - Math.sign(right - left) * inset : right
+    // 起始箭头同样要留 inset，否则会落在节点边框格上被随后画出的边框覆盖。
+    const sx = horizontal ? left + Math.sign(right - left) * inset : left
+    const sy = horizontal ? top : top + Math.sign(bottom - top) * inset
     if (opts.arrow === 'end' || opts.arrow === 'both') arrowAt(hx, bottom, right - left, bottom - top)
-    if (opts.arrow === 'both') arrowAt(left, top, left - right, top - bottom)
+    if (opts.arrow === 'both' || opts.arrow === 'start') arrowAt(sx, sy, left - right, top - bottom)
   }
 
   const polyline = (points, opts: any = {}) => {
+    const segments = []
     for (let index = 1; index < points.length; index++) {
       const start = points[index - 1]
       const end = points[index]
       if (Math.round(start[0]) === Math.round(end[0]) && Math.round(start[1]) === Math.round(end[1])) continue
-      line(start[0], start[1], end[0], end[1], {
-        ...opts,
-        arrow: index === points.length - 1 ? opts.arrow : undefined,
-      })
+      segments.push(index)
+    }
+    // 双向箭头只能在整条折线起点与终点各画一次，不能交给中间折点或最后一段的起点。
+    for (const index of segments) {
+      const start = points[index - 1]
+      const end = points[index]
+      const isLast = index === segments[segments.length - 1]
+      const isFirst = index === segments[0]
+      const arrow = isLast
+        ? (opts.arrow === 'both' ? 'end' : opts.arrow)
+        : (isFirst && opts.arrow === 'both' ? 'start' : undefined)
+      line(start[0], start[1], end[0], end[1], { ...opts, arrow })
     }
   }
 

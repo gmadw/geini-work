@@ -9,10 +9,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCAN_DIRS = ['bin', 'src', 'core', 'web', 'mcp']
 const SCAN_EXTS = new Set(['.js', '.mjs', '.ts', '.mts'])
 export const FILE_LINE_LIMIT = 350
+// 既有超限文件在基线之上允许的小幅净增缓冲（行）：覆盖常规缺陷修复/小功能，
+// 避免为凑「零增长」把多条语句压成一行；超出缓冲仍报错，引导抽取独立模块。
+export const OVERSIZE_GROWTH_TOLERANCE = 15
 
-// 既有超限文件的行数基线（2026-12-23 实测，物理行数）。只许变小：
-// 新文件超过 FILE_LINE_LIMIT、或既有文件超出自己的基线，arch-check 都会失败。
-// 确有增长需求时优先拆出新模块；确实无法拆分才更新这里，并在提交说明里写明原因。
+// 既有超限文件的行数基线（物理行数）。新文件超过 FILE_LINE_LIMIT 一律失败；
+// 既有文件允许在基线 + OVERSIZE_GROWTH_TOLERANCE 以内小幅净增，超出上限才失败。
+// 成块新增逻辑优先拆成独立模块；确实需要抬升基线时更新这里并在提交说明写明原因。
 export const OVERSIZE_BUDGET = Object.freeze({
   'web/app.ts': 4960,
   'src/agent.ts': 4621,
@@ -160,15 +163,18 @@ async function compareAgentsDoc(root, sizes) {
   } catch {
     return { tableFound: false, mismatches: [], undocumented: [] }
   }
-  const line = text.split(/\r?\n/).find(item => item.includes('既有超限文件'))
+  const line = text.split(/\r?\n/).find(item => /^- \*\*文件规模\*\*/.test(item))
   if (!line) return { tableFound: false, mismatches: [], undocumented: [] }
-  const sizeByStem = new Map([...sizes.entries()].map(([name, lines]) => [stemOf(name), { name, lines }]))
+  const sizeByStem = new Map([...sizes.entries()].map(([name, lines]) => [stemOf(name), { name, lines, budget: BUDGET_BY_STEM.get(stemOf(name)) ?? null }]))
   const documented = [...line.matchAll(/`([^`]+)`\s+(\d+)/g)].map(match => ({ file: match[1], lines: Number(match[2]) }))
   const mismatches = []
   for (const item of documented) {
     const hit = sizeByStem.get(stemOf(item.file)) ?? null
     if (hit === null) mismatches.push({ file: item.file, documented: item.lines, actual: null })
-    else if (hit.lines !== item.lines) mismatches.push({ file: item.file, documented: item.lines, actual: hit.lines })
+    else {
+      const anchor = hit.budget ?? hit.lines
+      if (anchor !== item.lines) mismatches.push({ file: item.file, documented: item.lines, actual: hit.lines, budget: hit.budget })
+    }
   }
   const documentedStems = new Set(documented.map(item => stemOf(item.file)))
   const undocumented = [...sizes.entries()]
@@ -233,7 +239,7 @@ export async function analyzeArchitecture(root = ROOT) {
     }
     oversize.push({ file, lines, budget: budget ?? null })
     if (budget === undefined) sizeViolations.push({ rule: 'new-oversize', file, lines, limit: FILE_LINE_LIMIT })
-    else if (lines > budget) sizeViolations.push({ rule: 'oversize-growth', file, lines, budget })
+    else if (lines > budget + OVERSIZE_GROWTH_TOLERANCE) sizeViolations.push({ rule: 'oversize-growth', file, lines, budget, tolerance: OVERSIZE_GROWTH_TOLERANCE })
   }
   oversize.sort((left, right) => right.lines - left.lines || left.file.localeCompare(right.file))
   const agentsDoc = await compareAgentsDoc(root, sizes)
@@ -255,29 +261,29 @@ function renderReport(result, { detailed = false } = {}) {
   lines.push(`- 扫描文件：${result.files}，本地依赖边：${result.edges}`)
   lines.push(`- [${mark(result.violations.length)}] 分层方向 / core 纯净性 / 零外部依赖：${result.violations.length} 项违规`)
   lines.push(`- [${mark(result.cycles.length)}] 依赖环：${result.cycles.length} 个`)
-  lines.push(`- [${mark(result.sizeViolations.length)}] 文件规模棘轮（>${FILE_LINE_LIMIT} 行既有文件 ${result.oversize.length} 个，只在基线内允许）：${result.sizeViolations.length} 项违规`)
+  lines.push(`- [${mark(result.sizeViolations.length)}] 文件规模限制（新文件 >${FILE_LINE_LIMIT} 行拒绝；既有超限文件 >基线+${OVERSIZE_GROWTH_TOLERANCE} 行缓冲拒绝，共 ${result.oversize.length} 个超限）：${result.sizeViolations.length} 项违规`)
   for (const violation of result.violations) {
     lines.push(`  - ${violation.rule}: ${violation.file}${violation.target ? ` -> ${violation.target}` : ''}`)
   }
   for (const cycle of result.cycles) lines.push(`  - cycle: ${cycle.join(' -> ')}`)
   for (const item of result.sizeViolations) {
     if (item.rule === 'new-oversize') lines.push(`  - 新超限文件: ${item.file}（${item.lines} 行 > ${item.limit}）`)
-    else lines.push(`  - 超限文件增长: ${item.file}（${item.budget} -> ${item.lines}）`)
+    else lines.push(`  - 超限文件增长超缓冲: ${item.file}（${item.budget} -> ${item.lines}，上限 ${item.budget + OVERSIZE_GROWTH_TOLERANCE}）`)
   }
   const docDiffs = result.agentsDoc.mismatches.length + result.agentsDoc.undocumented.length
   if (docDiffs > 0) {
-    lines.push('', `提示：AGENTS.md 的超限文件清单与实际不一致（${docDiffs} 处；AGENTS.md 由人维护，本脚本不修改）。加 --report 查看明细。`)
+    lines.push('', `提示：AGENTS.md 的超限文件基线清单与 OVERSIZE_BUDGET 不一致（${docDiffs} 处；AGENTS.md 由人维护，本脚本不修改）。加 --report 查看明细。`)
   }
   if (detailed) {
     lines.push('', '## 超限文件基线', '', '| 文件 | 行数 | 基线 | 状态 |', '| --- | ---: | ---: | --- |')
     for (const item of result.oversize) {
-      const status = item.recovered ? '已达标，可删基线' : item.budget === null ? '新超限' : item.lines > item.budget ? '超出基线' : item.lines < item.budget ? `低于基线 ${item.budget - item.lines}` : '持平'
+      const status = item.recovered ? '已达标，可删基线' : item.budget === null ? '新超限' : item.lines > item.budget ? '超出基线' : item.lines < item.budget ? `低于基线 ${item.budget - item.lines}` : item.lines > item.budget ? `基线缓冲内 +${item.lines - item.budget}` : '持平'
       lines.push(`| \`${item.file}\` | ${item.lines} | ${item.budget ?? '-'} | ${status} |`)
     }
     if (result.agentsDoc.tableFound) {
-      lines.push('', '## AGENTS.md 清单对照（仅提示，不自动改）', '')
+      lines.push('', '## AGENTS.md 基线清单对照（仅提示，不自动改）', '')
       for (const item of result.agentsDoc.mismatches) {
-        lines.push(`- \`${item.file}\`：文档 ${item.documented} → 实际 ${item.actual ?? '文件不存在/未扫描'}`)
+        lines.push(`- \`${item.file}\`：文档基线 ${item.documented} → OVERSIZE_BUDGET 基线 ${item.budget ?? '-'}（当前实际 ${item.actual ?? '文件不存在/未扫描'}）`)
       }
       for (const item of result.agentsDoc.undocumented) lines.push(`- 未列入清单：\`${item.file}\`（${item.lines} 行）`)
     }

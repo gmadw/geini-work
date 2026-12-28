@@ -4,6 +4,8 @@
 import { escapeXml, textPx } from './text.ts'
 import { LIGHT } from './palette.ts'
 
+let nextMarkerSeq = 0
+
 const svgAttrs = attrs => Object.entries(attrs)
   .filter(([, value]) => value !== undefined && value !== null && value !== '')
   .map(([name, value]) => `${name}="${escapeXml(value)}"`)
@@ -15,7 +17,6 @@ export function createSvgCanvas(palette = LIGHT) {
   let minY = Infinity
   let maxX = -Infinity
   let maxY = -Infinity
-  let markerSeq = 0
   const MARKER = 'mm-arrow'
 
   const grow = (x, y) => {
@@ -70,13 +71,14 @@ export function createSvgCanvas(palette = LIGHT) {
     if (points.length < 2) return
     const d = points.map((point, index) => `${index === 0 ? 'M' : 'L'}${point[0]} ${point[1]}`).join('')
     const markerEnd = opts.arrow === 'end' || opts.arrow === 'both' ? ` marker-end="url(#${MARKER})"` : ''
-    ops.push(`<path ${svgAttrs({ d, fill: 'none', stroke: opts.color ?? palette.lineStrong, 'stroke-width': opts.thick ? 2 : 1.2 })}${opts.dash ? ' stroke-dasharray="4 3"' : ''}${markerEnd}/>`)
+    const markerStart = opts.arrow === 'both' ? ` marker-start="url(#${MARKER})"` : ''
+    ops.push(`<path ${svgAttrs({ d, fill: 'none', stroke: opts.color ?? palette.lineStrong, 'stroke-width': opts.thick ? 2 : 1.2 })}${opts.dash ? ' stroke-dasharray="4 3"' : ''}${markerEnd}${markerStart}/>`)
     for (const [x, y] of points) grow(x, y)
   }
 
   const polygon = (points, opts: any = {}) => {
     if (points.length < 3) return
-    const d = `${points.map(point => `${point[0]} ${point[1]}`).join('L')}Z`
+    const d = `M${points[0][0]} ${points[0][1]}L${points.slice(1).map(point => `${point[0]} ${point[1]}`).join('L')}Z`
     ops.push(`<path ${svgAttrs({ d, fill: opts.fill ?? 'none', stroke: opts.stroke ?? palette.lineStrong, 'stroke-width': 1.2, 'fill-opacity': opts.opacity })}/>`)
     for (const [x, y] of points) grow(x, y)
   }
@@ -88,6 +90,11 @@ export function createSvgCanvas(palette = LIGHT) {
   }
 
   const wedge = (cx, cy, radius, start, end, opts: any = {}) => {
+    // SVG 弧线起止点重合时退化为不可见零长弧：满圆直接用圆元素绘制。
+    if (end - start >= Math.PI * 2 - 1e-6) {
+      circle(cx, cy, radius, { fill: opts.fill ?? palette.accent, stroke: palette.paper })
+      return
+    }
     const x1 = cx + Math.cos(start) * radius
     const y1 = cy + Math.sin(start) * radius
     const x2 = cx + Math.cos(end) * radius
@@ -161,7 +168,7 @@ export function createSvgCanvas(palette = LIGHT) {
       const pad = 10
       const width = Math.ceil((Number.isFinite(maxX) ? maxX : 0) + pad)
       const height = Math.ceil((Number.isFinite(maxY) ? maxY : 0) + pad)
-      const markerId = `${MARKER}-${markerSeq++}`
+      const markerId = `${MARKER}-${nextMarkerSeq++}`
       const defs = `<defs><marker id="${markerId}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="${escapeXml(palette.lineStrong)}"/></marker></defs>`
       const body = ops.join('').replace(new RegExp(`url\\(#${MARKER}\\)`, 'g'), `url(#${markerId})`)
       return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" font-family="${escapeXml(palette.font)}" font-size="12.5">${defs}${body}</svg>`

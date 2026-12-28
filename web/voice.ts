@@ -119,49 +119,44 @@ export class MicRecorder {
       audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     })
     this._stream = stream
-    this._startedAt = Date.now()
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
-    if (!AudioCtx) {
-      for (const track of stream.getTracks?.() ?? []) {
-        try {
-          track.stop()
-        } catch {
-          // 忽略
+    try {
+      this._startedAt = Date.now()
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+      if (!AudioCtx) throw new Error('当前浏览器不支持 Web Audio 录音')
+      const ctx = new AudioCtx()
+      this._ctx = ctx
+      this._sampleRate = ctx.sampleRate
+      if (typeof ctx.createScriptProcessor === 'function') {
+        const source = ctx.createMediaStreamSource(stream)
+        const processor = ctx.createScriptProcessor(4096, 1, 1)
+        this._chunks = []
+        processor.onaudioprocess = event => {
+          const input = event.inputBuffer.getChannelData(0)
+          const copy = new Float32Array(input.length)
+          copy.set(input)
+          this._chunks.push(copy)
         }
+        const silent = ctx.createGain()
+        silent.gain.value = 0
+        source.connect(processor)
+        processor.connect(silent)
+        silent.connect(ctx.destination)
+        this._nodes = [source, processor, silent]
+        return
       }
-      this._stream = null
-      throw new Error('当前浏览器不支持 Web Audio 录音')
-    }
-    const ctx = new AudioCtx()
-    this._ctx = ctx
-    this._sampleRate = ctx.sampleRate
-    if (typeof ctx.createScriptProcessor === 'function') {
-      const source = ctx.createMediaStreamSource(stream)
-      const processor = ctx.createScriptProcessor(4096, 1, 1)
-      this._chunks = []
-      processor.onaudioprocess = event => {
-        const input = event.inputBuffer.getChannelData(0)
-        const copy = new Float32Array(input.length)
-        copy.set(input)
-        this._chunks.push(copy)
+      // 老浏览器没有 ScriptProcessor 时退到 MediaRecorder，输出 webm/mp4 交给服务端识别。
+      const mime = pickMediaMime()
+      this._mediaMime = mime
+      this._mediaChunks = []
+      this._mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+      this._mediaRecorder.ondataavailable = event => {
+        if (event.data?.size) this._mediaChunks.push(event.data)
       }
-      const silent = ctx.createGain()
-      silent.gain.value = 0
-      source.connect(processor)
-      processor.connect(silent)
-      silent.connect(ctx.destination)
-      this._nodes = [source, processor, silent]
-      return
+      this._mediaRecorder.start()
+    } catch (error) {
+      this._release()
+      throw error
     }
-    // 老浏览器没有 ScriptProcessor 时退到 MediaRecorder，输出 webm/mp4 交给服务端识别。
-    const mime = pickMediaMime()
-    this._mediaMime = mime
-    this._mediaChunks = []
-    this._mediaRecorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
-    this._mediaRecorder.ondataavailable = event => {
-      if (event.data?.size) this._mediaChunks.push(event.data)
-    }
-    this._mediaRecorder.start()
   }
 
   elapsedMs() {

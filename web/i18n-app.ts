@@ -96,7 +96,6 @@ export const WEB_APP_PHRASES = {
   "工作区": "Workspace",
   "工作目录": "Working directory",
   "当前工作目录": "Current working directory",
-  "会话": "Chat",
   "会话文件": "Session files",
   "历史会话": "Chat history",
   "归档记录 · 只读": "Archive · read-only",

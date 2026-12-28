@@ -8,6 +8,7 @@ import { pngName, svgName } from './raster.ts'
 
 // 流式期间每个 chunk 都会重画整条消息；同一段源码只生成一次 SVG。
 const svgCache = new Map()
+const sourcesByFrame = new WeakMap()
 
 function themePalette() {
   const read = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
@@ -26,17 +27,23 @@ function themePalette() {
   }
 }
 
-function svgFor(source, info) {
-  const key = `${info}\u0000${source}`
+function paletteKey(palette) {
+  return [palette.paper, palette.ink, palette.ink2, palette.line, palette.lineStrong, palette.accent, palette.accentSoft, palette.warn, palette.font].join('|')
+}
+
+function svgFor(source, info, palette) {
+  // 缓存键必须带配色指纹：切明暗主题后 CSS 变量变了，不能继续返回旧配色 SVG。
+  const key = `${info}\u0000${paletteKey(palette)}\u0000${source}`
   if (svgCache.has(key)) return svgCache.get(key)
-  const result = mermaidSvg(source, info, { palette: themePalette(), width: 720 })
+  const result = mermaidSvg(source, info, { palette, width: 720 })
   if (svgCache.size >= 32) svgCache.clear()
   svgCache.set(key, result)
   return result
 }
 
 export function renderMermaid(source, info) {
-  const result = svgFor(source, info)
+  const palette = themePalette()
+  const result = svgFor(source, info, palette)
   if (!result) return null
 
   const frame = document.createElement('div')
@@ -53,7 +60,7 @@ export function renderMermaid(source, info) {
     title,
     copyButton(source, { className: 'mermaid-copy' }),
     svgButton(result.svg, svgName(titleText), { className: 'mermaid-export' }),
-    pngButton(result.svg, pngName(titleText), { className: 'mermaid-png', background: themePalette().paper }),
+    pngButton(result.svg, pngName(titleText), { className: 'mermaid-png', background: palette.paper }),
   )
 
   const wrap = document.createElement('div')
@@ -76,5 +83,22 @@ export function renderMermaid(source, info) {
   }
   wrap.append(figure)
   frame.append(head, wrap)
+  sourcesByFrame.set(frame, { source, info })
   return frame
+}
+
+// 主题切换后把页面已挂载的 Mermaid 图框整体换新：同步更新内联 SVG、data-svg 与导出 SVG/PNG 按钮。
+export function refreshMermaidTheme(root: any = document) {
+  for (const old of [...root.querySelectorAll('.mermaid-frame')]) {
+    const meta = sourcesByFrame.get(old)
+    const parent = old?.parentNode
+    if (!meta || !parent) continue
+    const children = [...parent.children]
+    const index = children.indexOf(old)
+    if (index === -1) continue
+    const next = renderMermaid(meta.source, meta.info)
+    if (!next) continue
+    children[index] = next
+    parent.replaceChildren(...children)
+  }
 }

@@ -37,6 +37,7 @@ import { loadAssistantRegistry } from './assistant-config.ts'
 import { advisorIdentityMatches } from '../core/advisor.ts'
 import { createUsageMeter } from './usage-meter.ts'
 import { computeNextRun, normalizeSchedule, resolveJobCwd, resolveJobSessionId } from './cron.ts'
+import { isCronJobRunning } from './cron-lock.ts'
 import { createCronRunner } from './cron-runner.ts'
 import { startCronScheduler } from './cron-scheduler.ts'
 import { assertModeForHost } from '../core/permissions.ts'
@@ -157,6 +158,7 @@ function publicCronJob(job) {
 async function publicCronJobView(job, fallbackCwd) {
   return {
     ...publicCronJob(job),
+    running: await isCronJobRunning(job),
     cwd: await resolveJobCwd(job, { fallbackCwd }),
     lastSessionId: (await resolveJobSessionId(job, { fallbackCwd })) ?? '',
   }
@@ -305,7 +307,7 @@ function securityHeaders(file) {
 }
 
 async function staticStamp() {
-  const names = ['app.ts', 'i18n.ts', 'i18n-patterns.ts', 'i18n-zh-en.ts', 'i18n-zh-en-2.ts', 'i18n-app.ts', 'i18n-app-2.ts', 'i18n-extra.ts', 'i18n-extra-2.ts', 'i18n-timeline.ts', 'provider.ts', 'provider-tuning.ts', 'model-registry.ts', 'dock-switch.ts', 'acp.ts', 'panel.ts', 'mcp-trust.ts', 'cron-format.ts', 'cron-pane.ts', 'cron-modal.ts', 'workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts', 'workspace-dialog.ts', 'workspace-subs-box.ts', 'workspace-dirs.ts', 'thread-bar.ts', 'i18n-branch.ts', 'view.ts', 'format.ts', 'viewport.ts', 'theme.ts', 'stream-recovery.ts', 'advisor-command.ts', 'style.css']
+  const names = ['app.ts', 'i18n.ts', 'i18n-patterns.ts', 'i18n-zh-en.ts', 'i18n-zh-en-2.ts', 'i18n-app.ts', 'i18n-app-2.ts', 'i18n-extra.ts', 'i18n-extra-2.ts', 'i18n-timeline.ts', 'provider.ts', 'provider-tuning.ts', 'model-registry.ts', 'dock-switch.ts', 'acp.ts', 'panel.ts', 'mcp-trust.ts', 'cron-format.ts', 'cron-pane.ts', 'cron-modal.ts', 'workspace-board.ts', 'workspace-board-view.ts', 'i18n-workspaces.ts', 'workspace-dialog.ts', 'workspace-subs-box.ts', 'workspace-dirs.ts', 'thread-bar.ts', 'i18n-branch.ts', 'view.ts', 'format.ts', 'viewport.ts', 'theme.ts', 'stream-recovery.ts', 'advisor-command.ts', 'mermaid.ts', 'paste-image.ts', 'request-gate.ts', 'tool-pairing.ts', 'submit-rollback.ts', 'focus-nav.ts', 'style.css']
   const parts = []
   for (const name of names) {
     // 清单按 .ts 记录；若条目为遗留 .js 名，则回落同名 .ts 文件取戳记。

@@ -12,11 +12,11 @@
 
   --ink: #131a19;
   --ink-2: #3a4644;
-  --ink-3: #6b7775;
+  --ink-3: #5d6866;
 
   --accent: #0f7a5f;
   --accent-soft: #e4f2ec;
-  --amber: #9a6512;
+  --amber: #7e4f05;
   --red: #b03a33;
 
   --tok-comment: #7b8784;
@@ -3151,7 +3151,7 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 .ws-count-chip.is-running { background: var(--accent-soft); color: var(--accent); }
 .ws-count-chip.is-interrupted { background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--amber); }
 .ws-count-chip.is-failed { background: color-mix(in srgb, var(--red) 12%, transparent); color: var(--red); }
-.ws-count-chip.is-completed { background: var(--hover); color: var(--ink-2); }
+.ws-count-chip.is-completed, .ws-count-chip.is-cancelled { background: var(--hover); color: var(--ink-2); }
 .ws-count-idle { font-size: 12px; color: var(--ink-3); }
 .ws-card-empty { margin: 0; padding: 0 12px 12px; font-size: 12px; line-height: 1.5; color: var(--ink-3); }
 
@@ -3330,6 +3330,7 @@ html.is-resizing * { cursor: col-resize !important; user-select: none !important
 .cron-state.is-done { color: var(--ink-2); }
 .cron-state.is-failed { color: var(--red); }
 .cron-state.is-late { color: var(--amber); font-weight: 600; }
+.cron-state.is-running { color: var(--accent); font-weight: 600; }
 .cron-next {
   font-family: var(--mono);
   font-size: 11px;
