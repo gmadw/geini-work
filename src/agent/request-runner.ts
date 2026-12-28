@@ -1,3 +1,4 @@
+// AI生成
 // 模型请求协作者：一次请求的预算流式读取、流中断重试与上下文溢出压缩重试都在这里。
 // 记账仍由 send() 在拿到响应后完成；这里只负责把响应与请求前的 token 基线交回去。
 
@@ -7,6 +8,7 @@ import { usableBudget } from '../../core/budget.ts'
 import { preview } from '../../core/ledger.ts'
 import { redactOutputSecrets } from '../../core/policy.ts'
 import { isTransientStreamError } from '../../core/stream-errors.ts'
+import { prepareComputePolicy } from '../../core/compute-policy.ts'
 
 function transportErrorDetail(error) {
   const own = String(error?.message ?? error ?? '').trim()
@@ -46,6 +48,11 @@ export async function createBoundedStream(client, request, parentSignal, timeout
 }
 
 export async function runModelRequest(agent, { tools, rounds, roundWindow, windowRounds, turnStarted }) {
+  const compute = prepareComputePolicy(agent)
+  if (compute.changed) {
+    Object.assign(agent.config, compute.patch)
+    await agent.logLedger('compute_policy', { round: rounds, level: compute.level, reason: compute.reason, signals: compute.signals })
+  }
   let streamed = false
   // 这一请求真正发出去的消息估算：响应里的 usage 回来时，用它标记“真实 input 对应的消息基线”。
   // 三项都在这里量一次：下面 attempt 循环只在压缩改写 messages 后才需要重算。

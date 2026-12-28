@@ -1,3 +1,4 @@
+// AI生成
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readFile, stat } from 'node:fs/promises'
@@ -15,6 +16,7 @@ import {
   renderVerifyReport,
   verifierPrompt,
 } from '../core/verify.ts'
+import { runAspectVerifiers } from './aspect-verifiers.ts'
 
 const execFileAsync = promisify(execFile)
 const DEFAULT_TIMEOUT_MS = 180_000
@@ -62,7 +64,7 @@ async function gitSnapshot(cwd) {
   }
 }
 
-export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot = gitSnapshot }: any = {}) {
+export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot = gitSnapshot, aspectRunner = runAspectVerifiers }: any = {}) {
   const enabled = runners.filter(runner => runner.enabled)
   const names = enabled.map(runner => runner.name)
   const byName = new Map(enabled.map(runner => [runner.name, runner]))
@@ -77,7 +79,7 @@ export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot
       'Delegate independent verification and get back a structured verdict per check. '
       + 'The tool never writes: ACP runners are forced to autoApprove=false with reads confined to the check directory, '
       + 'and Task children run in plan mode. Independent checks run in parallel, and ACP runners are spread round-robin. '
-      + 'Use it for claims provable by reading files; it does not run tests. '
+      + 'By default it only reads files; aspectVerifiers can additionally run acceptance_commands through the host permission gate. '
       + runnerLine,
     input_schema: {
       type: 'object',
@@ -96,6 +98,10 @@ export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot
             },
             required: ['claim'],
           },
+        },
+        acceptance_commands: {
+          type: 'array', items: { type: 'string' },
+          description: 'aspectVerifiers 开启时执行的测试/lint/构建命令；经宿主权限闸门运行',
         },
         backend: {
           type: 'string',
@@ -275,6 +281,11 @@ export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot
         }
       }
 
+      if (ctx?.config?.aspectVerifiers === true) {
+        for (const result of results) {
+          await aspectRunner({ ctx, check: result, result, commands: options.acceptance_commands ?? [], snapshot })
+        }
+      }
       const overall = aggregateVerdicts(results)
       const durationMs = Date.now() - startedAt
       const report = renderVerifyReport({ overall, backend: choice.backend, results, durationMs })
@@ -291,6 +302,7 @@ export function createVerifyTool({ runners = [], runAcp = runAcpRunner, snapshot
             verdict: result.verdict,
             agent: result.agent,
             contaminated: result.contaminated === true,
+            aspects: result.aspects ? Object.fromEntries(Object.entries(result.aspects).map(([name, aspect]: any) => [name, aspect.verdict])) : null,
             evidence: result.evidence.length,
             error: result.error ?? '',
           })),

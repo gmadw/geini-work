@@ -1,3 +1,4 @@
+// AI生成
 // Route 工具：默认同步等待全部派发完成；run_in_background=true 时交给会话级 RunBoard 后台执行并立即返回 run_id。
 
 import { currentProjectName, prepareDispatch } from './assistant-dispatch.ts'
@@ -63,6 +64,10 @@ export function createRouteTool() {
               worktree_auto_merge: {
                 type: 'boolean',
                 description: '配合 worktree: true：任务成功完成后由宿主尝试合并回原分支；目标工作区有未提交改动或冲突时拒绝/中止并保留分支（默认 false，建议先评审再 merge）',
+              },
+              best_of: {
+                type: 'number',
+                description: '2-4：并行生成独立 worktree 候选，只选择真实验收命令通过且 diff 最小的候选；必须配合 worktree: true 和 acceptance 中的可执行命令，禁止自动合并',
               },
               read_only: {
                 type: 'boolean',

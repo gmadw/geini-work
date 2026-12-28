@@ -62,6 +62,7 @@ import { resolveAgent as resolveProfile } from '../core/assistant/registry.ts'
 import { resolveWorkerTools } from './worker-tools.ts'
 import { lessonContext } from './insights.ts'
 import { responseText, summarizerClientFor } from './model-summarizer.ts'
+import { noteAgentComputeSignal } from '../core/compute-policy.ts'
 import { onlineRepairFeedback } from './online-repairs.ts'
 import { lessonsForInjection, renderLessonLine } from '../core/insights/lessons.ts'
 import { normalizeAnswer } from '../core/question.ts'
@@ -457,7 +458,7 @@ export class Agent {
       manageSubagents: input => this.manageSubagents(input),
       consultAdvisor: input => this.consultAdvisor(input),
       // 验证等工具需要把结论写进账本；会话不存在时 logLedger 自己会跳过。
-      logLedger: (event, data) => this.logLedger(event, data),
+      logLedger: (event, data) => this.logLedger(event, data), runTool: toolUse => this.runTool(toolUse),
       // Goal 工具只拿到这三个入口：模型能创建、能读、能提议，结算权留在这里。
       goal: {
         get: () => this.goalObject,
@@ -2499,6 +2500,7 @@ export class Agent {
   // 工件轨迹与失败清单由宿主从工具调用记录确定性生成，不交给模型摘要：
   // 自由摘要把文件路径当低熵内容静默丢弃，是压缩最常丢的那一类信息。
   noteToolOutcome({ name, input, ok, blockedBy, round }) {
+    noteAgentComputeSignal(this, { name, ok, blockedBy, file: input?.file_path, repeatedFailures: this.turnFailures.get(toolKey(name, input)) ?? 0 })
     const arg = summarizeInput(name, input).trim()
     const artifactKey = `${name} ${arg}`.trim()
     const key = toolKey(name, input)

@@ -1,3 +1,4 @@
+// AI生成
 // Route 派发计划校验与执行引擎：同步 Route、后台 RunBoard、重试与续做共用。
 // 执行入口默认走 state.spawnWorker，因此测试与宿主仍可覆写它拦截 Worker。
 
@@ -15,6 +16,7 @@ import { loadMemory } from './memory.ts'
 import { resolveWorkerTools } from './worker-tools.ts'
 import { resolveModelEntry } from './model-registry.ts'
 import { validateTaskScopes } from './assistant-handoff-store.ts'
+import { spawnBestOfN } from './best-of-n.ts'
 import { isUnassignedWorkspace, UNASSIGNED_LABEL } from './unassigned-workspace.ts'
 
 const ARTIFACT_THRESHOLD = 2000
@@ -251,11 +253,12 @@ export async function runDispatch(state, prepared, options: any = {}) {
         model: task.model || target.agent?.model || '',
         timeoutMs: task.timeoutMs || 0,
       }
+      const spawn = task.bestOf > 1 ? (candidate, opts) => spawnBestOfN(state, candidate, opts) : state.spawnWorker
       while (true) {
         attempt += 1
         if (entry) entry.attempt = attempt
         try {
-          outcome = await state.spawnWorker(task, {
+          outcome = await spawn(task, {
             ...current,
             memory,
             results: inherited,

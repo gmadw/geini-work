@@ -114,6 +114,10 @@ export const DEFAULTS = {
   summarizerModel: '',
   verifyStrict: false,
   handoffAudit: false,
+  computePolicy: false,
+  computePolicyInitial: 'low',
+  aspectVerifiers: false,
+  verifierModel: '',
   // 双记忆：显式"记住"自动写入，以及条目膨胀时的确定性压缩。
   memoryAutoWrite: true,
   memoryAutoCompact: true,
@@ -296,7 +300,7 @@ function validate(config) {
     }
     config.turnCostBudget = value
   }
-  for (const key of ['memoryRanking', 'lessonsInjection', 'memoryAutoWrite', 'memoryAutoCompact', 'streamUsage', 'assistantAutonomy', 'aciStrictEdit', 'aciStaticDiagnostics', 'symbolTools', 'lessonsOnline', 'verifyStrict', 'handoffAudit']) {
+  for (const key of ['memoryRanking', 'lessonsInjection', 'memoryAutoWrite', 'memoryAutoCompact', 'streamUsage', 'assistantAutonomy', 'aciStrictEdit', 'aciStaticDiagnostics', 'symbolTools', 'lessonsOnline', 'verifyStrict', 'handoffAudit', 'computePolicy', 'aspectVerifiers']) {
     if (typeof config[key] !== 'boolean') throw new Error(`${key} 必须是布尔值`)
   }
   if (!['legacy', 'bm25'].includes(config.memoryRankingMode)) throw new Error('memoryRankingMode 必须是 legacy 或 bm25')
@@ -342,6 +346,8 @@ function validate(config) {
   if (!config.model) throw new Error('model 不能为空')
   if (typeof config.advisorModel !== 'string') throw new Error('advisorModel 必须是模型登记表里的名称')
   if (typeof config.summarizerModel !== 'string') throw new Error('summarizerModel 必须是模型登记表里的名称')
+  if (typeof config.verifierModel !== 'string') throw new Error('verifierModel 必须是模型登记表里的名称')
+  if (!['low', 'medium', 'high', 'max'].includes(config.computePolicyInitial)) throw new Error('computePolicyInitial 必须是 low / medium / high / max')
   config.advisorModel = config.advisorModel.trim()
   config.advisorModelKey = normalizeAdvisorIdentity(config.advisorModelKey)
   config.voice = mergeVoiceConfig(config.voice)

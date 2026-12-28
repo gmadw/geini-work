@@ -1,6 +1,8 @@
+// AI生成
 
 import { mapWithLimit } from '../parallel.ts'
 import { specExtras } from './handoff.ts'
+import { bestOfTaskError } from '../best-of-n.ts'
 
 export { mapWithLimit }
 
@@ -47,6 +49,7 @@ export function normalizeTask(raw, index, { defaultProject = '', defaultAgent = 
     timeoutMs: Number.isFinite(Number(raw.timeout_ms ?? raw.timeoutMs)) && Number(raw.timeout_ms ?? raw.timeoutMs) > 0
       ? Math.floor(Number(raw.timeout_ms ?? raw.timeoutMs))
       : 0,
+    bestOf: Number(raw.best_of ?? raw.bestOf ?? 0),
     ...specExtras(raw),
   }
 }
@@ -74,6 +77,8 @@ export function normalizeTasks(input, options = {}) {
         errors.push(`任务 "${task.id}" 的 timeout_ms 必须是正数（毫秒）或省略`)
       }
     }
+    const bestOfError = bestOfTaskError(task)
+    if (bestOfError) errors.push(`任务 "${task.id}"：${bestOfError}`)
     if (tasks.some(existing => existing.id === task.id)) {
       errors.push(`任务 id "${task.id}" 重复：id 用来表达依赖，必须唯一`)
       return

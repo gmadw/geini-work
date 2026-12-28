@@ -85,11 +85,11 @@ export async function spawnWorker(state, task, {
   // 任务级 model > 画像 model > Router 自身模型；换模型只影响这个 worker 自己的 client，
   // 绝不修改 router.config（并发的其他 worker 还在共用它）。
   const wantedModel = String(model || profile?.model || '').trim()
-  let workerConfig = router.config
+  let workerConfig = { ...router.config }
   let resolvedModel = null
   if (wantedModel) {
     const entry = await resolveModelEntry(wantedModel)
-    workerConfig = applyModelEntry(router.config, entry)
+    workerConfig = applyModelEntry(workerConfig, entry)
     resolvedModel = entry.name
   }
   const memory = providedMemory ?? (await loadMemory(project.path).catch(() => []))

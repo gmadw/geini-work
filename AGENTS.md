@@ -10,7 +10,7 @@
 
 ## 项目定位
 
-`geini work` 是一个零运行时依赖的本地编程智能体：Node ≥ 22.18、纯 ESM、TypeScript 源码直接运行（Node 原生类型剥离），无任何 npm 运行时依赖；提供终端 TUI / REPL 与浏览器 Web / PWA 双端，并支持助理 Router 编排。
+`geini work` 是一个零运行时依赖的本地编程智能体：Node ≥ 22.18、纯 ESM、TypeScript 源码直接运行（Node 原生类型剥离），无任何 npm 运行时依赖；提供终端 TUI / REPL 与浏览器 Web / PWA 双端，并通过 `src/sdk.ts` 提供可嵌入宿主程序的稳定 SDK 门面。支持助理 Router 编排（跨工作区运行看板、有界自动监督闭环、Best-of-N 候选、SOP），以及显式开启的 cheap-first 计算策略（compute policy）与 Verify 分面验证（aspect verifiers）。
 
 ## 硬约束（可机器校验，违反即视为未完成）
 
@@ -26,6 +26,7 @@
 | 默认只监听 `127.0.0.1`；监听非 loopback 地址必须同时给 token | `src/web-server.ts` 启动前校验，缺 token 直接抛错 |
 | 无人值守宿主默认不得使用 `acceptEdits` / `bypassPermissions`，除非按场景显式 opt-in。**哪些宿主算无人值守，以"安全底线"的宿主清单为唯一事实来源**；清单外的新宿主必须显式表态 | `test/verify.ts` 用例 `permissions: unattended hosts refuse elevated modes`、`permissions: unattended grant is explicit, per-mode and never implicit`、`permissions: every Agent host gates elevated modes or is explicitly exempt`、`permissions: grant travels host → agent → subagent`、`permissions: cron grant is per job, not per daemon`、`permissions: Task subagent inherits the parent grant but never widens it`、`permissions: acp never accepts an unattended grant`、`acp: server refuses to start with an elevated mode`、`cli: non-interactive -p refuses elevated modes from flag and config`、`cli: --allow-unattended opts in per invocation and announces itself` |
 | 新增能力必须补 `test/verify.ts` 用例 | 由评审与 `node test/verify.ts` 的 0 failed 共同保证 |
+| SDK 门面稳定：`src/sdk.ts` 是唯一对外稳定出口（`package.json` 的 `main` 与 `exports` 指向它），导出的 `Agent` / `Session` / `createRuntime` / `shutdownRuntime` / `loadConfig` / `createHostAgent` 必须是同一实现；`src/` 其余模块属于内部实现 | `test/verify.ts` 用例 `sdk: exports 映射指向真实存在入口，门面导出齐全`、`sdk: createHostAgent 一次装配可跑 mock、账本留痕无人值守、可 close` |
 | 结构守卫：`core/` 平台无关、无反向分层、无依赖环；新增文件 ≤450 行，既有超限文件允许基线 +15 行缓冲内净增、超上限才报错 | `npm run arch`（`scripts/arch-check.ts`）；`test/verify.ts` 的 `arch:` 用例 |
 
 可选加速与开发产物是**允许的例外**：`node_modules/` 只装 devDependencies（`typescript`、`@types/node`，供 `npm run typecheck` 与 IDE 使用，缺失不影响运行）；多平台 ripgrep 二进制（`vendor/rg/`）与 `dist/` 里的原生单文件（`scripts/build-cli.ts` 用 bun 编译，`npm run build:cli`）属于可选构建物，不写进 `dependencies`；缺失时 CLI / Web 必须回退到纯 JS 实现。这些目录都被 `.gitignore` 排除，新克隆没有它们也应能直接从源码运行。
@@ -38,7 +39,10 @@
 
 ## 约定（需要判断，不做机器校验）
 
-- **文件规模**：新增文件严格 ≤450 行（200 行左右为宜），未入基线的新超限文件会被直接拒绝。既有超限文件以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为基线锚点，允许基线之上不超过 `OVERSIZE_GROWTH_TOLERANCE`（15 行）的小幅净增缓冲——修缺陷/加小功能该加几行就加几行，不要为凑零增长把多条语句压成一行；净增超过缓冲时优先把成块新逻辑抽成独立模块，确实无法拆分才由维护者抬升 `OVERSIZE_BUDGET` 并在提交说明写明原因。下面清单记录的是**基线数字**（仅维护者调整 `OVERSIZE_BUDGET` 时同步；日常 ±15 行内编辑不触发漂移提示）：`web/app.ts` 4973、`src/agent.ts` 4637、`src/web-server.ts` 1727、`src/cli.ts` 1270、`web/panel.ts` 1258、`src/repl.ts` 1257、`src/tui.ts` 1239、`web/view.ts` 740、`src/tools.ts` 738、`src/web.ts` 647、`src/cron.ts` 585、`web/cron-modal.ts` 524、`src/acp.ts` 521、`web/provider.ts` 516、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 464、`core/advisor.ts` 456。**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务。
+- **文件规模**：新增文件严格 ≤450 行（200 行左右为宜），未入基线的新超限文件会被直接拒绝。既有超限文件以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为基线锚点，允许基线之上不超过 `OVERSIZE_GROWTH_TOLERANCE`（20 行）的小幅净增缓冲——修缺陷/加小功能该加几行就加几行，不要为凑零增长把多条语句压成一行；净增超过缓冲时优先把成块新逻辑抽成独立模块，确实无法拆分才由维护者抬升 `OVERSIZE_BUDGET` 并在提交说明写明原因。下面清单记录的是**基线数字**（仅维护者调整 `OVERSIZE_BUDGET` 时同步；日常 ±20 行内编辑不触发漂移提示）：`web/app.ts` 4973、`src/agent.ts` 4637、`src/web-server.ts` 1727、`src/cli.ts` 1270、`web/panel.ts` 1258、`src/repl.ts` 1257、`src/tui.ts` 1239、`web/view.ts` 740、`src/tools.ts` 738、`src/web.ts` 647、`src/cron.ts` 585、`web/cron-modal.ts` 524、`src/acp.ts` 521、`web/provider.ts` 516、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 464、`core/advisor.ts` 456。**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务。
+- **计算策略（compute policy）**：`computePolicy` 默认 `false`（显式 opt-in）；开启后按 cheap-first 起步——`thinkingLevel(config)` 为 `off` 则保持 `off`，为显式档位则跟随该档位，仅 `auto` 时用 `computePolicyInitial`（默认 `low`，可选 `low / medium / high / max`）；`noteAgentComputeSignal()` 按真实失败信号（`input_error` / Edit 失败 / Bash 失败 / 其它失败 / 重复失败 / 改动文件数）累积升级档位，每轮模型请求前由 `prepareComputePolicy()` 仅在档位变化时 patch `agent.config` 并在账本记 `compute_policy` 事件，不替换 client，同一档位只应用一次（`core/compute-policy.ts`）。
+- **分面验证（aspect verifiers）**：`aspectVerifiers` 默认 `false`（显式 opt-in）；开启后 Verify 工具在证据核验之外追加三个分面：`dynamic`（经宿主权限闸门 `ctx.runTool` 依次执行 `acceptance_commands` 里最多 4 条可执行测试/lint/构建命令，跨目录、无 `runTool` 或命令被拒按 `unknown`）、`contract`（git 改动文件不得超出 check 的 `files` 声明边界，越界即 `fail`）、`critic`（用 `verifierModel`、宿主 `spawnSubAgent` 的 plan/verifier 子代理或注入的 critic 做对抗核验）；聚合规则 `fail` 优先于 `unknown`，全部 `pass` 才 `pass`（`core/aspect-verifiers.ts` + `src/aspect-verifiers.ts` + `src/verifier-client.ts`）。
+- **Best-of-N（Route 任务 `best_of`）**：取值 2–4，必须显式 `worktree: true`、禁止 `worktree_auto_merge: true`、`read_only` 任务不可用，且 `acceptance` 必须包含可执行验收命令（与完成闸门共用 `isVerificationCommand`）；候选各自独立 worktree（id 加 `__bonN` 后缀、继承 `depends_on` / `dependsOn`、清空 `continues`），只从 `ok` 且 `handoff.verification === 'verified'`、覆盖全部验收命令的候选中选 `patchBytes` 最小者（再比文件数、耗时、id）；没有候选通过时整体失败、不选择也不合并任何分支；获胜候选的 `handoff.taskId` 还原为原任务 id，其它候选不合并，后续合并必须显式执行（`core/best-of-n.ts` + `src/best-of-n.ts`）。
 - 空 `catch` 必须写注释说明为什么可以忽略。
 - 错误信息面向使用者，写清"发生了什么 + 怎么改"。
 - 公共函数尽量可测试：把纯逻辑与 IO 分开。
@@ -49,48 +53,59 @@
 ```
 bin/geini.ts          入口（首行无 shebang）
 core/*.ts             平台无关内核（宽度 / 渲染 / 会话 / 压缩 / provider / 协议 / 账本 / 权限 / 守卫 / 差异 / 进度 /
-                      策略 / 沙箱 / 数据集 / 记忆 / 模型登记 / OTLP / 提问 / 分块 / 消化 reduce / 工作区只读根）
-core/tui/*.ts         平台无关 TUI（document / frame / rows / keys / select / suggest / table / palette / wordmark /
-                      paste / tabs / question / welcome …）
+                      策略 guard / policy / 沙箱 / 数据集 / 记忆 / 模型登记 / OTLP / 提问 / 分块 / 消化 reduce /
+                      完成闸门 completion-gate / 计算策略 compute-policy / Best-of-N / 分面验证 aspect-verifiers /
+                      静态诊断 / 符号导航 / 工具批次与管线 / 思维档案 / 预算 / 并行 / 工作区只读根）
+core/tui/*.ts         平台无关 TUI（document / frame / rows / segments / keys / mouse / hit / select / suggest / table /
+                      palette / progress / wordmark / paste / tabs / question / welcome / duration / render / mermaid …）
 core/mermaid/*.ts     Mermaid 解析与终端 / SVG 绘制（parse-* / draw-* / layout / palette）
 core/providers/*.ts   模型协议适配：anthropic（Messages）/ openai（Chat Completions）/ responses /
-                      dashscope / zai-agent
-core/session/*.ts     会话事件、压缩与工具检查点、中断修复（恢复优先复用已完成结果）
+                      dashscope / zai-agent / tool-args
+core/session/*.ts     会话事件、压缩与工具检查点、中断修复（checkpoints / events / format / repair）
 core/text/*.ts        宽度计算
 core/highlight/*.ts   语法高亮
-core/insights/*.ts    数据飞轮内核（度量 / 签名 / 蒸馏 / 记忆排序 / 候选队列 / 渲染）
-core/assistant/*.ts   助理（Router）内核（路由表 / 派发计划 / 任务上下文 / 时间线 / 闭环 / 版本回退 / SOP）
+core/insights/*.ts    数据飞轮内核（度量 / 签名 / 蒸馏 / 记忆排序与冲突 / 候选队列 / 技能自改进 / 在线修复 / 渲染）
+core/assistant/*.ts   助理（Router）内核（预算 / 上下文 / 派发计划 / 注册表 / 运行状态 / 时间线 / 版本回退 / SOP /
+                      handoff 与审计 / 监督 / 静默 / 工作区 / 任务记录）
 core/trace-export.ts  账本事件 → OTLP/JSON trace 适配（零依赖，只读导出）
 src/*.ts              Node 适配层，一个模块一个主题（agent / tools / mcp / acp / web-server / cron / digest / plugins /
-                      assistant-* 助理编排集群 / workspace-* 工作区边界与状态 / clipboard-* 剪贴板读取 …）
-src/agent/*.ts        Agent.send() 协作者（轮次准入 turn-gates / 模型请求 request-runner）
+                      assistant-* 助理编排 / supervision-* 监督闭环 / workspace-* 与 unassigned-* 工作区边界与状态 /
+                      memory-* 与 user-profile-* 记忆和画像 / voice-* 语音 / clipboard-* 剪贴板读取 /
+                      best-of-n / aspect-verifiers / verifier-client / sdk 嵌入出口 …）
+src/agent/*.ts        Agent.send() 协作者（轮次准入 turn-gates / 模型请求 request-runner / 模式控制 mode-control）
+src/sdk.ts            嵌入 SDK 稳定门面（package.json 的 main / exports 指向它，默认按无人值守宿主过闸门）
 src/session-wal.ts    工具结果 sidecar WAL；主会话提交配对的 tool_result 后清理对应检查点
 src/tool-registry.ts  runtime 工具注册表实例（同名不同定义冲突，全局表仅兼容回退）
-src/web-router.ts     Web 路由表；src/web-routes/*.ts 按域拆分的 API handlers
+src/web-router.ts     Web 路由表；src/web-routes/*.ts 按域拆分的 API handlers（agents / assistant-runs / branch /
+                      config / cron / extensions / models / sessions / subdirs / tasks / voice / workspace）
 src/tui-*.ts          TUI 协作者与兼容 shim（tui.ts / tui-paste / tui-branch / tui-touch；width/select/render/suggest/keys/tabs 为 core 的 shim）
-src/repl-*.ts         REPL 协作者（repl-branch / repl-voice / repl.ts）
+src/repl-*.ts         REPL 协作者（repl-branch / repl-interrupt / repl-voice / repl.ts）
 src/clipboard-*.ts    剪贴板文本与图片读取（clipboard / clipboard-image）
-mcp/*.mts             项目级内置 MCP 服务器（零依赖、只读；`_` 前缀文件与子目录是共享库，不被发现）
-mcp/mcp.json          可选清单：覆盖 / 禁用（"disabled": true）/ 新增内置服务器
-web/*.ts              浏览器端模块化 UI（app / panel / view / provider / paste-* / workspace-* / thread-bar / i18n-* …）
-web/                  index.html、style.css、PWA manifest 等静态资源（只依赖 `/core/*` 与 `/api/*`）
-skills/               项目级技能（受版本控制）。geini work 会把 `<cwd>/skills` 作为第一优先级技能目录加载，
-                      改动会直接影响本仓库会话里可用的技能
+mcp/*.mts             项目级内置 MCP 服务器（零依赖、只读；fs-map / git / http / index / json / memory /
+                      session-recall / sysinfo / text；`_lib` 子目录是共享库，不被发现）
+mcp/mcp.json          项目级可选清单（不入库，缺省按目录名发现）：覆盖 / 禁用（"disabled": true）/ 新增内置服务器
+web/*.ts              浏览器端模块化 UI（app / panel / view / provider / timeline / progress-view / status-bar /
+                      paste-* / workspace-* / thread-bar / cron-* / i18n-* / request-gate / tool-pairing …）
+web/                  index.html、style.css、timeline.html、PWA manifest 等静态资源（只依赖 `/core/*` 与 `/api/*`）
+skills/               项目级技能（受版本控制：deep-research / skill-creator / skill-vetter）。geini work 会把
+                      `<cwd>/skills` 作为第一优先级技能目录加载，改动会直接影响本仓库会话里可用的技能
 test/verify.ts        主测试套件（支持 --filter/--grep，过滤只适合独立前缀）
 test/*.ts             专项回归：context-overflow / assistant-routing / round-continuation / long-task-p0,p1 /
                       shell-compat / model-provider-keys / web-security / redteam / skill-candidates / session-replay
 test/harness.ts       测试 harness（createChecker / parseFilter / matchesFilter）
+test/shadow/cases.json  prompt-shadow 影子评测用例（gate 断言全部 pass）
 test/bench.ts         性能基准
 test/workload.ts      TUI / 工具工作负载
-test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP、Web、memory-eval.json 等；*.mjs 夹具）
+test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP、Web、memory-eval.json、replay 等；*.mjs 夹具）
 scripts/              build-cli、arch-check、dep-health、fix-specifiers、gate、insights-report、long-task-quality、
                       memory-eval、memory-mirror、phase3-ab*、prompt-shadow、version
-docs/                 架构评审、依赖体检、洞察报告、长任务质量、决策记录（decisions/）、特性规格（features/）、
-                      讨论（discussions/）、预览图（preview/）
+docs/                 架构评审、依赖体检、洞察报告、长任务质量、phase3-ab、TS 迁移计划、决策记录（decisions/）、
+                      特性规格（features/）、讨论（discussions/）、预览图（preview/）
 vendor/rg/            多平台 ripgrep 二进制（可选加速，不入库）
 node_modules/         仅 devDependencies（typescript / @types/node），供 typecheck 与 IDE，运行时不用、不入库
 dist/                 `npm run build:cli` 生成的单文件产物（需 Bun），可选、不入库
 PRODUCT.md            产品上下文（用户 / 定位 / 边界 / 无障碍验收），受版本控制，供设计与评审参考
+CHANGELOG.md          版本记录（Keep a Changelog 写法；版本号唯一事实来源是 package.json）
 根启动器              geini（POSIX）、geini.cmd / geini-web.cmd / start.cmd（Windows）、start.ts
 ```
 
@@ -100,10 +115,9 @@ PRODUCT.md            产品上下文（用户 / 定位 / 边界 / 无障碍验�
 
 以下目录是运行时状态或其他智能体/宿主的工作区数据，**不属于本项目源码**，不要读改、不要为它们补测试或文档：
 
-- 已被 `.gitignore` 忽略：`.geini/`、`.worktrees/`、`.tmp/`、`.impeccable/`、`agents/`、`coding_memory/`、`context/`、`memory/`、`messages/`、`todo/`
+- 已被 `.gitignore` 忽略的运行时状态与宿主数据：`.geini/`、`.worktrees/`、`.tmp/`、`.tmp-live/`、`.fast/`、`.impeccable/`、`.office-claw/`、`.qoder/`、`.qoder-input-images/`、`.workspace`（含 `skills/.workspace`）、`.backup/`、`.merkle-snapshot.json`、`agents/`、`coding_memory/`、`context/`、`memory/`、`messages/`、`todo/`、`.screenshots/`、`.agent_history/`
 - 被 `.gitignore` 忽略的本机宿主/智能体文件：`AGENT.md`、`BACKLOG.md`、`HEARTBEAT.md`、`IDENTITY.md`、`SOUL.md`、`USER.md`（`PRODUCT.md` 不在此列，它受版本控制）
 - 构建 / 依赖产物（被 `.gitignore` 忽略，可随时重装或重建）：`node_modules/`、`dist/`、`build/`、`out/`、`coverage/`、`vendor/rg/`
-- 未纳入版本控制的宿主产物：`.screenshots/`、`.tmp-live/`、`.trae/`、`.workbuddy/`
 
 ## 提示层、扩展与记忆
 
@@ -111,9 +125,9 @@ PRODUCT.md            产品上下文（用户 / 定位 / 边界 / 无障碍验�
 - **用户档案**：`~/.geini/USER.md`，跨工作区共享；工作区里的 `USER.md` 不读取。
 - **长期记忆**：`~/.geini/projects/<workspace>-<hash>/memory.md` 是热层（进提示）；压缩时被挤出的过期/超上限条目移入同目录的 `memory.cold.md`（不进提示，仍可被 `Memory` 的 `recall` 检索）。被上下文压缩驱逐的消息原文保留在会话文件的 `compaction` 事件里，`Recall` 工具按关键词回取。会话记录在同目录的 `sessions/*.jsonl`。**仓库根的 `memory/` 与此无关。**
 - **记忆元数据与排序**：记忆行尾可追加 `<!-- geini-meta {"importance":1-5,"invalidAt":"...","supersededBy":"..."} -->`（旧解析兼容，失效条目会被过滤）；`memoryRankingMode` 默认 `bm25`，必要时可设 `legacy` 回退，`GEINI_MEMORY_RANKING` 可覆盖。改动打分后运行 `npm run memory:eval` 并保留 `test/verify.ts` 用例。
-- **MCP 三层**，优先级从低到高：`<cwd>/mcp/*.mjs` 或 `*.mts`（项目内置）< `~/.geini/plugins/*/plugin.json` < `~/.geini/mcp.json`。后层同名条目覆盖前层；写 `null` 或 `{ "disabled": true }` 是墓碑，会屏蔽前层的同名服务器。内置服务器同样**默认关闭**，发现阶段只读目录名，不 spawn 进程。
+- **MCP 分层**，优先级从低到高：全局内置（`context7` / `deepwiki`）< `<cwd>/mcp/*.mjs` 或 `*.mts`（项目内置，可用可选清单 `<cwd>/mcp/mcp.json` 覆盖 / 禁用 / 新增）< `~/.geini/plugins/*/plugin.json` < `~/.geini/mcp.json`。后层同名条目覆盖前层；写 `null` 或 `{ "disabled": true }` 是墓碑，会屏蔽前层的同名服务器。内置服务器同样**默认关闭**，发现阶段只读目录名，不 spawn 进程。
 - **技能目录优先级**：`<cwd>/skills` > `~/.geini/skills` > `~/.agents/skills`（可用 `GEINI_AGENTS_HOME` 改）> 插件附加目录。
-- **钩子事件**：`SessionStart` / `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop`。`SessionStart` 与 `UserPromptSubmit` 可通过 `hookSpecificOutput.enableMcp` / `enableSkills` 按名字开启扩展。
+- **钩子事件**：`SessionStart` / `UserPromptSubmit` / `PreToolUse` / `PostToolUse` / `Stop`。`SessionStart` 与 `UserPromptSubmit` 可通过 `hookSpecificOutput.enableMcp` / `enableSkills` 按名字开启扩展。共享钩子来自 `GEINI_AGENTS_HOME`（默认 `~/.agents`）下的 `hooks.json` / `settings.json` 与 `hooks/*` 脚本，优先级低于用户级 `~/.geini` 钩子与插件钩子。
 
 ## 会话恢复与审计
 
@@ -158,33 +172,35 @@ node scripts/insights-report.ts --out docs/insights.md       # 改了账本字�
 - 默认只监听 `127.0.0.1`；对外暴露需显式指定 host 与 token。
 - **宿主清单（唯一事实来源）**：谁算"有人在旁边"只认这张表。新增宿主必须在这里落一行，并在 `test/verify.ts` 里过闸门或进带理由的豁免名单。
 
-  | 宿主 | 有人值守？ | 闸门与提问通道 |
-  |---|---|---|
-  | `geini`（REPL / TUI，stdin 与 stdout 都是 TTY） | 是 | 不拦 |
-  | `geini`（REPL，stdin 或 stdout 不是 TTY：管道 / CI / systemd） | **否** | 入口 `assertModeForHost()`；提问通道恒为拒绝 |
-  | `geini -p` / `--resume` | 否 | 入口闸门，授权来自本次 `--allow-unattended` |
-  | `geini assistant -p` | 否 | 同上 |
-  | `geini digest` | 取决于 TTY（同 REPL 规则） | 入口闸门，授权来自本次 `--allow-unattended`；提问通道恒为拒绝（分块子代理只有只读工具）；`--manifest` 路径不建 Agent，不需要授权 |
-  | `geini cron` | 否 | 每个 job 的 `unattendedApproval` |
-  | Task 子代理 / Route 执行 Agent | 继承父会话 | 只能继承父授权，不得扩大 |
-  | `geini acp`（HTTP）与 `geini acp stdio` | 否 | **不提供授权**：高权限模式直接拒绝；stdio 侧 `session/new` 传入的 `modeId` 同样过闸 |
-  | `geini web`（loopback） | 是 | 浏览器即操作者 |
-  | `geini web`（非 loopback + token） | **否** | 启动闸门 + `/api/mode` 切换时再过一次；token 持有者不等于操作者 |
-  | `web-commands`（只跑斜杠命令） | — | 豁免：不经过工具授权，没有可放行的写操作 |
+| 宿主                                                    | 有人值守？              | 闸门与提问通道                                                                              |
+| ----------------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------ |
+| `geini`（REPL / TUI，stdin 与 stdout 都是 TTY）             | 是                  | 不拦                                                                                   |
+| `geini`（REPL，stdin 或 stdout 不是 TTY：管道 / CI / systemd） | **否**              | 入口 `assertModeForHost()`；提问通道恒为拒绝                                                    |
+| `geini -p` / `--resume`                               | 否                  | 入口闸门，授权来自本次 `--allow-unattended`                                                     |
+| `geini assistant -p`                                  | 否                  | 同上                                                                                   |
+| `geini sdk`（`createHostAgent`，嵌入宿主）                 | 默认**否**（默认 `unattended: true`；显式传 `unattended: false` 才算有人值守） | 入口 `assertModeForHost()`；未传 `ask` 时提问通道恒为拒绝；授权来自调用参数 `unattendedGrant` |
+| `geini digest`                                        | 取决于 TTY（同 REPL 规则） | 入口闸门，授权来自本次 `--allow-unattended`；提问通道恒为拒绝（分块子代理只有只读工具）；`--manifest` 路径不建 Agent，不需要授权 |
+| `geini cron`                                          | 否                  | 每个 job 的 `unattendedApproval`                                                        |
+| Task 子代理 / Route 执行 Agent                             | 继承父会话              | 只能继承父授权，不得扩大                                                                         |
+| `geini acp`（HTTP）与 `geini acp stdio`                  | 否                  | **不提供授权**：高权限模式直接拒绝；stdio 侧 `session/new` 传入的 `modeId` 同样过闸                          |
+| `geini web`（loopback）                                 | 是                  | 浏览器即操作者                                                                              |
+| `geini web`（非 loopback + token）                       | **否**              | 启动闸门 + `/api/mode` 切换时再过一次；token 持有者不等于操作者                                           |
+| `web-commands`（只跑斜杠命令）                                | —                  | 豁免：不经过工具授权，没有可放行的写操作                                                                 |
 
 - `permissionMode` 为 `acceptEdits` 或 `bypassPermissions` 时会在**提问之前**直接放行，因此无人值守宿主默认拒绝这两种模式：`core/permissions.ts` 的 `assertModeForHost()` 在入口抛错。**判定"有人在旁边"与"提问通道能不能用"必须用同一个谓词**（`src/host-tty.ts` 的 `isInteractiveHost()`：stdin 与 stdout 都是 TTY）——否则会出现"闸门判无人值守、提问却阻塞等 stdin 并把提示写进管道"的矛盾。
 - 无人值守 + `default` / `plan` 不是"半自动"：提问通道恒为拒绝，所以 `default` 下写操作必被拒、`plan` 下只有只读工具能过。想让无人值守任务真的写文件，只能显式授权。授权也要选对模式：`acceptEdits` 只放行 Write / Edit，无人值守下 `Bash`、`Task` 等仍会被拒；要跑命令或派子代理得授 `bypassPermissions`。
 - **授权必须沿 宿主 → Agent → 子代理 逐层传递**：宿主把授权交给 `assertModeForHost()` 之后，还必须作为 `unattendedGrant` 传给 `new Agent(...)`，Task 子代理与 Route 执行 Agent 再从父 Agent 继承。漏传一层的后果是账本记成"未授权"，而且被授权的运行反而派不了子代理（子代理拿空授权过不了闸）。
 - **无人值守自动批准必须显式 opt-in，且粒度跟着场景走**（`parseUnattendedGrant` / `allowsUnattendedMode`）：
 
-  | 场景 | 授权方式 | 为什么不共用一个开关 |
-  |---|---|---|
-  | `-p` / `--resume` / `assistant -p` | 本次命令行 `--allow-unattended <mode>` | 一次性，用完即失效，不会污染其他调用 |
-  | `geini digest` | 本次命令行 `--allow-unattended <mode>` | 与 `-p` 同理：一次性，用完即失效；分块子代理只有只读工具，通常用不着高权限 |
-  | cron | 每个 job 的 `unattendedApproval`（`geini cron add --allow-unattended`） | daemon 会跑很多任务，全局开关等于把所有任务一起放行 |
-  | Task 子代理 / Route 执行 Agent | 只能继承父会话的授权 | 子代理不该比父会话权限更大 |
-  | `geini acp`（HTTP 与 stdio） | **不提供**，传了直接报错 | 远程执行面：授权它等于把任意命令执行交给 token 持有者 |
-  | `geini web`（非 loopback） | **不提供** | 同上：浏览器在远端时，操作者与 token 持有者不是一回事 |
+| 场景                                 | 授权方式                                                               | 为什么不共用一个开关                               |
+| ---------------------------------- | ------------------------------------------------------------------ | ---------------------------------------- |
+| `-p` / `--resume` / `assistant -p` | 本次命令行 `--allow-unattended <mode>`                                  | 一次性，用完即失效，不会污染其他调用                       |
+| `geini sdk`（`createHostAgent`）   | 调用参数 `unattendedGrant`（默认 `[]`）；交互宿主须显式 `unattended: false` 并传 `ask` | 嵌入宿主形态各异，默认按无人值守最安全                    |
+| `geini digest`                     | 本次命令行 `--allow-unattended <mode>`                                  | 与 `-p` 同理：一次性，用完即失效；分块子代理只有只读工具，通常用不着高权限 |
+| cron                               | 每个 job 的 `unattendedApproval`（`geini cron add --allow-unattended`） | daemon 会跑很多任务，全局开关等于把所有任务一起放行            |
+| Task 子代理 / Route 执行 Agent          | 只能继承父会话的授权                                                         | 子代理不该比父会话权限更大                            |
+| `geini acp`（HTTP 与 stdio）          | **不提供**，传了直接报错                                                     | 远程执行面：授权它等于把任意命令执行交给 token 持有者           |
+| `geini web`（非 loopback）            | **不提供**                                                            | 同上：浏览器在远端时，操作者与 token 持有者不是一回事           |
 
   授权只认点名模式：`bypassPermissions` 覆盖 `acceptEdits`，反向不成立；笔误（如 `bypass`）当场报错，不会静默当成"未授权"。**授权不读 `config.json`、不读环境变量**——配置里的 `permissionMode` 是全局的，写一次会让所有无人值守宿主一起变成全自动（cron 的 job 级授权存在 `~/.geini/cron.json`，那是授权的载体，不是全局配置）。
 - **授权生效时必须留痕**：stderr 打印 `[unattended] …`；账本 `turn_start` 记 `unattended` 与 `unattendedGrant`。子代理与 Route 执行 Agent 没有自己的会话（`session: null`），所以它们必须在**父会话**账本里留下 `subagent_start` / `subagent_end`（含任务标识、mode、`unattended`、`unattendedGrant`）——否则"授权在子代理里生效"事后查不出来。

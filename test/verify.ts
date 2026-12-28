@@ -35208,6 +35208,97 @@ await check('second batch: unattended strict refinement uses a clean context and
   assert.match(failed.error, /严格验证未通过/)
 })
 
+await check('third batch: compute policy escalates from real failures without replacing the client', async () => {
+  const { createComputeState, noteAgentComputeSignal, prepareComputePolicy } = await import('../core/compute-policy.ts')
+  const config = { computePolicy: true, thinkingMode: 'auto', reasoningEffort: 'medium' }
+  const agent = { config, turn: 1 }
+  const initial = createComputeState(config, 1)
+  assert.equal(initial.level, 'low')
+  noteAgentComputeSignal(agent, { name: 'Edit', ok: false, blockedBy: 'error' })
+  const first = prepareComputePolicy(agent)
+  assert.equal(first.changed, true)
+  assert.equal(first.level, 'medium')
+  Object.assign(config, first.patch)
+  noteAgentComputeSignal(agent, { name: 'Edit', ok: false, blockedBy: 'error' })
+  const second = prepareComputePolicy(agent)
+  assert.equal(second.level, 'high')
+  Object.assign(config, second.patch)
+  assert.equal(config.reasoningEffort, 'high')
+  assert.equal(prepareComputePolicy(agent).changed, false, '同一档位只应用一次')
+})
+
+await check('third batch: Best-of-N requires acceptance and selects the smallest verified patch', async () => {
+  const { acceptanceCommands, bestOfTaskError } = await import('../core/best-of-n.ts')
+  const { spawnBestOfN } = await import('../src/best-of-n.ts')
+  assert.deepEqual(acceptanceCommands('运行 `npm test` 和 `npm run typecheck`'), ['npm test', 'npm run typecheck'])
+  assert.match(bestOfTaskError({ bestOf: 2, worktree: true, acceptance: '看起来正确' }), /可执行/)
+  assert.match(bestOfTaskError({ bestOf: 2, worktree: false, acceptance: 'npm test' }), /worktree/)
+  const calls = []
+  const state = {
+    maxParallel: 3,
+    spawnWorker: async (task, options) => {
+      calls.push({ task, options })
+      const index = Number(task.id.split('__bon')[1])
+      const passed = index !== 2
+      return {
+        ok: true, status: 'completed', endReason: 'completed', text: `candidate ${index}`, durationMs: 10 + index,
+        handoff: {
+          taskId: task.id, verification: passed ? 'verified' : 'unverified',
+          verificationCommands: passed ? ['npm test'] : [], patchBytes: index === 1 ? 300 : index === 3 ? 100 : 50,
+          files: ['a.ts'], branch: `geini/${task.id}`, mergeStatus: 'pending',
+        },
+      }
+    },
+  }
+  const outcome = await spawnBestOfN(state, {
+    id: 'feature', goal: 'implement', acceptance: 'npm test', bestOf: 3, worktree: true, dependsOn: ['upstream'],
+  }, { runId: 'run-bon' })
+  assert.equal(calls.length, 3)
+  assert.ok(calls.every(call => call.task.worktree && !call.task.worktreeAutoMerge))
+  assert.ok(calls.every(call => call.task.dependsOn[0] === 'upstream'))
+  assert.equal(outcome.ok, true)
+  assert.equal(outcome.bestOf.winner, 'feature__bon3')
+  assert.equal(outcome.handoff.taskId, 'feature')
+  assert.match(outcome.text, /其它候选不合并/)
+  const none = await spawnBestOfN({
+    ...state,
+    spawnWorker: async task => ({ ok: true, text: task.id, handoff: { verification: 'unverified', verificationCommands: [] } }),
+  }, { id: 'x', goal: 'x', acceptance: 'npm test', bestOf: 2, worktree: true }, {})
+  assert.equal(none.ok, false)
+  assert.match(none.error, /不选择、不合并/)
+})
+
+await check('third batch: aspect verifiers combine dynamic behavior, contract and independent critic', async () => {
+  const { runAspectVerifiers } = await import('../src/aspect-verifiers.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-aspects-'))
+  const commands = []
+  const ctx = {
+    cwd: dir, config: { aspectVerifiers: true },
+    runTool: async call => {
+      commands.push(call.input.command)
+      return { is_error: false, content: '[exit code: 0]' }
+    },
+    spawnSubAgent: async () => JSON.stringify({ verdict: 'pass', summary: 'critic pass', evidence: [{ file: 'a.ts', quote: 'const x' }] }),
+  }
+  const result = await runAspectVerifiers({
+    ctx, check: { id: 'a', claim: 'implementation works', cwd: dir, files: ['a.ts'] },
+    result: { verdict: 'pass', summary: 'evidence pass', note: '' }, commands: ['npm test'],
+    snapshot: async () => ({ ok: true, text: ' M a.ts' }),
+  })
+  assert.equal(result.verdict, 'pass')
+  assert.equal(result.aspects.dynamic.verdict, 'pass')
+  assert.equal(result.aspects.contract.verdict, 'pass')
+  assert.equal(result.aspects.critic.verdict, 'pass')
+  assert.deepEqual(commands, ['npm test'])
+  const outside = await runAspectVerifiers({
+    ctx, check: { id: 'b', claim: 'scope', cwd: dir, files: ['a.ts'] },
+    result: { verdict: 'pass', summary: '', note: '' }, commands: [],
+    snapshot: async () => ({ ok: true, text: ' M unrelated.ts' }),
+  })
+  assert.equal(outside.verdict, 'fail')
+  assert.equal(outside.aspects.contract.verdict, 'fail')
+})
+
 await check('assistant supervision: CLI 全局监督旗标解析与 assistant 子命令组合', async () => {
   const globalOpts = parseArgs(['-ast', '--assistant-global', '--assistant-supervise'])
   assert.equal(globalOpts.assistant, true)
