@@ -184,7 +184,16 @@ export function resolveAdvisorTimeoutMs(config: any = {}) {
 // 给 Promise 套一层剩余预算截止（不取消底层 promise，只让等待方按超时收口）。
 async function withDeadline(promise, ms) {
   let timer
-  try { return await Promise.race([promise, new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.max(0, ms)) })]) } finally { clearTimeout(timer) }
+  try {
+    return await Promise.race([
+      promise,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(null), Math.max(0, ms))
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export async function runAdvisor(options) {
@@ -210,14 +219,34 @@ export async function runAdvisor(options) {
     const rendered = renderAdvisorOutcome(outcome, detail)
     const durationMs = Date.now() - startedAt
     await onResponse({
-      ok: false, outcome, attempt, durationMs, error: detail || rendered,
-      modelName: entry?.name ?? String(config.advisorModel ?? ''), model: entry?.model ?? '', provider: entry?.provider ?? '',
+      ok: false,
+      outcome,
+      attempt,
+      modelName: entry?.name ?? String(config.advisorModel ?? ''),
+      model: entry?.model ?? '',
+      provider: entry?.provider ?? '',
+      error: detail || rendered,
+      durationMs,
     })
     return {
-      outcome, report: null, rendered, evidence: [], omitted: 0, omittedMessages: 0,
-      images: 0, imageError: null, durationMs, attempts: attempt, unfulfilled: false, truncated: false,
-      modelName: entry?.name ?? String(config.advisorModel ?? ''), model: entry?.model ?? '', provider: entry?.provider ?? '',
-      usage: null, cost: null, error: detail || null,
+      outcome,
+      report: null,
+      rendered,
+      evidence: [],
+      omitted: 0,
+      omittedMessages: 0,
+      images: 0,
+      imageError: null,
+      modelName: entry?.name ?? String(config.advisorModel ?? ''),
+      model: entry?.model ?? '',
+      provider: entry?.provider ?? '',
+      usage: null,
+      cost: null,
+      durationMs,
+      attempts: attempt,
+      unfulfilled: false,
+      truncated: false,
+      error: detail || null,
     }
   }
 
@@ -231,7 +260,8 @@ export async function runAdvisor(options) {
     return failureOutcome('model_unavailable', shortReason(error))
   }
   const resolvedConfig = advisorConfig(config, entry)
-  const timeoutMs = resolveAdvisorTimeoutMs(config), deadline = startedAt + timeoutMs
+  const timeoutMs = resolveAdvisorTimeoutMs(config)
+  const deadline = startedAt + timeoutMs
   const supportsImages = entry.supportsImages === true
   const evidence = await collectAdvisorEvidence(
     { cwd, messages, input: options.input, subagents, evictedMessages },
@@ -361,11 +391,22 @@ export async function runAdvisor(options) {
     rendered += '\n\nwarning: 顾问要求的补证没有再发一轮请求（额度或轮次已用尽），以上裁决建立在未满足的证据上。'
   }
   return {
-    outcome: last.truncated ? 'truncated' : 'advice', report: last.report, rendered,
-    evidence: last.evidence, omitted: last.omitted, omittedMessages: last.omittedMessages,
-    images: last.images ?? 0, imageError: last.imageError ?? null,
-    modelName: entry.name, model: entry.model, provider: entry.provider,
-    usage: last.usage, cost: last.cost, durationMs: last.durationMs, attempts: attempt,
-    unfulfilled: last.report.needMore.length > 0, truncated: last.truncated,
+    outcome: last.truncated ? 'truncated' : 'advice',
+    report: last.report,
+    rendered,
+    evidence: last.evidence,
+    omitted: last.omitted,
+    omittedMessages: last.omittedMessages,
+    images: last.images ?? 0,
+    imageError: last.imageError ?? null,
+    modelName: entry.name,
+    model: entry.model,
+    provider: entry.provider,
+    usage: last.usage,
+    cost: last.cost,
+    durationMs: last.durationMs,
+    attempts: attempt,
+    unfulfilled: last.report.needMore.length > 0,
+    truncated: last.truncated,
   }
 }

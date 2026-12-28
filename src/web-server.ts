@@ -76,6 +76,7 @@ import { createWorkspaceRoutes } from './web-routes/workspace.ts'
 import { createTasksRoutes } from './web-routes/tasks.ts'
 import { createAssistantRunsRoutes } from './web-routes/assistant-runs.ts'
 import { createWebRunBridge } from './web-assistant-board.ts'
+import { publicCwd } from './unassigned-workspace.ts'
 
 const WEB_ROOT = fileURLToPath(new URL('../web/', import.meta.url))
 const CORE_ROOT = fileURLToPath(new URL('../core/', import.meta.url))
@@ -403,6 +404,8 @@ function createState(cwd, config) {
   const session = new Session(cwd)
   return {
     cwd, subDirs: [],
+    // 未指定项目：cwd 只作为会话落盘锚点，界面与助理路由表都不把它当成用户工作区。
+    unassigned: false,
     config,
     session,
     messages: [],
@@ -453,10 +456,11 @@ async function sessionTimeline(cwd, id) {
   }
 }
 
-function createTask({ id, cwd, session, messages, checkpoint = null, mode, prompt, files, advisorEnabled = false, config = null, subDirs = [] }) {
+function createTask({ id, cwd, session, messages, checkpoint = null, mode, prompt, files, advisorEnabled = false, config = null, subDirs = [], unassigned = false }) {
   return {
     id,
     cwd, subDirs,
+    unassigned,
     session,
     mode,
     prompt,
@@ -868,14 +872,15 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
   async function assistantPayload() {
     let registry
     try {
-      registry = await loadAssistantRegistry({ cwd: state.cwd })
+      registry = await loadAssistantRegistry({ cwd: state.cwd, includeCwd: !state.unassigned })
     } catch (error) {
       throw new HttpError(400, error.message)
     }
     return {
       on: state.assistant === true,
       autonomy: liveConfig.assistantAutonomy === true,
-      cwd: state.cwd,
+      cwd: publicCwd(state),
+      unassigned: state.unassigned === true,
       projects: registry.projects.map(project => ({
         name: project.name,
         path: project.path,
@@ -1231,10 +1236,11 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
       files: state.files,
       advisorEnabled: state.advisor === true,
       config: liveConfig,
+      unassigned: state.unassigned === true,
     })
     state.tasks.set(id, task)
     const controller = task.controller
-    const routerMode = state.assistant === true
+    const routerMode = state.assistant === true || state.unassigned === true
     // 助理工具进的是全局注册表：按"同时有几轮助理在跑"计数，最后一轮收尾时才卸载，
     // 否则并行的另一轮会在下一轮请求里突然看不见 Route。
     if (routerMode) {
@@ -1281,7 +1287,11 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
               return
             }
             const permId = `perm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
-            const permPayload = { id: permId, question, tool: task.lastTool?.name ?? null }
+            const permPayload = {
+              id: permId,
+              question,
+              tool: task.lastTool?.name ?? null,
+            }
             task.pending.set(permId, { kind: 'permission', data: permPayload, resolve })
             state.pending.set(permId, { taskId: task.id, kind: 'permission', resolve })
             // 等确认期间进度会长时间不变：先标记为“等授权”，避免卡住提示误报。
@@ -1309,7 +1319,13 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
               return
             }
             const askId = `ask_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
-            const askPayload = { id: askId, question: question.question, header: question.header, options: question.options, recommendedIndex: question.recommendedIndex }
+            const askPayload = {
+              id: askId,
+              question: question.question,
+              header: question.header,
+              options: question.options,
+              recommendedIndex: question.recommendedIndex,
+            }
             task.pending.set(askId, { kind: 'question', data: askPayload, resolve })
             state.pending.set(askId, { taskId: task.id, kind: 'question', question, resolve })
             applyAwaiting(task.progress, { waiting: true, at: Date.now() })
@@ -1398,8 +1414,12 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
       if (routerMode) {
         // 时间线交给浏览器渲染：条目走独立事件，不再混进 Router 的正文流。
         await enterAssistant(agent, {
+          global: routerMode && task.unassigned === true,
           runHost: runBridge.host,
-          onTimeline: entry => { const clean = timelineEntry(entry); if (clean) emit(task, E.TIMELINE, clean) },
+          onTimeline: entry => {
+            const clean = timelineEntry(entry)
+            if (clean) emit(task, E.TIMELINE, clean)
+          },
         })
       }
       let prompt = message
@@ -1699,7 +1719,10 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
       if (closing) return
       closing = true
       scheduler?.stop()
-      for (const task of state.tasks.values()) { task.controller?.abort(); resolvePending(task, 'n') }
+      for (const task of state.tasks.values()) {
+        task.controller?.abort()
+        resolvePending(task, 'n')
+      }
       runBridge.closeStreams()
       await runBridge.closeBoards()
       await new Promise<void>(resolve => {

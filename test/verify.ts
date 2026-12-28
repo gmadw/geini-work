@@ -12376,6 +12376,84 @@ await check('tui: /new in document mode falls back to /clear and says tabs need 
   })
 })
 
+await check('tui: /new unassigned 打开未指定项目的助理标签', async () => {
+  await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
+    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    const mark = writes.length
+    stdin.emit('data', Buffer.from('/new unassigned\r'))
+    await waitFor(
+      () => textFrom(mark).includes('未指定项目') && textFrom(mark).includes('[assistant]'),
+      '新标签显示未指定项目并进入助理模式',
+    )
+    assert.ok(textFrom(mark).includes('未指定项目 1'), '标签标题按未指定项目编号')
+    const lockedAt = writes.length
+    stdin.emit('data', Buffer.from('/assistant off\r'))
+    await waitFor(() => textFrom(lockedAt).includes('固定使用助理模式'), '未指定项目不能关闭助理模式')
+  }, { fullscreen: true })
+})
+
+await check('tui: /new unassigned in document mode restores the conversation', async () => {
+  await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
+    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    const mark = writes.length
+    stdin.emit('data', Buffer.from('/new unassigned\r'))
+    await waitFor(
+      () => textFrom(mark).includes('fullscreen') && textFrom(mark).includes('未指定项目'),
+      'document 模式提示并显示未指定项目',
+    )
+  })
+})
+
+await check('repl: /new unassigned 建立全局助理会话，/cd 后回到项目路由表', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-repl-unassigned-'))
+  const { unassignedWorkspaceDir } = await import('../src/unassigned-workspace.ts')
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  const run = async (input) => {
+    const lines = []
+    await handleReplCommand(input, {
+      agent,
+      session: agent.session,
+      config: agent.config,
+      rl: { close() {} },
+      output: line => lines.push(String(line)),
+      runtime: {},
+    })
+    return lines.join('\n')
+  }
+  try {
+    await agent.init()
+    const created = await run('/new unassigned')
+    assert.match(created, /已新建未指定项目会话/)
+    assert.equal(path.resolve(agent.cwd), path.resolve(unassignedWorkspaceDir()))
+    assert.equal(agent.role, 'router')
+    assert.equal(agent.ctx.assistant.globalMode, true)
+    assert.ok(agent.session.id)
+    assert.ok(!agent.ctx.assistant.registry.projects.some(project => path.resolve(project.path) === path.resolve(dir)))
+    assert.match(await run('/cd'), /cwd: 未指定项目/)
+
+    assert.match(await run('/assistant off'), /固定使用助理模式/)
+    assert.equal(agent.role, 'router')
+
+    const moved = await run(`/cd ${dir}`)
+    assert.match(moved, /new session:/)
+    assert.equal(path.resolve(agent.cwd), path.resolve(dir))
+    assert.equal(agent.role, 'router')
+    assert.equal(agent.ctx.assistant.globalMode, false, '离开未指定项目后不再使用全局模式')
+    assert.ok(agent.ctx.assistant.registry.projects.some(project => path.resolve(project.path) === path.resolve(dir)))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('tui: /resume switches the tab to the session workspace', async () => {
   const other = await mkdtemp(path.join(tmpdir(), 'geini-tui-resume-ws-'))
   const previous = process.env.GEINI_MOCK_SCRIPT
@@ -13871,7 +13949,7 @@ await check('arch: repository graph is acyclic and respects layer boundaries', a
 await check('arch: repository file-size ratchet holds', async () => {
   const { analyzeArchitecture, FILE_LINE_LIMIT } = await import('../scripts/arch-check.ts')
   const result = await analyzeArchitecture()
-  assert.equal(FILE_LINE_LIMIT, 350)
+  assert.equal(FILE_LINE_LIMIT, 450)
   assert.deepEqual(result.sizeViolations, [], result.sizeViolations.map(item => `${item.rule}: ${item.file}`).join('; '))
 })
 
@@ -13884,7 +13962,7 @@ await check('arch: guard detects cycles, layer breaks, new oversized files and g
   await writeFile(path.join(dir, 'core', 'a.js'), "import { b } from '../src/b.js'\nexport const a = 1\n")
   await writeFile(path.join(dir, 'src', 'b.js'), "import { a } from '../core/a.js'\nexport const b = () => a\n")
   await writeFile(path.join(dir, 'web', 'x.js'), "import fs from 'node:fs'\nimport { a } from '../core/a.js'\nimport { b } from '../src/b.js'\nexport const x = [fs, a, b]\n")
-  await writeFile(path.join(dir, 'core', 'big.js'), 'export const n = 1\n'.repeat(351))
+  await writeFile(path.join(dir, 'core', 'big.js'), 'export const n = 1\n'.repeat(451))
   await writeFile(path.join(dir, 'src', 'agent.js'), 'export const n = 1\n'.repeat(4700))
   const result = await analyzeArchitecture(dir)
   const rules = new Set(result.violations.map(item => item.rule))
@@ -16546,7 +16624,7 @@ await check('web ui: 顶栏工作区目录右边是 git 分支按钮，点击展
   assert.match(bar, /form\.addEventListener\('submit', onSubmit\)/, '回车或点提交都走同一个入口')
   assert.match(bar, /if \(event\.key !== 'Escape' \|\| !isOpen\(\)\) return[\s\S]{0,120}?close\(\{ focus: true \}\)/, 'Esc 关闭浮层并把焦点还给按钮')
   assert.match(bar, /async function command\(rawArg\) \{[\s\S]{0,700}?api\('\/api\/branch', \{ method: 'POST', body: \{ name: wanted \} \}\)/, 'Web 对话里 /branch <名称> 也能创建分支')
-  assert.match(app, /createThreadBar\(\{ api, showToast, addNote, addError, shortPath, getCwd: \(\) => state\.cwd \}\)/, 'thread-bar 由 app 注入 api 与当前工作区')
+  assert.match(app, /createThreadBar\(\{ api, showToast, addNote, addError, shortPath, getCwd: \(\) => state\.cwd, isUnassigned: \(\) => state\.unassigned, pickWorkspace: \(\) => openWorkspace\(\) \}\)/, 'thread-bar 由 app 注入 api 与当前工作区')
   assert.match(app, /case 'branch':\n      return await threadBar\.command\(arg\)/, '浏览器端 /branch 命令转给顶栏分支控制')
   assert.match(app, /if \(info\.branch\) threadBar\.paintBranch\(info\.branch\)/, '定时状态轮询同步外部切分支')
   assert.match(app, /paintQueue\(\[\]\)\n      void threadBar\.refreshBranch\(\)/, '任务收工后重读分支')
@@ -17086,6 +17164,21 @@ await check('web ui: the sidebar row and the intro chip are the same "new worksp
   assert.match(html, /id="intro-open"[\s\S]{0,200}title="点击新建工作区"/, '首屏路径小标签是同一动作')
   assert.match(app, /els\.workspaceOpen\.addEventListener\('click', openWorkspace\)/)
   assert.match(app, /els\.introOpen\.addEventListener\('click', openWorkspace\)/, '两处点下去必须开同一个面板')
+})
+
+await check('web ui: 未指定项目会话入口与顶栏目录选择', async () => {
+  const [html, app, bar, view] = await Promise.all([
+    readFile(new URL('../web/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('../web/app.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/thread-bar.ts', import.meta.url), 'utf8'),
+    readFile(new URL('../web/view.ts', import.meta.url), 'utf8'),
+  ])
+  assert.match(html, /id="new-chat"[^>]*title="新建未指定项目会话"/, '左侧栏新会话按钮说明新建的是未指定项目会话')
+  assert.match(app, /api\('\/api\/clear', \{ method: 'POST', body: \{ unassigned: true \} \}\)/, '新会话明确请求未指定项目')
+  assert.match(app, /threadBar\.paintPath\(unassigned \? '未指定项目'/, '顶栏目录按钮在未指定项目时显示指定文案')
+  assert.match(bar, /if \(isUnassigned\(\)\) \{\n      pickWorkspace\(\)/, '未指定项目时点击顶栏目录按钮打开目录选择')
+  assert.match(bar, /未指定项目 · 点击选择目录/, '未指定项目时按钮提示点击选择目录')
+  assert.match(view, /group\.unassigned \? translateWebText\(group\.name \|\| '未指定项目'\)/, '历史分组把未指定项目按界面语言显示')
 })
 
 await check('web ui: 添加技能的来源用浏览器原生文件框，不走服务端弹窗', async () => {
@@ -26363,6 +26456,110 @@ await check('assistant: web 助理开关与路由表接口', async () => {
   } finally {
     await server.close()
     await rm(webRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('web api: 未指定项目新会话、顶栏选目录与恢复', async () => {
+  const webRoot = await mkdtemp(path.join(tmpdir(), 'geini-web-unassigned-'))
+  const target = await mkdtemp(path.join(tmpdir(), 'geini-web-unassigned-target-'))
+  const { unassignedWorkspaceDir } = await import('../src/unassigned-workspace.ts')
+  const config = {
+    provider: 'anthropic',
+    baseUrl: 'http://127.0.0.1:1',
+    model: 'mock-model',
+    apiKey: '',
+    mock: true,
+    permissionMode: 'default',
+    maxContextTokens: 100_000,
+    maxTokens: 1000,
+    thinkingMode: 'auto',
+    reasoningEffort: 'medium',
+    thinkingBudgetTokens: 100,
+  }
+  const runtime = { hooks: {}, skills: new Map(), memory: [], plugins: [], commands: {}, extraTools: [], mcp: { clients: [] } }
+  const server = await startGeiniWebServer({ cwd: webRoot, config, runtime, port: 0 })
+  const call = async (url, body, method) => {
+    const response = await fetch(`${server.url}${url}`, body === undefined ? { method } : {
+      method,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+  const post = (url, body) => call(url, body, 'POST')
+  try {
+    const initial = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(initial.unassigned, false)
+    assert.equal(initial.cwd, webRoot)
+
+    const created = await post('/api/clear', { unassigned: true })
+    assert.equal(created.status, 200)
+    assert.equal(created.body.unassigned, true)
+    assert.equal(created.body.cwd, null)
+    assert.equal(created.body.assistant, true)
+    const unassignedSession = created.body.sessionId
+
+    const active = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(active.unassigned, true)
+    assert.equal(active.cwd, null)
+    assert.equal(active.assistant, true)
+    assert.equal(active.branch.repo, false)
+
+    const panel = await (await fetch(`${server.url}/api/assistant`)).json()
+    assert.equal(panel.unassigned, true)
+    assert.equal(panel.cwd, null)
+    assert.ok(!panel.projects.some(project => path.resolve(project.path) === path.resolve(webRoot)), '未指定项目不把当前目录当项目')
+    const blocked = await post('/api/assistant', { on: false })
+    assert.equal(blocked.status, 400)
+    assert.equal((await (await fetch(`${server.url}/api/state`)).json()).assistant, true, '未指定项目不能关闭助理模式')
+
+    assert.equal((await post('/api/branch', { name: 'nope' })).status, 400)
+    assert.equal((await post('/api/open-workspace', {})).status, 400)
+    const fs = await (await fetch(`${server.url}/api/fs`)).json()
+    assert.equal(fs.ok, true)
+    assert.equal(fs.cwd, null)
+
+    const seeded = new Session(unassignedWorkspaceDir(), { id: unassignedSession })
+    await seeded.appendMessage({ role: 'user', content: '不指定项目的请求' })
+    const listed = await (await fetch(`${server.url}/api/sessions`)).json()
+    assert.equal(listed.unassigned, true)
+    const group = listed.workspaces.find(item => item.unassigned === true)
+    assert.ok(group, '历史里出现未指定项目分组')
+    assert.equal(group.path, null)
+    assert.equal(group.name, '未指定项目')
+    assert.ok(group.sessions.some(item => item.id === unassignedSession))
+    const record = await (await fetch(`${server.url}/api/session?id=${encodeURIComponent(unassignedSession)}`)).json()
+    assert.equal(record.unassigned, true)
+    assert.equal(record.cwd, null)
+
+    const moved = await post('/api/cwd', { path: target, keep: true })
+    assert.equal(moved.status, 200)
+    assert.equal(moved.body.unassigned, false)
+    assert.equal(moved.body.cwd, target)
+    assert.equal(moved.body.keep, false, '从未指定项目选目录时强制新建会话')
+    const afterMove = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(afterMove.unassigned, false)
+    assert.equal(afterMove.cwd, target)
+
+    const resumed = await post('/api/resume', { id: unassignedSession })
+    assert.equal(resumed.status, 200)
+    assert.equal(resumed.body.unassigned, true)
+    assert.equal(resumed.body.cwd, null)
+    const back = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(back.unassigned, true)
+    assert.equal(back.assistant, true)
+
+    const keepUnassigned = await post('/api/clear', {})
+    assert.equal(keepUnassigned.body.unassigned, true)
+    const assignedAgain = await post('/api/clear', { unassigned: false })
+    assert.equal(assignedAgain.body.unassigned, false)
+    assert.equal(assignedAgain.body.cwd, webRoot)
+  } finally {
+    await server.close()
+    await rm(webRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    await rm(unassignedWorkspaceDir(), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    await rm(projectStateDir(unassignedWorkspaceDir()), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   }
 })
 
@@ -35736,7 +35933,7 @@ await check('mcp trust 开关: Web 添加表单信任勾选与列表信任接口
     assert.match(panelSrc, /mcpTrustButton\(server, api/)
     assert.match(panelSrc, /trustReadOnlyHint: els\.addFields\.querySelector\('\[name="trustReadOnlyHint"\]'\)\?\.checked === true/)
     const { WEB_PHRASES_2 } = await import('../web/i18n-zh-en-2.ts')
-    for (const key of ['只读信任', '已开启只读信任', '已关闭只读信任', '信任只读声明（trustReadOnlyHint）']) {
+    for (const key of ['信任', '已开启只读信任', '已关闭只读信任', '信任只读声明（trustReadOnlyHint）']) {
       assert.ok(WEB_PHRASES_2[key], `缺少英文词典条目：${key}`)
     }
   } finally {

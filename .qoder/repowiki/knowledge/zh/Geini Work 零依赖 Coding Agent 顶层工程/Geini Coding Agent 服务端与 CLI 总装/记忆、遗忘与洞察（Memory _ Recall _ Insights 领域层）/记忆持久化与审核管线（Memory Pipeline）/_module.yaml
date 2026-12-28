@@ -1,0 +1,33 @@
+schema_version: 1
+module_path: server_and_cli/memory_and_insights/memory_pipeline
+title: 记忆持久化与审核管线（Memory Pipeline）
+scope:
+    - src/memory.ts
+    - src/memory-candidates.ts
+    - src/memory-evidence.ts
+    - src/memory-history.ts
+    - src/memory-io.ts
+    - src/memory-mirror.ts
+    - src/memory-tool.ts
+    - src/memory-command.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: mcp_tools
+      reason: mcp/memory.mts 调用 resolveMemoryFile() 读写 ~/.geini/memory-mcp.jsonl，与 memory-pipeline 维护的 memory.md/mirror 同源持久层。
+    - path: server_and_cli/memory_and_insights/recall_and_insights
+      reason: memory-tool.ts 与 cron builtins 调用 memory-candidates/forgotten/recall-source，共同消费内存持久层与遗忘墓碑数据做记忆整固。
+kk_module_id: 60797bad-9826-469c-a592-44393daaa7f9
+kk_cards:
+    architecture_design:
+        id: af287eda-3c25-43a2-9960-189f3bbafcba
+        title: 记忆持久化与审核管线（Memory Pipeline）
+    coding_conventions:
+        id: 6a256658-a742-41f5-9de2-066215c2d374
+        title: 记忆持久化与审核管线（Memory Pipeline）
+    overview:
+        id: 07853b60-c90a-49f8-b3fb-d34bce70c7a6
+        title: 记忆持久化与审核管线（Memory Pipeline）
+    tech_stack:
+        id: 9f0d0eaf-51e4-47f2-b985-b97e87e8cbb8
+        title: 记忆持久化与审核管线（Memory Pipeline）

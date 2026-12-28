@@ -3,11 +3,11 @@
 import { progressSnapshot } from '../../core/progress.ts'
 import { transcriptText } from '../../core/transcript.ts'
 import { sessionsDir } from '../config.ts'
-import { ensureWorkspaceActive, historySnapshot, sessionAction, workspaceAction } from '../history.ts'
+import { historySnapshot, sessionAction, workspaceAction } from '../history.ts'
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
 import { normalizeKey } from '../produced-files.ts'
 import { Session } from '../session.ts'
-import { loadWorkspaceSubDirs } from '../workspace-roots.ts'
+import { isUnassignedWorkspace, prepareWorkspaceState, publicCwd } from '../unassigned-workspace.ts'
 import { taskSnapshotFrames } from '../web-task-stream.ts'
 import path from 'node:path'
 
@@ -26,10 +26,11 @@ export function createSessionsRoutes(api) {
         const scope = url.searchParams.get('scope') === 'current' ? 'current' : 'all'
         sendJson(res, 200, {
           ok: true,
-          cwd: state.cwd,
+          cwd: publicCwd(state),
+          unassigned: state.unassigned === true,
           ...snapshot,
           sessions: scope === 'current'
-            ? snapshot.sessions.filter(item => samePath(item.cwd, state.cwd))
+            ? snapshot.sessions.filter(item => (state.unassigned ? item.unassigned === true : samePath(item.cwd, state.cwd)))
             : snapshot.sessions,
         })
         return
@@ -49,10 +50,12 @@ export function createSessionsRoutes(api) {
         const record = [...snapshot.sessions, ...snapshot.archivedSessions]
           .concat(snapshot.archivedWorkspaces.flatMap(group => group.sessions))
           .find(item => item.id === id)
+        const unassigned = isUnassignedWorkspace(found.workspace)
         sendJson(res, 200, {
           ok: true,
           id,
-          cwd: found.workspace ?? null,
+          cwd: unassigned ? null : found.workspace ?? null,
+          unassigned,
           title: record?.title ?? '',
           archived: record?.archived === true || record?.workspaceArchived === true,
           // 换到别的会话时右栏要换成它自己的清单，而不是留着上一个会话的。
@@ -104,8 +107,7 @@ export function createSessionsRoutes(api) {
         if (action === 'new-task' || action === 'delete') {
           const target = action === 'new-task' ? result.target : state.cwd
           await assertDirectory(target)
-          state.cwd = target
-          state.subDirs = await loadWorkspaceSubDirs(target)
+          await prepareWorkspaceState(state, target)
           state.session = new Session(target)
           state.messages = []
           state.checkpoint = null
@@ -115,7 +117,6 @@ export function createSessionsRoutes(api) {
             await rescanExtensions(api.activeRuntime, target)
             await resetExtensions(api.activeRuntime)
           }
-          await ensureWorkspaceActive(target)
         } else if (action === 'archive' && result.affectsCurrent) {
           state.session = new Session(state.cwd)
           state.messages = []
@@ -126,7 +127,8 @@ export function createSessionsRoutes(api) {
         sendJson(res, 200, {
           ok: true,
           ...result,
-          cwd: state.cwd,
+          cwd: publicCwd(state),
+          unassigned: state.unassigned === true,
           subDirs: state.subDirs ?? [],
           sessionId: state.session.id,
           sessionDir: state.session.dir,
@@ -148,7 +150,7 @@ export function createSessionsRoutes(api) {
         const found = live ? { workspace: live.cwd } : await Session.findWorkspace(id, { currentCwd: state.cwd })
         const previous = state.cwd
         const target = found?.workspace ? path.resolve(found.workspace) : previous
-        if (found?.workspace) {
+        if (found?.workspace && !isUnassignedWorkspace(target)) {
           try {
             await assertDirectory(target)
           } catch {
@@ -184,8 +186,8 @@ export function createSessionsRoutes(api) {
           }
         }
         if (messages.length === 0 && !live?.busy) throw new HttpError(404, `session ${id} has no messages`)
-        state.cwd = target
-        state.subDirs = await loadWorkspaceSubDirs(target)
+        const unassigned = isUnassignedWorkspace(target)
+        await prepareWorkspaceState(state, target)
         state.session = live ? live.session : new Session(target, { id })
         state.messages = messages
         state.checkpoint = checkpoint
@@ -202,9 +204,10 @@ export function createSessionsRoutes(api) {
         sendJson(res, 200, {
           ok: true,
           sessionId: id,
-          cwd: target,
+          cwd: unassigned ? null : target,
+          unassigned,
           subDirs: state.subDirs ?? [],
-          previous,
+          previous: isUnassignedWorkspace(previous) ? null : previous,
           switched: !samePath(target, previous),
           running: live?.busy === true,
           prompt: live?.busy ? live.prompt : null,

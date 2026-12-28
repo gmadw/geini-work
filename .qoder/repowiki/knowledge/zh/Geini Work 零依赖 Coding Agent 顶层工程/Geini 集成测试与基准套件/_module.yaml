@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: tests
+title: Geini 集成测试与基准套件
+scope:
+    - test/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 05ddadb5-c107-4470-a509-d3de406a4d12
+kk_ordinal: 5
+kk_cards:
+    architecture_design:
+        id: 2fb9395d-b3a5-44c3-8f3e-fb65178f344c
+        title: Geini 集成测试与基准套件
+    coding_conventions:
+        id: 28120a2d-a1a1-4fd3-95cd-bc609e730cc1
+        title: Geini 集成测试与基准套件
+    overview:
+        id: 5c0758bd-27b4-42cd-afe2-d10fc43ecd94
+        title: Geini 集成测试与基准套件
+    tech_stack:
+        id: cf90556d-e318-429e-8333-51f43c7164b9
+        title: Geini 集成测试与基准套件
+    unique_setup_and_commands:
+        id: 7fde47a6-a73d-42a9-bd4a-06a3d0c5c669
+        title: Geini 集成测试与基准套件

@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: web_frontend
+title: Geini Work 浏览器前端界面
+scope:
+    - web/
+source_files: []
+depends_on: []
+related_to:
+    - path: core_library/highlighter
+      reason: web/frontend 直接 import '../core/highlight/index.ts' 和 '../core/mermaid/index.ts' 生成代码高亮与图表 SVG，属于前端对核心库的跨边界调用。
+kk_module_id: bb02f4f9-d55e-46fd-b332-9128afa91d4f
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: f4a8608c-844a-499b-add6-8a97fbaa8bcf
+        title: Geini Work 浏览器前端界面
+    coding_conventions:
+        id: 5cadc60f-e7d6-4194-9c27-c77d0e97e265
+        title: Geini Work 浏览器前端界面
+    overview:
+        id: 9846ddcc-31f2-4222-bd1a-e11a52ffc1b4
+        title: Geini Work 浏览器前端界面
+    tech_stack:
+        id: db14350d-cd9c-4c7e-b7eb-d8c56ce712dc
+        title: Geini Work 浏览器前端界面

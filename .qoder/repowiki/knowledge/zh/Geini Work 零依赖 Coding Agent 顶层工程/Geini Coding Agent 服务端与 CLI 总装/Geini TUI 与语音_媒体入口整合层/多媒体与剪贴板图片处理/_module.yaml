@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: server_and_cli/voice_tui_media/media_clipboard
+title: 多媒体与剪贴板图片处理
+scope:
+    - src/media.ts
+    - src/clipboard.ts
+    - src/clipboard-image.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: f1b739d6-1b73-4a49-aa1f-90d890d0ff57
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: d45dfe99-c227-46d8-8e78-3a068fa15995
+        title: 多媒体与剪贴板图片处理
+    coding_conventions:
+        id: 3278b232-08ac-4fa4-a75e-9684907b8edd
+        title: 多媒体与剪贴板图片处理
+    overview:
+        id: 845b269c-9455-4793-9bfd-be84c2e779bb
+        title: 多媒体与剪贴板图片处理
+    tech_stack:
+        id: f9d16cb8-1d4d-41e2-a6fe-9e0ff3ab5fa5
+        title: 多媒体与剪贴板图片处理

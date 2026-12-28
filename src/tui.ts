@@ -11,6 +11,7 @@ import { enterAssistant, sendTurn } from './assistant.ts'
 import { lastAssistantText, transcriptText } from './transcript.ts'
 import { commandList } from './commands.ts'
 import { bindLaneWorkspace, createBranchRefresher } from './tui-branch.ts'
+import { ensureUnassignedWorkspaceDir, isUnassignedWorkspace, unassignedWorkspaceDir } from './unassigned-workspace.ts'
 import { closeSuggestions } from './tui-suggest.ts'
 import { reduceTuiKey, parseKeys } from './tui-keys.ts'
 import { createTouchController, NATIVE_SCROLL_KEYS } from './tui-touch.ts'
@@ -155,13 +156,14 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
 
   function laneInfo(lane) {
     const liveConfig = lane.config ?? config
+    const unassigned = lane.unassigned === true
     return {
       model: liveConfig.model,
       provider: liveConfig.provider ?? 'anthropic',
       mode: lane.agent?.mode ?? lane.mode,
       // 跑着的一轮用 Agent 自己的 cwd（/cd 可能刚改过），空闲标签直接用共享 workspace。
-      cwd: lane.state.busy && lane.agent ? lane.agent.cwd : lane.cwd,
-      branch: lane.branch ?? '', subDirs: lane.agent?.subDirs ?? lane.subDirs ?? [],
+      cwd: unassigned ? t('未指定项目') : lane.state.busy && lane.agent ? lane.agent.cwd : lane.cwd,
+      branch: unassigned ? '' : lane.branch ?? '', subDirs: unassigned ? [] : lane.agent?.subDirs ?? lane.subDirs ?? [],
       version: VERSION,
       progress: lane.state.progress,
       usage: lane.state.usage,
@@ -274,9 +276,9 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
   // 标签标题按工作区命名：同一工作区里的第 N 个标签叫 `工作区名 N`。
   // 序号按工作区单调递增（关掉旧标签不会把后面的标签重新编号）。
   const workspaceSeq = new Map()
-  const bindWorkspace = (lane, nextCwd) => bindLaneWorkspace(lane, nextCwd, { cwd, workspaceSeq, tabTitle })
+  const bindWorkspace = (lane, nextCwd, unassigned = false) => bindLaneWorkspace(lane, nextCwd, { cwd, workspaceSeq, tabTitle, unassigned })
 
-  function createLane({ resumeId = null, laneCwd = cwd, laneConfig = config, laneAdvisor = advisor }: any = {}) {
+  function createLane({ resumeId = null, laneCwd = cwd, laneConfig = config, laneAdvisor = advisor, laneUnassigned = false }: any = {}) {
     const state: any = createTuiState()
     state.advisor = null
     state.commands = commandList(runtime)
@@ -299,6 +301,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       messages: [],
       mode,
       cwd: laneCwd,
+      unassigned: laneUnassigned,
       branch: '', subDirs: [],
       ordinal: 0,
       agent: null,
@@ -315,7 +318,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       toolNames: new Map(),
       lastTodoCall: null,
     }
-    bindWorkspace(lane, laneCwd)
+    bindWorkspace(lane, laneCwd, laneUnassigned)
 
     lane.pace = snapshot => {
       state.progress = snapshot
@@ -443,6 +446,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
           agent.mode = lane.mode
           await agent.init()
           await applyAdvisorOption(agent, lane.advisor)
+          if (lane.unassigned) await enterAssistant(agent, { global: true })
           lane.agent = agent
           // 初始化期间被取消：新 Agent 也要立刻作废，等下一轮再重建。
           if (lane.dead) agent.abort()
@@ -463,8 +467,10 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       lane.messages = agent.messages
       lane.mode = agent.mode
       lane.session = agent.session ?? lane.session
-      lane.config = agent.config ?? lane.config; lane.subDirs = agent.subDirs ?? lane.subDirs
-      bindWorkspace(lane, agent.cwd)
+      lane.config = agent.config ?? lane.config
+      const unassigned = isUnassignedWorkspace(agent.cwd)
+      lane.subDirs = unassigned ? [] : agent.subDirs ?? lane.subDirs
+      bindWorkspace(lane, agent.cwd, unassigned)
       void lane.refreshBranch()
     }
 
@@ -676,7 +682,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
             let keepAgent = true
             if (/^\/new(?:\s|$)/.test(value)) {
               // /new 是标签级操作：document 模式会重置当前会话，旧 Agent 不能再被 capture 回来。
-              keepAgent = !(await lane.startNewSession())
+              keepAgent = !(await lane.startNewSession(value))
             } else {
               await repl.handleReplCommand(value, {
                 agent,
@@ -726,21 +732,26 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
 
     // /new：fullscreen 新开一个标签（全新会话，继承本标签的 cwd）；document 没有标签，
     // 明确提示并退回 /clear 语义：清空对话、换一个新的 Session 文件。
-    lane.startNewSession = async () => {
+    lane.startNewSession = async (raw = '') => {
+      const explicit = /^\s*unassigned\s*$/i.test(String(raw).replace(/^\/new\b/i, ''))
+      const unassigned = explicit || lane.unassigned === true
+      const targetCwd = explicit ? await ensureUnassignedWorkspaceDir() : lane.cwd
       if (fullscreen) {
-        const tab: any = openNewTab(lane)
-        tab.append(`\n· ${t('新会话 {id} · cwd {cwd}', { id: tab.session.id, cwd: tab.cwd })}\n`)
+        const tab: any = openNewTab(lane, { unassigned })
+        tab.append(`\n· ${t('新会话 {id} · cwd {cwd}', { id: tab.session.id, cwd: unassigned ? t('未指定项目') : tab.cwd })}\n`)
+        if (unassigned) tab.append(`\n[assistant] ${t('助理模式：只做编排，任务派发给项目与子 Agent。')}\n`)
         return false
       }
-      const fresh = new Session(lane.cwd)
+      const fresh = new Session(targetCwd)
       lane.session = fresh
       lane.messages = []
+      if (unassigned) bindWorkspace(lane, targetCwd, true)
       // 旧 Agent 属于旧会话；下一轮由 ensureAgent 用新 Session 重建。
       lane.agent = null
       lane.dead = false
       lane.replaceTranscript([])
       lane.append(
-        `\n· ${t('document 模式没有标签：/new 只在 --fullscreen 下新开标签；已按 /clear 语义新建会话 {id}（cwd {cwd}）', { id: fresh.id, cwd: lane.cwd })}\n`,
+        `\n· ${t('document 模式没有标签：/new 只在 --fullscreen 下新开标签；已按 /clear 语义新建会话 {id}（cwd {cwd}）', { id: fresh.id, cwd: unassigned ? t('未指定项目') : lane.cwd })}\n`,
       )
       return true
     }
@@ -951,14 +962,16 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
   }
 
   // 新标签继承创建时那个标签的 cwd 与模型（每个标签有独立工作区、Session 与 config）。
-  function openNewTab(parent) {
+  function openNewTab(parent, { unassigned = parent?.unassigned === true }: any = {}) {
     const lane: any = createLane({
-      laneCwd: parent?.cwd ?? cwd,
+      laneCwd: unassigned ? unassignedWorkspaceDir() : parent?.cwd ?? cwd,
       laneConfig: parent?.config ?? config,
       laneAdvisor: parent?.advisor ?? advisor,
+      laneUnassigned: unassigned,
     })
-    lane.branch = parent?.branch ?? ''; lane.subDirs = parent?.subDirs ?? []
-    void lane.refreshBranch()
+    lane.branch = unassigned ? '' : parent?.branch ?? ''
+    lane.subDirs = unassigned ? [] : parent?.subDirs ?? []
+    if (!unassigned) void lane.refreshBranch()
     const next = addTab(lanes, lane)
     lanes.splice(0, lanes.length, ...next.tabs)
     active = next.active

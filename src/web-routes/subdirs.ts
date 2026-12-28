@@ -5,7 +5,7 @@ import { applyWorkspaceSubDirs, sameLocalPath } from '../workspace-roots.ts'
 export function createSubDirsRoutes(api) {
   const { assertDirectory, resolveUserPath, state } = api
 
-  const payload = () => ({ ok: true, cwd: state.cwd, subDirs: state.subDirs ?? [] })
+  const payload = () => ({ ok: true, cwd: state.unassigned ? null : state.cwd, unassigned: state.unassigned === true, subDirs: state.subDirs ?? [] })
 
   return [
     {
@@ -19,6 +19,7 @@ export function createSubDirsRoutes(api) {
       method: 'POST',
       path: '/api/subdirs',
       handler: async (req, res) => {
+        if (state.unassigned === true) throw new HttpError(400, '当前还没有指定项目：先选择目录再管理子目录')
         const body = await readJson(req)
         const rawList = Array.isArray(body.paths) ? body.paths : [body.path]
         const requested = []
@@ -43,6 +44,7 @@ export function createSubDirsRoutes(api) {
       method: 'DELETE',
       path: '/api/subdirs',
       handler: async (req, res) => {
+        if (state.unassigned === true) throw new HttpError(400, '当前还没有指定项目：先选择目录再管理子目录')
         const body = await readJson(req)
         const raw = String(body.path ?? '').trim()
         if (!raw) throw new HttpError(400, 'path is required')

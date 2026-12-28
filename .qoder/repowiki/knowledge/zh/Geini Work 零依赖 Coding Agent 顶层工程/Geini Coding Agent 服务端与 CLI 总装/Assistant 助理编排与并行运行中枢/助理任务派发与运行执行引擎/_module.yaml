@@ -1,0 +1,24 @@
+schema_version: 1
+module_path: server_and_cli/assistant_orchestration/assistant_dispatch_runtime
+title: 助理任务派发与运行执行引擎
+scope:
+    - src/assistant-dispatch.ts
+    - src/assistant-run-executor.ts
+    - src/assistant-run-plans.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 96fb5369-d936-4e46-842b-ce21f713c2c9
+kk_cards:
+    architecture_design:
+        id: 66030dfb-85f7-4846-9a38-811b2b29110f
+        title: 助理任务派发与运行执行引擎
+    coding_conventions:
+        id: 7ab66429-d1fd-4cb3-894e-091a43bdcd95
+        title: 助理任务派发与运行执行引擎
+    overview:
+        id: ff2249f9-cbb5-420a-9208-39de1d700ff7
+        title: 助理任务派发与运行执行引擎
+    tech_stack:
+        id: ce8e81a2-b100-4f83-a3ac-0ca6320072ee
+        title: 助理任务派发与运行执行引擎

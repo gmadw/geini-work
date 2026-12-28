@@ -287,7 +287,10 @@ function restoreFocus(els, saved) {
   if (scope) {
     const candidates = [...scope.querySelectorAll(saved.selector)]
     const target = candidates.find(node => node.textContent === saved.text) || candidates[saved.index] || scope.querySelector('button, summary, input')
-    if (target) { target.focus({ preventScroll: true }); return }
+    if (target) {
+      target.focus({ preventScroll: true })
+      return
+    }
   }
   const runScope = els.listBox.querySelector(`[data-ws-key="${CSS.escape(saved.runKey)}"]`)
   const fallback = runScope?.querySelector('button, summary, input') || els.listBox.querySelector('button, summary, input') || els.refreshBtn

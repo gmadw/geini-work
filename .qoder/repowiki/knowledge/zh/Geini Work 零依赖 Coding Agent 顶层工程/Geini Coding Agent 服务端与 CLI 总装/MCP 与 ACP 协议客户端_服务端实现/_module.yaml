@@ -1,0 +1,30 @@
+schema_version: 1
+module_path: server_and_cli/mcp_and_acp_protocols
+title: MCP 与 ACP 协议客户端/服务端实现
+scope:
+    - src/mcp.ts
+    - src/mcp-client.ts
+    - src/mcp-client-shared.ts
+    - src/mcp-http-client.ts
+    - src/mcp-extensions.ts
+    - src/acp.ts
+    - src/acp-stdio.ts
+    - src/acp-stdio-client.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 46586366-036e-417c-ab15-f744fe16e2c9
+kk_ordinal: 4
+kk_cards:
+    architecture_design:
+        id: 689ab98a-13a8-47d3-93f5-9cdae643faa8
+        title: MCP 与 ACP 协议客户端/服务端实现
+    coding_conventions:
+        id: 29b2bac0-b8a4-4ae8-9b5b-574d6fb379b0
+        title: MCP 与 ACP 协议客户端/服务端实现
+    overview:
+        id: 094c4f2f-7345-472c-8d3e-5855119f91bb
+        title: MCP 与 ACP 协议客户端/服务端实现
+    tech_stack:
+        id: 6816a829-0d97-4fd0-9e94-d46a787e9b91
+        title: MCP 与 ACP 协议客户端/服务端实现

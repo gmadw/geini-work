@@ -1,0 +1,32 @@
+schema_version: 1
+module_path: server_and_cli/goals_sop_execution
+title: 目标续跑与 SOP 阶段编排执行
+scope:
+    - src/goal-loop.ts
+    - src/sop-runner.ts
+    - src/sop-store.ts
+    - src/sop-tool.ts
+    - src/spaces.ts
+    - src/execution.ts
+    - src/task-record.ts
+    - src/produced-files.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: core_library/assistant_runtime
+      reason: goal-loop.ts / sop-runner.ts 操作 Runs/SOP/Timeline 不可变模型，SOP 状态以纯函数式状态在 RunBoard 中落盘。
+kk_module_id: e872da1b-3023-433e-94a8-bae26587c000
+kk_ordinal: 13
+kk_cards:
+    architecture_design:
+        id: da2bb23c-8d8d-4d0f-b9de-7741a4fe1787
+        title: 目标续跑与 SOP 阶段编排执行
+    coding_conventions:
+        id: 2385ff99-09bf-4347-80f2-374ff61e880d
+        title: 目标续跑与 SOP 阶段编排执行
+    overview:
+        id: c79f6fa9-0113-456f-8535-8465107a278e
+        title: 目标续跑与 SOP 阶段编排执行
+    tech_stack:
+        id: fe14e4bb-0187-4335-bc0f-a15a920f6d11
+        title: 目标续跑与 SOP 阶段编排执行

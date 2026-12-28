@@ -29,10 +29,16 @@ export function createViewportSync({ win = window, doc = document, onChange }: a
   const schedule = () => {
     if (pending) return
     if (typeof win.requestAnimationFrame === 'function') {
-      const run = () => { pending = 0; apply() }
+      const run = () => {
+        pending = 0
+        apply()
+      }
       pending = win.requestAnimationFrame(run) || 1
     } else {
-      pending = setTimeout(() => { pending = 0; apply() }, 16) || 1
+      pending = setTimeout(() => {
+        pending = 0
+        apply()
+      }, 16) || 1
     }
   }
   win.addEventListener?.('resize', schedule)

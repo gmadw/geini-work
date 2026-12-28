@@ -142,6 +142,7 @@ const state: any = {
   modelName: '',
   thinking: 'auto',
   cwd: '',
+  unassigned: false,
   sessionId: '',
   sessionTitle: '',
   sessions: [],
@@ -578,7 +579,7 @@ const acpPanel = createAcpPanel({ api })
 const headClusters = createHeadClusters()
 
 // 顶栏工作区栏：目录按钮（打开工作区）与紧挨着的 git 分支按钮 / 新建分支浮层。
-const threadBar = createThreadBar({ api, showToast, addNote, addError, shortPath, getCwd: () => state.cwd })
+const threadBar = createThreadBar({ api, showToast, addNote, addError, shortPath, getCwd: () => state.cwd, isUnassigned: () => state.unassigned, pickWorkspace: () => openWorkspace() })
 
 // 顶栏下沿的小把手：收起后按钮留在内容顶部，点一下恢复顶栏。
 function setHeadHidden(hidden) {
@@ -1120,7 +1121,7 @@ function clearLog({ keepProgress = false }: any = {}) {
 }
 
 function showIntro() {
-  els.introCwd.textContent = state.cwd || '—'
+  els.introCwd.textContent = state.unassigned ? '未指定项目' : state.cwd || '—'
   els.log.append(els.intro)
   els.intro.hidden = false
   workspaceDirs?.paint()
@@ -1343,8 +1344,10 @@ async function newChat() {
   resumeEpoch.invalidate()
   detachStream()
   try {
-    const result = await api('/api/clear', { method: 'POST', body: {} })
+    const result = await api('/api/clear', { method: 'POST', body: { unassigned: true } })
     state.sessionId = result.sessionId ?? ''
+    state.cwd = result.cwd ?? ''
+    state.unassigned = result.unassigned === true
     state.sessionTitle = ''
     state.lastAnswer = ''
     markTask(state.sessionId, false)
@@ -1352,7 +1355,7 @@ async function newChat() {
     clearAttachments()
     clearLog()
     showIntro()
-    await refreshSessions()
+    await refreshState()
     els.input.focus()
     closeOverlays()
     if (detached) showToast('原任务已在后台继续，可从左侧会话栏切回')
@@ -1372,12 +1375,14 @@ async function resume(id) {
   try {
     const result = await api('/api/resume', { method: 'POST', body: { id } })
     if (!resumeEpoch.isCurrent(ticket)) return
-    const moved = result.switched === true && result.cwd
+    const moved = result.switched === true && (result.cwd || result.unassigned)
     setReadOnly(false)
     state.sessionId = result.sessionId ?? id
     state.sessionTitle = ''
     state.lastAnswer = ''
     if (result.cwd) state.cwd = result.cwd
+    state.unassigned = result.unassigned === true
+    if (!result.cwd && state.unassigned) state.cwd = ''
     if (Array.isArray(result.workspaces)) absorbHistory(result)
     if (result.running) {
       // 这一轮开始前的历史 + 用户那句话，然后重放服务端缓冲的事件。
@@ -1400,11 +1405,11 @@ async function resume(id) {
     }
     // /api/resume 返回的是这个会话当前的整份产出清单，按全量合并才不会留下陈旧条目。
     sidePanel.mergeFiles(result.files, { full: true })
-    if (result.cwd) await refreshState()
+    if (result.cwd || result.unassigned) await refreshState()
     else paintSessions()
     if (!resumeEpoch.isCurrent(ticket)) return
     closeOverlays()
-    if (moved) showToast(`已切换到会话原工作区：${shortPath(result.cwd)}`)
+    if (moved) showToast(result.unassigned ? '已切换到未指定项目会话' : `已切换到会话原工作区：${shortPath(result.cwd)}`)
     else if (result.running) showToast('这个任务还在后台运行，已接入实时输出')
   } catch (error) {
     addError(`恢复会话失败：${error.message}`)
@@ -1460,7 +1465,10 @@ async function consumeTaskStream(task, body, controller, { allowRecover = true }
             const completed = await consumeTaskStream(task, response.body, controller, { allowRecover: false })
             if (!completed) throw new Error('stream closed before done')
           },
-          finishView: () => { finishTaskView(task); void reloadSession(task.id) },
+          finishView: () => {
+            finishTaskView(task)
+            void reloadSession(task.id)
+          },
           onExhausted: () => addError(`连接中断且自动重连失败：${streamError?.message ?? '网络异常'}，请稍后重试`),
         })
       }
@@ -1541,7 +1549,7 @@ async function reloadSession(id) {
     if (result.sessionId !== state.sessionId || result.running) return
     renderMessages(result.messages ?? [], { timeline: result.timeline ?? [], produced: result.produced, turns: result.turns })
     markTask(id, false)
-    if (result.cwd) await refreshState()
+    if (result.cwd || result.unassigned) await refreshState()
   } catch (error) {
     addError(`重新载入会话失败：${error.message}`)
   }
@@ -2033,21 +2041,23 @@ async function answerPermission(answer) {
 }
 
 function setFacts(info) {
-  if (info.cwd && info.cwd !== state.cwd) {
+  const unassigned = info.unassigned === true
+  if ((info.cwd || unassigned) && (info.cwd !== state.cwd || unassigned !== state.unassigned)) {
     state.folderPath = ''
     state.folderRoots = false
     state.folderListing = null
     state.folderScan = null
   }
-  state.cwd = info.cwd ?? ''
+  state.unassigned = unassigned
+  state.cwd = unassigned ? '' : info.cwd ?? ''
   if (Array.isArray(info.subDirs)) state.subDirs = info.subDirs
   state.sessionId = info.sessionId ?? state.sessionId
-  threadBar.paintPath(state.cwd || '工作目录未知', { actionable: Boolean(state.cwd) })
-  threadBar.paintBranch(info.branch)
-  els.introCwd.textContent = state.cwd || '—'
+  threadBar.paintPath(unassigned ? '未指定项目' : state.cwd || '工作目录未知', { actionable: unassigned || Boolean(state.cwd) })
+  threadBar.paintBranch(unassigned ? null : info.branch)
+  els.introCwd.textContent = unassigned ? '未指定项目' : state.cwd || '—'
   els.workspaceLabel.textContent = shortPath(state.cwd) || '新建工作区'
   els.workspaceLabel.parentElement.title = state.cwd ? `点击新建工作区 · ${state.cwd}` : '点击新建工作区'
-  els.panel.setAttribute('aria-label', `产出与扩展 · ${state.cwd || '未知目录'}`)
+  els.panel.setAttribute('aria-label', `产出与扩展 · ${unassigned ? '未指定项目' : state.cwd || '未知目录'}`)
   workspaceDirs?.paint()
 }
 
@@ -2107,6 +2117,7 @@ function repaintLanguageDependents() {
   localizeDom(document.body)
   if (workspaceDialog?.isOpen()) workspaceDialog.paintLabels()
   workspaceDirs?.paint()
+  paintSessions()
 }
 
 async function setInterfaceLanguage(value) {
@@ -3964,7 +3975,7 @@ async function runCommand(raw) {
       return
     case 'cd':
       if (!arg) {
-        addNote({ title: '当前工作目录', lines: [{ key: state.cwd || '—', value: '输入 /cd <目录> 切换' }] })
+        addNote({ title: '当前工作目录', lines: [{ key: state.unassigned ? '未指定项目' : state.cwd || '—', value: '输入 /cd <目录> 切换' }] })
         return
       }
       await changeDirectory(arg, { keep: true })
@@ -4331,6 +4342,7 @@ async function changeDirectory(path, { keep = false, subDirs }: any = {}) {
   try {
     const body: any = subDirs === undefined ? { path, keep } : { path, keep, subDirs }
     const result = await api('/api/cwd', { method: 'POST', body })
+    state.unassigned = result.unassigned === true
     state.cwd = result.cwd ?? state.cwd
     if (Array.isArray(result.subDirs)) state.subDirs = result.subDirs
     state.sessions = result.sessions ?? state.sessions
@@ -4409,14 +4421,14 @@ async function viewArchived(id) {
       title: '归档记录 · 只读',
       lines: [
         { key: '会话', value: record.title || id },
-        { key: '工作区', value: record.cwd || '未知' },
+        { key: '工作区', value: record.unassigned ? '未指定项目' : record.cwd || '未知' },
         { key: '说明', value: '完整对话仍保留在本地，可恢复后再继续交互。' },
       ],
     }))
     sidePanel.mergeFiles(record.files, { full: true })
     state.sessionTitle = `归档 · ${record.title || id}`
     els.sessionTitle.textContent = state.sessionTitle
-    threadBar.paintPath(record.cwd || '工作区未知', { actionable: false })
+    threadBar.paintPath(record.unassigned ? '未指定项目' : record.cwd || '工作区未知', { actionable: false })
     paintSessions()
   } catch (error) {
     addError(`读取归档记录失败：${error.message}`)
@@ -4427,7 +4439,7 @@ async function applyHistoryResult(result, activeBefore = false) {
   const rotated = activeBefore || result.affectsCurrent === true
     || (result.sessionId && result.sessionId !== state.sessionId)
   if (rotated) detachStream()
-  if (result.cwd) state.cwd = result.cwd
+  if (result.unassigned) { state.unassigned = true; state.cwd = '' } else if (result.cwd) { state.unassigned = false; state.cwd = result.cwd }
   if (result.sessionId) state.sessionId = result.sessionId
   absorbHistory(result)
   if (rotated) {
@@ -4436,7 +4448,7 @@ async function applyHistoryResult(result, activeBefore = false) {
     clearLog()
     showIntro()
     state.sessionTitle = ''
-    if (result.cwd) await refreshState()
+    if (result.cwd || result.unassigned) await refreshState()
   }
   paintSessions()
 }
@@ -4554,7 +4566,10 @@ els.assistantAutonomy?.addEventListener('click', () => toggleAssistantAutonomy()
 // 点开 ACP 或模型设置会弹出一张全屏面板，组里的列表顺手收起。
 els.acp?.addEventListener('click', () => headClusters.closeAll())
 els.model?.addEventListener('click', () => headClusters.closeAll())
-els.themeToggle.addEventListener('click', () => { flipTheme(els.themeToggle); refreshMermaidTheme() })
+els.themeToggle.addEventListener('click', () => {
+  flipTheme(els.themeToggle)
+  refreshMermaidTheme()
+})
 els.panelToggle.addEventListener('click', () => togglePanel())
 els.panelClose.addEventListener('click', () => togglePanel(false))
 els.timelineOpen.addEventListener('click', () => {

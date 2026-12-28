@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: core_library/highlighter
+title: 零依赖语法高亮扫描器
+scope:
+    - core/highlight/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: c912f42b-5332-4b84-abf1-9f2ef9e8b5eb
+kk_ordinal: 6
+kk_cards:
+    architecture_design:
+        id: 9829b54e-05f3-4aba-b13e-4845ead29a58
+        title: 零依赖语法高亮扫描器
+    coding_conventions:
+        id: 5b3b585e-dee8-4460-b9eb-8a3ecf34fbc8
+        title: 零依赖语法高亮扫描器
+    overview:
+        id: aeb57bdb-f1b3-4dee-bbe8-bb9e8b6a2edd
+        title: 零依赖语法高亮扫描器
+    tech_stack:
+        id: c5032749-a99e-4f5d-bf0f-71fa1f5523ee
+        title: 零依赖语法高亮扫描器

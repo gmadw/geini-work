@@ -9,7 +9,9 @@ import { displayToolPath, loadWorkspaceSubDirs, saveWorkspaceSubDirs, syncRunnin
 import { addRecallRoot, browseRecall, injectRecall, readRecall, recallRootInfo, recallRoots, recentRecall, removeRecallRoot } from '../recall-source.ts'
 import { Session } from '../session.ts'
 import { mkdir, open, readFile, stat, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import path from 'node:path'
+import { isUnassignedWorkspace, prepareWorkspaceState, publicCwd } from '../unassigned-workspace.ts'
 
 export function createWorkspaceRoutes(api) {
   const {
@@ -24,10 +26,10 @@ export function createWorkspaceRoutes(api) {
       method: 'GET',
       path: '/api/fs',
       handler: async (req, res, url, method) => {
-        const target = resolveUserPath(state.cwd, url.searchParams.get('path') ?? '')
+        const target = resolveUserPath(state.unassigned ? homedir() : state.cwd, url.searchParams.get('path') ?? '')
         // 会话目录常在 .geini 这类点开头目录里：根目录选择器显式要显示它们。
         const dots = url.searchParams.get('dots') === '1'
-        sendJson(res, 200, { ...(await directoryListing(target, { dots })), cwd: state.cwd })
+        sendJson(res, 200, { ...(await directoryListing(target, { dots })), cwd: publicCwd(state) })
         return
       },
     },
@@ -200,6 +202,7 @@ export function createWorkspaceRoutes(api) {
       method: 'POST',
       path: '/api/open-workspace',
       handler: async (req, res, url, method) => {
+        if (state.unassigned === true) throw new HttpError(400, '当前还没有指定项目：请先选择项目目录')
         sendJson(res, 200, await openWorkspaceFolder(state.cwd))
         return
       },
@@ -298,16 +301,15 @@ export function createWorkspaceRoutes(api) {
         const body = await readJson(req)
         const raw = String(body.path ?? '').trim()
         if (!raw) throw new HttpError(400, 'path is required')
-        const target = resolveUserPath(state.cwd, raw)
+        const target = resolveUserPath(state.unassigned ? homedir() : state.cwd, raw)
         await assertDirectory(target)
         const wantsSubDirs = body.subDirs !== undefined && body.subDirs !== null
         const nextSubDirs = wantsSubDirs
           ? await validateSubDirs(target, body.subDirs, assertDirectory)
           : await loadWorkspaceSubDirs(target)
         const previous = state.cwd
-        const keep = body.keep === true
-        state.cwd = target
-        state.subDirs = nextSubDirs
+        const keep = body.keep === true && state.unassigned !== true
+        const { unassigned } = await prepareWorkspaceState(state, target, { subDirs: nextSubDirs })
         if (wantsSubDirs) await saveWorkspaceSubDirs(target, nextSubDirs)
         await syncRunningSubDirs(state, target, nextSubDirs)
         if (!keep) {
@@ -324,9 +326,10 @@ export function createWorkspaceRoutes(api) {
         }
         sendJson(res, 200, {
           ok: true,
-          cwd: target,
+          cwd: unassigned ? null : target,
+          unassigned,
           subDirs: nextSubDirs,
-          previous,
+          previous: isUnassignedWorkspace(previous) ? null : previous,
           keep,
           sessionId: state.session.id,
           sessionDir: state.session.dir,

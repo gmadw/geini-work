@@ -1,5 +1,6 @@
 import { renderProse, relativeTime, toolLabel, formatCost, formatRate, stampTime } from './format.ts'
 import { copyText } from './clipboard.ts'
+import { translateWebText } from './i18n.ts'
 
 export { toolLabel }
 
@@ -501,7 +502,7 @@ function workspaceNode(group, { activeId, collapsed, filter, searchCollapsed = n
   if (!isClosed) caret.classList.add('is-open')
   const name = document.createElement('span')
   name.className = 'workspace-name'
-  name.textContent = group.name || '(未知工作区)'
+  name.textContent = group.unassigned ? translateWebText(group.name || '未指定项目') : group.name || '(未知工作区)'
   const count = document.createElement('span')
   count.className = 'workspace-count'
   count.textContent = String(group.sessions.length + (filter ? 0 : (group.archivedCount ?? 0)))
@@ -522,7 +523,7 @@ function workspaceNode(group, { activeId, collapsed, filter, searchCollapsed = n
     )
   }
   head.append(actions)
-  head.title = group.path || '工作区路径已不可读取'
+  head.title = group.unassigned ? translateWebText(group.name || '未指定项目') : group.path || '工作区路径已不可读取'
   node.append(head)
 
   if (!isClosed) {

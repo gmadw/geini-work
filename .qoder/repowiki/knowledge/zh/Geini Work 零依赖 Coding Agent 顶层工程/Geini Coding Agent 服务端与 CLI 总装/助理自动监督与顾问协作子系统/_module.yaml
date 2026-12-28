@@ -1,0 +1,33 @@
+schema_version: 1
+module_path: server_and_cli/supervision_system
+title: 助理自动监督与顾问协作子系统
+scope:
+    - src/supervision-act.ts
+    - src/supervision-evidence.ts
+    - src/supervision-inbox.ts
+    - src/supervision-loop.ts
+    - src/supervision-review.ts
+    - src/supervision-scan.ts
+    - src/supervision-store-read.ts
+    - src/advisor.ts
+    - src/advisor-evidence.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: server_and_cli/assistant_orchestration/assistant_dispatch_runtime
+      reason: assistant-run-executor.ts 在任务执行期间调用 supervision-evidence 收集证据并触发多轮自动整改，构成辅助运行与监督的跨模块协作。
+kk_module_id: 76e7248d-15c8-421f-a4b1-13d3a6eb18f0
+kk_ordinal: 12
+kk_cards:
+    architecture_design:
+        id: c079c589-cd52-4e74-ae6d-920c9050e383
+        title: 助理自动监督与顾问协作子系统
+    coding_conventions:
+        id: 41b11f2c-60c3-4776-9931-8a1ce2b66b6f
+        title: 助理自动监督与顾问协作子系统
+    overview:
+        id: f8c52ea5-2d24-49fd-8b18-2fc334bdb69a
+        title: 助理自动监督与顾问协作子系统
+    tech_stack:
+        id: c0820b3d-c273-4313-8ea6-7983ad6a2c27
+        title: 助理自动监督与顾问协作子系统

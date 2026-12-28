@@ -22,6 +22,7 @@ import { startInteractiveCron } from './cron-host.ts'
 import { goalSummary } from '../core/goal.ts'
 import { getLanguage, parseLanguage, setLanguage, t } from '../core/i18n.ts'
 import { createReplInterrupter, respawnReplAgent } from './repl-interrupt.ts'
+import { cdBaseDirectory, enterUnassignedSession, refreshAssistantAfterCd, unassignedAssistantHint, workspaceDisplayLabel } from './unassigned-session.ts'
 
 const PROMPT = '\n\x1b[1m>\x1b[0m '
 
@@ -316,8 +317,16 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         value = picked
       }
       const mode = resolveArgument('mode', value)
-      if (!MODES.includes(mode)) { output(`Mode must be one of: ${MODES.join(', ')}`); return false }
-      try { applyHostModeChange(agent, mode) } catch (error) { output(error.message); return false }
+      if (!MODES.includes(mode)) {
+        output(`Mode must be one of: ${MODES.join(', ')}`)
+        return false
+      }
+      try {
+        applyHostModeChange(agent, mode)
+      } catch (error) {
+        output(error.message)
+        return false
+      }
       output(`Mode set to ${mode} (${MODE_HELP[mode] ?? ''})`)
       return false
     }
@@ -539,12 +548,12 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
     case 'cd': {
       if (!arg) {
         const suffix = agent.ctx.worktree ? ` (worktree ${agent.ctx.worktree.name})` : ''
-        output(`cwd: ${agent.cwd}${suffix}${await branchSuffix(agent.cwd)}`)
+        output(`cwd: ${workspaceDisplayLabel(agent.cwd)}${suffix}${await branchSuffix(agent.cwd)}`)
         return false
       }
       let dir
       try {
-        dir = resolveDirectory(agent.cwd, arg)
+        dir = resolveDirectory(cdBaseDirectory(agent.cwd), arg)
       } catch (error) {
         output(`cd: ${error.message}`)
         return false
@@ -565,6 +574,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         output(`cd: ${error.message}`)
         return false
       }
+      await refreshAssistantAfterCd(agent, previous)
       // 工作区模型记忆：离开前先记住旧工作区当前用的模型，进入新工作区再取回
       // 它上次用的模型。记忆失败不能回滚目录切换，只提示并保留当前模型。
       let applied = null
@@ -755,7 +765,8 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
 
       const { activeEntries, loadProjectMemory, loadGlobalMemory } = await import('./memory.ts')
       // 失效条目不再展示（仍留在文件里，history 可查）
-      const project = activeEntries(await loadProjectMemory(agent.cwd)); const global = activeEntries(await loadGlobalMemory())
+      const project = activeEntries(await loadProjectMemory(agent.cwd))
+      const global = activeEntries(await loadGlobalMemory())
       if (project.length === 0 && global.length === 0) {
         output('(no memory entries)')
         return false
@@ -979,6 +990,14 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       output('Conversation cleared.')
       return false
 
+    case 'new': {
+      const wanted = arg.trim().toLowerCase()
+      if (wanted !== 'unassigned') { output(t('用法：/new unassigned（不指定项目新建助理会话）')); return false }
+      const session = await enterUnassignedSession(agent, { onWorkspaceSwitch })
+      output(t('已新建未指定项目会话：{id}', { id: session.id }))
+      return false
+    }
+
     case 'advisor': {
       const wanted = arg.trim()
       const verb = wanted.split(/\s+/, 1)[0]?.toLowerCase()
@@ -1035,6 +1054,8 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
 
     case 'assistant': {
       const wanted = arg.trim().toLowerCase()
+      const locked = unassignedAssistantHint(agent, wanted)
+      if (locked) { output(locked); return false }
       if (wanted.startsWith('auto')) {
         if (!['auto on', 'auto off'].includes(wanted)) {
           output(t('用法：/assistant auto on|off（只委托方案选择与安全审查，不提升工具权限）'))
@@ -1190,11 +1211,15 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         return false
       }
 
-      if (target !== agent.cwd) { await agent.ctx.setCwd(target); await agent.setSubDirs(await loadWorkspaceSubDirs(target)) }
-      agent.session = new Session(target, { id });
-agent.artifactsDir = agent.session.artifactsDir;
-agent.ctx.artifactsDir = agent.artifactsDir
-      agent.goal = ''; agent.goalRestatedAt = 0
+      if (target !== agent.cwd) {
+        await agent.ctx.setCwd(target)
+        await agent.setSubDirs(await loadWorkspaceSubDirs(target))
+      }
+      agent.session = new Session(target, { id })
+      agent.artifactsDir = agent.session.artifactsDir
+      agent.ctx.artifactsDir = agent.artifactsDir
+      agent.goal = ''
+      agent.goalRestatedAt = 0
       agent.restoreMessages(messages)
       if (onResume) onResume(agent.session, messages)
       output(`Resumed session ${id} (${messages.length} messages)`)

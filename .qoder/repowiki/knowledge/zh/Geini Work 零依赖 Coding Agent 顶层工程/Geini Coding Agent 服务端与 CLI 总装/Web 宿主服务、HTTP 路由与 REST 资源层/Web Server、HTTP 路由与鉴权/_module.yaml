@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: server_and_cli/web_server_and_routes/server_and_core
+title: Web Server、HTTP 路由与鉴权
+scope:
+    - src/web-server.ts
+    - src/web-router.ts
+    - src/web-auth.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: web_frontend
+      reason: 浏览器端通过 /api/* 及 /api/events SSE 调用 web-server.ts 注册的路由（含 Bearer Token 鉴权），形成前端↔后端的跨边界 REST/SSE 依赖。
+kk_module_id: 8eaa9cbd-3b4b-4f8e-8367-c965b9ebee88
+kk_cards:
+    architecture_design:
+        id: aa42f4c5-d766-469c-8774-386def791f10
+        title: Web Server、HTTP 路由与鉴权
+    coding_conventions:
+        id: 6414c904-6b8a-4b70-a435-d2a92105a316
+        title: Web Server、HTTP 路由与鉴权
+    overview:
+        id: 73e0b7de-046e-403f-b7f9-a781abb98873
+        title: Web Server、HTTP 路由与鉴权
+    tech_stack:
+        id: 268e0e2c-f7ff-4d94-b7c1-361850264586
+        title: Web Server、HTTP 路由与鉴权

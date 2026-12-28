@@ -33,7 +33,7 @@ export function mcpTrustButton(server, api, onChanged) {
       : '未采信该服务器的 readOnlyHint（点击开启信任，写入 mcp.json）'
   }
   applyState()
-  button.textContent = '只读信任'
+  button.textContent = '信任'
 
   button.addEventListener('click', async event => {
     event.stopPropagation()

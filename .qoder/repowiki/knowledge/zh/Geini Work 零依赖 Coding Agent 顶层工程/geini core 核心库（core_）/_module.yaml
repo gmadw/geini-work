@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: core_library
+title: geini core 核心库（core/）
+scope:
+    - core/
+source_files: []
+depends_on: []
+related_to:
+    - path: server_and_cli/voice_tui_media/voice_capture_playback
+      reason: voice.ts / voice-player.ts 调用 core/voice.ts 封装 ASR/TTS；TTY 宿主通过 runTui 挂载语音播放，与 REPL 协作完成语音录制与朗读。
+kk_module_id: 92dbe109-4fac-402e-a7e4-4b1b6add5562
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: 1a811683-1d61-433e-be0a-e8a18fdb2900
+        title: geini core 核心库（core/）
+    coding_conventions:
+        id: b248195d-ed29-4cb0-9cbc-81ef0956c9b7
+        title: geini core 核心库（core/）
+    overview:
+        id: a9b6e654-8ebb-4f26-a6c0-5691d38dc6d6
+        title: geini core 核心库（core/）
+    tech_stack:
+        id: 627290be-7133-47a5-8886-f0ea08e1a897
+        title: geini core 核心库（core/）

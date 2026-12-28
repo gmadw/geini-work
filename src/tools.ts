@@ -225,11 +225,15 @@ export function buildBashCommand(command, { cwd, shell: requestedShell = 'auto',
   const exec = execution ?? { backend: 'local', available: true }
   const remote = exec.backend === 'docker'
     ? { command: 'docker', args: dockerArgv({ command, cwd, network: exec.network ?? sandbox?.network ?? 'host' }, exec.docker) }
-    : exec.backend === 'ssh' ? { command: 'ssh', args: sshArgv({ command, target: exec.ssh.target, port: exec.ssh.port, workdir: exec.ssh.workdir || '' }) } : null
+    : exec.backend === 'ssh'
+      ? { command: 'ssh', args: sshArgv({ command, target: exec.ssh.target, port: exec.ssh.port, workdir: exec.ssh.workdir || '' }) }
+      : null
   const shell = selectShell(command, { requested: requestedShell })
   // 沙箱只包"真的要走 shell"的那条路径；远端后端自带容器/远端 shell，不再叠本地沙箱。
   if (remote) return { ...remote, detached: false, sandboxed: false }
-  return shell.kind === 'cmd' ? { command: normalizeShellCommand(command), args: null, detached: false, sandboxed: false } : wrapWithSandbox({ command: shell.command, args: ['-c', command], cwd, detached: shell.kind === 'posix' }, sandbox)
+  return shell.kind === 'cmd'
+    ? { command: normalizeShellCommand(command), args: null, detached: false, sandboxed: false }
+    : wrapWithSandbox({ command: shell.command, args: ['-c', command], cwd, detached: shell.kind === 'posix' }, sandbox)
 }
 
 function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowBackground = false, sandbox = null, execution = null }) {
@@ -340,7 +344,8 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
 
 async function bashTool(input, ctx) {
   // 工具层兜底：不经过 Agent.runTool 的直接调用（子代理、脚本、测试）同样不能绕过 require 或不可用的执行后端。
-  const preflight = bashPreflight(ctx?.config, ctx?.sandbox, ctx?.execution, 'Bash'); if (preflight) return preflight.reason
+  const preflight = bashPreflight(ctx?.config, ctx?.sandbox, ctx?.execution, 'Bash')
+  if (preflight) return preflight.reason
   const deadline = Number(ctx.deadline) || 0
   const remaining = deadline > 0 ? deadline - Date.now() : null
   if (remaining !== null && remaining <= 0) throw new Error('本轮墙钟预算已用尽，不再启动新的 Bash 命令')

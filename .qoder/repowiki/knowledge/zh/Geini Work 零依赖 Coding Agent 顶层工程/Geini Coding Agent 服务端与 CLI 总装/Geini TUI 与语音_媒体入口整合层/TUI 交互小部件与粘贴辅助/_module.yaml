@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: server_and_cli/voice_tui_media/tui_widgets
+title: TUI 交互小部件与粘贴辅助
+scope:
+    - src/tui-keys.ts
+    - src/tui-paste.ts
+    - src/tui-select.ts
+    - src/tui-suggest.ts
+    - src/tui-tabs.ts
+    - src/tui-width.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 9fca9454-2051-429d-8c9e-c007553cb6f7
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: df6d57ca-f0f3-45d1-9b6d-fd97e046a474
+        title: TUI 交互小部件与粘贴辅助
+    coding_conventions:
+        id: a2543f63-6cce-4c44-8276-ee2da5b60da1
+        title: TUI 交互小部件与粘贴辅助
+    overview:
+        id: 598f0c20-cec3-46fc-940c-0bc00feaa4dc
+        title: TUI 交互小部件与粘贴辅助
+    tech_stack:
+        id: e847707d-e7a0-499f-b789-67b75e35bb7c
+        title: TUI 交互小部件与粘贴辅助

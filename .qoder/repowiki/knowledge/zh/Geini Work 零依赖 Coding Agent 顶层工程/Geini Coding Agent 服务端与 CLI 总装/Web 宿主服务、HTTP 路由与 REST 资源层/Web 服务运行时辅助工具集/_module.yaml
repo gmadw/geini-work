@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: server_and_cli/web_server_and_routes/runtime_helpers
+title: Web 服务运行时辅助工具集
+scope:
+    - src/sse.ts
+    - src/http-utils.ts
+    - src/api-url.ts
+    - src/browser.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 01d2e26f-7444-42ef-a9d5-7603a3e70125
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: 62e62e5b-4e1d-4bcd-bf8e-134c8c542c8b
+        title: Web 服务运行时辅助工具集
+    coding_conventions:
+        id: dc635686-471f-4ef0-9f9b-bd37fdd69817
+        title: Web 服务运行时辅助工具集
+    overview:
+        id: 9ea5ab8c-d816-4aa1-a6ba-25521c95b1d8
+        title: Web 服务运行时辅助工具集
+    tech_stack:
+        id: d371268a-d940-4ae9-a0a1-61615e1eed35
+        title: Web 服务运行时辅助工具集

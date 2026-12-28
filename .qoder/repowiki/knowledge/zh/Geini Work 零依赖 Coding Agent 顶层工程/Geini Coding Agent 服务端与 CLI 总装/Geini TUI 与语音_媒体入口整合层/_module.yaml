@@ -1,0 +1,36 @@
+schema_version: 1
+module_path: server_and_cli/voice_tui_media
+title: Geini TUI 与语音/媒体入口整合层
+scope:
+    - src/voice.ts
+    - src/voice-player.ts
+    - src/voice-proc.ts
+    - src/voice-recorder.ts
+    - src/tui.ts
+    - src/tui-branch.ts
+    - src/tui-keys.ts
+    - src/tui-paste.ts
+    - src/tui-render.ts
+    - src/tui-select.ts
+    - src/tui-suggest.ts
+    - src/tui-tabs.ts
+    - src/tui-width.ts
+    - src/repl-voice.ts
+    - src/media.ts
+    - src/clipboard.ts
+    - src/clipboard-image.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: d6e3102c-ddd3-4295-8a87-d02e570509b1
+kk_ordinal: 9
+kk_cards:
+    architecture_design:
+        id: 3f8ac35b-eefa-4e5a-8181-51068ecc8a24
+        title: Geini TUI 与语音/媒体入口整合层
+    coding_conventions:
+        id: 1b57730b-f409-468f-9bef-04fb9c67ab6b
+        title: Geini TUI 与语音/媒体入口整合层
+    overview:
+        id: 67cdd9ff-09b7-401d-a059-f379d129ad16
+        title: Geini TUI 与语音/媒体入口整合层

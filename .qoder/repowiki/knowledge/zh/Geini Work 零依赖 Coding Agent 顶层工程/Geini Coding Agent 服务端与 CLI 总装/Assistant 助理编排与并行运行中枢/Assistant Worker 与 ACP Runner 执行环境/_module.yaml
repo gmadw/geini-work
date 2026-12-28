@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: server_and_cli/assistant_orchestration/assistant_worker_runtime
+title: Assistant Worker 与 ACP Runner 执行环境
+scope:
+    - src/assistant-worker.ts
+    - src/assistant-worker-runtime.ts
+    - src/acp-runners.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 8e4ca7c2-56cf-45c4-b813-927bfe75664c
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: 34c31a38-ae89-4ab2-8562-55f3234f9e23
+        title: Assistant Worker 与 ACP Runner 执行环境
+    coding_conventions:
+        id: b4b69118-44fb-4760-9d16-73de1df3667c
+        title: Assistant Worker 与 ACP Runner 执行环境
+    overview:
+        id: 4e9d6fac-5410-4b89-9d65-fd8de6118171
+        title: Assistant Worker 与 ACP Runner 执行环境
+    tech_stack:
+        id: b82fafcb-d1f7-4d4f-861e-883a3bad4f48
+        title: Assistant Worker 与 ACP Runner 执行环境

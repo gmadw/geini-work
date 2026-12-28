@@ -1,0 +1,36 @@
+schema_version: 1
+module_path: server_and_cli/hooks_history_transcript
+title: Hook 执行、会话历史与转录辅助
+scope:
+    - src/hooks.ts
+    - src/builtin-hooks.ts
+    - src/history.ts
+    - src/transcript.ts
+    - src/artifacts.ts
+    - src/compact.ts
+    - src/system-prompt.ts
+    - src/ts-strip.ts
+    - src/verify.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: server_and_cli/session_workspace/session_storage
+      reason: repl.ts 通过 Session 类读写事件流并 append checkpoint；web-routes/sessions.ts、workspace.ts、tasks.ts 均 import Session 做状态读取。
+kk_module_id: dcc9eb0d-069c-4302-9ece-dc7c71e87430
+kk_ordinal: 15
+kk_cards:
+    architecture_design:
+        id: d3b9f9b8-7ad0-4ac5-8bb8-34cca1913717
+        title: Hook 执行、会话历史与转录辅助
+    coding_conventions:
+        id: e12abdca-1dce-4445-92a7-9bd3bfa7f5f8
+        title: Hook 执行、会话历史与转录辅助
+    overview:
+        id: 1de1b8f5-c0be-4b6f-a19d-7eb755a507d8
+        title: Hook 执行、会话历史与转录辅助
+    tech_stack:
+        id: 93d4ebcb-b403-4ac2-8353-763ac6b996e3
+        title: Hook 执行、会话历史与转录辅助
+    unique_setup_and_commands:
+        id: 8e82b60c-fad5-4025-b60a-d87fdfa3efe2
+        title: Hook 执行、会话历史与转录辅助

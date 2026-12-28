@@ -1,0 +1,23 @@
+schema_version: 1
+module_path: core_library/tui_framework
+title: TUI 终端界面渲染框架
+scope:
+    - core/tui/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 73d896e2-eb5d-45dc-aefd-cb007d334f90
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: 042ea96c-0409-4580-b076-48b53fefcd70
+        title: TUI 终端界面渲染框架
+    coding_conventions:
+        id: 5b79d404-070d-4b46-9d7c-0cbe93e6f0c6
+        title: TUI 终端界面渲染框架
+    overview:
+        id: 6dedcf03-31a2-4c82-8d2a-ab47e5ab7606
+        title: TUI 终端界面渲染框架
+    tech_stack:
+        id: ff013af9-0bea-4a4b-942a-de7ef3e00768
+        title: TUI 终端界面渲染框架

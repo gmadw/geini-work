@@ -1,0 +1,29 @@
+schema_version: 1
+module_path: server_and_cli/memory_and_insights/user_profile
+title: 用户画像与使用习惯档案生成
+scope:
+    - src/user-profile.ts
+    - src/user-profile-facts.ts
+    - src/user-profile-recent.ts
+    - src/user-profile-usage.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: b77c35f7-f09c-42e8-8bc2-fa06eedfabb3
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: 0d743262-26b8-4f44-97fc-8340a368feb6
+        title: 用户画像与使用习惯档案生成
+    coding_conventions:
+        id: 81153751-fdb1-4b5c-bce2-63580126bff1
+        title: 用户画像与使用习惯档案生成
+    overview:
+        id: cabdaebf-dbb0-4378-a392-f4ca7ac640ae
+        title: 用户画像与使用习惯档案生成
+    tech_stack:
+        id: 585bcea8-e961-40e9-8950-1207c9b1eb99
+        title: 用户画像与使用习惯档案生成
+    unique_setup_and_commands:
+        id: 42b06981-40e4-4057-b976-9e58b9a4ae33
+        title: 用户画像与使用习惯档案生成

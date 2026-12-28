@@ -121,6 +121,14 @@ registerPhrases({
   '已取消（仅影响当前标签）': 'Cancelled (this tab only)',
   '助理模式：只做编排，任务派发给项目与子 Agent。':
     'Assistant mode: orchestration only; tasks are dispatched to projects and sub-agents.',
+  '未指定项目': 'No project specified',
+  '未指定项目 · 点击选择目录': 'No project specified · Click to choose a directory',
+  '新建未指定项目会话': 'New session without a project',
+  '未指定项目的会话固定使用助理模式；先用 /cd <目录> 选择项目':
+    'Sessions without a project always use assistant mode; run /cd <dir> to choose a project first',
+  '用法：/new unassigned（不指定项目新建助理会话）':
+    'Usage: /new unassigned (start an assistant session without a project)',
+  '已新建未指定项目会话：{id}': 'Started an unassigned-project session: {id}',
   '模型已切换，但记录工作区默认模型失败：{error}':
     'Model switched, but recording the workspace default model failed: {error}',
   '朗读失败：{error}': 'Read-aloud failed: {error}',

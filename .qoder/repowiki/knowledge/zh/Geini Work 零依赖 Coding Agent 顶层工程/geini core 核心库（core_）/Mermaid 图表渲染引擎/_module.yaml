@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: core_library/mermaid_renderer
+title: Mermaid 图表渲染引擎
+scope:
+    - core/mermaid/
+source_files: []
+depends_on: []
+related_to:
+    - path: web_frontend
+      reason: web/mermaid.ts 直接导入 '../core/mermaid/index.ts' 与 palette.ts 渲染 Mermaid/Mindmap 图表到 HTML/SVG/PNG。
+kk_module_id: 726fef8f-e55c-40fa-8e9d-8a3236468971
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: cdf785aa-68f6-4db2-8ee7-0b0ceb7d4d1e
+        title: Mermaid 图表渲染引擎
+    coding_conventions:
+        id: 2bd62cb9-2e92-4c34-ae2c-916c563efd4e
+        title: Mermaid 图表渲染引擎
+    overview:
+        id: 11e8e5d2-7d2b-4217-8af1-744ae1b64121
+        title: Mermaid 图表渲染引擎
+    tech_stack:
+        id: 3c80aedd-aeaf-47f2-8ac0-ce9bd0a7e434
+        title: Mermaid 图表渲染引擎

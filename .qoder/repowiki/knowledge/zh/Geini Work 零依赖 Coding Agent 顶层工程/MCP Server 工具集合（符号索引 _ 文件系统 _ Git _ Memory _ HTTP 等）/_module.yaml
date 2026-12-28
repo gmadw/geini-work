@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: mcp_tools
+title: MCP Server 工具集合（符号索引 / 文件系统 / Git / Memory / HTTP 等）
+scope:
+    - mcp/
+source_files: []
+depends_on: []
+related_to:
+    - path: server_and_cli/session_workspace/worktree_git_integration
+      reason: repl.ts 中启用 session-recall MCP 服务器（enableMcp('session-recall')），与 mcp_tools 中的 sessions.mts 共享同一解析逻辑与目录白名单。
+kk_module_id: 6b19d603-ee1f-4899-a342-4ea16b3e5df1
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: b567da15-58d6-4482-9622-4f07b1e4292e
+        title: MCP Server 工具集合（符号索引 / 文件系统 / Git / Memory / HTTP 等）
+    coding_conventions:
+        id: 3aad4dfe-5679-4bba-9ae2-00327e86b3e6
+        title: MCP Server 工具集合（符号索引 / 文件系统 / Git / Memory / HTTP 等）
+    overview:
+        id: cf9797f1-de4f-406b-9b0c-6050004d2773
+        title: MCP Server 工具集合（符号索引 / 文件系统 / Git / Memory / HTTP 等）
+    tech_stack:
+        id: 2033f386-136a-4f10-92cf-b053220cc80b
+        title: MCP Server 工具集合（符号索引 / 文件系统 / Git / Memory / HTTP 等）
+    unique_setup_and_commands:
+        id: fb45baa1-60aa-4d81-8ae1-0a4af544a875
+        title: MCP Server 工具集合（符号索引 / 文件系统 / Git / Memory / HTTP 等）

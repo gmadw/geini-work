@@ -1,0 +1,22 @@
+schema_version: 1
+module_path: core_library/assistant_runtime
+title: 助理运行时纯数据层（Runs/SOP/交接/时间线等不可变模型）
+scope:
+    - core/assistant/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: f17db9df-4454-4c51-b56d-b953bed8fc53
+kk_cards:
+    architecture_design:
+        id: 2ab9fd12-4d94-40ac-a4c2-af895ac74778
+        title: 助理运行时纯数据层（Runs/SOP/交接/时间线等不可变模型）
+    coding_conventions:
+        id: 8fbd63db-42f4-4a20-8cd9-bad4b2049284
+        title: 助理运行时纯数据层（Runs/SOP/交接/时间线等不可变模型）
+    overview:
+        id: b8ea84d6-b6f2-487f-8614-fee188a5e7fd
+        title: 助理运行时纯数据层（Runs/SOP/交接/时间线等不可变模型）
+    tech_stack:
+        id: fcb46542-511a-4644-ab39-3ac7da455fb7
+        title: 助理运行时纯数据层（Runs/SOP/交接/时间线等不可变模型）

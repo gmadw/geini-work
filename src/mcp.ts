@@ -299,15 +299,18 @@ export async function loadProjectMcpServers(cwd = process.cwd()) {
     if (entry.name.startsWith('_') || entry.name.startsWith('.')) continue
     const name = entry.name.slice(0, -4)
     if (!SERVER_NAME.test(name)) continue
-    const file = path.join(dir, entry.name); let description = ''
+    const file = path.join(dir, entry.name)
+    let description = ''
     try {
       description = firstCommentLine(await readFileHead(file))
     } catch {
       // 文件读不到不影响目录级发现，只是少了描述。
     }
     servers[name] = {
-      command: nodeCommand(), args: [file],
-      ...(description ? { description } : {}), builtin: true,
+      command: nodeCommand(),
+      args: [file],
+      ...(description ? { description } : {}),
+      builtin: true,
     }
   }
   let manifest = {}

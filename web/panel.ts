@@ -203,7 +203,8 @@ export function createSidePanel({
   }
   for (const name of TABS) tabButtons[name].tabIndex = name === tab ? 0 : -1
   els.todoPane.setAttribute('aria-hidden', 'true')
-  els.cronPane.setAttribute('aria-hidden', 'true'); els.wsPane.setAttribute('aria-hidden', 'true')
+  els.cronPane.setAttribute('aria-hidden', 'true')
+  els.wsPane.setAttribute('aria-hidden', 'true')
 
   // 任务开跑就自动翻到待办页，收工再翻回产出页；用户自己切去看定时任务时不抢回来。
   function setTaskRunning(running) {
@@ -436,7 +437,8 @@ export function createSidePanel({
         name: server.name,
         desc: `${server.description ? `${server.description} · ` : ''}${server.enabled === false ? '未连接 · 打开后自动连接' : `${server.tools.length} 个工具`}`,
         on: server.enabled !== false,
-        type: 'mcp', server,
+        type: 'mcp',
+        server,
       }))
     }
     for (const failure of failures) {
@@ -875,7 +877,8 @@ export function createSidePanel({
     const text = name => (els.addFields.querySelector(`[name="${name}"]`)?.value ?? '').trim()
     const raw = name => els.addFields.querySelector(`[name="${name}"]`)?.value ?? ''
     const body = {
-      name: text('name'), transport: text('transport') || 'stdio',
+      name: text('name'),
+      transport: text('transport') || 'stdio',
       command: text('command'),
       args: raw('args'),
       env: raw('env'),
@@ -1246,6 +1249,10 @@ export function createSidePanel({
     refreshCron: cronPane.refresh,
     setTab,
     setTaskRunning,
-    repaint() { progressView.paint(); workspaceBoard.repaint(); paintSplit() },
+    repaint() {
+      progressView.paint()
+      workspaceBoard.repaint()
+      paintSplit()
+    },
   }
 }

@@ -9,12 +9,13 @@ import { CONFIG_FILE, DEFAULTS, DEFAULT_BASE_URLS, PROVIDERS, REASONING_EFFORTS,
 import { resolveSandbox } from '../sandbox.ts'
 import { resolveExecution } from '../execution.ts'
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
-import { readGitBranch } from '../git-branch.ts'
+import { readGitBranch, emptyBranchInfo } from '../git-branch.ts'
 import { ensureConfigModelRegistered, registerConfigModel } from '../model-registry.ts'
 import { toolDefinitions } from '../tools.ts'
 import { APP_NAME, APP_VERSION } from '../version.ts'
 import { voiceStatus } from '../voice.ts'
 import path from 'node:path'
+import { publicCwd } from '../unassigned-workspace.ts'
 
 export function createConfigRoutes(api) {
   const {
@@ -55,10 +56,11 @@ export function createConfigRoutes(api) {
           ok: true,
           name: 'geini',
           app: { name: APP_NAME, version: APP_VERSION },
-          cwd: state.cwd,
+          cwd: publicCwd(state),
+          unassigned: state.unassigned === true,
           subDirs: state.subDirs ?? [],
-          // 工作区当前所在的 git 分支：顶栏在目录旁展示，非仓库时为 repo:false。
-          branch: await readGitBranch(state.cwd),
+          // 工作区当前所在的 git 分支：顶栏在目录旁展示，非仓库或未指定项目时为 repo:false。
+          branch: state.unassigned ? emptyBranchInfo() : await readGitBranch(state.cwd),
           model: api.liveConfig.model,
           modelName,
           thinking: thinkingLevel(api.liveConfig),

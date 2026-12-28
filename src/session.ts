@@ -164,7 +164,8 @@ export class Session {
     }
     const { events, walEvents = [] } = await Session.load(cwd, id)
     const kept = cut === null ? events : cutAtTurn(events, cut)
-    const next = new Session(cwd); await next.ready
+    const next = new Session(cwd)
+    await next.ready
     const body = kept.map(event => JSON.stringify(event)).join('\n')
     await writeFileAtomic(next.file, kept.length ? `${body}\n` : '')
     // 分叉常发生在崩溃复盘时：WAL 里已完成工具的真实结果必须跟着新会话走，否则会被误判成“未开始、可重试”。

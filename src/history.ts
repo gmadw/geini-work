@@ -4,6 +4,7 @@ import { stat } from 'node:fs/promises'
 import { CONFIG_DIR, projectStateDir } from './config.ts'
 import { Session } from './session.ts'
 import { removeSubagents } from './subagent-store.ts'
+import { UNASSIGNED_LABEL, isUnassignedWorkspace } from './unassigned-workspace.ts'
 import {
   assertSessionId,
   deleteProject,
@@ -41,6 +42,7 @@ function summary(item, group) {
     cwd: group.path ?? null,
     projectId: group.id,
     workspaceName: group.name,
+    unassigned: group.unassigned === true,
     archived: item.archived === true,
     workspaceArchived: group.archived,
   }
@@ -60,10 +62,12 @@ export async function historySnapshot({ cwd, limit = LIMIT }: any = {}) {
   const archivedSessions = []
   for (const item of projects) {
     if (item.sessions.length === 0 && !item.state.exists) continue
+    const unassigned = isUnassignedWorkspace(item.workspace)
     const group = {
       id: path.basename(item.projectDir),
-      path: item.workspace ?? null,
-      name: workspaceName(item.workspace, item.projectDir),
+      path: unassigned ? null : item.workspace ?? null,
+      name: unassigned ? UNASSIGNED_LABEL : workspaceName(item.workspace, item.projectDir),
+      unassigned,
       pinned: item.state.pinned,
       archived: item.state.archived,
       current: samePath(item.workspace, cwd),

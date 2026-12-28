@@ -61,7 +61,10 @@ export class RunBoard {
         this.emitNow()
         return runs
       })
-      .catch(() => { this.runs = []; return this.runs })
+      .catch(() => {
+        this.runs = []
+        return this.runs
+      })
   }
 
   attach({ agent = null, state = null, registry = null, host = undefined }: any = {}) {
@@ -269,14 +272,27 @@ export class RunBoard {
       const derived = kind === 'retry' ? deriveRetrySpecs(source, taskId) : deriveContinueSpecs(source, { taskId, note })
       const prepared = await prepareDispatch(targetState, { tasks: derived.specs, supervise }, { checkRepeats: false })
       const { run } = await this.start(prepared, {
-        state: targetState, background: true, action: kind, sourceRunId: source.id, title: `${kind === 'retry' ? '重试' : '续做'}：${source.title}`.slice(0, 100),
-        initialInherited: derived.initialInherited, initialHandoffs: derived.initialHandoffs, continuesMap: derived.continuesMap,
+        state: targetState,
+        background: true,
+        action: kind,
+        sourceRunId: source.id,
+        title: `${kind === 'retry' ? '重试' : '续做'}：${source.title}`.slice(0, 100),
+        initialInherited: derived.initialInherited,
+        initialHandoffs: derived.initialHandoffs,
+        continuesMap: derived.continuesMap,
       })
       return run
     })()
-    if (!boardMap) { boardMap = new Map(); rerunInflight.set(this, boardMap) }
+    if (!boardMap) {
+      boardMap = new Map()
+      rerunInflight.set(this, boardMap)
+    }
     boardMap.set(key, job)
-    try { return await job } finally { if (boardMap.get(key) === job) boardMap.delete(key) }
+    try {
+      return await job
+    } finally {
+      if (boardMap.get(key) === job) boardMap.delete(key)
+    }
   }
 
   async retryRun(runId, options = {}) {
@@ -303,7 +319,10 @@ export class RunBoard {
     if (!extra.length) return
     const drop = new Set(extra.map(run => run.id))
     this.runs = this.runs.filter(run => !drop.has(run.id))
-    for (const id of drop) { this.promises.delete(id); this.askChains.delete(id) }
+    for (const id of drop) {
+      this.promises.delete(id)
+      this.askChains.delete(id)
+    }
   }
 
   async dispose() {

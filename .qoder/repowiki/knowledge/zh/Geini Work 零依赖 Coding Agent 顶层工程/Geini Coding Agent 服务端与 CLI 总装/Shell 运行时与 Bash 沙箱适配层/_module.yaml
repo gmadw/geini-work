@@ -1,0 +1,32 @@
+schema_version: 1
+module_path: server_and_cli/shell_bash_runtime
+title: Shell 运行时与 Bash 沙箱适配层
+scope:
+    - src/shell-command.ts
+    - src/shell-runtime.ts
+    - src/bash-output.ts
+    - src/host-tty.ts
+    - src/process-utils.ts
+    - src/tail-stdin.ts
+    - src/sandbox.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 705d1f00-37ec-4b6d-8a1a-88d3f4dc9987
+kk_ordinal: 14
+kk_cards:
+    architecture_design:
+        id: e0933e07-f790-46a7-87d3-061e58d1fd5a
+        title: Shell 运行时与 Bash 沙箱适配层
+    coding_conventions:
+        id: fcbe9cf5-f95f-4b45-b796-513a19225664
+        title: Shell 运行时与 Bash 沙箱适配层
+    overview:
+        id: 10a54311-7834-4420-9351-bd583c4c1614
+        title: Shell 运行时与 Bash 沙箱适配层
+    tech_stack:
+        id: 0fb02c24-5825-4805-8cfe-3ea6585e5ffd
+        title: Shell 运行时与 Bash 沙箱适配层
+    unique_setup_and_commands:
+        id: 90a48918-c0b3-4674-8b23-4438665a40bb
+        title: Shell 运行时与 Bash 沙箱适配层

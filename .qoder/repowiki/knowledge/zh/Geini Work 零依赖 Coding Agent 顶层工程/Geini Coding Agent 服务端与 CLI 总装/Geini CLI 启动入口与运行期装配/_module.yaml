@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: server_and_cli/cli_entrypoint
+title: Geini CLI 启动入口与运行期装配
+scope:
+    - bin/geini.ts
+    - src/cli.ts
+    - src/repl.ts
+    - src/runtime.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: afd6b4da-d198-4a67-8050-8cf3cd8c715d
+kk_cards:
+    architecture_design:
+        id: 2d9d27f0-8414-4107-8031-8491a1d72de0
+        title: Geini CLI 启动入口与运行期装配
+    coding_conventions:
+        id: dbce7ffa-90f3-42fb-b06c-4d58b6032141
+        title: Geini CLI 启动入口与运行期装配
+    overview:
+        id: c9c97fc2-84e6-48a9-a15f-8a38e05ef662
+        title: Geini CLI 启动入口与运行期装配
+    tech_stack:
+        id: ac1324c8-4e1e-405c-bf0a-5c558d2e9fb5
+        title: Geini CLI 启动入口与运行期装配

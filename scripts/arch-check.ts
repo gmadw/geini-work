@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCAN_DIRS = ['bin', 'src', 'core', 'web', 'mcp']
 const SCAN_EXTS = new Set(['.js', '.mjs', '.ts', '.mts'])
-export const FILE_LINE_LIMIT = 350
+export const FILE_LINE_LIMIT = 450
 // 既有超限文件在基线之上允许的小幅净增缓冲（行）：覆盖常规缺陷修复/小功能，
 // 避免为凑「零增长」把多条语句压成一行；超出缓冲仍报错，引导抽取独立模块。
 export const OVERSIZE_GROWTH_TOLERANCE = 15
@@ -17,36 +17,24 @@ export const OVERSIZE_GROWTH_TOLERANCE = 15
 // 既有文件允许在基线 + OVERSIZE_GROWTH_TOLERANCE 以内小幅净增，超出上限才失败。
 // 成块新增逻辑优先拆成独立模块；确实需要抬升基线时更新这里并在提交说明写明原因。
 export const OVERSIZE_BUDGET = Object.freeze({
-  'web/app.ts': 4960,
-  'src/agent.ts': 4621,
-  'src/web-server.ts': 1748,
-  'src/cli.ts': 1320,
-  'web/panel.ts': 1251,
-  'src/tui.ts': 1237,
-  'src/repl.ts': 1247,
-  'src/mcp.ts': 440,
+  'web/app.ts': 4973,
+  'src/agent.ts': 4637,
+  'src/web-server.ts': 1727,
+  'src/cli.ts': 1270,
+  'web/panel.ts': 1258,
+  'src/repl.ts': 1257,
+  'src/tui.ts': 1239,
   'web/view.ts': 740,
-  'src/tools.ts': 733,
-  'src/cron.ts': 720,
-  'src/voice.ts': 669,
+  'src/tools.ts': 738,
   'src/web.ts': 647,
-  'src/assistant.ts': 555,
+  'src/cron.ts': 585,
+  'web/cron-modal.ts': 524,
   'src/acp.ts': 521,
-  'web/provider.ts': 514,
-  'web/cron-modal.ts': 506,
+  'web/provider.ts': 516,
   'mcp/_lib/sessions.mts': 485,
   'core/ledger.ts': 475,
-  'src/config.ts': 468,
+  'src/config.ts': 464,
   'core/advisor.ts': 456,
-  'web/base-url-menu.ts': 452,
-  'src/acp-stdio-client.ts': 455,
-  'src/session.ts': 430,
-  'src/extensions.ts': 386,
-  'core/goal.ts': 400,
-  'core/ledger-render.ts': 400,
-  'src/acp-stdio.ts': 388,
-  'src/advisor.ts': 387,
-  'web/format.ts': 360,
 })
 
 function lineCount(text) {

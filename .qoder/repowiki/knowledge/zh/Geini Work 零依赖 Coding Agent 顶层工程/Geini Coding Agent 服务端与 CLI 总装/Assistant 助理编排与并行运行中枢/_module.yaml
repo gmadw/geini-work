@@ -1,0 +1,40 @@
+schema_version: 1
+module_path: server_and_cli/assistant_orchestration
+title: Assistant 助理编排与并行运行中枢
+scope:
+    - src/assistant.ts
+    - src/assistant-cli.ts
+    - src/assistant-dispatch.ts
+    - src/assistant-run-board.ts
+    - src/assistant-run-executor.ts
+    - src/assistant-run-hub.ts
+    - src/assistant-run-permission.ts
+    - src/assistant-run-plans.ts
+    - src/assistant-run-store.ts
+    - src/assistant-worker-runtime.ts
+    - src/assistant-worker.ts
+    - src/assistant-worktree.ts
+    - src/assistant-handoff-store.ts
+    - src/assistant-merge.ts
+    - src/acp-runners.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 4e1456d4-b725-4e3a-bd75-c36586b71b17
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: cc465fa0-54dd-467f-bfb8-342a06263d82
+        title: Assistant 助理编排与并行运行中枢
+    coding_conventions:
+        id: 0da9c327-98a7-41de-a755-b0b90ef66da9
+        title: Assistant 助理编排与并行运行中枢
+    overview:
+        id: 873f93fb-92b8-4046-aeb4-6df542f07c33
+        title: Assistant 助理编排与并行运行中枢
+    tech_stack:
+        id: fd92e37c-9c16-4476-a4dd-92cff09beabe
+        title: Assistant 助理编排与并行运行中枢
+    unique_setup_and_commands:
+        id: f6d05ca5-134c-4923-8ca1-cf435548e1cf
+        title: Assistant 助理编排与并行运行中枢

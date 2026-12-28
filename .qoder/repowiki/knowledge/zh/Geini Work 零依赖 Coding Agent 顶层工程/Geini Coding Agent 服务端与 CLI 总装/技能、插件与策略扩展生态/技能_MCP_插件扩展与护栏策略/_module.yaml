@@ -1,0 +1,36 @@
+schema_version: 1
+module_path: server_and_cli/skills_policy_extensions/extensions_and_plugins
+title: 技能/MCP/插件扩展与护栏策略
+scope:
+    - src/extensions.ts
+    - src/extension-add.ts
+    - src/extension-mentions.ts
+    - src/extension-tool.ts
+    - src/plugins.ts
+    - src/plugin-command.ts
+    - src/plugin-manager.ts
+    - src/plugin-source.ts
+    - src/plugin-zip.ts
+    - src/policy.ts
+    - src/policy-command.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: e0c2f47c-2efe-4720-9f5f-e7c86f5a60bc
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: ead36581-edfb-4bb8-9e1f-d128ceb36c2a
+        title: 技能/MCP/插件扩展与护栏策略
+    coding_conventions:
+        id: 86393ca2-1674-4476-9a2f-0b8616ef29f7
+        title: 技能/MCP/插件扩展与护栏策略
+    overview:
+        id: 5ff805f0-5aaa-43de-a80c-0f3b77ea7e1a
+        title: 技能/MCP/插件扩展与护栏策略
+    tech_stack:
+        id: fc367770-89c8-4ddd-8b63-67f3733a4ba0
+        title: 技能/MCP/插件扩展与护栏策略
+    unique_setup_and_commands:
+        id: 9f47baeb-df04-4e32-8ad4-7b94713afdb9
+        title: 技能/MCP/插件扩展与护栏策略

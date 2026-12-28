@@ -1,7 +1,7 @@
 // 顶栏工作区栏：目录按钮（打开工作区）与右侧的 git 分支按钮（显示当前分支，点开新建并切换）。
 // 两个按钮紧挨在 .thread-meta 里，样式复用 .thread-path；分支状态在本模块内维护，不往 app.ts 里堆细节。
 
-export function createThreadBar({ api, showToast, addNote, addError, shortPath, getCwd }: any) {
+export function createThreadBar({ api, showToast, addNote, addError, shortPath, getCwd, isUnassigned = () => false, pickWorkspace = () => {} }: any) {
   const pathButton = document.querySelector('#thread-path') as any
   const pathText = document.querySelector('#session-sub')
   const branchWrap = document.querySelector('#thread-branch-wrap') as any
@@ -21,12 +21,17 @@ export function createThreadBar({ api, showToast, addNote, addError, shortPath, 
 
   function paintPath(text, { actionable = true }: any = {}) {
     pathText.textContent = text
-    const canOpen = actionable && Boolean(getCwd())
+    const unassigned = isUnassigned() === true
+    const canOpen = actionable && (unassigned || Boolean(getCwd()))
     pathButton.disabled = !canOpen
-    pathButton.title = canOpen ? `在文件管理器中打开 ${getCwd()}` : ''
+    pathButton.title = !canOpen ? '' : unassigned ? '未指定项目 · 点击选择目录' : `在文件管理器中打开 ${getCwd()}`
   }
 
   pathButton.addEventListener('click', async () => {
+    if (isUnassigned()) {
+      pickWorkspace()
+      return
+    }
     if (!getCwd()) return
     pathButton.disabled = true
     try {
@@ -35,7 +40,7 @@ export function createThreadBar({ api, showToast, addNote, addError, shortPath, 
     } catch (error) {
       addError(`打开工作区失败：${error.message}`)
     } finally {
-      pathButton.disabled = !getCwd()
+      pathButton.disabled = !(isUnassigned() || getCwd())
     }
   })
 

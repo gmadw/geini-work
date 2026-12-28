@@ -347,8 +347,12 @@ export class Agent {
   declare subagents: any
   declare usageLimitWarned: any
   declare turnGates: any
-  declare memorySelection: any; declare memorySelectionInitialized: any
-  declare contextMessageBuilt: any; declare contextPromptApplied: any; declare lessonInjection: any; declare subagentMeta: any
+  declare memorySelection: any
+  declare memorySelectionInitialized: any
+  declare contextMessageBuilt: any
+  declare contextPromptApplied: any
+  declare lessonInjection: any
+  declare subagentMeta: any
 
   constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, execution = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null, subDirs = null }: any) {
     this.config = config
@@ -1094,7 +1098,8 @@ export class Agent {
   async switchWorkspace(nextCwd) {
     const previous = this.cwd
     this.cwd = nextCwd
-    this.ctx.cwd = nextCwd; this.ctx.subDirs = await loadWorkspaceSubDirs(nextCwd)
+    this.ctx.cwd = nextCwd
+    this.ctx.subDirs = await loadWorkspaceSubDirs(nextCwd)
     this.rootCwd = nextCwd
     this.session = new Session(nextCwd)
     await this.session.ready
@@ -2150,7 +2155,8 @@ export class Agent {
         `子代理 "${description}" 仍在运行（${running.runId}）：等它结束，或先用 TaskManage cancel 再续跑`,
       )
     }
-    capSubagentMode(child, this.mode); const timeoutMs = this.normalizeSubagentTimeout(requestedTimeout)
+    capSubagentMode(child, this.mode)
+    const timeoutMs = this.normalizeSubagentTimeout(requestedTimeout)
     const modelName = String(model ?? '').trim()
     if (modelName) {
       const entry = await resolveModelEntry(modelName)
@@ -3023,10 +3029,16 @@ export class Agent {
         // 与主循环同规则：tool_use 配对未闭合前，后台回注先排队（见 injectBackgroundNote）。
         this.awaitingToolResults = (response.content ?? []).some(block => block.type === 'tool_use')
         // 收尾总结同样是模型的最终输出：与主循环一样先过输出护栏再打印、落盘并记 policy_verdict。
-        const guarded = applyOutputPolicy(this.cwd, response.content, this.toolSecretValues); if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'output', round: this.round, action: guarded.action, hits: guarded.hits })
-        const content = guarded.changed ? guarded.content : response.content; const assistantMessage = { role: 'assistant', content }
-        this.messages.push(assistantMessage); await this.session?.appendMessage(assistantMessage)
-        const said = content.filter(block => block.type === 'text' && block.text?.trim()).map(block => block.text.trim()).join('\n')
+        const guarded = applyOutputPolicy(this.cwd, response.content, this.toolSecretValues)
+        if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'output', round: this.round, action: guarded.action, hits: guarded.hits })
+        const content = guarded.changed ? guarded.content : response.content
+        const assistantMessage = { role: 'assistant', content }
+        this.messages.push(assistantMessage)
+        await this.session?.appendMessage(assistantMessage)
+        const said = content
+          .filter(block => block.type === 'text' && block.text?.trim())
+          .map(block => block.text.trim())
+          .join('\n')
         if (said) this.print(`\n${said}`)
         const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: this.config?.usageInputIncludesCache })
         const cost = estimateCost(usage, resolvePricing(this.config ?? {}, this.config?.model ?? '', process.env))
@@ -3215,7 +3227,11 @@ export class Agent {
           command: name === 'Bash' ? preview(String(input?.command ?? ''), 200) : null,
         })
       }
-      if (guard.blocked) { blockedBy = 'guard'; result = { type: 'tool_result', tool_use_id: id, content: `Blocked by built-in guard: ${guard.reason}`, is_error: true }; return result }
+      if (guard.blocked) {
+        blockedBy = 'guard'
+        result = { type: 'tool_result', tool_use_id: id, content: `Blocked by built-in guard: ${guard.reason}`, is_error: true }
+        return result
+      }
 
       const pre: any = await this.fireHooks('PreToolUse', {
         event: 'PreToolUse',
@@ -3348,7 +3364,8 @@ export class Agent {
       if (result && typeof result.content === 'string') {
         const cleaned = sanitizeToolResult(name, result.content, this.refreshToolSecrets())
         const guarded = applyToolPolicy(this.cwd, name, cleaned.content, { secrets: this.toolSecretValues })
-        result.content = guarded.content; if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'external', tool: name, action: guarded.action, hits: guarded.hits })
+        result.content = guarded.content
+        if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'external', tool: name, action: guarded.action, hits: guarded.hits })
         secretRedacted = secretRedacted || cleaned.redacted || guarded.hits.some(hit => hit.action === 'redact')
       }
 
@@ -4104,7 +4121,8 @@ export class Agent {
         this.awaitingToolResults = (response.content ?? []).some(block => block.type === 'tool_use')
         // 输出护栏（check-only）：先对组装好的文本执行声明式策略，再决定打印与落盘的内容。
         const guarded = applyOutputPolicy(this.cwd, response.content, this.toolSecretValues)
-        if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'output', round: rounds, action: guarded.action, hits: guarded.hits }); if (guarded.changed) response = { ...response, content: guarded.content }
+        if (guarded.hits.length) await this.logLedger('policy_verdict', { stage: 'output', round: rounds, action: guarded.action, hits: guarded.hits })
+        if (guarded.changed) response = { ...response, content: guarded.content }
         const assistantMessage = { role: 'assistant', content: response.content }
         this.messages.push(assistantMessage)
         await this.session?.appendMessage(assistantMessage)

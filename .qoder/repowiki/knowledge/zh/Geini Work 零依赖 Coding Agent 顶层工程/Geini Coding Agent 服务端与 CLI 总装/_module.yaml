@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: server_and_cli
+title: Geini Coding Agent 服务端与 CLI 总装
+scope:
+    - src/
+    - bin/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 4ac9dedb-fd1c-423c-9a76-89db5619ea4a
+kk_cards:
+    architecture_design:
+        id: 5a445110-28f8-466a-8744-d792c64aef2c
+        title: Geini Coding Agent 服务端与 CLI 总装
+    coding_conventions:
+        id: 22125d5b-0728-4547-9eb5-972ef6893e5f
+        title: Geini Coding Agent 服务端与 CLI 总装
+    overview:
+        id: 64eb50e8-7b07-429a-9164-0f9ca2c9f6bd
+        title: Geini Coding Agent 服务端与 CLI 总装
+    tech_stack:
+        id: 5eddce1b-6105-4302-a9ee-b268bdb4420f
+        title: Geini Coding Agent 服务端与 CLI 总装
+    unique_setup_and_commands:
+        id: b3b9ae46-299d-4a99-b2f5-dad5ece1d4a7
+        title: Geini Coding Agent 服务端与 CLI 总装

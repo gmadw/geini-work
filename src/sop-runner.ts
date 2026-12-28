@@ -66,7 +66,14 @@ export async function runSop(state, { name, input = '', title = '' }: any = {}, 
     if (stop) {
       stages.push({ id: stage.id, status: 'skipped', gate: stage.gate ?? null, gateResult: null, note: `已停在阶段 ${stop.stageId}：${stop.reason}` })
       await state.agent.logLedger?.('sop_stage', {
-        runId, sop: sop.name, stage: stage.id, status: 'skipped', gate: stage.gate ?? null, gateResult: null, ok: false, durationMs: 0,
+        runId,
+        sop: sop.name,
+        stage: stage.id,
+        status: 'skipped',
+        gate: stage.gate ?? null,
+        gateResult: null,
+        ok: false,
+        durationMs: 0,
       })
       continue
     }

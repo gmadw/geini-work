@@ -1,0 +1,27 @@
+schema_version: 1
+module_path: server_and_cli/voice_tui_media/voice_capture_playback
+title: 语音采集与播放模块
+scope:
+    - src/voice.ts
+    - src/voice-player.ts
+    - src/voice-proc.ts
+    - src/voice-recorder.ts
+    - src/repl-voice.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: c5ce1d75-5615-479d-a7b3-005ea233ba7a
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: ca034727-fca1-482e-9b54-5ebc3ce33ee6
+        title: 语音采集与播放模块
+    coding_conventions:
+        id: e21d0bc4-e5d9-4f65-861e-d656c6ea959e
+        title: 语音采集与播放模块
+    overview:
+        id: 690009ec-bcb5-49f0-8ca1-d27b1af6021f
+        title: 语音采集与播放模块
+    tech_stack:
+        id: 02425f50-e325-4450-a149-9ed358722bb2
+        title: 语音采集与播放模块

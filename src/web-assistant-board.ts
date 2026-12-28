@@ -9,6 +9,7 @@ import { WEB_EVENTS } from '../core/protocol.ts'
 import { HttpError } from './http-utils.ts'
 import { Session } from './session.ts'
 import { assertModeForHost } from '../core/permissions.ts'
+import { isUnassignedWorkspace } from './unassigned-workspace.ts'
 
 function checkSessionId(value) {
   const id = String(value ?? '').trim()
@@ -24,10 +25,10 @@ export function createWebRunBridge({ state, getConfig, getRuntime, isClosing, se
   let registryCache = null
   let idleContext = null
 
-  async function registryFor() {
-    if (registryCache && Date.now() - registryCache.at < 5000) return registryCache.promise
-    const promise = loadAssistantRegistry({ cwd: state.cwd }).catch(() => ({ projects: [], agents: [] }))
-    registryCache = { at: Date.now(), promise }
+  async function registryFor(unassigned = state.unassigned === true || isUnassignedWorkspace(state.cwd)) {
+    if (registryCache && registryCache.unassigned === unassigned && Date.now() - registryCache.at < 5000) return registryCache.promise
+    const promise = loadAssistantRegistry({ cwd: state.cwd, includeCwd: !unassigned }).catch(() => ({ projects: [], agents: [] }))
+    registryCache = { at: Date.now(), unassigned, promise }
     return promise
   }
 
@@ -87,7 +88,8 @@ export function createWebRunBridge({ state, getConfig, getRuntime, isClosing, se
         ask: async () => 'n',
       })
       await agent.init()
-      const context = await enterAssistant(agent, { runHost: host })
+      const unassigned = state.unassigned === true || isUnassignedWorkspace(state.cwd)
+      const context = await enterAssistant(agent, { global: unassigned, runHost: host })
       idleContext = { sessionId: agent.session?.id ?? sessionId, agent, state: context }
       return context
     },

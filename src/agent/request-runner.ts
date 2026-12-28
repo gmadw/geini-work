@@ -75,7 +75,10 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
     let cut = force ? streamRawTail.length : floor
     if (!force) {
       for (let i = streamRawTail.length - 1; i >= floor; i -= 1) {
-        if (/\s/.test(streamRawTail[i])) { cut = i + 1; break }
+        if (/\s/.test(streamRawTail[i])) {
+          cut = i + 1
+          break
+        }
       }
     }
     let out = ''

@@ -1,0 +1,26 @@
+schema_version: 1
+module_path: build_scripts
+title: 构建与质量门禁脚本集
+scope:
+    - scripts/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 639f078b-4be3-4c9d-8bfe-64648b50052d
+kk_ordinal: 4
+kk_cards:
+    architecture_design:
+        id: 7eb7a6a5-7cf0-48e1-812f-fe871eecf26a
+        title: 构建与质量门禁脚本集
+    coding_conventions:
+        id: d74ed438-3bf9-4b0f-a75f-623dad4ede24
+        title: 构建与质量门禁脚本集
+    overview:
+        id: 405ae4a3-1306-4563-9054-caad73d31d35
+        title: 构建与质量门禁脚本集
+    tech_stack:
+        id: 2e7eb54f-d9b7-4b5f-9305-2b8bf44afac3
+        title: 构建与质量门禁脚本集
+    unique_setup_and_commands:
+        id: 7efdbda3-a5aa-4643-a66b-c64ae3e07ee0
+        title: 构建与质量门禁脚本集

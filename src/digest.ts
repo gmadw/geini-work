@@ -48,9 +48,15 @@ function verifyReportEvidence(reports: any[], selectedChunks: any[], lines: stri
       const evidence = Array.isArray(finding.evidence) ? finding.evidence : []
       const kept = evidence.filter(item => {
         const line = Number(item?.line)
-        if (!Number.isInteger(line) || line < 1 || line > lines.length) { dropped += 1; return false }
+        if (!Number.isInteger(line) || line < 1 || line > lines.length) {
+          dropped += 1
+          return false
+        }
         const chunk = byId.get(item.chunkId)
-        if (chunk && (line < chunk.startLine || line > chunk.endLine)) { dropped += 1; return false }
+        if (chunk && (line < chunk.startLine || line > chunk.endLine)) {
+          dropped += 1
+          return false
+        }
         const quote = collapse(item.quote)
         const windowText = collapse(lines.slice(Math.max(0, line - 3), Math.min(lines.length, line + 2)).join('\n'))
         const ok = quote.length > 0 && windowText.includes(quote)

@@ -24,7 +24,10 @@ export function modalFocusable(root: any) {
 export function trapModalTab(event: any, root: any): boolean {
   if (!event || event.key !== 'Tab' || !root) return false
   const items = modalFocusable(root)
-  if (!items.length) { event.preventDefault(); return true }
+  if (!items.length) {
+    event.preventDefault()
+    return true
+  }
   const first = items[0]
   const last = items[items.length - 1]
   const active = event.target || root.ownerDocument?.activeElement

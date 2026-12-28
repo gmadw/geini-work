@@ -1,0 +1,29 @@
+schema_version: 1
+module_path: server_and_cli/session_workspace/worktree_git_integration
+title: Git Worktree 与分支协作工具层
+scope:
+    - src/workdir.ts
+    - src/worktree.ts
+    - src/repl-branch.ts
+    - src/git-args.ts
+    - src/git-branch.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: server_and_cli/tools_registry
+      reason: tools.ts 将 createRecallTool(session-recall) 等暴露给模型；web-routes/workspace.ts 启用 session-recall MCP 以便搜索会话细节，二者共用同一工具实现。
+kk_module_id: e8b6df78-96f3-47d7-9612-3f55c1142035
+kk_ordinal: 2
+kk_cards:
+    architecture_design:
+        id: 31ba00d7-0596-40e3-b7dc-dce8ab08fe51
+        title: Git Worktree 与分支协作工具层
+    coding_conventions:
+        id: 9dda62fd-07a6-4f1e-b2ec-0bbc52bb9aad
+        title: Git Worktree 与分支协作工具层
+    overview:
+        id: 15d11009-d3b4-4a35-9f83-b0f7ec6b5967
+        title: Git Worktree 与分支协作工具层
+    tech_stack:
+        id: 42265df4-d243-4cc2-a986-f28d43a8550d
+        title: Git Worktree 与分支协作工具层

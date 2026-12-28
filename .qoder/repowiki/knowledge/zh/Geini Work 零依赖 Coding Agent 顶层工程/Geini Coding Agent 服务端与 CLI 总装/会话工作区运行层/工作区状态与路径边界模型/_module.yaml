@@ -1,0 +1,28 @@
+schema_version: 1
+module_path: server_and_cli/session_workspace/workspace_model
+title: 工作区状态与路径边界模型
+scope:
+    - src/workspace-boundary.ts
+    - src/workspace-model.ts
+    - src/workspace-roots.ts
+    - src/workspace-signature.ts
+    - src/workspace-state.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: server_and_cli/agent_and_subagents
+      reason: src/workspace-boundary.ts 与工作区签名作为调用前置校验层为 Agent.runTool 提供边界保障；agent/subagent 工具派发依赖工作区目录白名单。
+    - path: server_and_cli/tools_registry
+      reason: tools_registry 暴露的数据库、工作区等工具在 execute 阶段校验路径边界，依赖 src/workspace-boundary.ts 的工作区白名单与签名模型。
+kk_module_id: 0c8eec3f-1c86-4f89-8c07-8e5560ae5647
+kk_ordinal: 1
+kk_cards:
+    architecture_design:
+        id: 42c06fda-2729-43a0-a22a-4b090eb8e472
+        title: 工作区状态与路径边界模型
+    coding_conventions:
+        id: 265c6efd-5d6a-45d6-82e4-eed8019fb1d7
+        title: 工作区状态与路径边界模型
+    overview:
+        id: d986798a-6acc-4912-a4ed-5192091fa7b5
+        title: 工作区状态与路径边界模型

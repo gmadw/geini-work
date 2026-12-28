@@ -494,7 +494,10 @@ export function createCronModal({
       return
     }
     if (event.key === 'Tab' || event.key === 'Escape') {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation() }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+      }
       closeModelMenu()
       if (event.key === 'Escape') els.model.focus()
     }
@@ -513,5 +516,9 @@ export function createCronModal({
     }
   })
 
-  return { open, close, isOpen: () => opened }
+  return {
+    open,
+    close,
+    isOpen: () => opened,
+  }
 }

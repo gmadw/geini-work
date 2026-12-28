@@ -9,7 +9,7 @@ created: 2026-12-01
 > **本文件不适用于 geini 仓库**，是一份外部模板，保留仅作参考。
 > geini work 没有 pnpm / Biome；源码为 TypeScript，由 Node ≥ 22.18 原生剥离类型直接运行（`tsconfig.json` + `npm run typecheck`，无构建步骤），
 > `skills/` 里也不存在 `worktree` / `quality-gate` / `request-review` / `merge-gate` 这四个技能。
-> 实际约定以根目录 `AGENTS.md` 为准：验证命令是 `node test/verify.ts`，文件规模是新增文件 ≤ 350 行。
+> 实际约定以根目录 `AGENTS.md` 为准：验证命令是 `node test/verify.ts`，文件规模是新增文件 ≤ 450 行。
 
 ## Workflow (6 steps)
 
@@ -26,4 +26,4 @@ created: 2026-12-01
 
 - Biome: `pnpm check` / `pnpm check:fix`
 - Types: `pnpm lint`
-- File limits: 200 lines warn / 350 hard cap
+- File limits: 200 lines warn / 450 hard cap

@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: server_and_cli/session_workspace/session_storage
+title: 会话文件与 WAL 存储层
+scope:
+    - src/session.ts
+    - src/session-append.ts
+    - src/session-recall.ts
+    - src/session-wal.ts
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: ef9d3c0d-27a0-420d-8eec-3e64f4bae404
+kk_cards:
+    architecture_design:
+        id: 6f68e04c-0354-48ef-9ef7-aef1a179c68f
+        title: 会话文件与 WAL 存储层
+    coding_conventions:
+        id: ab9342aa-330e-49d2-9cdd-c2bdd5f8ff9f
+        title: 会话文件与 WAL 存储层
+    overview:
+        id: 0faf003c-a916-4439-b06d-c5f34ab82cb9
+        title: 会话文件与 WAL 存储层
+    tech_stack:
+        id: 5ebcaa95-6062-4002-8666-5189a417d9ba
+        title: 会话文件与 WAL 存储层

@@ -61,6 +61,7 @@ export function createWorkspaceDialog({ api, state, icon, changeDirectory, onExt
     els.home.textContent = t('用户目录')
     els.home.title = t('打开系统用户目录 (~)')
     els.here.textContent = t('当前会话目录')
+    els.here.hidden = !state.cwd
     els.list.setAttribute('aria-label', t('子目录列表'))
     els.input.placeholder = t('输入路径，回车前往')
     els.root.classList.toggle('is-picker', mode === 'picker')

@@ -93,7 +93,10 @@ export function createCronPane({ api, onManual, onAssistant, onEdit, onOpenSessi
     button.setAttribute('aria-busy', 'true')
     const baseAria = button.getAttribute('aria-label')
     button.setAttribute('aria-label', `正在运行 ${labelOf(job)}`)
-    if (stateEl) { stateEl.textContent = '运行中'; stateEl.className = 'cron-state is-running' }
+    if (stateEl) {
+      stateEl.textContent = '运行中'
+      stateEl.className = 'cron-state is-running'
+    }
     try {
       await api('/api/cron/run', { method: 'POST', body: { id: job.id } })
       showToast(`已补跑：${labelOf(job)}`)

@@ -1,0 +1,25 @@
+schema_version: 1
+module_path: core_library/providers
+title: 多协议 LLM Provider 适配器
+scope:
+    - core/providers/
+source_files: []
+depends_on: []
+related_to:
+    - path: server_and_cli/llm_providers
+      reason: src/openai.ts / dashscope.ts / responses.ts / zai-agent.ts 均为纯 re-export 重定向到 core/providers/ 对应实现，是服务器侧适配层的薄封装而非独立实现。
+kk_module_id: 395c1bbc-59c1-49b5-921a-b1468b5e2591
+kk_ordinal: 4
+kk_cards:
+    architecture_design:
+        id: 69821c41-1c49-4c75-a608-75afd969177c
+        title: 多协议 LLM Provider 适配器
+    coding_conventions:
+        id: 34a44d90-e725-48e8-abc0-961f1032380b
+        title: 多协议 LLM Provider 适配器
+    overview:
+        id: 1e0e56a0-29f7-423e-b264-74f67a0622a3
+        title: 多协议 LLM Provider 适配器
+    tech_stack:
+        id: 1aae2eba-179f-4f66-b3dc-93a29bcac398
+        title: 多协议 LLM Provider 适配器

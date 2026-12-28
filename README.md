@@ -694,7 +694,7 @@ MCP 配置位于 `~/.geini/mcp.json`：
 **只读声明的信任边界**：MCP 的 `annotations.readOnlyHint` 只是服务端自报提示，geini **默认不采信外部 MCP 服务器的自报**。采信范围只有两类：项目 `./mcp/*.mjs` / `*.mts` 自动发现且未被改启动目标（`command`/`args`/`url`/`type`）的内置服务器（含仓库显式打包并开启信任的 `context7`/`deepwiki` 预设），以及显式开启 `trustReadOnlyHint` 信任开关的服务器。其余 MCP 工具一律按非只读处理：`plan` 模式拦截、`default` 模式需确认、不进只读子代理、不参与只读并行（也不会被免确认工具放行）。
 
 信任开关无需手改 JSON 也有入口：
-- **Web 右栏「添加 MCP」表单**：勾选「信任只读声明（trustReadOnlyHint）」后写入配置（默认不勾）。若外部只读工具后续才开启信任，可在下方服务器列表点该行的「只读信任」按钮切换（内置服务器已默认可信，不显示该按钮）。
+- **Web 右栏「添加 MCP」表单**：勾选「信任只读声明（trustReadOnlyHint）」后写入配置（默认不勾）。若外部只读工具后续才开启信任，可在下方服务器列表点该行的「信任」按钮切换（内置服务器已默认可信，不显示该按钮）。
 - **TUI / REPL `/mcp trust` 命令**（TUI 目前无「添加 MCP」表单，`/mcp` 支持 `on`/`off`/`trust`/查看）：`/mcp trust` 查看各服务器当前只读信任状态，`/mcp trust <name>` 查看单台，`/mcp trust <name> on|off` 开启或关闭并落盘到用户级 `~/.geini/mcp.json`；已连接服务器的工具 `readOnly` 会立即热刷新，无需断开重连。TUI/REPL 要新增 MCP 服务器仍需写 `mcp.json`（或用 Web 表单添加）。
 - **直接写配置**：也可在 `~/.geini/mcp.json`、`mcp/mcp.json` 或插件配置中给该服务器加 `"trustReadOnlyHint": true`。若服务器来自插件或全局预设（用户 `mcp.json` 里原本没有这一项），开关写入时会自动固化其当前完整启动配置再叠加 `trustReadOnlyHint`，避免层叠整条替换后丢 `command`/`args`。
 

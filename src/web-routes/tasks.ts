@@ -5,10 +5,10 @@ import { MODES } from '../../core/permissions.ts'
 import { applyAwaiting } from '../../core/progress.ts'
 import { WEB_EVENTS as E, normalizePermissionAnswer } from '../../core/protocol.ts'
 import { normalizeQuestionAnswer } from '../../core/question.ts'
-import { ensureWorkspaceActive } from '../history.ts'
 import { HttpError, readBody, readJson, sendJson } from '../http-utils.ts'
 import { Session } from '../session.ts'
 import { tightenAgentMode } from '../agent/mode-control.ts'
+import { prepareWorkspaceState, publicCwd, unassignedWorkspaceDir } from '../unassigned-workspace.ts'
 import path from 'node:path'
 
 export function createTasksRoutes(api) {
@@ -251,7 +251,11 @@ export function createTasksRoutes(api) {
       handler: async (req, res, url, method) => {
         // 运行中也可以新建会话：旧任务留在 state.tasks 里继续跑，新会话直接开一条新的。
         // 只有当前页的指向变了，任务本身与它的队列都不受影响。
-        await ensureWorkspaceActive(state.cwd)
+        const body = await readJson(req)
+        // 未指定项目的新会话用固定锚点落盘；显式传 false 时回到宿主启动目录，避免把配置目录当成工作区。
+        const wantsUnassigned = typeof body.unassigned === 'boolean' ? body.unassigned : state.unassigned === true
+        const target = wantsUnassigned ? unassignedWorkspaceDir() : (state.unassigned ? cwd : state.cwd)
+        await prepareWorkspaceState(state, target)
         state.session = new Session(state.cwd)
         state.messages = []
         state.checkpoint = null
@@ -261,6 +265,9 @@ export function createTasksRoutes(api) {
         if (!anyRunning()) await resetExtensions(api.activeRuntime)
         sendJson(res, 200, {
           ok: true,
+          cwd: publicCwd(state),
+          unassigned: state.unassigned === true,
+          assistant: state.assistant === true,
           sessionId: state.session.id,
           tasks: runningTasks().map(task => ({
             id: task.id,

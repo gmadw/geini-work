@@ -1,0 +1,29 @@
+schema_version: 1
+module_path: server_and_cli/skills_policy_extensions/skills
+title: 技能（Skill）发现、审查与候选队列
+scope:
+    - src/skills.ts
+    - src/skill-candidates.ts
+    - src/skill-command.ts
+    - src/skill-insights.ts
+    - src/skill-review.ts
+    - src/skill-stage.ts
+source_files: []
+depends_on: []
+related_to:
+    - path: core_library/insights_engine
+      reason: skill-candidates.ts 从历史会话生成技能草稿、skill-command.ts 提供 review 命令，依赖 src/insights.ts 对 ledger 数据计算 Skill/Draft/冲突 洞察产物。
+kk_module_id: b9ae31b5-de28-4024-8419-70ddff0aa789
+kk_cards:
+    architecture_design:
+        id: bb3f4bc8-a76c-485d-8ab8-1cf7b0beb22c
+        title: 技能（Skill）发现、审查与候选队列
+    coding_conventions:
+        id: e69d2b5d-ad8d-41d9-94a9-754e59284893
+        title: 技能（Skill）发现、审查与候选队列
+    overview:
+        id: ddbabe80-eb5d-4453-8d1c-9985d2b9c722
+        title: 技能（Skill）发现、审查与候选队列
+    tech_stack:
+        id: 12539cc9-f139-45d4-8092-951d48f95b19
+        title: 技能（Skill）发现、审查与候选队列

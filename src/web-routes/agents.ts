@@ -146,8 +146,14 @@ export function createAgentsRoutes(api) {
         const body = await readJson(req)
         if (typeof body.autonomy === 'boolean') api.liveConfig.assistantAutonomy = body.autonomy
         // 只改全权代理时不碰助理开关；两个字段都没写才是切换助理模式。
-        if (typeof body.on === 'boolean') state.assistant = body.on
-        else if (typeof body.autonomy !== 'boolean') state.assistant = !state.assistant
+        const nextAssistant = typeof body.on === 'boolean'
+          ? body.on
+          : typeof body.autonomy === 'boolean' ? state.assistant : !state.assistant
+        // 未指定项目的会话没有普通 Agent 可用的工作区，不能关掉助理模式。
+        if (state.unassigned === true && nextAssistant !== true) {
+          throw new HttpError(400, '未指定项目的会话需要开启助理模式；先选择项目目录，或新建工作区会话')
+        }
+        state.assistant = nextAssistant
         sendJson(res, 200, { ok: true, ...(await assistantPayload()) })
         return
       },

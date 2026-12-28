@@ -1,0 +1,34 @@
+schema_version: 1
+module_path: server_and_cli/web_server_and_routes
+title: Web 宿主服务、HTTP 路由与 REST 资源层
+scope:
+    - src/web-server.ts
+    - src/web.ts
+    - src/web-router.ts
+    - src/web-tools.ts
+    - src/web-auth.ts
+    - src/web-commands.ts
+    - src/web-dates.ts
+    - src/sse.ts
+    - src/http-utils.ts
+    - src/api-url.ts
+    - src/browser.ts
+    - src/web-routes/
+source_files: []
+depends_on: []
+related_to: []
+kk_module_id: 4048cdcb-9f98-4893-8b88-e2e05ac4815b
+kk_ordinal: 3
+kk_cards:
+    architecture_design:
+        id: 92a9cb13-5103-468f-baec-1c52065fa245
+        title: Web 宿主服务、HTTP 路由与 REST 资源层
+    coding_conventions:
+        id: a6b9e128-d18b-4ab3-9277-f4e000f5147e
+        title: Web 宿主服务、HTTP 路由与 REST 资源层
+    overview:
+        id: cf72f285-feb5-4e9f-82a2-e8e8356f1e90
+        title: Web 宿主服务、HTTP 路由与 REST 资源层
+    tech_stack:
+        id: c660b6e2-773e-4b10-8aab-cd06037dd401
+        title: Web 宿主服务、HTTP 路由与 REST 资源层
