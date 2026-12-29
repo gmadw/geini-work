@@ -1673,7 +1673,7 @@ function renderMessages(messages, { keepProgress = false, timeline = [], produce
       const text = blocks.filter(block => block.type === 'text').map(block => block.text).join('\n')
       const media = blocks.filter(block => block.type === 'media')
       if (text.trim() || media.length) {
-        appendUser(text.trim() ? text : `（已附加 ${media.length} 项多媒体文件）`)
+        appendUser(text.trim() ? text : translateWebText(`（已附加 ${media.length} 项多媒体文件）`))
         if (media.length) {
           addMarker(`多媒体附件：${media.map(block => block.name || block.mediaType || '文件').join(' · ')}`)
         }
@@ -1758,7 +1758,7 @@ async function send() {
   }
   const payload = outgoingMessage(text)
   const summary = attachmentSummary()
-  const bubble = text || (state.attachments.every(item => item.kind === 'paste')
+  const bubble = text || translateWebText(state.attachments.every(item => item.kind === 'paste')
     ? `（临时文档：${state.attachments.map(item => item.name).join('、')}）`
     : `（已附加 ${state.attachments.length} 项）`)
   await submitMessage(payload, bubble, summary, media)
@@ -4055,7 +4055,7 @@ async function runCommand(raw) {
           }))
           : [{ key: '—', value: '还没有历史会话' }],
         links: state.sessions.slice(0, 4).map(session => ({
-          label: session.title || '未命名',
+          label: session.title || translateWebText('未命名'),
           onClick: () => resume(session.id),
         })),
       })
@@ -4480,20 +4480,20 @@ async function handleHistoryAction(dataset) {
   const body: any = sessionRoutes[action] ? { id } : { path: path || undefined, id: path ? undefined : id }
   if (action === 'session-rename') {
     const current = findHistorySession(id)?.title ?? ''
-    const name = window.prompt('新的会话标题', current)
+    const name = window.prompt(translateWebText('新的会话标题'), current)
     if (name === null) return
     body.title = name
   }
-  if (action === 'session-delete' && !window.confirm('确定删除这个会话？对话文件会被永久删除。')) return
+  if (action === 'session-delete' && !window.confirm(translateWebText('确定删除这个会话？对话文件会被永久删除。'))) return
   if (action === 'workspace-delete') {
     const group = (state.history?.workspaces ?? []).find(item => item.id === id)
     const count = (group?.sessions?.length ?? 0) + (group?.archivedCount ?? 0)
-    if (!window.confirm(`确定删除工作区「${group?.name ?? id}」及其 ${count} 个任务？此操作不可撤销。`)) return
+    if (!window.confirm(translateWebText(`确定删除工作区「${group?.name ?? id}」及其 ${count} 个任务？此操作不可撤销。`))) return
   }
   if (action === 'workspace-archive') {
     const group = (state.history?.workspaces ?? []).find(item => item.id === id)
     const count = (group?.sessions?.length ?? 0) + (group?.archivedCount ?? 0)
-    if (!window.confirm(`归档后「${group?.name ?? id}」的 ${count} 个任务将不再显示、也不能继续交互；完整记录仍会保留。确定归档？`)) return
+    if (!window.confirm(translateWebText(`归档后「${group?.name ?? id}」的 ${count} 个任务将不再显示、也不能继续交互；完整记录仍会保留。确定归档？`))) return
   }
   const route = sessionRoutes[action]
     ? `/api/sessions/${sessionRoutes[action]}`

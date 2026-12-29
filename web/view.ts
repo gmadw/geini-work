@@ -443,11 +443,11 @@ function sessionNode(item, { activeId, archived = false, restore = true }) {
   button.dataset.id = item.id
   if (archived) button.dataset.archived = 'true'
   button.setAttribute('aria-current', item.id === activeId ? 'true' : 'false')
-  button.title = `${item.title || '(未命名会话)'} · ${item.messages ?? 0} 条${item.cwd ? `\n${item.cwd}` : ''}`
+  button.title = `${item.title || translateWebText('(未命名会话)')} · ${item.messages ?? 0} 条${item.cwd ? `\n${item.cwd}` : ''}`
 
   const title = document.createElement('span')
   title.className = 'session-title'
-  title.textContent = item.title || '(未命名会话)'
+  title.textContent = item.title || translateWebText('(未命名会话)')
   const time = document.createElement('span')
   time.className = 'session-time'
   time.textContent = relativeTime(item.updatedAt)

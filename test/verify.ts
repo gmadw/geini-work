@@ -41280,6 +41280,8 @@ await check('ledger usage: 本地 Anthropic 兼容端点 input 含 cacheRead 不
     assert.equal(agent.lastInputTotal, 15_865, '压缩锚点 lastInputTotal 不被双计 cacheRead 翻倍')
     assert.equal(agent.mainUsage.inputTotal, 15_865)
     const events = (await readFile(agent.session.file, 'utf8')).trim().split('\n').map(l => JSON.parse(l))
+    assert.equal(events.find(e => e.event === 'model_response').baseUrl, 'http://127.0.0.1:1234/v1')
+    assert.equal(events.find(e => e.event === 'model_request').baseUrl, 'http://127.0.0.1:1234/v1')
     const md = renderMarkdown(groupTurns(events), { session: agent.session.id, workspace: dir })
     assert.match(md, /in 15,865 \/ out 132/)
   } finally {
@@ -41435,6 +41437,42 @@ await check('probeModel: LM Studio 原生 loaded_instances 实际窗口覆盖 /v
     },
   )
   assert.equal(unloaded.maxContextTokens, 32_768)
+})
+
+
+await check('ledger 报表重导：旧账本已落盘的双计 inputTotal 按当时 baseUrl 在视图层修正且不改磁盘原文', async () => {
+  const { reconcileUsageForReport } = await import('../core/usage-heal.ts')
+  const { buildReport } = await import('../src/ledger.ts')
+  const legacyUsage = { input: 15_865, output: 132, total: 15_997, cacheRead: 15_603, cacheWrite: 0, inputTotal: 31_468, inputExcludesCache: true, known: true }
+  const healed = reconcileUsageForReport(legacyUsage, { baseUrl: 'http://127.0.0.1:1234/v1' })
+  assert.equal(healed.inputTotal, 15_865)
+  assert.equal(healed.inputExcludesCache, false)
+  assert.equal(legacyUsage.inputTotal, 31_468, '纯函数不改原对象')
+  assert.equal(reconcileUsageForReport(legacyUsage, { baseUrl: 'https://api.anthropic.com' }).inputTotal, 31_468, '非回环且无强制配置时按官方 Messages 口径保留')
+  assert.equal(reconcileUsageForReport(legacyUsage, { baseUrl: 'https://example.com', inputIncludesCache: true }).inputTotal, 15_865, '显式强制配置优先于非回环默认值')
+  assert.equal(reconcileUsageForReport({ ...legacyUsage, inputExcludesCacheForced: true }, { baseUrl: 'http://127.0.0.1:1234/v1' }).inputTotal, 31_468, '旧记录里用户强制过的口径不被自愈翻回')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-report-reconcile-'))
+  try {
+    const file = path.join(dir, 's.jsonl')
+    const rawLines = [
+      { type: 'ledger', v: 1, event: 'turn_start', turn: 1, prompt: '问', provider: 'anthropic', ts: '2026-12-29T10:00:00.000Z' },
+      { type: 'ledger', v: 1, event: 'model_request', turn: 1, round: 1, messages: 1, messageTokens: 24, toolCount: 10 },
+      { type: 'ledger', v: 1, event: 'model_response', turn: 1, round: 1, stopReason: 'end_turn', usage: legacyUsage, durationMs: 100 },
+      { type: 'ledger', v: 1, event: 'turn_end', turn: 1, rounds: 1, status: 'completed', durationMs: 120 },
+    ]
+    const originalText = rawLines.map(line => JSON.stringify(line)).join('\n') + '\n'
+    await writeFile(file, originalText, 'utf8')
+    const localReport = await buildReport({ cwd: dir, file, format: 'md', baseUrl: 'http://127.0.0.1:1234/v1', usageInputIncludesCache: 'auto' })
+    assert.match(localReport.text, /hit 98\.3%/)
+    assert.doesNotMatch(localReport.text, /49\.6%/)
+    assert.match(localReport.text, /in 15,865 \/ out 132/)
+    const officialReport = await buildReport({ cwd: dir, file, format: 'md', baseUrl: 'https://api.anthropic.com', usageInputIncludesCache: 'auto' })
+    assert.match(officialReport.text, /hit 49\.6%/)
+    assert.equal(await readFile(file, 'utf8'), originalText, '磁盘 JSONL 保持 append-only 原文不变')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

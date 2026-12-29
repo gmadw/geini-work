@@ -110,6 +110,8 @@ registerPhrases({
   '最多 {n} 个任务同时运行，先等其中一个结束': 'At most {n} tasks can run at once; wait for one to finish',
   '已取消当前标签这一轮 · 下一次发送会重建 Agent':
     'Cancelled this turn in the current tab · the Agent will be rebuilt on next send',
+  '已中断当前轮（已输入内容与上下文保留），可继续输入。':
+    'Interrupted the current turn (your input and context are preserved); you can keep typing.',
   '只剩一个标签，不能关闭': 'Only one tab left; it cannot be closed',
   '含顾问': 'incl. advisor',
   '第 {n} 项': 'Option {n}',

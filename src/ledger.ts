@@ -1,11 +1,12 @@
 
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { sessionsDir } from './config.ts'
+import { loadConfig, sessionsDir } from './config.ts'
 import { Session } from './session.ts'
 import { groupTurns, sessionTotals } from '../core/ledger.ts'
 import { renderMarkdown, renderPatch, renderReplay, renderWhy } from '../core/ledger-render.ts'
 import { buildTraceExport } from '../core/trace-export.ts'
+import { reconcileUsageForReport } from '../core/usage-heal.ts'
 
 async function exists(file) {
   try {
@@ -143,7 +144,33 @@ export function plainTurns(turns, { full = false }: any = {}) {
   }))
 }
 
-export async function buildReport({ cwd = process.cwd(), id = null, file = null, turn = null, format = 'why', full = false, includeContent = false }: any = {}) {
+// 旧会话磁盘里已落盘的双计 inputTotal 不改写原文，只在构建报告视图前按每轮 baseUrl（旧账本缺该字段时回退当前同 provider 配置）修正。
+async function reconcileReportUsage(entries, { baseUrl: baseUrlOverride, usageInputIncludesCache: overrideInputIncludesCache }: any = {}) {
+  let runtimeConfig: any = {}
+  if (baseUrlOverride === undefined || overrideInputIncludesCache === undefined) {
+    // 配置读取失败不阻塞报告导出，退化为仅按事件自带字段修正。
+    runtimeConfig = await loadConfig().catch(() => ({} as any)) as any
+  }
+  const fallbackBaseUrl = baseUrlOverride ?? runtimeConfig.baseUrl
+  const inputIncludesCache = overrideInputIncludesCache ?? runtimeConfig.usageInputIncludesCache ?? 'auto'
+  const currentProvider = runtimeConfig.provider ?? null
+  const requestBaseUrl = new Map()
+  const turnProvider = new Map()
+  for (const entry of entries) {
+    if (entry.event === 'turn_start') turnProvider.set(entry.turn, entry.provider ?? null)
+    if (entry.event === 'model_request' && entry.baseUrl) requestBaseUrl.set(`${entry.turn}:${entry.round}`, entry.baseUrl)
+  }
+  return entries.map(entry => {
+    if (entry.event !== 'model_response' || !entry.usage) return entry
+    const recordedUrl = entry.baseUrl ?? requestBaseUrl.get(`${entry.turn}:${entry.round}`)
+    const turnMatchesProvider = !currentProvider || turnProvider.get(entry.turn) === currentProvider
+    const baseUrl = recordedUrl ?? (turnMatchesProvider ? fallbackBaseUrl : null)
+    const usage = reconcileUsageForReport(entry.usage, { baseUrl, inputIncludesCache })
+    return usage === entry.usage ? entry : { ...entry, usage }
+  })
+}
+
+export async function buildReport({ cwd = process.cwd(), id = null, file = null, turn = null, format = 'why', full = false, includeContent = false, baseUrl: baseUrlOverride, usageInputIncludesCache: overrideInputIncludesCache }: any = {}) {
   const resolved = file
     ? { id: id ?? path.basename(file).replace(/\.jsonl$/, ''), workspace: cwd, file }
     : await resolveSession(cwd, id)
@@ -159,7 +186,7 @@ export async function buildReport({ cwd = process.cwd(), id = null, file = null,
     return { resolved, entries: [], turns: [], text: '（这个会话还没有账本记录）\n', json }
   }
   const events = await readSessionFile(resolved.file)
-  const entries = events.filter(event => event?.type === 'ledger')
+  const entries = await reconcileReportUsage(events.filter(event => event?.type === 'ledger'), { baseUrl: baseUrlOverride, usageInputIncludesCache: overrideInputIncludesCache })
   const allTurns = groupTurns(entries)
   const turns = turn === null ? allTurns : allTurns.filter(item => item.turn === Number(turn))
   if (turn !== null && turns.length === 0) {

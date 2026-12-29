@@ -4196,6 +4196,7 @@ export class Agent {
         })
         await this.logLedger('model_response', {
           round: rounds,
+          baseUrl: this.config?.baseUrl ?? null,
           stopReason: response.stop_reason ?? null,
           said: preview(said, 800),
           textChars: said.length,

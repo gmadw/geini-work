@@ -35,7 +35,7 @@ export const STORAGE_KEY = 'geini.lang'
 
 const TEXT_ORIGINALS = new WeakMap()
 const ATTR_ORIGINALS = new WeakMap()
-const ATTRS = ['title', 'aria-label', 'placeholder', 'alt']
+const ATTRS = ['title', 'aria-label', 'aria-valuetext', 'placeholder', 'alt']
 const SKIP_SELECTOR = [
   'script',
   'style',

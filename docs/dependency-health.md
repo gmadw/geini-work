@@ -1,7 +1,7 @@
 # geini 依赖体检报告
 
-生成时间：2026-12-29T12:05:56.962Z
-扫描范围：497 个 JS 文件（bin / src / core / scripts / web / mcp / start.ts / start.ts）
+生成时间：2026-12-29T12:50:45.884Z
+扫描范围：498 个 JS 文件（bin / src / core / scripts / web / mcp / start.ts / start.ts）
 
 ## 结论
 
@@ -9,8 +9,8 @@
 - optionalDependencies：0
 - devDependencies：@types/node, typescript
 - Node 内置模块：21 个，共 429 处 import
-- core/ 文件：167 个，其中直接依赖 node: 的 0 个
-- 无直接 node: 导入的文件：329 个；Node 耦合文件：167 个
+- core/ 文件：168 个，其中直接依赖 node: 的 0 个
+- 无直接 node: 导入的文件：330 个；Node 耦合文件：167 个
 
 > 零依赖策略不变：加速用的 Rust/napi 产物属于可选构建物，不写进 `dependencies`；
 > 缺失时 CLI / Web 自动回退到纯 JS 实现。
@@ -19,7 +19,7 @@
 
 | 字段 | 值 |
 | --- | --- |
-| name / version | `geini work@3.10.0` |
+| name / version | `geini work@3.10.1` |
 | type | `module` |
 | engines.node | `>=22.18.0` |
 | bin | `geini` |
@@ -403,6 +403,7 @@
 - `core/tui/tabs.ts`
 - `core/tui/welcome.ts`
 - `core/tui/wordmark.ts`
+- `core/usage-heal.ts`
 - `core/usage-tracker.ts`
 - `core/verify.ts`
 - `core/version.ts`

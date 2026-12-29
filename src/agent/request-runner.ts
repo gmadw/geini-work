@@ -90,6 +90,7 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
     windowRound: windowRounds,
     model: agent.config.model,
     provider: agent.config.provider ?? null,
+    baseUrl: agent.config.baseUrl ?? null,
     messages: agent.messages.length,
     messageTokens: Math.max(0, requestMessageTokens - contextMessageTokens),
     toolResultTokens: requestToolTokens,
