@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [3.11.0] - 2026-12-29
+
+- 版本号更新到 3.11.0
+
 ## [3.10.2] - 2026-12-29
 
 - 修复执行后端 `network` 默认压成 `host` 导致覆盖沙箱网络档位的问题：`execution.network` 未设置时继承 `sandbox.network`（`host`/`none`/`ask` 三档与逐条放行语义一致），容器 `ask`/`none` 落 `--network none`。
