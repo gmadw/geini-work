@@ -22,14 +22,33 @@ function jsonDiagnostic(text, file) {
   }
 }
 
-function regexCanStart(text, index) {
-  const previous = text.slice(0, index).match(/(\S)\s*$/)?.[1] ?? ''
-  if (!previous || '([{=:;,!&|?+-*%^~<>'.includes(previous)) return true
-  const keyword = text.slice(0, index).match(/([A-Za-z]+)\s*$/)?.[1]
-  return ['return', 'case', 'throw', 'typeof', 'delete', 'void', 'yield', 'await'].includes(keyword)
+// 基于上一个有效 token 区分正则与除法：控制流右括号（if (...) 等）后可接正则语句，普通 ) ] 与标识符/数字后则是除号。
+const CONTROL_PAREN_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch'])
+const REGEX_PREFIX_KEYWORDS = new Set(['return', 'case', 'throw', 'typeof', 'delete', 'void', 'yield', 'await', 'in', 'of', 'instanceof', 'new', 'else', 'do'])
+const REGEX_PREFIX_PUNCTS = new Set([
+  '(', '[', '{', '=', ':', ';', ',', '!', '&', '|', '?', '+', '-', '*', '%', '^', '~', '<', '>',
+  '&&', '||', '??', '==', '===', '!=', '!==', '<=', '>=', '=>', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=',
+  '<<', '>>', '>>>', '**', '**=', '<<=', '>>=', '...',
+])
+const WORD_TOKEN = /[A-Za-z_$][\w$]*/y
+const NUMBER_TOKEN = /\d[\w.]*/y
+const REGEX_FLAGS = /[dgimsuvy]*/y
+const OP_TOKEN = /(?:===|!==|>>>|<<=|>>=|&&=|\|\|=|\?\?=|\*\*=|=>|==|!=|<=|>=|&&|\|\||\?\?|\+\+|--|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<|>>|\*\*|\.\.\.)/y
+
+function matchSticky(regex, text, index) {
+  regex.lastIndex = index
+  const found = regex.exec(text)
+  return found && found.index === index ? found[0] : null
+}
+
+function regexCanStart(lastToken) {
+  if (!lastToken || lastToken === 'control)') return true
+  if (REGEX_PREFIX_KEYWORDS.has(lastToken)) return true
+  return REGEX_PREFIX_PUNCTS.has(lastToken)
 }
 
 export function bracketDiagnostics(text) {
+  const source = String(text ?? '')
   const pairs = { ')': '(', ']': '[', '}': '{' }
   const stack = []
   let quote = null
@@ -38,10 +57,11 @@ export function bracketDiagnostics(text) {
   let blockComment = false
   let regex = false
   let regexClass = false
+  let lastToken = ''
   const issues = []
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text[index]
-    const next = text[index + 1]
+  for (let index = 0; index < source.length; index += 1) {
+    const char = source[index]
+    const next = source[index + 1]
     if (lineComment) {
       if (char === '\n') lineComment = false
       continue
@@ -53,32 +73,58 @@ export function bracketDiagnostics(text) {
     if (quote) {
       if (escaped) { escaped = false; continue }
       if (char === '\\') { escaped = true; continue }
-      if (char === quote) quote = null
+      if (char === quote) { lastToken = quote === '`' ? 'template' : 'string'; quote = null; continue }
+      // 残缺普通字符串按换行恢复（模板字符串允许跨行），避免把后续代码括号吞进字符串。
+      if (char === '\n' && quote !== '`') { quote = null; lastToken = 'string' }
       continue
     }
     if (regex) {
       if (escaped) { escaped = false; continue }
       if (char === '\\') { escaped = true; continue }
+      if (char === '\n') { regex = false; regexClass = false; lastToken = 'regex'; continue }
       if (char === '[') regexClass = true
       else if (char === ']') regexClass = false
-      else if (char === '/' && !regexClass) regex = false
+      else if (char === '/' && !regexClass) {
+        regex = false
+        lastToken = 'regex'
+        const flags = matchSticky(REGEX_FLAGS, source, index + 1)
+        if (flags) index += flags.length
+      }
       continue
     }
+    if (/\s/.test(char)) continue
     if (char === '/' && next === '/') { lineComment = true; index += 1; continue }
     if (char === '/' && next === '*') { blockComment = true; index += 1; continue }
-    if (char === '/' && regexCanStart(text, index)) { regex = true; regexClass = false; escaped = false; continue }
-    if (char === '"' || char === "'" || char === '`') { quote = char; continue }
-    if ('([{'.includes(char)) stack.push({ char, index })
-    else if (pairs[char]) {
+    if (char === '/' && regexCanStart(lastToken)) { regex = true; regexClass = false; escaped = false; continue }
+    if (char === '"' || char === "'" || char === '`') { quote = char; escaped = false; continue }
+    const word = matchSticky(WORD_TOKEN, source, index)
+    if (word) { lastToken = word; index += word.length - 1; continue }
+    const num = matchSticky(NUMBER_TOKEN, source, index)
+    if (num) { lastToken = 'number'; index += num.length - 1; continue }
+    if ('([{'.includes(char)) {
+      stack.push({ char, index, control: char === '(' && CONTROL_PAREN_KEYWORDS.has(lastToken) })
+      lastToken = char
+      continue
+    }
+    if (pairs[char]) {
       const open = stack.pop()
       if (!open || open.char !== pairs[char]) {
-        issues.push({ key: `bracket:unexpected:${char}`, line: lineAt(text, index), message: `括号不配对：多余的 ${char}` })
+        issues.push({ key: `bracket:unexpected:${char}`, line: lineAt(source, index), message: `括号不配对：多余的 ${char}` })
         if (open) stack.push(open)
       }
+      lastToken = char === ')' && open?.control ? 'control)' : char
+      continue
     }
+    const token = matchSticky(OP_TOKEN, source, index) || char
+    if (token === '++' || token === '--') {
+      lastToken = ['number', 'string', 'template', 'regex', 'value', ')', ']', 'control)'].includes(lastToken) ? 'value' : token
+    } else {
+      lastToken = token
+    }
+    index += token.length - 1
   }
   for (const open of stack.slice(-3)) {
-    issues.push({ key: `bracket:unclosed:${open.char}`, line: lineAt(text, open.index), message: `括号不配对：${open.char} 未闭合` })
+    issues.push({ key: `bracket:unclosed:${open.char}`, line: lineAt(source, open.index), message: `括号不配对：${open.char} 未闭合` })
   }
   return issues
 }

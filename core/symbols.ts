@@ -101,6 +101,34 @@ export function toPosix(value) {
   return String(value).replace(/\\/g, '/')
 }
 
+// JS/TS 方法声明：类方法（含 private/static/async/get 等修饰符与 TS 返回类型）和对象字面量简写方法。
+// 分组 1 是前缀（分隔符 + 修饰符），分组 2 是方法名，避免从行内后续内容倒推名称位置。
+const JS_METHOD_PATTERN = /((?:^|[{};,\s])\s*(?:(?:public|private|protected|static|async|abstract|override|get|set)\s+)*(?:\*\s*)?)([A-Za-z_$][\w$]*)(?:<[^(){}]*>)?\s*\((?:[^()]|\([^()]*\))*\)\s*(?::\s*[^={};]+?)?\s*\{/g
+const JS_NON_METHOD_NAMES = new Set(['if', 'for', 'while', 'switch', 'catch', 'with', 'function', 'else', 'do', 'try', 'finally', 'return'])
+
+function extractJsMethods(raw, lineNumber) {
+  const found = []
+  JS_METHOD_PATTERN.lastIndex = 0
+  let match = JS_METHOD_PATTERN.exec(raw)
+  while (match) {
+    const name = match[2]
+    const nameOffset = match.index + match[1].length
+    // `function foo() {` / `async function foo()` 已由顶层 function 规则提取，不能重复算作 method。
+    const looksLikeFunction = /\bfunction\s*\*?\s*$/.test(raw.slice(0, nameOffset))
+    if (!JS_NON_METHOD_NAMES.has(name) && !looksLikeFunction) {
+      found.push({
+        name,
+        kind: 'method',
+        line: lineNumber,
+        sig: raw.slice(nameOffset, nameOffset + MAX_SIGNATURE).trim(),
+        exported: false,
+      })
+    }
+    match = JS_METHOD_PATTERN.exec(raw)
+  }
+  return found
+}
+
 export function extractSymbols(body, family) {
   const spec = FAMILIES[family]
   if (!spec) return { symbols: [], lines: 0 }
@@ -126,6 +154,12 @@ export function extractSymbols(body, family) {
         exported: spec.isExported ? spec.isExported(line, name) : indent === 0,
       })
       break
+    }
+    if (family === 'js') {
+      for (const method of extractJsMethods(raw, index + 1)) {
+        if (symbols.length >= MAX_SYMBOLS_PER_FILE) break
+        symbols.push(method)
+      }
     }
   }
   return { symbols, lines: lines.length }

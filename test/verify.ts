@@ -39227,6 +39227,276 @@ await check('B23 i18n phrase maps have no conflicting overrides and keep labels 
   assert.ok(html.includes('aria-label="会话列表"'), '会话侧边栏 landmark 使用「会话列表」区别于单条会话')
 })
 
+await check('review b1: verification command rejects help/list/dry-run flags and Best-of-N uses argv coverage', async () => {
+  for (const bad of [
+    'npm test --help', 'npm test -- --help', 'npm run test -- -h', 'npx jest --listTests', 'jest --list-tests',
+    'pytest --collect-only', 'python -m pytest --collect-only', 'cargo test --no-run', 'go test -list .',
+    'go test -list=TestFoo ./...', 'vitest --help', 'tsc --help', 'eslint --version', 'npm test --dry-run',
+  ]) {
+    assert.equal(isVerificationCommand(bad), false, `只查询/不执行的命令不应算验证：${bad}`)
+  }
+  for (const good of ['npm test', 'npm test -- --runInBand', 'pytest -v', 'go test ./...', 'cargo test', 'CI=1 npm test']) {
+    assert.equal(isVerificationCommand(good), true, `真实执行测试的命令仍应算验证：${good}`)
+  }
+
+  const { acceptanceCommands, candidateAccepted } = await import('../core/best-of-n.ts')
+  assert.deepEqual(acceptanceCommands('运行 `npm test --help` 和 `npm test`'), ['npm test'])
+  const candidate = commands => ({ outcome: { ok: true, handoff: { verification: 'verified', verificationCommands: commands, patchBytes: 10 } } })
+  assert.equal(candidateAccepted(candidate(['npm test -- --help']), ['npm test']), false, 'BoN 候选跑 --help 不能覆盖 npm test')
+  assert.equal(candidateAccepted(candidate(['echo npm test']), ['npm test']), false, '子串包含不能冒充执行了验收命令')
+  assert.equal(candidateAccepted(candidate(['npm test-extra']), ['npm test']), false)
+  assert.equal(candidateAccepted(candidate(['CI=1 npm test']), ['npm test']), true, '环境变量前缀规范化后仍是同一条验收命令')
+  assert.equal(candidateAccepted(candidate(['npm test -- --help']), ['npm test -- --help']), false, '非验证命令即使与验收串相同也不能覆盖')
+
+  async function runGate(command) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-b1-gate-'))
+    const events = []
+    try {
+      const agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+        cwd: dir, session: null, mode: 'bypassPermissions', output: () => {}, rawOutput: () => {}, ask: async () => 'y',
+        runtime: { hooks: {}, skills: new Map() }, ledgerSink: (event, data) => events.push({ event, ...data }),
+      })
+      await agent.init()
+      agent.client.setScenario([
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'b1-w', name: 'Write', input: { file_path: 'a.txt', content: 'ok' } }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'b1-v', name: 'Bash', input: { command } }] },
+        { role: 'assistant', content: [{ type: 'text', text: '已完成' }] },
+      ])
+      agent.runToolBatch = async toolUses => toolUses.map(use => ({ type: 'tool_result', tool_use_id: use.id, content: 'ok', is_error: false }))
+      await agent.send('改文件并验证')
+      return events.filter(event => event.event === 'completion_gate')
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+    }
+  }
+  const fooled = await runGate('npm test -- --help')
+  assert.deepEqual(fooled.map(event => event.action), ['nudge', 'unverified'], 'agent 完成闸门不能被 npm test -- --help 骗成 verified')
+  assert.equal(fooled[1].lastVerifySeq, 0)
+  const honest = await runGate('npm test')
+  assert.deepEqual(honest.map(event => event.action), ['accept'])
+})
+
+await check('review b1: static diagnostics resolve NodeNext .js imports to TS and skip regex brackets safely', async () => {
+  const { bracketDiagnostics } = await import('../core/static-diagnostics.ts')
+  for (const clean of [
+    'if (ok) /[)]/.test(s);',
+    'while (ok) { const r = /[{}]/g; break }',
+    'const a = (x + y) / 2; const b = foo / 2; if (a > b) /[(]/.test(s);',
+    'const s = a /* comment ( */ / 2; const r = /[/]/.test("/")',
+    'if (ok) /[/]/.test(s)',
+  ]) {
+    assert.deepEqual(bracketDiagnostics(clean), [], `不应误报括号：${clean}`)
+  }
+  assert.equal(bracketDiagnostics('if (ok) {\n  const x = 1\n').length, 1, '真实未闭合括号仍必须报告')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b1-diag-'))
+  try {
+    const localCtx = { cwd: dir, config: { aciStaticDiagnostics: true } }
+    await executeTool('Write', { file_path: 'b.ts', content: 'export const b = 1\n' }, localCtx)
+    const mapped = await executeTool('Write', { file_path: 'a.ts', content: 'import { b } from "./b.js"\nexport const a = b\n' }, localCtx)
+    assert.doesNotMatch(mapped, /static diagnostics/, 'TS 源码中 ./b.js 映射到同目录 b.ts 不应报找不到文件')
+    const missing = await executeTool('Write', { file_path: 'missing.ts', content: 'import { x } from "./nope.js"\nexport const m = x\n' }, localCtx)
+    assert.match(missing, /找不到目标文件/, '真实缺失的模块仍应报告')
+    const edited = await executeTool('Edit', {
+      file_path: 'a.ts', old_string: 'export const a = b\n', new_string: 'export const a = b\nif (a) /[)]/.test(String(a))\n',
+    }, localCtx)
+    assert.doesNotMatch(edited, /static diagnostics/, 'Edit 后正则字面量括号不应被当作代码括号误报')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('review b1: symbols extract class/object methods and FindSymbol gives fuzzy fallback and scan-cap notice', async () => {
+  const multi = [
+    'export class Agent {',
+    '  async send(msg: string) { return msg }',
+    '  private handleReq() {}',
+    '  static create() {}',
+    '  on(cb: () => void) {}',
+    '}',
+    'const obj = {',
+    '  run() {},',
+    '  async handleReq2(x: number): Promise<void> {}',
+    '}',
+  ].join('\n')
+  const extracted = extractSymbols(multi, 'js').symbols
+  for (const name of ['Agent', 'send', 'handleReq', 'create', 'on', 'obj', 'run', 'handleReq2']) {
+    assert.ok(extracted.some(symbol => symbol.name === name), `应提取符号 ${name}`)
+  }
+  assert.equal(extracted.find(symbol => symbol.name === 'send')?.kind, 'method')
+  assert.equal(extracted.find(symbol => symbol.name === 'send')?.line, 2)
+
+  const inline = extractSymbols('class Agent { async send(){} spawnSubAgent(){} }\nconst obj = { run(){}, handleReq(){} }', 'js').symbols.map(s => s.name)
+  for (const name of ['Agent', 'send', 'spawnSubAgent', 'obj', 'run', 'handleReq']) {
+    assert.ok(inline.includes(name), `单行写法也应提取 ${name}：${inline.join(',')}`)
+  }
+
+  const flow = extractSymbols('function outer() {\n  if (ok) { doThing() }\n  for (const x of xs) {}\n  while (ok) {}\n  switch (x) {}\n  try {} catch (e) {}\n}\n', 'js').symbols
+  assert.deepEqual(flow.map(s => s.name), ['outer'], `控制流关键字或函数名不能被当成方法重复提取：${JSON.stringify(flow)}`)
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b1-sym-'))
+  try {
+    const localCtx = { cwd: dir, config: {} }
+    await executeTool('Write', { file_path: 'agent.ts', content: 'export class Agent {\n  async sendMessage(text: string) { return text }\n}\n' }, localCtx)
+    const exactHit = await executeTool('FindSymbol', { name: 'sendMessage' }, localCtx)
+    assert.match(exactHit, /method\tsendMessage/)
+    const caseFallback = await executeTool('FindSymbol', { name: 'SENDMESSAGE' }, localCtx)
+    assert.match(caseFallback, /sendMessage/, '大小写不一致时应给出大小写/子串兜底命中')
+    assert.match(caseFallback, /agent\.ts:2/)
+    const typoFallback = await executeTool('FindSymbol', { name: 'sendMesage' }, localCtx)
+    assert.match(typoFallback, /sendMessage/, '拼写接近时应给出近似符号建议而不是只回 No symbol matched')
+
+    await mkdir(path.join(dir, 'many'), { recursive: true })
+    for (let i = 0; i < 505; i += 1) {
+      const name = `many/f${String(i).padStart(3, '0')}.ts`
+      await writeFile(path.join(dir, name), i === 504 ? 'export function needleBeyondCap() {}\n' : `export const v${i} = ${i}\n`, 'utf8')
+    }
+    const cappedMiss = await executeTool('FindSymbol', { name: 'needleBeyondCap', path: 'many' }, localCtx)
+    assert.match(cappedMiss, /500/, `扫描达到 500 文件上限时必须明确提示可能超出范围：${cappedMiss}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('review b1: handoff audit handles patch-less handoffs, untracked files, and two-way file consistency', async () => {
+  const { auditHandoff } = await import('../core/assistant/handoff-audit.ts')
+  assert.equal(auditHandoff({ files: ['src/a.ts'], changes: [], verification: 'unverified' }, '').ok, true, '无补丁交接不做 files ⊆ patch 误判')
+  const twoFilePatch = 'diff --git a/a.ts b/a.ts\n+++ b/a.ts\n+x\n\ndiff --git a/b.ts b/b.ts\n+++ b/b.ts\n+y\n'
+  const reverse = auditHandoff({ files: ['a.ts'], changes: [], verification: 'unverified' }, twoFilePatch)
+  assert.equal(reverse.ok, false, '补丁改了 b.ts 但交接只写 a.ts 应被反向查出')
+  assert.match(reverse.errors.join('\n'), /b\.ts/)
+  assert.equal(auditHandoff({ files: ['a.ts'], changes: ['修改函数 bar 的返回值'], verification: 'unverified' }, 'diff --git a/a.ts b/a.ts\n+++ b/a.ts\n+  return 2\n').ok, true)
+  assert.equal(auditHandoff({ files: ['a.ts'], changes: ['新增接口 FooBar'], verification: 'unverified' }, 'diff --git a/a.ts b/a.ts\n+++ b/a.ts\n+export interface FooBarBaz {}\n').ok, false)
+  assert.equal(auditHandoff({ files: ['a.ts'], changes: [], verification: 'verified', verificationCommands: ['npm test --help'] }, '').ok, false, '无补丁时 verified 仍必须有真实验证命令')
+
+  const { execFileSync } = await import('node:child_process')
+  const { prepareWorkerExecution, captureWorkerHandoff, buildWorkerBriefExtras, loadHandoffByRef } = await import('../src/assistant-handoff-store.ts')
+  const { collectSharedDiff, applyPatchToWorkspace } = await import('../src/assistant-worktree.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-b1-handoff-'))
+  const cleanDir = await mkdtemp(path.join(tmpdir(), 'geini-b1-handoff-clean-'))
+  const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+  const initRepo = target => {
+    git(target, ['init', '-b', 'main'])
+    git(target, ['config', 'user.name', 'Verify Bot'])
+    git(target, ['config', 'user.email', 'verify@example.test'])
+    git(target, ['config', 'core.autocrlf', 'false'])
+  }
+  try {
+    initRepo(dir)
+    initRepo(cleanDir)
+    await mkdir(path.join(dir, 'src'), { recursive: true })
+    await writeFile(path.join(dir, 'src', 'a.ts'), 'export const a = 1\n', 'utf8')
+    await writeFile(path.join(dir, '.gitignore'), '.geini/\nignored.log\n', 'utf8')
+    git(dir, ['add', '-A'])
+    git(dir, ['commit', '-m', 'init'])
+
+    await writeFile(path.join(dir, 'src', 'a.ts'), 'export const a = 2\n', 'utf8')
+    const scope1 = await prepareWorkerExecution({ project: { name: 'p', path: dir }, task: { id: 't-nopatch', goal: '改 a', worktree: false, collectPatch: false } })
+    const h1 = await captureWorkerHandoff({
+      scope: scope1, task: { id: 't-nopatch', goal: '改 a' }, runId: 'run-b1', recordId: 't-nopatch',
+      worker: { artifactTrace: new Map([['k', { tool: 'Edit', target: 'src/a.ts' }]]), config: {}, lastTurn: { gate: 'verified' } },
+      outcome: { ok: true, verification: 'verified', text: '已改 a.ts' },
+      trace: [{ name: 'Bash', arg: 'npm test', ok: true }],
+    })
+    assert.equal(h1.patchPath, '')
+    assert.equal(h1.verificationCommands.includes('npm test'), true)
+    const loaded1 = await loadHandoffByRef([dir], 't-nopatch')
+    assert.equal(loaded1.patchPath, '', '无补丁交接从磁盘加载后不应凭空指向不存在的 patch.diff')
+    const brief1 = await buildWorkerBriefExtras({ handoffFrom: ['t-nopatch'] }, { project: { path: dir } }, {}, dir, null, { audit: true })
+    assert.equal(brief1.handoffs.length, 1, '非 worktree 未开 collectPatch 的上游交接不应在下游启动前被误杀')
+
+    git(dir, ['checkout', '--', 'src/a.ts'])
+    await writeFile(path.join(dir, 'src', 'new-file.ts'), 'export const n = 1\n', 'utf8')
+    await writeFile(path.join(dir, 'ignored.log'), 'ignore me\n', 'utf8')
+    const scope2 = await prepareWorkerExecution({ project: { name: 'p', path: dir }, task: { id: 't-untracked', goal: '新增文件', worktree: false, collectPatch: true } })
+    const shared = await collectSharedDiff({ cwd: dir, baseCommit: scope2.sharedBaseCommit })
+    assert.ok(shared.files.includes('src/new-file.ts'), `collectSharedDiff 应包含未跟踪新文件：${shared.files.join(',')}`)
+    assert.ok(!shared.files.some(file => file.startsWith('.geini/')), '宿主自身 .geini 运行状态不得混入共享 diff')
+    const h2 = await captureWorkerHandoff({
+      scope: scope2, task: { id: 't-untracked', goal: '新增文件' }, runId: 'run-b1', recordId: 't-untracked',
+      worker: { artifactTrace: new Map([['k', { tool: 'Write', target: 'src/new-file.ts' }]]), config: {}, lastTurn: { gate: 'verified' } },
+      outcome: { ok: true, verification: 'unverified', text: '已新增文件' },
+      trace: [{ name: 'Bash', arg: 'npm test --help', ok: true }],
+    })
+    assert.deepEqual(h2.verificationCommands, [], 'captureWorkerHandoff 不应把 npm test --help 记进 verified 命令证据')
+    assert.ok(h2.files.includes('src/new-file.ts'))
+    const brief2 = await buildWorkerBriefExtras({ handoffFrom: ['t-untracked'] }, { project: { path: dir } }, { 't-untracked': h2 }, dir, null, { audit: true })
+    assert.equal(brief2.handoffs.length, 1, '含未跟踪新文件的 collectPatch 交接应通过核验')
+
+    await writeFile(path.join(cleanDir, '.gitignore'), '.geini/\nignored.log\n', 'utf8')
+    git(cleanDir, ['add', '.gitignore'])
+    git(cleanDir, ['commit', '-m', 'ignore'])
+    const checked = await applyPatchToWorkspace({ targetPath: cleanDir, patchPath: h2.patchPath, checkOnly: true })
+    assert.equal(checked.ok, true, `含未跟踪新文件的共享补丁必须能通过 git apply --check：${checked.error ?? ''}`)
+    assert.equal(git(dir, ['diff', '--cached', '--name-only']), '', 'collectSharedDiff 不得 git add 污染用户暂存区')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 20 })
+    await rm(cleanDir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
+await check('review b1: compute policy preserves base thinkingMode across turns and separates test Bash failures', async () => {
+  const { createComputeState, noteComputeSignal, noteAgentComputeSignal, prepareComputePolicy } = await import('../core/compute-policy.ts')
+  let nonTest = createComputeState({ computePolicy: true, thinkingMode: 'auto' }, 1)
+  for (let i = 0; i < 3; i += 1) nonTest = noteComputeSignal(nonTest, { name: 'Bash', ok: false, command: 'ls /missing-dir' })
+  assert.equal(nonTest.signals.testFailures, 0, 'ls 路径错误不能计入测试失败')
+  assert.equal(nonTest.level, 'high', `3 次非测试 Bash 失败只计普通权重（score 3 -> high），不应直冲 max：${nonTest.level}`)
+
+  let testFail = createComputeState({ computePolicy: true, thinkingMode: 'auto' }, 1)
+  for (let i = 0; i < 3; i += 1) testFail = noteComputeSignal(testFail, { name: 'Bash', ok: false, command: 'npm test' })
+  assert.equal(testFail.signals.testFailures, 3, '真实测试命令失败计入 testFailures')
+
+  assert.equal(createComputeState({ computePolicy: true, thinkingMode: 'off' }, 1).initial, 'off', 'AGENTS 约定显式 off 仍保持 off')
+
+  const config = { computePolicy: true, thinkingMode: 'auto', reasoningEffort: 'medium', computePolicyInitial: 'low' }
+  const agent = { config, turn: 1 }
+  for (let i = 0; i < 4; i += 1) {
+    noteAgentComputeSignal(agent, { name: 'Edit', ok: false, blockedBy: 'error' })
+    const prepared = prepareComputePolicy(agent)
+    if (prepared.changed) Object.assign(config, prepared.patch)
+  }
+  assert.equal(config.reasoningEffort, 'max', 'turn 1 已升级到 max')
+  agent.turn = 2
+  const turn2 = prepareComputePolicy(agent)
+  assert.equal(turn2.level, 'low', `turn 2 必须从 cheap-first 起步而不是卡在 max：${turn2.level}`)
+  if (turn2.changed) Object.assign(config, turn2.patch)
+
+  // 用户在两次请求之间显式改了思考配置：外部意图优先于策略基线。
+  config.thinkingMode = 'off'
+  const userOff = prepareComputePolicy(agent)
+  assert.equal(userOff.level, 'off', '用户显式切 off 后策略不得把它改回开启')
+
+  const config2 = { computePolicy: true, thinkingMode: 'auto', reasoningEffort: 'medium', computePolicyInitial: 'low' }
+  const agent2 = { config: config2, turn: 1 }
+  noteAgentComputeSignal(agent2, { name: 'Edit', ok: false })
+  noteAgentComputeSignal(agent2, { name: 'Edit', ok: false })
+  const up = prepareComputePolicy(agent2)
+  if (up.changed) Object.assign(config2, up.patch)
+  config2.computePolicy = false
+  const disabled = prepareComputePolicy(agent2)
+  assert.equal(disabled.changed, false)
+  assert.equal(config2.thinkingMode, 'auto', '关闭 computePolicy 后恢复用户原始 thinkingMode，不留策略改写的 on')
+
+  // 真实 Agent.noteToolOutcome 必须把 Bash command 传给 compute policy（验证 src/agent.ts 接线）。
+  const realDir = await mkdtemp(path.join(tmpdir(), 'geini-b1-cp-'))
+  try {
+    const realAgent = new Agent({
+      config: { model: 'mock', mock: true, computePolicy: true, thinkingMode: 'auto', permissionMode: 'bypassPermissions' },
+      cwd: realDir, session: null, mode: 'bypassPermissions', output: () => {}, rawOutput: () => {}, ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    realAgent.turn = 1
+    for (let i = 0; i < 3; i += 1) {
+      realAgent.noteToolOutcome({ name: 'Bash', input: { command: 'ls missing-dir' }, ok: false, blockedBy: 'error', round: 1 })
+    }
+    const prepared = prepareComputePolicy(realAgent)
+    assert.equal(prepared.level, 'high', `真实 noteToolOutcome 的 ls 失败不应按 testFailures 冲到 max：${prepared.level}`)
+  } finally {
+    await rm(realDir, { recursive: true, force: true, maxRetries: 20 })
+  }
+})
+
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
 await rm(TEST_HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

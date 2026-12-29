@@ -38,7 +38,8 @@ function stateDir(root) {
   return path.join(CONFIG_DIR, 'projects', `${name}-${hash}`)
 }
 
-const CACHE_VERSION = 1
+// 提取规则新增 JS/TS method 符号后升版本，避免命中旧缓存导致方法查不到。
+const CACHE_VERSION = 2
 const CACHE_FILE = 'symbol-index.json'
 const DEFAULT_IGNORE = [
   'node_modules', '.git', '.worktrees', 'dist', 'build', 'out', 'coverage',

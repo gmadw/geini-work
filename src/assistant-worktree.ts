@@ -203,14 +203,41 @@ export async function collectBranchDiff({ root, branch, baseCommit }) {
   }
 }
 
+const MAX_UNTRACKED_DIFF_FILES = 100
+
+async function collectUntrackedSharedDiff(cwd) {
+  const top = await gitTry(cwd, ['rev-parse', '--show-toplevel'])
+  const repoRoot = top.ok && top.stdout.trim() ? top.stdout.trim() : cwd
+  const listed = await gitTry(cwd, ['ls-files', '--full-name', '--others', '--exclude-standard', '-z'])
+  if (!listed.ok || !listed.stdout) return { diff: '', files: [] }
+  const candidates = listed.stdout
+    .split('\0')
+    .map(file => file.replace(/\\/g, '/').trim())
+    // .geini 是宿主运行状态目录，即使仓库 .gitignore 漏配也绝不混进任务补丁。
+    .filter(file => file && file !== '.geini' && !file.startsWith('.geini/'))
+  const chunks = []
+  const files = []
+  for (const file of candidates.slice(0, MAX_UNTRACKED_DIFF_FILES)) {
+    // 不执行 git add（共享目录下会污染用户暂存区）；git diff --no-index 对新增文件返回 code=1，stdout 仍是合法补丁。
+    const res = await gitTry(repoRoot, ['diff', '--no-index', '--binary', '--full-index', '--', '/dev/null', file])
+    if (!res.stdout.includes('diff --git ') || !(res.ok || Number(res.code) === 1)) continue
+    const chunk = res.stdout.endsWith('\n') ? res.stdout : `${res.stdout}\n`
+    chunks.push(chunk)
+    files.push(file)
+  }
+  return { diff: chunks.join(''), files }
+}
+
 export async function collectSharedDiff({ cwd, baseCommit }) {
   if (!baseCommit) return { diff: '', files: [], diffStat: '' }
   const diff = await gitTry(cwd, ['diff', '--binary', '--full-index', baseCommit])
   const names = await gitTry(cwd, ['diff', '--name-only', baseCommit])
   const statRes = await gitTry(cwd, ['diff', '--shortstat', baseCommit])
+  const untracked = await collectUntrackedSharedDiff(cwd)
+  const trackedDiff = diff.ok ? diff.stdout : ''
   return {
-    diff: diff.ok ? diff.stdout : '',
-    files: names.ok ? names.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean) : [],
+    diff: [trackedDiff, untracked.diff].filter(Boolean).map(part => (part.endsWith('\n') ? part : `${part}\n`)).join(''),
+    files: [...new Set([...(names.ok ? names.stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean) : []), ...untracked.files])],
     diffStat: statRes.ok ? statRes.stdout.trim().replace(/\s+/g, ' ') : '',
   }
 }

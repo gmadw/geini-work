@@ -2500,7 +2500,7 @@ export class Agent {
   // 工件轨迹与失败清单由宿主从工具调用记录确定性生成，不交给模型摘要：
   // 自由摘要把文件路径当低熵内容静默丢弃，是压缩最常丢的那一类信息。
   noteToolOutcome({ name, input, ok, blockedBy, round }) {
-    noteAgentComputeSignal(this, { name, ok, blockedBy, file: input?.file_path, repeatedFailures: this.turnFailures.get(toolKey(name, input)) ?? 0 })
+    noteAgentComputeSignal(this, { name, ok, blockedBy, command: input?.command, file: input?.file_path, repeatedFailures: this.turnFailures.get(toolKey(name, input)) ?? 0 })
     const arg = summarizeInput(name, input).trim()
     const artifactKey = `${name} ${arg}`.trim()
     const key = toolKey(name, input)

@@ -1,5 +1,5 @@
 // AI生成
-import { isVerificationCommand } from './completion-gate.ts'
+import { isVerificationCommand, verificationCommandSegments } from './completion-gate.ts'
 
 export function acceptanceCommands(acceptance) {
   const commands = []
@@ -27,8 +27,19 @@ export function bestOfTaskError(task) {
   return ''
 }
 
-function commandCovered(required, actualCommands) {
-  return actualCommands.some(actual => actual === required || actual.includes(required))
+// 验收覆盖只认规范化后的 argv 段精确匹配：既不用 includes 让 `npm test-extra` / `npm test --help` 蒙混过关，
+// 也不接受追加参数改变测试范围（追加参数时必须由模型重跑与验收一致的命令）。
+export function commandCovered(required, actualCommands) {
+  const requiredSegments = verificationCommandSegments(required)
+  if (!requiredSegments.length) return false
+  const actualSegments = []
+  for (const actual of actualCommands ?? []) {
+    if (!isVerificationCommand(actual)) continue
+    actualSegments.push(...verificationCommandSegments(actual))
+  }
+  return requiredSegments.every(requiredTokens => actualSegments.some(actualTokens => (
+    actualTokens.length === requiredTokens.length && actualTokens.every((token, index) => token === requiredTokens[index])
+  )))
 }
 
 export function candidateAccepted(candidate, requiredCommands) {

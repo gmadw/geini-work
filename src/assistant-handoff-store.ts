@@ -66,6 +66,15 @@ export async function saveHandoffBundle({ baseCwd, keys = [], manifest, patchTex
   return normalizeHandoff(primary)
 }
 
+async function isFile(file) {
+  try {
+    return (await stat(file)).isFile()
+  } catch {
+    // 兼容旧清单时才探测同目录 patch.diff；文件不存在即视为无补丁。
+    return false
+  }
+}
+
 async function readJsonIfFile(file) {
   try {
     const info = await stat(file)
@@ -96,7 +105,10 @@ export async function loadHandoffByRef(searchBases = [], ref) {
     const parsed = await readJsonIfFile(file)
     if (parsed) {
       const summary = normalizeHandoff(parsed)
-      return { ...summary, handoffPath: summary.handoffPath || file, patchPath: summary.patchPath || path.join(path.dirname(file), 'patch.diff') }
+      // 清单显式写了 patchPath（含空串表示无补丁）就按清单来；仅对完全没有该字段的旧清单探测真实存在的 patch.diff。
+      const siblingPatch = path.join(path.dirname(file), 'patch.diff')
+      const legacyPatch = parsed.patchPath === undefined && (await isFile(siblingPatch)) ? siblingPatch : ''
+      return { ...summary, handoffPath: summary.handoffPath || file, patchPath: summary.patchPath || legacyPatch }
     }
   }
   return null
@@ -246,13 +258,14 @@ export async function captureWorkerHandoff({ scope, task, worker, outcome, runId
     baseCommit = worktreeInfo.baseCommit
     const collected = await collectBranchDiff({ root: worktreeInfo.root, branch: worktreeInfo.branch, baseCommit })
     patchText = collected.diff
-    files = [...new Set([...collected.files, ...artifactKeys])].slice(0, 100)
+    // 有补丁作用域时 files 以净 diff 文件集为准；artifactTrace 含已撤销写入或 gitignore 文件，混入会造成补丁核验误报。
+    files = [...new Set<string>(collected.files.map(file => String(file).replace(/\\/g, '/').trim()).filter(Boolean))].slice(0, 100)
     diffStat = collected.diffStat
     patchScope = 'worktree'
   } else if (sharedBaseCommit) {
     const collected = await collectSharedDiff({ cwd: execCwd, baseCommit })
     patchText = collected.diff
-    files = [...new Set([...collected.files, ...artifactKeys])].slice(0, 100)
+    files = [...new Set<string>(collected.files.map(file => String(file).replace(/\\/g, '/').trim()).filter(Boolean))].slice(0, 100)
     diffStat = collected.diffStat
     patchScope = 'shared'
   } else if (execProject.path) {

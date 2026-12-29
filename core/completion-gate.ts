@@ -129,10 +129,26 @@ function matchScriptTaskScript(args, valueFlags) {
   return /^(?:test|verify|lint|typecheck|type-check|check|build)(?::.*)?$/i.test(pos[1] ?? '')
 }
 
+// 这些参数让测试/检查运行器只打印帮助、版本、用例清单或只做收集/编译/空跑，并不真正执行断言。
+const NON_EXEC_LONG_FLAGS = new Set([
+  '--help', '--version', '--collect-only', '--listtests', '--list-tests', '--list',
+  '--no-run', '--dry-run', '--showconfig', '--show-config',
+])
+// 短选项区分大小写：pytest 的 -v 是 verbose（真跑测试），-V 才是版本号；Go 的 -list 同样不执行测试。
+const NON_EXEC_SHORT_FLAGS = new Set(['-h', '-V', '-list'])
+
+function hasNonExecutionFlag(args) {
+  return args.some(raw => {
+    const name = String(raw).split('=')[0]
+    return NON_EXEC_LONG_FLAGS.has(name.toLowerCase()) || NON_EXEC_SHORT_FLAGS.has(name)
+  })
+}
+
 function isRunnerSegment(segment) {
   let tokens = [...segment]
   while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0] ?? '')) tokens = tokens.slice(1)
   if (!tokens.length) return false
+  if (hasNonExecutionFlag(tokens.slice(1))) return false
 
   // npx / bunx 等执行器只负责拉起真实运行器，剥掉外壳继续判断。
   const head = commandBasename(tokens[0])
@@ -191,6 +207,25 @@ export function isVerificationCommand(command) {
     if (segment.opAfter !== null && segment.opAfter !== '&&') return false
     return isRunnerSegment(segment.tokens)
   })
+}
+
+// 把 `CI=1 npm.cmd test` / `env CI=1 npm test` 归一成可比较的 argv，剥离环境变量与可执行文件路径/后缀差异。
+function normalizeRunnerTokens(tokens) {
+  let rest = [...tokens]
+  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0] ?? '')) rest = rest.slice(1)
+  if (commandBasename(rest[0]) === 'env') {
+    rest = rest.slice(1)
+    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0] ?? '')) rest = rest.slice(1)
+  }
+  if (!rest.length) return []
+  return [commandBasename(rest[0]), ...rest.slice(1)]
+}
+
+// 成功链（&& 串联或末段）上真正执行验证的规范化 argv 段，供验收命令覆盖判断按 argv 比较而非子串匹配。
+export function verificationCommandSegments(command) {
+  return parseShellSegments(command)
+    .filter(segment => (segment.opAfter === null || segment.opAfter === '&&') && isRunnerSegment(segment.tokens))
+    .map(segment => normalizeRunnerTokens(segment.tokens))
 }
 
 // 从 Verify 工具的文本报告里取机器可读 overall 结论（DETAIL 行优先，报告标题兜底）。
