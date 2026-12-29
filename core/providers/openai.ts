@@ -152,7 +152,7 @@ function buildBody(config, payload, stream, { includeUsage = true }: any = {}) {
 function headers(config) {
   return {
     'content-type': 'application/json',
-    authorization: `Bearer ${config.apiKey}`,
+    ...(config.apiKey ? { authorization: `Bearer ${config.apiKey}` } : {}),
     ...providerHeaders(config),
   }
 }

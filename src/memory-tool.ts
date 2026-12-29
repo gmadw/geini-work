@@ -66,12 +66,11 @@ export function createMemoryTool() {
       properties: {
         action: {
           type: 'string',
-          enum: ['add', 'list', 'remove', 'compress', 'recall', 'forgotten', 'unforget'],
-          description: 'what to do with memory',
+          description: 'what to do with memory (add / list / remove / compress / recall / forgotten / unforget)',
+
         },
         scope: {
           type: 'string',
-          enum: ['project', 'global', 'all'],
           description:
             'memory scope: project (default, workspace-local) or global (shared across workspaces); compress and recall also accept all',
         },

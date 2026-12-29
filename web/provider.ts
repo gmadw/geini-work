@@ -6,7 +6,8 @@ import { showToast } from './view.ts'
 import { createTuning } from './provider-tuning.ts'
 import { PROVIDER_LABELS, createModelRegistry } from './model-registry.ts'
 import { createBaseUrlMenu, DEFAULT_BASE_URLS, rewireUrl } from './base-url-menu.ts'
-import { displayNameFor } from './model-name.ts'
+import { MODEL_NAME_MAX, displayNameFor } from './model-name.ts'
+import { createModelDetect } from './provider-detect.ts'
 import { trapModalTab } from './focus-nav.ts'
 
 const $ = selector => document.querySelector(selector)
@@ -31,6 +32,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     baseUrlMenu: $('#provider-baseurl-menu'),
     apiKey: $('#provider-apikey'),
     modelId: $('#provider-model'),
+    context: $('#provider-context'),
     detect: $('#provider-detect'),
     models: $('#provider-models'),
     status: $('#provider-status'),
@@ -61,6 +63,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
   let voicePresets: any = {}
 
   const tuning = createTuning()
+  const detect = createModelDetect({ container: els.models, tuning, contextInput: els.context })
   const registry = createModelRegistry({
     api,
     onEdit: entry => {
@@ -78,7 +81,6 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
 
   let defaults = { ...DEFAULT_BASE_URLS }
   let configInfo: any = {}
-  let detected = []
   let tab = 'list'
   // 显示名称是我们替用户填的（还没被人手改过）时，换模型可以继续跟着改；人手写过的就不动。
   let nameAuto = true
@@ -95,6 +97,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     onPick: preset => {
       els.baseUrl.value = preset.url
       els.baseUrl.placeholder = defaults[els.type.value] ?? ''
+      tuning.refreshLengthDefaults()
       // 只是先垫一个能认出来的名字；真的选完模型 ID 之后会换成模型名。
       if (!els.name.value.trim()) {
         els.name.value = preset.name
@@ -235,9 +238,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
   }
 
   function resetDetected() {
-    detected = []
-    els.models.replaceChildren()
-    els.models.classList.add('hidden')
+    detect.reset()
   }
 
   // 表单比弹层高时，页脚上方浮一层渐隐，提示下面还有单价之类的设置。
@@ -259,6 +260,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     els.apiKey.value = ''
     els.apiKey.placeholder = source.apiKeySet ? '已设置：留空则不修改' : '粘贴 API Key'
     els.modelId.value = source.model ?? ''
+    detect.resetContextAuto()
     tuning.fill({ ...source, defaults: configInfo.defaults })
     resetDetected()
   }
@@ -311,6 +313,7 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     const aligned = untouched ? nextDefault : rewireUrl(currentUrl, next)
     if (aligned !== undefined) els.baseUrl.value = aligned
     els.baseUrl.placeholder = nextDefault
+    tuning.refreshLengthDefaults()
     els.apiKey.value = ''
     els.apiKey.placeholder = '粘贴当前提供商的 API Key'
     resetDetected()
@@ -336,29 +339,16 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     nameAuto = true
   }
 
-  function renderDetected() {
-    const picked = els.modelId.value.trim()
-    els.models.replaceChildren()
-    for (const id of detected) {
-      const item = document.createElement('button')
-      item.type = 'button'
-      item.className = `provider-model${id === picked ? ' is-current' : ''}`
-      item.dataset.model = id
-      item.title = id
-      const label = document.createElement('span')
-      label.textContent = id
-      item.append(label)
-      item.addEventListener('click', () => {
-        els.modelId.value = id
-        applyModelName()
-        for (const node of els.models.children) {
-          node.classList.toggle('is-current', node.dataset.model === id)
-        }
-        setStatus(`已选择 ${id}`, 'ok')
-      })
-      els.models.append(item)
-    }
-    els.models.classList.toggle('hidden', detected.length === 0)
+  function pickStatus(id, filled) {
+    return filled ? `已选择 ${id} · 上下文长度已填入 ${filled}` : `已选择 ${id}`
+  }
+
+  function pickDetectedModel(id, context) {
+    els.modelId.value = id
+    applyModelName()
+    const filled = detect.applyContext(context)
+    detect.markCurrent(id)
+    setStatus(pickStatus(id, filled), 'ok')
   }
 
   async function detectModels() {
@@ -386,9 +376,18 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
         setStatus(payload.error ?? '探测失败：接口没有返回模型列表。', 'error')
         return
       }
-      detected = payload.models ?? []
-      renderDetected()
-      setStatus(`发现 ${detected.length} 个模型 · 点一行填入`, 'ok')
+      detect.load(payload)
+      detect.render(els.modelId.value.trim(), pickDetectedModel)
+      // 模型 ID 已经填着探测结果里的某一条时，直接把它的上下文长度也带进来。
+      const current = detect.find(els.modelId.value.trim())
+      if (current) detect.applyContext(current.maxContextTokens)
+      const withContext = detect.withContext()
+      setStatus(
+        withContext
+          ? `发现 ${detect.count()} 个模型（${withContext} 个带上下文长度，点一行自动填入）· 点一行填入`
+          : `发现 ${detect.count()} 个模型 · 点一行填入`,
+        'ok',
+      )
     } catch (error) {
       resetDetected()
       setStatus(`探测失败：${error.message}`, 'error')
@@ -405,6 +404,11 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
     const model = els.modelId.value.trim()
     if (!name) {
       setStatus('显示名称不能为空：顶栏和输入坞要靠它认出这条模型。', 'error')
+      els.name.focus()
+      return
+    }
+    if (name.length > MODEL_NAME_MAX) {
+      setStatus(`显示名称不要超过 ${MODEL_NAME_MAX} 个字符（当前 ${name.length} 个）；请缩短后再保存。`, 'error')
       els.name.focus()
       return
     }
@@ -464,12 +468,13 @@ export function createProviderPanel({ api, onChanged, onVoiceChanged }) {
   })
   els.form.addEventListener('submit', save)
   els.detect.addEventListener('click', detectModels)
-  // 手敲或粘贴模型 ID 后离开输入框，名称也跟上（探测结果点选时走的是同一套逻辑）。
+  // 手敲或粘贴模型 ID 后离开输入框，名称与探测到的上下文长度也跟上（探测结果点选时走的是同一套逻辑）。
   els.modelId.addEventListener('change', () => {
     const before = els.name.value
     applyModelName()
     const id = els.modelId.value.trim()
-    if (id && els.name.value !== before) setStatus(`已选择 ${id}`, 'ok')
+    const filled = detect.applyContext(detect.find(id)?.maxContextTokens ?? null)
+    if (id && (els.name.value !== before || filled)) setStatus(pickStatus(id, filled), 'ok')
   })
   els.name.addEventListener('input', () => {
     nameAuto = false

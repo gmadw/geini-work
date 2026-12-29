@@ -253,7 +253,7 @@ export async function runDispatch(state, prepared, options: any = {}) {
         model: task.model || target.agent?.model || '',
         timeoutMs: task.timeoutMs || 0,
       }
-      const spawn = task.bestOf > 1 ? (candidate, opts) => spawnBestOfN(state, candidate, opts) : state.spawnWorker
+      const spawn = Number(task.bestOf) >= 1 ? (candidate, opts) => spawnBestOfN(state, candidate, opts) : state.spawnWorker
       while (true) {
         attempt += 1
         if (entry) entry.attempt = attempt

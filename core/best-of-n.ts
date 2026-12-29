@@ -19,7 +19,7 @@ export function acceptanceCommands(acceptance) {
 export function bestOfTaskError(task) {
   if (task.bestOf === undefined || task.bestOf === 0 || task.bestOf === '') return ''
   const count = Number(task.bestOf)
-  if (!Number.isInteger(count) || count < 2 || count > 4) return 'best_of 必须是 2-4 的整数'
+  if (!Number.isInteger(count) || count < 1 || count > 4) return 'best_of 必须是 1-4 的整数'
   if (task.worktree !== true) return 'Best-of-N 必须显式开启 worktree: true，禁止在共享目录并行写'
   if (task.worktreeAutoMerge === true) return 'Best-of-N 禁止 worktree_auto_merge：只能先选候选，再显式合并'
   if (task.readOnly === true) return '只读任务不需要 Best-of-N 候选修改'

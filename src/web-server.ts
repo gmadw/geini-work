@@ -17,9 +17,11 @@ import { loadTodos, todoFile } from './todos.ts'
 import { openFile } from './browser.ts'
 import { ensureConfigModelRegistered, loadModelRegistry, upsertModelEntry } from './model-registry.ts'
 import {
+  defaultOutputTokens,
   entryConfigPatch,
   entryMatches,
   findActiveEntry,
+  isLocalBaseUrl,
   modelLabel,
   modelLabelFor,
   redactEntry,
@@ -817,7 +819,7 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
   async function activateEntry(entry) {
     const patch = entryConfigPatch(entry)
     patch.maxContextTokens = entry.maxContextTokens ?? DEFAULTS.maxContextTokens
-    patch.maxTokens = entry.maxTokens ?? DEFAULTS.maxTokens
+    patch.maxTokens = entry.maxTokens ?? (isLocalBaseUrl(patch.baseUrl) ? defaultOutputTokens(patch.maxContextTokens) : DEFAULTS.maxTokens)
     patch.pricing = mergePricing(entry.pricing, liveConfig, entry.model)
     let saved
     try {

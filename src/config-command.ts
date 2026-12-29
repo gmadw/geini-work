@@ -15,6 +15,27 @@ import {
 } from './config.ts'
 import { probeModel } from './model-probe.ts'
 import { registerConfigModel } from './model-registry.ts'
+import { localWindowPresetPatch, recommendLocalWindow, providerCapabilityWarnings } from '../core/aci-config.ts'
+
+function isLocalEndpoint(baseUrl) {
+  try {
+    const host = new URL(String(baseUrl ?? '')).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    return host === 'localhost' || host === '0.0.0.0' || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
+  } catch {
+    return false
+  }
+}
+
+function expandLocalPresetInPatch(patch) {
+  if (patch.localWindowPreset === undefined) return patch
+  const raw = String(patch.localWindowPreset ?? '').trim().toLowerCase()
+  if (!raw || raw === 'off' || raw === 'none') return { ...patch, localWindowPreset: '' }
+  return { ...localWindowPresetPatch(raw), ...patch }
+}
+
+function printConfigWarnings(config) {
+  for (const warning of providerCapabilityWarnings(config)) process.stderr.write(`[config 提醒] ${warning}\n`)
+}
 
 // 这些字段一改，config.json 里的当前模型或它的运行参数就变了，models.json 必须跟着同步。
 const MODEL_PATCH_KEYS = [
@@ -198,6 +219,11 @@ function configPatchFrom(opts, current) {
   if (opts.reasoningEffort !== undefined) patch.reasoningEffort = opts.reasoningEffort
   if (opts.thinkingBudgetTokens !== undefined) patch.thinkingBudgetTokens = opts.thinkingBudgetTokens
   if (opts.tui !== undefined) patch.tui = opts.tui
+  if (opts.localWindowPreset !== undefined) Object.assign(patch, localWindowPresetPatch(String(opts.localWindowPreset)))
+  if (opts.maxTokens !== undefined) patch.maxTokens = opts.maxTokens
+  if (opts.promptProfile !== undefined) patch.promptProfile = opts.promptProfile
+  if (opts.toolProfile !== undefined) patch.toolProfile = opts.toolProfile
+  if (opts.selfCorrectionMode !== undefined) patch.selfCorrectionMode = opts.selfCorrectionMode
   if (patch.provider && patch.baseUrl === undefined) patch.baseUrl = DEFAULT_BASE_URLS[patch.provider]
   return patch
 }
@@ -225,11 +251,12 @@ async function saveAndSync(patch) {
 
 export async function runConfigCommand(opts) {
   if (opts.set) {
-    const patch = parseSet(opts.set)
+    const patch = expandLocalPresetInPatch(parseSet(opts.set))
     const { saved, registry } = await saveAndSync(patch)
     process.stdout.write(`Set configuration in ${CONFIG_FILE}\n`)
     process.stdout.write(JSON.stringify(redactConfig(saved), null, 2) + '\n')
     reportRegistry(registry)
+    printConfigWarnings(saved)
     return 0
   }
 
@@ -251,15 +278,30 @@ export async function runConfigCommand(opts) {
 
   if (patch.maxContextTokens === undefined && (patch.model || patch.provider || patch.baseUrl)) {
     const candidate = { ...current, ...patch }
-    if (candidate.apiKey) {
+    // 本地 Ollama/vLLM/llama.cpp 默认无 apiKey：也必须探测实际上下文窗口，否则落到 102.4 万默认上限首轮必溢出。
+    if (candidate.apiKey || isLocalEndpoint(candidate.baseUrl)) {
       const detected = await probeModel(candidate)
-      if (detected.maxContextTokens) patch.maxContextTokens = detected.maxContextTokens
+      if (detected.maxContextTokens) {
+        patch.maxContextTokens = detected.maxContextTokens
+        // 小窗口模型同时补齐 maxTokens 预留与 compact 提示/工具表（显式传过的字段不覆盖）。
+        const rec = Number(detected.maxContextTokens) <= 32768 ? recommendLocalWindow(detected.maxContextTokens) : null
+        if (rec) {
+          if (patch.maxTokens === undefined) patch.maxTokens = rec.patch.maxTokens
+          if (patch.compactThresholdRatio === undefined) patch.compactThresholdRatio = rec.patch.compactThresholdRatio
+          if (patch.postTurnCompactRatio === undefined) patch.postTurnCompactRatio = rec.patch.postTurnCompactRatio
+          if (Number(detected.maxContextTokens) <= 16384) {
+            if (patch.promptProfile === undefined) patch.promptProfile = rec.patch.promptProfile
+            if (patch.toolProfile === undefined) patch.toolProfile = rec.patch.toolProfile
+          }
+        }
+      }
       if (detected.thinkingMode && patch.thinkingMode === undefined) patch.thinkingMode = detected.thinkingMode
     }
   }
-  const { saved, registry } = await saveAndSync(patch)
+  const { saved, registry } = await saveAndSync(expandLocalPresetInPatch(patch))
   process.stdout.write(`Configuration saved to ${CONFIG_FILE}\n`)
   process.stdout.write(JSON.stringify(redactConfig(saved), null, 2) + '\n')
   reportRegistry(registry)
+  printConfigWarnings(saved)
   return 0
 }

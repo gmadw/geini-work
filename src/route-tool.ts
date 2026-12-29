@@ -11,8 +11,23 @@ function requireState(ctx) {
   return state
 }
 
-export function createRouteTool() {
+function deriveRoutePrecheck(schema: any) {
   return {
+    ...schema,
+    properties: {
+      ...schema.properties,
+      tasks: {
+        ...schema.properties.tasks,
+        // 运行时 normalizeTasks 允许缺 acceptance（buildTaskBrief 指导 Worker 先补可验证条件）或只给 prompt 别名；
+        // 这些计划层缺口必须交回运行时产出中文纠错反馈，不能被预检短路。input_schema.required 仅作提示层契约保留。
+        items: { ...schema.properties.tasks.items, required: [] as string[] },
+      },
+    },
+  }
+}
+
+export function createRouteTool() {
+  const tool = {
     name: 'Route',
     readOnly: false,
     description:
@@ -38,7 +53,7 @@ export function createRouteTool() {
               project: { type: 'string', description: 'registered/discovered project name or existing directory path; defaults to the current workspace when one is bound; in an unassigned session prefer direct Read/Glob/Grep, or omit it with read_only: true for delegated attachment reading' },
               agent: { type: 'string', description: 'registered agent profile name; defaults to the built-in worker' },
               model: { type: 'string', description: '模型登记表里的名称或模型 ID；覆盖画像与 Router 模型' },
-              goal: { type: 'string', description: 'complete instructions; the worker has no memory of this conversation' },
+              goal: { type: 'string', description: 'complete instructions; the worker has no memory of this conversation (prompt 字段也可作为别名；两者至少给一个非空值)' },
               context: { type: 'string', description: 'user intent, background and confirmed facts needed by this task' },
               acceptance: { type: 'string', description: 'verifiable completion conditions, tests or expected output' },
               constraints: { type: 'array', items: { type: 'string' }, description: 'scope boundaries, non-goals and safety constraints' },
@@ -67,7 +82,7 @@ export function createRouteTool() {
               },
               best_of: {
                 type: 'number',
-                description: '2-4：并行生成独立 worktree 候选，只选择真实验收命令通过且 diff 最小的候选；必须配合 worktree: true 和 acceptance 中的可执行命令，禁止自动合并',
+                description: '1-4（0 关闭）：并行生成 N 个独立 worktree 候选（N=1 也走 worktree 候选与验收选择），只选择真实验收命令通过且 diff 最小的候选；必须配合 worktree: true 和 acceptance 中的可执行命令，禁止自动合并',
               },
               read_only: {
                 type: 'boolean',
@@ -123,6 +138,7 @@ export function createRouteTool() {
       return (await done).report
     },
   }
+  return { ...tool, inputPrecheckSchema: deriveRoutePrecheck(tool.input_schema) }
 }
 
 export { currentProjectName }

@@ -1,6 +1,7 @@
 // AI生成
 import { createClient } from './llm.ts'
 import { applyModelEntry, resolveModelEntry } from './model-registry.ts'
+import { accountModelResponse } from './model-call-accounting.ts'
 
 const CLIENTS = new WeakMap()
 
@@ -48,6 +49,7 @@ export async function summarizeWithDedicatedModel({ host, system, text, fallback
       tools: [],
       signal: signal ?? host.signal,
     })
+    accountModelResponse(host, response, { role: 'summarizer', dedicated: true, modelLabel: host?.config?.summarizerModel || null })
     return responseText(response) || fallback
   } catch (error) {
     if (host.signal?.aborted || signal?.aborted || error?.name === 'AbortError') throw error

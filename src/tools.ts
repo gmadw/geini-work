@@ -14,6 +14,9 @@ import { bashPreflight, resolveExecution } from './execution.ts'
 import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from './process-utils.ts'
 import { WEB_TOOLS } from './web-tools.ts'
 import { DB_TOOLS } from './db-tools.ts'
+import { prepareToolInput } from '../core/tool-schema.ts'
+import { formatUnknownToolError, indexToolForm } from '../core/tool-aci.ts'
+import { ACI_TOOLS } from './aci-tools.ts'
 import { createMemoryTool } from './memory-tool.ts'
 import { createGoalTool } from './goal-tool.ts'
 import { createQuestionTool } from './question-tool.ts'
@@ -610,10 +613,10 @@ export const TOOLS = [
             type: 'object',
             properties: {
               content: { type: 'string' },
-              status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] },
+              status: { type: 'string', description: '必须是 pending / in_progress / completed 之一；漏写时清单仍生效，但工具结果会提醒补上' },
               activeForm: { type: 'string' },
             },
-            required: ['content', 'status', 'activeForm'],
+            required: ['content'],
           },
         },
       },
@@ -676,7 +679,7 @@ export const TOOLS = [
     name: 'ToolSearch',
     readOnly: true,
     description:
-      '取回工具的完整参数定义。MCP 工具在清单里只有名称和一句话说明，调用前先用它查参数；一次可以查多个。',
+      '取回工具的完整参数定义（含可选参数）。MCP 工具与精简参数表下的内置工具在清单里只有部分参数，调用前先用它查完整 schema；一次可以查多个。',
     input_schema: {
       type: 'object',
       properties: {
@@ -687,6 +690,7 @@ export const TOOLS = [
     run: toolSearchTool,
   },
   ...createSymbolTools(),
+  ...ACI_TOOLS,
   ...WEB_TOOLS,
   ...DB_TOOLS,
 ]
@@ -697,21 +701,19 @@ initToolRegistry(TOOLS)
 // MCP 工具的完整 schema 动辄几千 token，而一次任务里绝大多数从没被调用过。清单里只留名称和
 // 一句话说明，模型要用时用 ToolSearch 取回完整定义——工具本身不增不减，前缀缓存不会被打爆，
 // 模型也不会引用到一个已经不在清单里的工具。
-export function toolIndexForm(tool) {
-  if (!tool.name.startsWith('mcp__')) return tool
-  const short = String(tool.description ?? '').split('\n')[0].slice(0, 120)
-  return {
-    name: tool.name,
-    description: `${short}（完整参数用 ToolSearch 按工具名取回）`,
-    input_schema: { type: 'object', properties: {}, additionalProperties: true },
-    readOnly: tool.readOnly,
-  }
+export function toolIndexForm(tool, compact = false) {
+  return indexToolForm(tool, { compactBuiltins: compact === true })
 }
 
 export async function executeTool(name, input, ctx) {
   const tool = ctx?.registry?.get?.(name) ?? TOOL_BY_NAME.get(name)
-  if (!tool) throw new Error(`Unknown tool: ${name}`)
-  const result = await tool.run(input ?? {}, ctx)
+  if (!tool) {
+    const all = (ctx?.registry?.list?.() ?? TOOLS).map(entry => entry.name)
+    throw new Error(formatUnknownToolError(name, all))
+  }
+  const prepared = prepareToolInput(tool, input ?? {}, { coerce: ctx?.config?.inputCoercion !== false })
+  if (ctx?.config?.toolSchemaPrecheck !== false && !prepared.ok) throw new Error(prepared.message)
+  const result = await tool.run(prepared.input, ctx)
   if (isMediaToolResult(result)) return result
   return typeof result === 'string' ? result : JSON.stringify(result)
 }

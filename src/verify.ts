@@ -17,30 +17,12 @@ import {
   verifierPrompt,
 } from '../core/verify.ts'
 import { runAspectVerifiers } from './aspect-verifiers.ts'
+import { loadEvidenceFileContents } from './verify-evidence.ts'
 
 const execFileAsync = promisify(execFile)
 const DEFAULT_TIMEOUT_MS = 180_000
 const MAX_TIMEOUT_MS = 900_000
 const MAX_CONCURRENCY = 4
-const MAX_EVIDENCE_FILE_BYTES = 5 * 1024 * 1024
-
-// 读取证据引用的工作区内文件用于核对 quote；任何读取/越界失败都记为 null（核对时算不匹配）。
-async function loadEvidenceFileContents(cwd, evidence) {
-  const map = new Map()
-  const files = [...new Set((evidence ?? []).map(entry => entry?.file).filter(Boolean))]
-  for (const name of files) {
-    let content = null
-    try {
-      const target = await resolveInside(cwd, name)
-      const info = await stat(target)
-      if (info.isFile() && info.size <= MAX_EVIDENCE_FILE_BYTES) content = await readFile(target, 'utf8')
-    } catch {
-      // 文件不存在、越界或读取失败都保留 null，由 assessEvidenceAuthenticity 判为不匹配。
-    }
-    map.set(name, content)
-  }
-  return map
-}
 
 function clampInt(value, fallback, min, max) {
   const number = Number(value)

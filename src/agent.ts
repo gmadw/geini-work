@@ -1,5 +1,5 @@
 // AI生成
-import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.ts'
+import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.ts'; import { prepareToolInput } from '../core/tool-schema.ts'; import { buildMissingToolMessage } from '../core/tool-aci.ts'; import { finishSelfCorrectionTurn } from './self-correction.ts'
 import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } from './permissions.ts'
 import { buildSystemPromptParts, buildStableSystemParts, buildRuntimeContextParts } from './system-prompt.ts'
 import { createClient, isContextOverflowError } from './llm.ts'
@@ -59,7 +59,7 @@ import { createSubagentTrace } from './subagent-trace.ts'
 import { applyModelEntry, loadModelRegistry, resolveModelEntry } from './model-registry.ts'
 import { loadAssistantRegistry } from './assistant-config.ts'
 import { resolveAgent as resolveProfile } from '../core/assistant/registry.ts'
-import { resolveWorkerTools } from './worker-tools.ts'
+import { resolveWorkerTools } from './worker-tools.ts'; import { createUsageTracker } from '../core/usage-tracker.ts'; import { accountModelResponse } from './model-call-accounting.ts'
 import { lessonContext } from './insights.ts'
 import { responseText, summarizerClientFor } from './model-summarizer.ts'
 import { noteAgentComputeSignal } from '../core/compute-policy.ts'
@@ -332,7 +332,7 @@ export class Agent {
   declare lastAdvisorResult: any
   declare advisorHistory: any
   declare advisorAbort: any
-  declare advisorClientFactory: any
+  declare advisorClientFactory: any; declare usageTracker: any
   declare turnMs: any
   declare mainUsage: any
   declare mainCost: any
@@ -358,7 +358,7 @@ export class Agent {
   declare lessonInjection: any
   declare subagentMeta: any
 
-  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, execution = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null, subDirs = null }: any) {
+  constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, execution = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null, subDirs = null, usageTracker = null }: any) {
     this.config = config
     this.workspaceBoundary = workspaceBoundary ? { ...workspaceBoundary } : null
     this.cwd = cwd
@@ -408,7 +408,7 @@ export class Agent {
     // shared 的 child 不重置 ledger；自己的 turnUsage 仍独立，用来判断 childBudget 的剩余。
     // 构造时就建好根 ledger，保证“还没进入 send 就 spawn”的路径也能看到根额度。
     const ownTreeLimit = Number(config?.turnTokenBudget) > 0 ? Number(config.turnTokenBudget) : 0
-    this.budgetLedger = budgetLedger ?? (ownTreeLimit > 0 ? createBudgetLedger(ownTreeLimit) : null)
+    this.budgetLedger = budgetLedger ?? (ownTreeLimit > 0 ? createBudgetLedger(ownTreeLimit) : null); this.usageTracker = usageTracker ?? createUsageTracker()
     this.budgetShared = Boolean(budgetLedger)
     this.budgetOwner = !budgetLedger
     this.runtime = runtime ?? { hooks: {}, skills: new Map() }
@@ -442,7 +442,7 @@ export class Agent {
       // 工具执行时要知道"这次运行有没有沙箱、要不要包进去"；两者是同一份事实。
       sandbox: this.sandbox,
       execution: this.execution,
-      config,
+      config, usageTracker: this.usageTracker,
       todos: [],
       // ToolSearch 必须知道当前会话能用哪些工具，否则会把子代理被收窄掉的 Task / Verify 定义漏出去。
       allowedTools: this.allowedTools,
@@ -458,7 +458,7 @@ export class Agent {
       manageSubagents: input => this.manageSubagents(input),
       consultAdvisor: input => this.consultAdvisor(input),
       // 验证等工具需要把结论写进账本；会话不存在时 logLedger 自己会跳过。
-      logLedger: (event, data) => this.logLedger(event, data), runTool: toolUse => this.runTool(toolUse),
+      logLedger: (event, data) => this.logLedger(event, data), runTool: toolUse => this.runTool(toolUse), advisorClientFactory: cfg => this.advisorClientFactory(cfg),
       // Goal 工具只拿到这三个入口：模型能创建、能读、能提议，结算权留在这里。
       goal: {
         get: () => this.goalObject,
@@ -713,7 +713,7 @@ export class Agent {
       extensionsBlock: this.runtime.extensions?.promptBlock?.() ?? '',
       lessonsBlock: await this.buildLessonsBlock(),
       extraBlocks,
-      role: promptRole,
+      role: promptRole, promptProfile: this.config.promptProfile ?? 'full',
     }
     // 静态块进入 system 字段——会话内逐字节稳定，是 KV cache 的前缀主体。
     this.systemParts = await buildStableSystemParts(this.cwd, options)
@@ -1246,7 +1246,7 @@ export class Agent {
       && (!['RepoOutline', 'FindSymbol'].includes(tool.name) || this.config.symbolTools !== false))
     // 工具段夹在 system 与消息之间：顺序必须确定，否则注册时序一变就击穿前缀缓存。
     // MCP 工具只发索引形态（名称 + 一句话 + ToolSearch 提示），完整 schema 按需取回。
-    return [...list].sort((left, right) => left.name.localeCompare(right.name)).map(toolIndexForm)
+    return [...list].sort((left, right) => left.name.localeCompare(right.name)).map(tool => toolIndexForm(tool, this.config.toolProfile === 'compact'))
   }
 
   async setAdvisor({ enabled = this.advisorEnabled, model }: any = {}) {
@@ -1348,7 +1348,7 @@ export class Agent {
           if (data.ok && this.turnActive && this.turnUsage) {
             this.advisorUsage = addUsage(this.advisorUsage, data.usage)
             this.advisorCost = addCost(this.advisorCost, data.cost)
-            this.advisorMs += data.durationMs
+            this.advisorMs += data.durationMs; accountModelResponse(this, { usage: data.usage }, { role: 'advisor', dedicated: true, cost: data.cost, modelLabel: 'advisor' })
             this.turnUsage = addUsage(this.turnUsage, data.usage)
             chargeBudgetLedger(this.budgetLedger, data.usage?.total ?? 0)
             this.turnCost = addCost(this.turnCost, data.cost)
@@ -1679,7 +1679,7 @@ export class Agent {
       promptRole: 'subagent',
       artifactsDir: this.artifactsDir,
       signal: this.signal,
-      budgetLedger: tree.ledger,
+      budgetLedger: tree.ledger, usageTracker: this.usageTracker, advisorClientFactory: cfg => this.advisorClientFactory(cfg),
     })
   }
 
@@ -2360,7 +2360,7 @@ export class Agent {
       promptRole: 'subagent',
       artifactsDir: this.artifactsDir,
       signal: this.signal,
-      budgetLedger: tree.ledger,
+      budgetLedger: tree.ledger, usageTracker: this.usageTracker, advisorClientFactory: cfg => this.advisorClientFactory(cfg),
     })
     await child.init()
     // 续跑不是"恢复会话"：不触发复述校验，直接把历史交给它继续。
@@ -2475,7 +2475,7 @@ export class Agent {
           signal: this.signal,
         })
         this.throwIfAborted()
-        const text = responseText(response)
+        accountModelResponse(this, response, { role: 'summarizer', dedicated: Boolean(this.config?.summarizerModel), modelLabel: this.config?.summarizerModel || this.config?.model }); const text = responseText(response)
         if (stage !== 'full') {
           await this.logLedger('compaction_summary_degraded', { stage, chars: body.length })
         }
@@ -3056,7 +3056,7 @@ export class Agent {
         const durationMs = Date.now() - requestStarted
         this.mainUsage = addUsage(this.mainUsage, usage)
         this.mainCost = addCost(this.mainCost, cost)
-        this.mainMs += durationMs
+        this.mainMs += durationMs; accountModelResponse(this, response, { role: 'main', dedicated: false, usage, cost, log: false })
         this.turnUsage = addUsage(this.turnUsage, usage)
         chargeBudgetLedger(this.budgetLedger, usage?.total ?? 0)
         this.turnCost = addCost(this.turnCost, cost)
@@ -3123,7 +3123,7 @@ export class Agent {
   }
 
   async runTool(toolUse) {
-    const { name, input, id } = toolUse
+    const { name, id } = toolUse; let input = toolUse.input
     let result
     // 失败归因：账本只记"失败了"没法沉淀经验，这里记清是被谁挡住的。
     let blockedBy = null
@@ -3161,6 +3161,20 @@ export class Agent {
           is_error: true,
         }
         return result
+      }
+      if (this.config.toolSchemaPrecheck !== false || this.config.inputCoercion !== false) {
+        if (!this.toolAvailable(name)) {
+          blockedBy = 'error'
+          result = { type: 'tool_result', tool_use_id: id, content: `Error: ${this.missingToolMessage(name)}`, is_error: true }
+          return result
+        }
+        const prepared = prepareToolInput(this.toolByName(name), input ?? {}, { coerce: this.config.inputCoercion !== false })
+        input = prepared.input
+        if (this.config.toolSchemaPrecheck !== false && !prepared.ok) {
+          blockedBy = 'input_error'
+          result = { type: 'tool_result', tool_use_id: id, content: prepared.message, is_error: true }
+          return result
+        }
       }
       if (this.resumeCheckPending && this.toolByName(name)?.readOnly !== true) {
         blockedBy = 'resume_restate'
@@ -3820,24 +3834,7 @@ export class Agent {
   // 模型常从历史技能正文里记住 mcp__server__tool 的名字，但扩展默认关闭、恢复会话后工具表里没有它。
   // 直接报 Unknown tool 会让它改用 Bash 重写一遍；这里给出“先 enable 再重试”的具体路径。
   missingToolMessage(name) {
-    if (!String(name).startsWith('mcp__')) return `Unknown tool: ${name}`
-    const [, server = '', ...rest] = String(name).split('__')
-    const tool = rest.join('__')
-    const registry = this.runtime?.extensions
-    const known = registry?.mcpCatalog ? [...registry.mcpCatalog.keys()] : []
-    const header = `工具 ${name} 不在当前会话的工具列表里`
-    if (!server) return `${header}；先用 Extensions 工具（action: "list"）确认可用的 MCP 服务器。`
-    if (registry?.enabledMcp?.has(server)) {
-      const tools = (registry.enabledMcp.get(server)?.tools ?? []).map(item => item.name)
-      return `${header}：MCP 服务器「${server}」已开启，但没有「${tool}」这个工具。已开启的工具：${tools.join(', ') || '(none)'}。`
-    }
-    if (known.includes(server)) {
-      return `${header}：MCP 服务器「${server}」当前是关闭状态（技能与 MCP 默认关闭）。`
-        + `先调用 Extensions 工具（action: "enable", type: "mcp", name: "${server}"），成功后再重试 ${name}；`
-        + '不要为此改用 Bash 重写实现。'
-    }
-    return `${header}：当前会话没有声明名为「${server}」的 MCP 服务器。`
-      + `已声明：${known.join(', ') || '(none)'}。先用 Extensions 工具（action: "list"）查看可用清单。`
+    return buildMissingToolMessage(name, this, this.availableTools().map(tool => tool.name))
   }
 
   async runToolBatch(toolUses) {
@@ -4161,7 +4158,7 @@ export class Agent {
         const durationMs = Date.now() - requestStarted
         this.mainUsage = addUsage(this.mainUsage, usage)
         this.mainCost = addCost(this.mainCost, cost)
-        this.mainMs += durationMs
+        this.mainMs += durationMs; accountModelResponse(this, response, { role: 'main', dedicated: false, usage, cost, log: false })
         this.turnUsage = addUsage(this.turnUsage, usage)
         chargeBudgetLedger(this.budgetLedger, usage?.total ?? 0)
         this.turnCost = addCost(this.turnCost, cost)
@@ -4624,7 +4621,7 @@ export class Agent {
         failed: endReason === 'error' || endReason === 'stalled',
       })
     }
-    return this.messages
+    return await finishSelfCorrectionTurn(this, this.messages)
   }
 
   checkBreakerPause(promptText) { return this.turnGates.checkBreakerPause(promptText) }

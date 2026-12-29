@@ -47,6 +47,7 @@ geini work 是一个零运行时依赖的编程智能体，把终端的高效、
 - [嵌入为 SDK（二次开发）](#嵌入为-sdk二次开发)
 - [ACP、验证与顾问](#acp验证与顾问)
 - [Worktree 与定时任务](#worktree-与定时任务)
+- [A/B 配对评测（phase3:levers / phase3:ab）](#ab-配对评测phase3levers--phase3ab)
 - [安装与构建](#安装与构建)
 - [版本号管理](#版本号管理)
 - [项目结构](#项目结构)
@@ -232,6 +233,46 @@ geini version bump patch --notes "- 修复退出时报错"
 
 `extraBody` 只属于当前 `config.json`，不随 `models.json` 目录项保存或切换。使用 `thinking_config` 时请把 `thinkingMode` 保持 `auto`（Web 模型设置的思考强度选「默认」），因为官方兼容层不允许 `reasoning_effort` 与 `thinking_level` / `thinking_budget` 同时出现；搜索接地、`cached_content` 等字段也按官方文档放进 `extra_body.google`。
 
+
+### 本地小模型（Ollama / vLLM / llama.cpp）与窗口预设
+
+本地 OpenAI 兼容端点（Ollama、vLLM、llama.cpp server、LM Studio）通常不需要 API Key。把 `provider` 设为 `openai`、`baseUrl` 指向本地 `/v1`、`apiKey` 留空或省略即可：当 `apiKey` 为空时，OpenAI 兼容 provider **不会发送 `Authorization` 请求头**，也不会把 `local-no-key` 之类的占位字符串发给服务端。
+
+```json
+{
+  "provider": "openai",
+  "baseUrl": "http://127.0.0.1:11434/v1",
+  "model": "qwen3:1.7b",
+  "localWindowPreset": "8k"
+}
+```
+
+```bash
+# 本地端点即使没填 apiKey 也会自动探测真实上下文窗口；小窗口自动补齐 maxTokens 预留与 compact 参数
+geini config --provider openai --base-url http://127.0.0.1:11434/v1 --model qwen3:1.7b
+
+# 显式套用窗口预设（geini config 与主运行 CLI 均支持 --local-preset / --local-window-preset）
+geini config --provider openai --base-url http://127.0.0.1:11434/v1 --model qwen3:1.7b --local-preset 8k
+
+# 单次运行覆盖窗口、预留输出与 prompt / 工具线表档位
+geini --model local-qwen --max-context 8192 --max-tokens 2048 --local-preset 8k --prompt-profile compact --tool-profile compact
+```
+
+**自动探测规则**：`geini config` 在 `apiKey` 非空或 `baseUrl` 属于本地回环/内网地址、且未显式指定 `maxContextTokens` 时调用 `probeModel`。探测到 `maxContextTokens` 后，若不超过 32768 且未显式传入对应字段，会补齐 `maxTokens`（不超过预设预留且不超过窗口的 25%，至少 256）、`compactThresholdRatio`、`postTurnCompactRatio`；窗口不超过 16384 时还会补齐 `promptProfile: "compact"` 与 `toolProfile: "compact"`——不配 compact 档的全量系统提示加工具 schema 超过 11k tokens，8k 窗口首轮就会溢出。
+
+`localWindowPreset` 三档数值（`core/aci-config.ts`）：
+
+| 预设 | `maxContextTokens` | `maxTokens` | `compactThresholdRatio` | `postTurnCompactRatio` | `promptProfile` / `toolProfile` |
+| --- | --- | --- | --- | --- | --- |
+| `4k` | 4096 | 1024 | 0.45 | 0.65 | `compact` / `compact` |
+| `8k` | 8192 | 2048 | 0.45 | 0.65 | `compact` / `compact` |
+| `32k` | 32768 | 4096 | 0.5 | 0.7 | `compact` / `compact` |
+
+- **窗口硬约束**：启用预设时强制校验 `maxTokens < maxContextTokens`，否则报错并提示调小 `maxTokens` 或换更大预设。预设只覆盖仍为全局基线值（窗口 1024000、输出 128000、压缩比 0.5/0.7、`promptProfile/toolProfile` 为 `full`）的字段，显式写过的 `maxTokens` 等数字与档位会保留。
+- **本地原生窗口补探**：Ollama / LM Studio 的 `/v1/models` 常只给 `id` 不给上下文长度。`probeModel` 只在本地回环/内网地址且 `/v1/models` 缺窗口时补探 LM Studio `/api/v1/models`、`/api/v0/models` 与 Ollama `/api/ps`（运行中实例的实际上下文）、`/api/show`（`parameters` 里的 `num_ctx` 或 `model_info`）；远端公网地址不会收到这些原生 `/api/*` 请求。
+- **可选工具调用探测**：`probeModel(config, { checkTools: true })` 会额外发一个最小 `geini_probe_ping` 工具请求实测原生工具调用能力（默认 `false`，普通探测不增加推理开销）：HTTP 200 且响应含原生 `tool_calls`/`tool_use` 时 `toolCalling === true`；HTTP 400/404/422（端点拒绝工具参数）或协议不走工具字段时 `toolCalling === false`；HTTP 5xx、网络失败或非 JSON 响应时 `toolCalling === null`（未知，不误判为不支持）。
+- **`zai-agent` 边界提醒**：`geini config` 保存 `provider=zai-agent` 时会在 stderr 输出 `[config 提醒]`，说明智谱 Agent Chat 接口只发 `agent_id` 与文本、不发送 `tools`，不适合编码工具主循环。本地小模型请用 `provider="openai"` 指向 OpenAI 兼容 `/v1` 端点。`--set` 每次接收一个 `key=value`，多个字段请分多次执行。
+
 ### 思考强度与预算
 
 思考强度分为 `auto` / `off` / `low` / `medium` / `high` / `max` 六档，Web 面板、输入坞与终端共用同一份设置，具体发送什么由模型族自动换算（例如 `reasoning_effort`、`thinking.type`、`enable_thinking` 或 Anthropic 的 `output_config.effort`），不会把「中 / 高 / 最高」统一写死成 8K / 16K / 32K tokens。
@@ -409,6 +450,39 @@ Windows 启动时会检测 Git Bash 的真实路径，并写入智能体的环�
 
 `Task { description, prompt }` 创建独立子代理。同一轮里的多个 `Task` 并发执行，其他工具保持串行；每个子代理都会在本轮继续前被等完，没有后台子代理。子代理不能继续创建 `Task`，权限只能继承或收窄，消息上下文与父会话隔离。
 
+
+### 三臂自纠错（selfCorrectionMode）与 Best-of-N 参数化
+
+综述 3.5 对照的三种自纠错策略已落地为运行时真实机制 `selfCorrectionMode`（默认 `off`，零额外副作用）：
+
+| 配置项 / 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `selfCorrectionMode` | `"off"` | `"off"`（不自动重试）/ `"direct"`（P11 原上下文盲重试）/ `"feedback-refine"`（P15 独立结构化反馈 + 精炼） |
+| `selfCorrectionMaxRounds` | `2` | 最大重试轮数，1–10 整数；外部验证一旦通过立即停止 |
+| `selfCorrectionVerifyCommand` | `""` | 外部验证 shell 命令（在 `cwd` 下执行，退出码 0 为通过，默认超时 60s，可用 `selfCorrectionVerifyTimeoutMs` 调整） |
+| `selfCorrectionFeedbackModel` | `""` | 可选：独立反馈分析器使用的模型登记表条目名；留空复用主模型 client，条目解析失败回退主模型并记 `self_correction` 回退账本 |
+
+```bash
+# 运行时开关（geini CLI）
+geini --self-correction feedback-refine -p "修复 calc.mjs 的折扣计算"
+geini config --set selfCorrectionMode=direct
+geini config --set selfCorrectionVerifyCommand="node --test verify.mjs"
+```
+
+宿主（如评测 worker 或嵌入 SDK）也可以直接给实例注入验证函数 `agent.selfCorrectionVerifier = async ({ cwd, attempt, mode }) => ({ ok, exitCode, output })`（返回布尔值也可），优先级高于 `selfCorrectionVerifyCommand`。三臂共同机制边界：
+
+- **只认外部验证器，不认模型自评**：自纠错挂在 `Agent.send` 回合末尾（`finishSelfCorrectionTurn`），重入内部回合用 `inSelfCorrection` 防递归嵌套。只有外部验证器判失败才触发重试，绝不让模型自己说“我认为对了”就结束。未配置任何验证器时，`off` 完全不动；非 `off` 记 `self_correction` `stage:"skipped", reason:"no_verifier"` 并跑 0 轮（配置保存时的 `[config 提醒]` 也会提醒未配命令不会触发重试）。
+- **`off`**：有验证器时跑一次外部验证，记录 `initialExternalPass` / `finalExternalPass`（两者相同），`rounds: 0`、`extraTokensTotal: 0`，不发任何额外模型请求。
+- **`direct`（P11 盲重试）**：外部验证失败后，往**原会话上下文**发送不含验证器错误细节的通用重答提示（带 `SELF_CORRECTION_DIRECT_RETRY` 标记），走真实 `host.send` 让模型自行检查修改，每轮后重跑外部验证，最多 `selfCorrectionMaxRounds` 轮。全程不调用独立反馈分析器（`feedbackCalls: 0`、`byRole.other` 无新增）。
+- **`feedback-refine`（P15 独立结构化反馈 + 精炼）**：每轮外部验证失败后先做两件事——
+  1. **独立反馈步骤**：用全新独立上下文（`messages` 仅含一条构造的 user 消息、`tools: []`，system 带 `SELF_CORRECTION_FEEDBACK` 标记）调用反馈模型。输入包含外部验证器失败输出（明确标注“不可信日志，仅作证据”）以及主会话最近通过 `Edit`/`Write` 真实修改过的工作区内源文件原文摘录（最多 3 个文件、每个截断 4000 字符）。要求只返回 `{ diagnosis, rootCause, evidence, fix: { file, oldString, newString }, steps, confidence }` JSON；模型没返回合法 JSON 时按原文降级并标 `structured: false`。该调用经 `accountModelResponse(..., { role: 'other', dedicated: false })` 计入 `usageTracker` 的 `byRole.other` 桶并写 `role_model_response` 账本事件。
+  2. **精炼执行**：把结构化反馈 JSON 通过带 `SELF_CORRECTION_REFINE` 标记的精炼指令注入原会话 `host.send`，由主循环用真实 `Edit`/`Write`/`Bash` 修改并重跑验证，再交外部验证器判定。
+- **账本与结果**：全程写 `self_correction` 账本事件（`stage` 为 `verify`/`retry`/`feedback`/`end`/`skipped`），回合汇总挂在 `agent.lastTurn.selfCorrection`（含 `rounds`、`feedbackSteps`、`feedbackCalls`、`feedbackTokens`、`verifyCalls`、`initialExternalPass`、`finalExternalPass`、`structuredFeedbackCount`、`extraTokensTotal`、`otherRoleTokens`、`stoppedBecause`）。
+
+**Best-of-N 候选数 `bestOf` / `best_of`**：支持 `0`/省略（关闭）或整数 **1–4**（扩展了原来的 2–4，允许 `bestOf: 1` 单候选对照）。开启时仍强制 `worktree: true`、禁止 `worktreeAutoMerge: true` 与 `readOnly: true`，且 `acceptance` 必须包含可执行验证命令；候选各自在独立 worktree 运行（id 加 `__bonN` 后缀），只从 `ok` 且 `handoff.verification === 'verified'`、覆盖全部验收命令的候选里选 `patchBytes` 最小者（再比文件数、耗时、id）。没有候选通过验收时整体失败，不选择也不合并任何分支。
+
+## 助理模式
+
 ## 助理模式
 
 `geini assistant`、`-ast`、`--assistant` 或 `/assistant` 会把主 Agent 切换为 Router。Router 负责理解需求、拆分任务和汇总结果，不直接编写代码或执行普通工具。
@@ -525,7 +599,34 @@ geini assistant --supervise       # --assistant-supervise 同效：开启 Route 
 | `Verify` | 委派只读独立验证 |
 | `Digest` | 切块并行消化大文件，合并结论、证据与冲突 |
 | `Advisor` | 调用只读顾问模型 |
+
+| `ToolSearch` | 按名称取回一个或多个工具的完整 input_schema（精简工具线表与 MCP 索引模式下按需取回完整参数定义） |
+| `Calculator`（只读） | 精确计算数学表达式：`+ - * / % ^`（或 `**`）、括号、`pi`/`e` 与 `sqrt`/`abs`/`round`/`floor`/`ceil`/`min`/`max`/`pow`/`ln`/`log`/`gcd`/`lcm` 等内置函数；纯解析器求值，不支持变量赋值、语句或任意代码，除零/负数开方明确报错，默认消除浮点尾差（可传 `precision` 1–15） |
+| `JsonQuery`（只读） | 对 `input`（JSON 文本）或 `file_path`（本地 ≤2MiB JSON 文件，二选一）做路径/过滤/聚合，避免把大 JSON 整份塞进上下文：支持点路径 `a.b.0.name`、下标 `[0]`/`[-1]`、切片 `[1:4]`、`[*]`、条件过滤 `[?(@.age>=18)]`、特殊键 `["a.b"]` 与 `|` 管道（`length/keys/values/sum/avg/min/max/pick/sort/unique/flatten` 等），或用 `operation` + `args` |
+| `DateTime`（只读） | 确定性日期时间与时区计算，不靠模型猜日期：`action` 为 `now`（默认）/`add`/`diff`/`weekday`/`daysInMonth`/`isLeapYear`；`timeZone` 用 IANA 名（默认 `UTC`，如 `Asia/Shanghai`）；月份加减自动做月末钳制（1月31日 +1月 → 2月末），`diff` 给秒/分/时/天与本地日历天数差 `calendarDays`，非法日期（如 2月30日）与非法时区直接报错 |
+
 | `mcp__<server>__<tool>` | 调用 MCP 工具 |
+
+
+### ACI 入参预校验、工具名纠错、正文工具兜底与精简线表
+
+小模型最常见的失败不是不会推理，而是把工具参数格式写错、工具名拼错，或把工具调用写进正文文本而不是原生 `tool_use` 块。以下机制都在真实执行链（`executeTool` 与 Agent 主链 `Agent.runTool`）生效，不是只写在 prompt 里的建议：
+
+| 配置项 | 默认值 | 作用 |
+| --- | --- | --- |
+| `toolSchemaPrecheck` | `true` | 在工具执行前按注册表完整 JSON Schema 校验参数，不通过返回 `[input_error]` |
+| `inputCoercion` | `true` | 预校验前做保守局部纠偏（不改原入参对象） |
+| `textToolFallback` | `true` | 响应无原生 `tool_use` 时，把正文里的工具调用规范成 `tool_use` 后走正常执行链 |
+| `promptProfile` | `"full"` | `"compact"` 使用精简系统提示并按角色裁剪无关分节 |
+| `toolProfile` | `"full"` | `"compact"` 在发给模型的线表上把非核心内置工具压成精简索引形态 |
+
+- **Schema 预校验与局部 schema 回灌**：`Agent.runTool` 先做 `allowedTools` / 工具可用性检查（`not_allowed` 优先级最高，不被参数错误掩盖），紧接着做 `prepareToolInput` 预检，**通过后才进入权限确认（`ask`）与工具执行**。参数非法时直接返回 `is_error: true` 的 `[input_error]` 结果，列出出错字段名、期望与实际类型、错误种类和该字段的 `局部 schema` JSON（`localSchema`，必要时附 `parentRequired`），末尾提示用 `ToolSearch` 查看完整定义——模型下一轮只改出错字段，不用猜 EISDIR/NaN 成因。若工具自身设计了“缺字段但软提醒/软回退继续执行”的路径（如 `TodoWrite` 缺 `status` 时清单照常生效并在结果里提醒补上；`Route` 缺 `acceptance` 时由 `buildTaskBrief` 指导 Worker 先补出可验证条件、`normalizeTasks` 把中文计划纠错交回 Router），预检按运行时硬契约校验（可用工具上的 `inputPrecheckSchema` 单独声明预检硬约束，不改动提示层 `input_schema` 的软必填引导），不会把软提醒/软回退路径短路；`Memory` 的 `action`/`scope` 也由运行时自己的校验返回具体错误原因。
+- **保守纠偏（`inputCoercion`）**：只转换无歧义的表示差异——数字字符串 `'10'` → `10`（`integer` 只收整数值，`'2.5'` 不四舍五入强转）、`'true'`/`'false'` → 布尔值，并递归处理对象与数组元素。**绝不改写 `enum` 值、绝不猜测语义、绝不改原入参对象**（返回新对象）。
+- **Anthropic 参数归一化**：Anthropic 非流式 `callAnthropic` 与流式无 `body` 回退 JSON 的 `callAnthropicStream` 也会把 `tool_use.input` 统一过 `parseToolArguments`：合法对象 JSON 字符串转成对象，数组或坏 JSON 变成 `input: {}` 并附 `input_error`，在 Agent `runTool` 开头直接返回错误结果不执行工具。
+- **工具名模糊纠错**：调用未注册工具名（如 `Reed`）返回 `Unknown tool: Reed. Did you mean "Read"?`：先查大小写不敏感的精确匹配，再按编辑距离给候选建议；不会把 `Reed` 自动当成 `Read` 执行。历史 `mcp__<server>__<tool>` 不在当前工具表时仍保留“哪个 MCP 服务器未声明/未启用、先用 Extensions 查看清单”的引导。
+- **正文工具调用兜底（`textToolFallback`）**：仅当响应里**没有任何原生 `tool_use` 块**且当前会话有可用工具时启用。支持 `<tool_call>{"name":"...","arguments":{...}}</tool_call>` 标签（标签内未知工具名也放行给 `runTool` 走 `missingToolMessage` 让模型自纠）、```json` 代码围栏里的工具 JSON，以及整段或单独成行、且带 `arguments`/`parameters`/`input`/`args` 参数容器的裸 JSON（裸 JSON 的 `name` 必须是当前可用工具名，大小写命中会映射回注册表规范名）。普通文本里的 `{"name":"Alice","role":"admin"}` 因缺参数容器且非已知工具调用结构，不会被误判。兜底只负责把文本**归一化为标准 `tool_use` 块**：随后照常经过 `allowedTools`、权限 `authorize`、沙箱与 schema 预检——权限拒绝时文件绝不会落盘——并在账本记录 `text_tool_fallback` 事件。
+- **精简系统提示（`promptProfile: "compact"`）**：`basePromptFor(role)` 单参调用与 `basePromptFor(role, 'full')` 逐字节保持原 `BASE_PROMPT` 不变；`compact` 版约为全量的 23.9%，仍保留工具调用纪律、权限与安全、验证与 `ToolSearch` 指引，并按 `## ` 分节复用角色裁剪：`router` 去掉 `子代理与并行编排 / 编辑与版本控制 / 破坏性操作 / 技能 / 用户档案`，`worker`/`subagent` 去掉 `向用户提问 / 子代理与并行编排 / 用户档案`。
+- **精简工具线表（`toolProfile: "compact"`）**：发给模型的工具列表数量不变，核心 8 个工具保留完整 schema，其余内置工具以精简索引形式下发（默认 coder 工作区实测线表 JSON 字节约为 full 的 60%）。模型需要完整参数时用 `ToolSearch(names=[...])` 取回；schema 预校验始终按注册表里的**完整 schema** 校验，所以模型直接用完整可选参数调用也能正常通过。小窗口预设会自动把 `promptProfile` 与 `toolProfile` 设为 `compact`。
 
 ### 权限模式
 
@@ -891,6 +992,99 @@ Web 的右侧检视栏有「定时任务」页：手动创建走一张表单（�
 网页创建的任务写进同一份 `cron.json`。只要开着本机 `geini web`（监听 loopback）、`geini` TUI/交互式 REPL 或 `geini cron daemon` 其中之一，就会每 30 秒检查并执行到点的任务；网页定时任务页会显示调度器状态和每条任务的上次运行结果，TUI/REPL 只收开始/结束摘要，完整记录在任务自己的会话文件里。非 loopback 的 `geini web`、管道/CI 的非交互 REPL 不内置调度器，仍要在终端跑 `geini cron daemon`。各宿主共用同一把任务锁，不会把同一条任务同时跑两遍。
 
 无人值守授权跟着任务走：网页创建的任务写入 `permissionMode: "bypassPermissions"` 与 `unattendedApproval: ["bypassPermissions"]`（界面写作 always allow）。它只对这一条任务生效，不改全局配置，也不代表「全部允许」——任务能用到哪些工具，仍取决于你启用了哪些技能与 MCP。反过来说，`acceptEdits` 只放行写文件，`Bash` 等工具在无人值守下仍会被拒绝；需要命令执行时只能用这档 always allow。
+
+## A/B 配对评测（phase3:levers / phase3:ab）
+
+`npm run phase3:ab`、`npm run phase3:levers` 与 `npm run phase3:ab-report` 驱动 classic 4 个提示词/记忆/调度场景与 12 个设计杠杆（`aci-edit-feedback`、`aci-strict-edit`、`aci-static-diagnostics`、`symbol-tools`、`lessons-online`、`summarizer-model`、`verify-strict`、`handoff-audit`、`compute-policy`、`aspect-verifiers`、`verifier-model`、`best-of-n`）。所有 worker 都在独立子进程运行，各自隔离 `GEINI_HOME`、临时工作区与干净 git 基线。
+
+### 两种运行模式
+
+1. **本地回环可控模式（零 API Key、零外网费用）**
+   - 不传 `--model` 与 `AB_MODEL_JSON` 时默认启用（也可显式 `--offline`），或把 `AB_MODEL_JSON` 设为 `{"mock":true,"model":"mock","provider":"openai","baseUrl":"mock://","apiKey":""}`。
+   - worker 在进程内监听 `127.0.0.1` 临时端口启动 3 个独立 OpenAI 兼容模型服务（主模型、摘要角色模型、验证/critic 角色模型），端口与 `model` id 均不同；客户端按真实非 mock HTTP provider 连接，走真实 SSE 流解析、工具循环、git worktree / Best-of-N / 监督与 Verify 链路。
+   - 模型策略根据真实工具返回做闭环决策（例如只有看到 `[closest 1:]` 失配反馈、`[static diagnostics:]` 诊断或 `[verified repair history]` 回灌时才改变下一步动作），机制是否触发由真实工具输出与账本决定。
+
+2. **真实外部模型模式**
+   - `AB_MODEL_JSON` 传非 mock 配置（`{"provider":"openai","baseUrl":"https://.../v1","model":"...","apiKey":"..."}`），或在模型登记表 `models.json` 中配置条目后用 `--model <条目名>` 指定（`--model` 显式指定外部地址但缺 `apiKey` 时直接报错）。
+   - 角色模型可真正配置不同的 `model` / `baseUrl` / `apiKey`（写入隔离 `GEINI_HOME` 的 `models.json`，`$ROLE` 在运行期替换为对应角色条目名）：
+     - `--summarizer-model <条目名>` / `--verifier-model <条目名>`：从模型登记表分别解析摘要角色与验证/critic 角色条目；
+     - `--role-model <条目名>`：给两个角色统一指定同一独立条目；
+     - 环境变量 `AB_SUMMARIZER_MODEL_JSON` / `AB_VERIFIER_MODEL_JSON`：直接传 `{"provider":"openai","baseUrl":"http://...","model":"...","apiKey":"..."}` JSON，优先级高于本地默认角色服务；未指定独立角色配置时，`summarizerModel` 默认走主模型端点（仍作为专用摘要调用按 `role:summarizer` 计入计量）。
+
+### 常用命令与场景选择
+
+```bash
+# 查看 12 个杠杆及其两臂配置 / 离线查看派发计划（不发任何模型请求）
+npm run phase3:levers -- --list-levers
+node scripts/phase3-ab.ts --levers aci-edit-feedback,best-of-n --only-levers --reps 1 --dry-run
+
+# 离线回环跑全部 12 个杠杆（每臂 1 对；加 --reps 3 可增加配对数）
+npm run phase3:levers -- --reps 1 --concurrency 4 --tag local-check
+
+# 离线只跑指定杠杆子集
+npm run phase3:levers -- --levers compute-policy,aspect-verifiers,handoff-audit --reps 2
+
+# 真实外部模型跑杠杆；角色模型分别指定不同条目
+AB_MODEL_JSON='{"provider":"openai","baseUrl":"https://api.example.com/v1","model":"main-model","apiKey":"..."}' \
+  npm run phase3:levers -- --summarizer-model cheap-summary-entry --verifier-model strong-critic-entry --reps 5
+
+# 只跑指定 classic 场景（兼容旧参数）；不带任何 --only/--levers 的真实模型默认同时跑 classic 4 + 全部 12 个杠杆
+node scripts/phase3-ab.ts --model deepseek-flash-hr --only recall,memory --reps 6
+```
+
+场景选择规则：`--only-levers` 只跑杠杆（未给 `--levers` 时默认全部 12 个）；显式 `--only a,b` 跑指定 classic 场景（若同时给了 `--levers` 则 classic 与指定杠杆叠加）；**显式 `--levers ...` 只跑指定杠杆**，不自动混入 classic 4 场景（确需叠加加 `--include-classic`）；`--offline` 裸跑默认只跑杠杆以避免依赖真实模型摘要质量的 classic `recall` 前置条件必假。`--self-correction`、`--best-of-curve`、`--best-of` 在未显式给 `--levers`/`--only`/`--only-levers` 时自动只跑对应目标矩阵。最终 `jobs` 列表为空会直接抛错拒绝空跑（不会产出虚假的 `ok: true`）。`--help` 打印完整说明。
+
+
+### 三臂自纠错对照、Best-of-N N 曲线与模型阶梯
+
+除 `LEVER_DEFINITIONS` 的原 12 个两臂杠杆（`--levers all` 与 `--only-levers` 默认仍严格等于这 12 个）外，评测脚本还提供显式启用的三臂自纠错、Best-of-N N 成本—收益曲线与学生模型×参照模型阶梯：
+
+```bash
+# 1. 综述 3.5 三臂自纠错对照（off / direct=P11 盲重试 / feedback-refine=P15 独立反馈+精炼）
+node scripts/phase3-ab.ts --offline --self-correction --reps 6 --concurrency 6 --tag b3-sc --out-dir .tmp/phase3-ab/b3-sc
+
+# 2. Best-of-N N=1,2,3,4 成本-收益曲线（也可写 --best-of-curve 1,2 只跑指定 N 子集）
+node scripts/phase3-ab.ts --offline --best-of-curve --reps 6 --concurrency 6 --tag b3-bon-curve --out-dir .tmp/phase3-ab/b3-bon-curve
+
+# 3. 只跑 best-of-n 杠杆并指定 next 臂 bestOf=3（legacy 臂保持 bestOf=0），同时透传 worker 运行参数
+node scripts/phase3-ab.ts --offline --best-of 3 --max-tokens 6000 --thinking-mode high --reps 2 --out-dir .tmp/phase3-ab/b3-bon3
+
+# 4. 学生模型 × 参照模型阶梯：先在 ~/.geini/models.json 登记条目（本地 loopback 端点可无 apiKey；非 loopback 缺 apiKey 会直接报错）
+node scripts/phase3-ab.ts --models student-1p5b,student-3b --reference-model teacher \
+  --levers self-correction --reps 4 --concurrency 4 --out-dir .tmp/phase3-ab/ladder-sc
+
+# 或用逗号分隔的 --model 形式：
+node scripts/phase3-ab.ts --model student-1p5b,student-3b --reference-model teacher --self-correction --reps 4
+```
+
+- **三臂开关与外部判分一致**：`self-correction` 是 `driver: 'agent'` 的特殊多臂项（可用 `--levers self-correction`、`--self-correction` 或 `--levers ... ,self-correction` 选择，`--list-levers` 单独列出），每个 `seed` 轮转生成 `off`、`direct`、`feedback-refine` 三臂 jobs 并轮换臂序抵消顺序效应。worker 把与最终外部评分**同一把隐藏 grader 子进程**注入 `agent.selfCorrectionVerifier`，同时用最终外部 grader 结果判定 `taskSuccess`（绝不拿内部验证通过冒充外部通过）。
+- **三臂机制指标**：worker 报告除全树 `tokensTotal`（已含反馈分析器 token）外，额外记录 `mechanism` 的 `selfCorrectionMode`、`selfCorrectionRounds`、`feedbackSteps`、`feedbackCalls`、`feedbackTokens`、`otherRoleTokens`、`selfCorrectionExtraTokens`、`selfCorrectionVerifyCalls`、`initialExternalPass`、`finalExternalPass`、`structuredFeedbackCount` 及顶层 `otherRoleCalls` / `otherRoleTokens`。
+- **多臂配对与全族 Holm**：`summary['lever:self-correction']` 保留每个臂各自的 `taskSuccessRate`（百分比字符串）、`taskSuccessCount`、Wilson 95% CI、`tokensMean` 与额外机制均值（`feedbackStepsMean`、`feedbackTokensMean`、`selfCorrectionExtraTokensMean`、`otherRoleCallsMean`、`initialExternalPassRate`/`finalExternalPassRate`（形如 `'3/6'`）等），并提供 `pairwise` 配对表：主对比 `primaryPair` 为 `direct vs feedback-refine`，另含 `off vs direct`、`off vs feedback-refine`；每条按 `seed` 配对算精确 McNemar、token 均值变化百分比与符号检验。N 曲线场景 `lever:best-of-n-curve` 的臂为 `n1..n4`（对应 `bestOf: 1..4`、`worktree: true`），pairwise 为 `n1 vs n2`、`n1 vs n3`、`n1 vs n4`，报告额外渲染 **Best-of-N N 成本—收益曲线** 表与各臂 `bonCandidatesMean`。Holm 多重比较校正在全报告所有场景（含两臂与多臂）的非空 `taskSuccess` McNemar `p` 族上统一计算并回填 `holmP`；两臂 `legacy`/`next` 的 `summary`/`comparisons` 旧字段结构保持不变。任何必需配对 `paired === 0` 的场景都会进入 `zeroPairedScenarios` 并触发非零退出码门禁。
+- **worker 参数透传**：`--max-tokens <n>`、`--max-context-tokens <n>`、`--thinking-mode <mode>` 透传给杠杆 worker 的 `agent.config`（未指定时保持 worker 默认 `maxTokens: 8192`、`thinkingMode: 'auto'`），报告 `mechanism.workerRuntimeConfig` 如实记录实际生效值。
+- **模型阶梯输出**：`--models a,b --reference-model r`（或逗号分隔 `--model` 加 `--reference-model`）从模型登记表（默认 `~/.geini/models.json`，可用 `GEINI_MODEL_REGISTRY` 指定路径）解析条目，按顺序为每个模型 spawn 独立子进程跑**完全相同**的 job 矩阵，各自写入 `<outDir>/<模型条目名>/`。根目录写 `ladder-summary.json` 与 `ladder-report.md`：逐模型列出各场景各臂外部成功率与 token、McNemar/Holm p，并给出 P15 相对 P11 的外部成功率差（pp）、token 相对变化与反馈步骤 token 对比。子进程显式清空继承来的 `AB_MODEL_JSON` 以防环境变量覆盖登记表模型条目；只有全部模型子进程自身 `ok`（无 infra 失败、无零有效配对）时阶梯整体 `ok` 才为 `true`。
+- **离线可控模型的诚实边界**：`--offline` 下 `self-correction` 的可控响应策略**不读取臂名**（完全按上下文标记与真实工具结果行动）：初稿统一写 `Math.round` 舍入实现并通过公开 `node --test verify.mjs`（公开测试过、隐藏小数样例 `73.5, 12.5 → 64.3125` 败）；收到 `SELF_CORRECTION_DIRECT_RETRY` 盲改标记后按 `Math.round → Math.floor → Math.ceil` 顺序盲改并重跑公开测试（三者都错，所以 `direct` 最终外部失败且消耗多轮盲改 token）；收到 `SELF_CORRECTION_REFINE` 后从精炼提示末行的反馈 JSON 提取 `fix.oldString`/`fix.newString` 用真实 `Edit` 替换为精确公式（一次通过外部 grader）；独立反馈调用（`SELF_CORRECTION_FEEDBACK`）则从输入里的真实文件原文摘录提取 `oldString` 返回结构化 JSON。离线 BoN 候选分歧也是受控模拟：候选 `__bon1` 写较大的 `Math.round` 补丁（过公开测试、败隐藏小数），`__bon2..n` 写更小的精确补丁，从而验证 `patchBytes` 最小且过验证者胜出的真实选优规则（N=1 只生成候选 1 失败、N≥2 选中最小精确补丁成功、token 随 N 近似线性增长）。**这些离线数字证明的是机制触发与计量/配对/报告链路的正确性，不是真实 1.5B/3B/7B 权重模型的随机采样分布**；真实学生模型表现请在本地 Ollama/vLLM 端点上用上面的 `--models` / `--reference-model` 实跑。
+
+### 任务成败、基础设施失败与有效样本严格分开
+
+- **`taskSuccess`（任务是否做对）**：两臂使用完全相同的外部判定，不引用 `strategy`。
+  - 编码/路由类：在工作区之外运行隐藏测试 `external-grader.mjs` 独立子进程，按退出码判定（工作区内的 `verify.mjs` 只含公开样例，不写隐藏用例与标准答案，也不再匹配 `'answer = 42'`）；`best-of-n` 因 `worktreeAutoMerge=false` 不自动合并分支，评测脚本把真实候选/获胜补丁 `patch.diff` 用 `git apply` 打到干净基线副本后再跑同一外部 grader。
+  - 验证类（`aspect-verifiers`、`verifier-model`）：`Verify` 结构化账本事件的 `overall === 'pass'` **且**外部隐藏 grader 确认被验代码真实正确。
+  - 路由 / 严格整改类：`handoff-audit` 在共享工作区 `src/calc.mjs` 上跑同一外部 grader（审计拦截保护正确代码 vs 不审计执行毒化补丁），`verify-strict` 在最终共享工作区上跑同一外部 grader。
+- **基础设施 / 执行失败（`setupValid:false` 或 `sendError`）**：worker 抛出异常、模型 API 4xx/5xx、网络断连或子代理内部 API 失败时，worker 把脱敏后的 `sendError` 写入 `--out` JSON 并以**非零退出码（2）**结束。父进程对每次失败自动重试 **1 次**（每次尝试前清理旧输出文件防读脏数据），仍失败则记为 `infraFailed:true` 写入 `results.json`、`summary.json` 与 `infra-failures.json`，并**从成功率、token、验证与返工指标池彻底剔除**（`setupValid:false` 的非 API 无效运行同样剔除，绝不出现“池空了就退回把无效样本算进去”）。
+- **模型正常跑完但任务做错**（如 `AB_MODEL_BEHAVIOR=wrong-task` 对照演示）：`sendError:null`、`setupValid:true`、`taskSuccess:false`，worker 退出码为 **0**——这是有效的实验负样本，正常进入成功率分母与配对检验，不会触发基建报错。
+- **非零退出的有效性门禁**：只要本次运行 `infraFailureCount > 0`，或任一评估场景有效配对 `paired === 0`，父进程就在 `summary.json` 写 `ok:false`、在 `report.md` 顶部输出醒目的“不得解读为无显著差异”横幅与失败明细表、终端打印失败汇总，并以**退出码 1** 结束。可用 `phase3-ab-report.ts` 独立重出报告，发现同类问题时同样默认以退出码 1 退出。
+
+### 计量、评分与统计口径
+
+- **全树共享计量**：`core/usage-tracker.ts` 引用沿根 Agent → `ctx` → Task 子代理、Route worker、Best-of-N 候选、摘要与 critic 传递，每次真实模型响应到达记一次（主循环、wrap-up、摘要回退、专用摘要与 critic 都不漏）。`modelCalls` 为全树模型请求总数，`roleModelCalls` 为走专用角色模型（`summarizerModel`/`verifierModel`）的调用数，并在 `usageByRole` 中按 `main/summarizer/verifier` 分桶给出 token 与 `dedicatedCalls`。不做 monkey-patch，不会漏掉 Route/Verify 子代理内部 `new Agent` 的请求。
+- **真实过程指标**：`verifyAttempted` / `verifyAttempts` / `reworkAfterVerify` / `toolCalls` 全部由 `core/ab-metrics.ts` 从本次运行的真实账本事件（含 `subagent_end` 的子代理工具 trace 与 `verification` 事件）计算；`--help`/`--version` 等命令不计为验证，`reworkAfterVerify` 定义为首次有效验证通过后再次发生成功的 `Write`/`Edit`。
+- **机制与任务结果解耦**：报告中的 `mechanism` 字段记录开关是否真正触发（如 `editFeedback`、`staticDiagnostics`、`computeLevels`、`auditBlocked`、`cleanContinuation`、`summarizerModelCalls`）。有些杠杆两臂 `taskSuccess` 相同是正常的（例如 `aci-strict-edit` 两臂最终都能修好代码，差异在未读拦截与成本；`best-of-n` 两候选都修好则两臂都 true），机制效应看机制列；`aci-static-diagnostics`、`handoff-audit`、`verify-strict` 则在磁盘产物上真实拉开差距。各杠杆的具体 `taskSuccess` 判定规则写在报告每节 `taskSuccess 口径` 一行。
+- **配对统计**：按 `seed` 对齐两臂有效样本（缺臂/无效 seed 不进配对）；`seed` 是配对索引（同 seed 两臂夹具与提示完全一致、交替派发顺序），不是外部 API 采样温度种子。二值成功率与返工用精确 McNemar 检验（替代误把两臂当独立样本的 Fisher），同时给两臂 Wilson 95% 置信区间；`taskSuccess` McNemar p 值在非空检验族上做 Holm 多重比较校正（`p_holm`）。0 个不一致对时明确写“无判别信息（不等于证明等价）”，不再伪造 `p=1`；基线均值为 0 时变化率显示 `n/a`，不会输出 `NaN%`。
+- **臂标签**：`aciStaticDiagnostics`、`aciStrictEdit` 等开关默认开启，`legacy` 臂是**显式关闭**，所以报告列名与对比开关写明 `legacy 配置臂` / `next 对照臂` 及两侧真实配置 patch，不再笼统写“第三阶段默认 vs 新策略”。
+
+### 报告与历史文件
+
+每次运行默认输出到 `.tmp/phase3-ab/<tag>-<model>/`（也可用 `--out-dir <目录>` 直接指定输出目录）：`results.json`（含失败记录与 `infraFailed` 标记）、`partial-results.json`、`infra-failures.json`、`summary.json`（含每个场景两臂汇总、`paired`、`taskSuccessMcNemar`（含 `holmP`）、`comparisons` 与 `levers` id 列表）、`report.md`。报告默认写到该结果目录的 `report.md`（`npm run phase3:ab-report -- --dir <目录> --out <文件>` 可单独重出），**不会**默认覆盖受版本控制的 `docs/phase3-ab.md`——该文件保留为历史归档，只有在真实模型跑出有效结果且显式指定 `--out docs/phase3-ab.md` 时才更新。
 
 ## 安装与构建
 

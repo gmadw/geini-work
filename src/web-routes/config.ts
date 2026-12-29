@@ -1,6 +1,6 @@
 // Web 宿主 config 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
-import { THINKING_LEVELS, modelLabel, thinkingLevel } from '../../core/model-registry.ts'
+import { THINKING_LEVELS, defaultOutputTokens, isLocalBaseUrl, modelLabel, thinkingLevel } from '../../core/model-registry.ts'
 import { parseLanguage, setLanguage } from '../../core/i18n.ts'
 import { MODES } from '../../core/permissions.ts'
 import { sandboxReport } from '../../core/sandbox.ts'
@@ -171,7 +171,9 @@ export function createConfigRoutes(api) {
             readTokenCount(body.maxContextTokens, '上下文长度') ?? DEFAULTS.maxContextTokens
         }
         if (body.maxTokens !== undefined) {
-          patch.maxTokens = readTokenCount(body.maxTokens, '输出长度') ?? DEFAULTS.maxTokens
+          const context = patch.maxContextTokens ?? api.liveConfig.maxContextTokens ?? DEFAULTS.maxContextTokens
+          const local = isLocalBaseUrl(patch.baseUrl ?? api.liveConfig.baseUrl)
+          patch.maxTokens = readTokenCount(body.maxTokens, '输出长度') ?? (local ? defaultOutputTokens(context) : DEFAULTS.maxTokens)
         }
         // 思考强度：三件套由面板按档位一起写，服务端只校验取值。
         if (body.thinkingMode !== undefined) {

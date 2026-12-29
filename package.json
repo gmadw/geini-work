@@ -48,7 +48,10 @@
     "version:bump": "node scripts/version.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:strict": "tsc -p tsconfig.json --noEmit --strict",
-    "specifiers:check": "node scripts/fix-specifiers.ts --check"
+    "specifiers:check": "node scripts/fix-specifiers.ts --check",
+    "phase3:ab": "node scripts/phase3-ab.ts",
+    "phase3:levers": "node scripts/phase3-ab.ts --only-levers",
+    "phase3:ab-report": "node scripts/phase3-ab-report.ts"
   },
   "files": [
     "bin",

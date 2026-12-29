@@ -103,7 +103,7 @@ export function startWebServer() {
       if (path === '/v1/models') {
         return send(
           200,
-          JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-model-2' }] }),
+          JSON.stringify({ data: [{ id: 'mock-model' }, { id: 'mock-model-2', context_length: 32768 }] }),
           'application/json',
         )
       }

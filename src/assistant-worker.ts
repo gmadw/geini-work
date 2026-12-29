@@ -143,6 +143,8 @@ export async function spawnWorker(state, task, {
       session: null,
       ledgerSink: traceSink,
       budgetLedger: router.budgetLedger ?? null,
+      usageTracker: router.usageTracker,
+      advisorClientFactory: cfg => router.advisorClientFactory(cfg),
       runtime,
       mode,
       unattended: router.unattended,

@@ -189,7 +189,20 @@ export async function callAnthropic(config: any, payload, signal = undefined) {
       body: text,
     })
   }
-  return response.json()
+  return normalizeAnthropicToolUseInputs(await response.json())
+}
+
+// 与流式 assembler 对齐：非流式 JSON（或流式无 body 回退 JSON）不能直接透出字符串/缺失的 tool_use input。
+function normalizeAnthropicToolUseInputs(json) {
+  if (Array.isArray(json?.content)) {
+    json.content = json.content.map(block => {
+      if (block?.type !== 'tool_use') return block
+      const raw = block.input
+      const text = typeof raw === 'string' ? raw : (raw === undefined ? '' : JSON.stringify(raw))
+      return { ...block, ...parseToolArguments(text) }
+    })
+  }
+  return json
 }
 
 function createAssembler(onDelta) {
@@ -312,7 +325,7 @@ export async function callAnthropicStream(config: any, payload, onDelta = undefi
     })
   }
   if (!response.body) {
-    return response.json()
+    return normalizeAnthropicToolUseInputs(await response.json())
   }
 
   const assembler = createAssembler(onDelta)

@@ -3,7 +3,16 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { geiniPath } from './config.ts'
-import { configEntry, entryConfigPatch, findActiveEntry, normalizeModelEntry } from '../core/model-registry.ts'
+import { configEntry, defaultOutputTokens, entryConfigPatch, findActiveEntry, isLocalBaseUrl, normalizeModelEntry } from '../core/model-registry.ts'
+import { localWindowPresetPatch } from '../core/aci-config.ts'
+
+function withAciModelFields(raw, normalized) {
+  const out = { ...normalized }
+  for (const key of ['localWindowPreset', 'promptProfile', 'toolProfile', 'selfCorrectionMode']) {
+    if (raw?.[key] !== undefined) out[key] = raw[key]
+  }
+  return out
+}
 
 export function modelRegistryFile() {
   return process.env.GEINI_MODEL_REGISTRY || geiniPath('models.json')
@@ -33,12 +42,12 @@ export async function loadModelRegistry({ file = modelRegistryFile() }: any = {}
     if (error.code === 'ENOENT') return { file, exists: false, models: [] }
     throw new Error(`无法读取模型登记表 ${file}：${error.message}`)
   }
-  const models = parseRegistry(raw, file).map(entry => normalizeModelEntry(entry?.name, entry))
+  const models = parseRegistry(raw, file).map(entry => withAciModelFields(entry, normalizeModelEntry(entry?.name, entry)))
   return { file, exists: true, models }
 }
 
 export async function saveModelRegistry(models, { file = modelRegistryFile() }: any = {}) {
-  const payload = { models: models.map(entry => normalizeModelEntry(entry.name, entry)) }
+  const payload = { models: models.map(entry => withAciModelFields(entry, normalizeModelEntry(entry.name, entry))) }
   await mkdir(path.dirname(file), { recursive: true })
   const temp = `${file}.${process.pid}.${Date.now()}.tmp`
   await writeFile(temp, JSON.stringify(payload, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
@@ -127,11 +136,18 @@ export function applyModelEntry(baseConfig: any = {}, entry) {
   const pricing = entry?.pricing
     ? { ...(baseConfig.pricing ?? {}), [entry.model]: entry.pricing }
     : baseConfig.pricing
+  const preset = entry?.localWindowPreset ? localWindowPresetPatch(entry.localWindowPreset) : {}
+  const maxContextTokens = entry.maxContextTokens ?? preset.maxContextTokens ?? baseConfig.maxContextTokens
+  const localDefault = isLocalBaseUrl(entry.baseUrl) ? defaultOutputTokens(maxContextTokens) : 0
   return {
     ...baseConfig,
     ...entryConfigPatch(entry),
-    maxTokens: entry.maxTokens ?? baseConfig.maxTokens,
-    maxContextTokens: entry.maxContextTokens ?? baseConfig.maxContextTokens,
+    maxTokens: entry.maxTokens ?? preset.maxTokens ?? (localDefault || baseConfig.maxTokens),
+    maxContextTokens,
+    compactThresholdRatio: entry.compactThresholdRatio ?? preset.compactThresholdRatio ?? baseConfig.compactThresholdRatio,
+    postTurnCompactRatio: entry.postTurnCompactRatio ?? preset.postTurnCompactRatio ?? baseConfig.postTurnCompactRatio,
+    promptProfile: entry.promptProfile ?? preset.promptProfile ?? baseConfig.promptProfile,
+    toolProfile: entry.toolProfile ?? preset.toolProfile ?? baseConfig.toolProfile,
     pricing,
     // mock 是整机离线模式：测试与离线演示不能因为指定了登记模型就访问网络。
     mock: baseConfig.mock === true,

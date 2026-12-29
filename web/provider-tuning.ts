@@ -2,7 +2,7 @@
 // 和「连哪个端点」那几个字段分开一个模块，provider.ts 只负责编排。
 // 思考强度是 effort 档位（默认 / 关闭 / 低 / 中 / 高 / 最高），与输入坞那颗按钮读同一份；
 // 数值预算只对支持的模型开放（Qwen / 旧版 Claude），不再按档位假定 8K/16K/32K。
-import { thinkingLevel } from '/core/model-registry.ts'
+import { defaultOutputTokens, isLocalBaseUrl, thinkingLevel } from '/core/model-registry.ts'
 import { createThinkingControls } from './provider-thinking.ts'
 import { icon } from './view.ts'
 import { createTimeField, shiftClock } from './time-menu.ts'
@@ -18,6 +18,7 @@ export function createTuning() {
   const els = {
     context: $('#provider-context'),
     output: $('#provider-output'),
+    baseUrl: $('#provider-baseurl'),
     imagesToggle: $('#provider-images-toggle'),
     body: $('#provider-thinking-body'),
     budget: $('#provider-thinking-budget'),
@@ -276,14 +277,32 @@ export function createTuning() {
     return { ...pricing, offPeak: windows }
   }
 
+  let defaultContext = 1024000
+  let apiDefaultOutput = 128000
+
+  function effectiveContext() {
+    const raw = els.context.value.trim()
+    const typed = Number(raw)
+    if (raw && Number.isInteger(typed) && typed > 0) return typed
+    return defaultContext
+  }
+
+  // 只有接入本地模型时，输出长度默认取上下文长度的一半；云端 API 保持通用默认值。
+  function syncOutputPlaceholder() {
+    const fallback = isLocalBaseUrl(els.baseUrl?.value)
+      ? defaultOutputTokens(effectiveContext()) || apiDefaultOutput
+      : apiDefaultOutput
+    els.output.placeholder = String(fallback)
+  }
+
   function fill(info: any = {}) {
-    const defaultContext = Number(info.defaults?.maxContextTokens) || 1024000
-    const defaultOutput = Number(info.defaults?.maxTokens) || 128000
+    defaultContext = Number(info.defaults?.maxContextTokens) || 1024000
+    apiDefaultOutput = Number(info.defaults?.maxTokens) || 128000
     // placeholder 就是「留空会落到的默认值」，不再另写一行说明。
     els.context.placeholder = String(defaultContext)
-    els.output.placeholder = String(defaultOutput)
     els.context.value = info.maxContextTokens ?? ''
     els.output.value = info.maxTokens ?? ''
+    syncOutputPlaceholder()
     setImages(info.supportsImages === true)
 
     thinking.setModel(info.provider ?? '', info.model ?? '')
@@ -326,6 +345,9 @@ export function createTuning() {
   function bind(options: any = {}) {
     relayout = options.onRelayout ?? relayout
     thinking.bind()
+    els.context.addEventListener('input', syncOutputPlaceholder)
+    els.baseUrl?.addEventListener('input', syncOutputPlaceholder)
+    els.baseUrl?.addEventListener('change', syncOutputPlaceholder)
     els.imagesToggle.addEventListener('click', () => setImages(!imagesOn()))
     els.offPeakToggle.addEventListener('click', () => setOffPeak(!offPeakOn()))
     els.offPeakAdd.addEventListener('click', () => {
@@ -343,6 +365,12 @@ export function createTuning() {
     collect,
     bind,
     setModel: thinking.setModel,
+    contextValue: () => els.context.value,
+    setContextValue: value => {
+      els.context.value = value === null || value === undefined ? '' : String(value)
+      syncOutputPlaceholder()
+    },
+    refreshLengthDefaults: syncOutputPlaceholder,
     closeMenus,
     relayout: () => requestAnimationFrame(relayout),
   }

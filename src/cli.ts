@@ -1,5 +1,6 @@
 
 import { loadConfig, PROVIDERS } from './config.ts'
+import { localWindowPresetPatch } from '../core/aci-config.ts'
 import {
   MODES,
   UNATTENDED_UNSAFE_MODES,
@@ -212,6 +213,7 @@ export function parseArgs(argv) {
     '--question', '--chunk-tokens', '--parallel', '--max-chunks', '--only', '--ranges',
     '--allow-unattended', '--goal', '--goal-turns', '--goal-tokens', '--max-continues',
     '--advisor', '--notes', '--prerelease-id',
+    '--max-tokens', '--local-preset', '--local-window-preset', '--prompt-profile', '--tool-profile', '--self-correction',
   ])
 
   for (let i = 0; i < argv.length; i++) {
@@ -260,6 +262,11 @@ export function parseArgs(argv) {
       else if (arg === '--set') opts.set = value
       else if (arg === '--provider') opts.provider = value
       else if (arg === '--max-context') opts.maxContextTokens = Number(value)
+      else if (arg === '--max-tokens') opts.maxTokens = Number(value)
+      else if (arg === '--local-preset' || arg === '--local-window-preset') opts.localWindowPreset = value
+      else if (arg === '--prompt-profile') opts.promptProfile = value
+      else if (arg === '--tool-profile') opts.toolProfile = value
+      else if (arg === '--self-correction') opts.selfCorrectionMode = value
       else if (arg === '--thinking') opts.thinkingMode = value
       else if (arg === '--reasoning-effort') opts.reasoningEffort = value
       else if (arg === '--thinking-budget') opts.thinkingBudgetTokens = Number(value)
@@ -392,6 +399,11 @@ function buildConfigFrom(opts) {
     apiKey: opts.apiKey,
     permissionMode: opts.permissionMode,
     maxContextTokens: opts.maxContextTokens,
+    ...(opts.localWindowPreset !== undefined ? localWindowPresetPatch(opts.localWindowPreset) : {}),
+    ...(opts.promptProfile !== undefined ? { promptProfile: opts.promptProfile } : {}),
+    ...(opts.toolProfile !== undefined ? { toolProfile: opts.toolProfile } : {}),
+    ...(opts.selfCorrectionMode !== undefined ? { selfCorrectionMode: opts.selfCorrectionMode } : {}),
+    ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
     thinkingMode: opts.thinkingMode,
     reasoningEffort: opts.reasoningEffort,
     thinkingBudgetTokens: opts.thinkingBudgetTokens,

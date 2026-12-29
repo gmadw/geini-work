@@ -3,7 +3,7 @@
 // 只读写既有的模型登记表与配置文件，不另建存储，也不在这里输出密钥原文。
 import { DEFAULTS, PROVIDERS, saveConfig } from './config.ts'
 import { ensureConfigModelRegistered, loadModelRegistry, upsertModelEntry } from './model-registry.ts'
-import { entryConfigPatch, findActiveEntry, normalizeModelEntry } from '../core/model-registry.ts'
+import { defaultOutputTokens, entryConfigPatch, findActiveEntry, isLocalBaseUrl, normalizeModelEntry } from '../core/model-registry.ts'
 
 const PROVIDER_LABELS = {
   anthropic: 'Anthropic Messages',
@@ -117,7 +117,7 @@ export async function addModelInteractive({ choose, readText, output, file }: an
 export function activationPatch(entry, config: any = {}) {
   const patch = entryConfigPatch(entry)
   patch.maxContextTokens = entry.maxContextTokens ?? DEFAULTS.maxContextTokens
-  patch.maxTokens = entry.maxTokens ?? DEFAULTS.maxTokens
+  patch.maxTokens = entry.maxTokens ?? (isLocalBaseUrl(patch.baseUrl) ? defaultOutputTokens(patch.maxContextTokens) : DEFAULTS.maxTokens)
   const table = { ...(config?.pricing && typeof config.pricing === 'object' ? config.pricing : {}) }
   if (entry.pricing) table[entry.model] = { ...entry.pricing }
   else delete table[entry.model]

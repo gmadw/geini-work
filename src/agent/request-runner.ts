@@ -9,6 +9,7 @@ import { preview } from '../../core/ledger.ts'
 import { redactOutputSecrets } from '../../core/policy.ts'
 import { isTransientStreamError } from '../../core/stream-errors.ts'
 import { prepareComputePolicy } from '../../core/compute-policy.ts'
+import { normalizeResponseTextToolCalls } from '../../core/text-tool-fallback.ts'
 
 function transportErrorDetail(error) {
   const own = String(error?.message ?? error ?? '').trim()
@@ -196,6 +197,12 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
     // 已吐过正文 delta 再重试会把同一段回答在终端/UI 上重复拼一遍：和上下文溢出同一原则，已输出的不盲目重放。
     if (response?.stop_reason !== 'stream_interrupted' || attempt >= 2 || streamed) break
     agent.print('\n\x1b[33m[model stream interrupted: retrying]\x1b[0m')
+  }
+  const normalizedResponse = normalizeResponseTextToolCalls(response, { tools: agent.availableTools?.() ?? [], enabled: agent.config?.textToolFallback !== false })
+  if (normalizedResponse !== response) {
+    const calls = normalizedResponse.content.filter(block => block?.type === 'tool_use')
+    await agent.logLedger?.('text_tool_fallback', { count: calls.length, tools: calls.map(call => call.name) })
+    response = normalizedResponse
   }
   return { response, streamed, requestMessageTokens, requestToolTokens }
 }

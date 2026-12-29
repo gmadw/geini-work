@@ -14802,6 +14802,14 @@ await check('web ui: provider settings read, save and probe models', async () =>
     })).json()
     assert.equal(detected.ok, true)
     assert.deepEqual(detected.models, ['mock-model', 'mock-model-2'])
+    assert.deepEqual(
+      detected.details,
+      [
+        { id: 'mock-model', maxContextTokens: null },
+        { id: 'mock-model-2', maxContextTokens: 32768 },
+      ],
+      '模型列表附带每个条目里能探测到的上下文长度',
+    )
 
     const failed = await (await fetch(`${server.url}/api/models`, {
       method: 'POST',
@@ -14886,8 +14894,24 @@ await check('web ui: provider settings read, save and probe models', async () =>
       body: JSON.stringify({ maxContextTokens: '', maxTokens: '', thinkingMode: 'off' }),
     })).json()
     assert.equal(cleared.maxContextTokens, reread.defaults.maxContextTokens)
-    assert.equal(cleared.maxTokens, reread.defaults.maxTokens)
+    assert.equal(cleared.maxTokens, Math.floor(cleared.maxContextTokens / 2), '本地模型输出长度留空时默认取上下文一半')
     assert.equal(cleared.thinkingMode, 'off')
+
+    // 只有本地模型吃「输出长度 = 上下文一半」的默认值；云端 API 仍落回通用默认。
+    const localHalf = await (await fetch(`${server.url}/api/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ maxContextTokens: 64000, maxTokens: '' }),
+    })).json()
+    assert.equal(localHalf.maxContextTokens, 64000)
+    assert.equal(localHalf.maxTokens, 32000, '本地模型只填上下文长度时输出长度默认取一半')
+    const apiDefault = await (await fetch(`${server.url}/api/config`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ baseUrl: 'https://api.example.com/v1', maxContextTokens: 200000, maxTokens: '' }),
+    })).json()
+    assert.equal(apiDefault.maxContextTokens, 200000)
+    assert.equal(apiDefault.maxTokens, reread.defaults.maxTokens, '云端 API 留空输出长度仍用通用默认值，不被上下文一半规则改写')
 
     // 三个价格都清空 = 删掉这个模型的条目，而不是留一条空壳；别的模型与兜底行不动。
     const unpriced = await (await fetch(`${server.url}/api/config`, {
@@ -14937,8 +14961,10 @@ await check('web ui: provider settings read, save and probe models', async () =>
 
 await check('core: model registry normalizes entries, maps thinking levels and finds the active one', async () => {
   const {
+    MODEL_NAME_MAX,
     THINKING_LEVELS,
     THINKING_PATCH,
+    configEntry,
     entryConfigPatch,
     entryMatches,
     findActiveEntry,
@@ -15030,6 +15056,13 @@ await check('core: model registry normalizes entries, maps thinking levels and f
   assert.equal(modelLabel(entry, config.model), 'DeepSeek V4.1')
   assert.equal(modelLabel(null, 'deepseek-ai/DeepSeek-V4.1'), 'DeepSeek-V4.1', '没登记时退到模型 ID 的末段')
   assert.equal(modelLabel(null, ''), '—')
+  // 本地推理服务在 Windows 上会把 GGUF 全路径当模型 ID（此例 62 字符，超过登记名上限）：
+  // 未登记时显示文件名，自动登记时也不能把整条路径当名字撞上 60 字符校验。
+  const localPath = 'H:\\models\\XHToken\\Spark-X2.6-4B-GGUF\\Spark-X2.6-4B-Q4_K_M.gguf'
+  assert.equal(modelLabel(null, localPath), 'Spark-X2.6-4B-Q4_K_M.gguf', 'Windows 全路径同样取最后一段')
+  const adopted = configEntry({ provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', model: localPath })
+  assert.equal(adopted.name, 'Spark-X2.6-4B-Q4_K_M.gguf', '自动登记本地全路径模型时取文件名')
+  assert.ok(adopted.name.length <= MODEL_NAME_MAX)
 
   // 回答末尾那一行显示的是名字：优先当前配置精确命中的那条，其次唯一的同 ID 条目，
   // 多条同 ID 又对不上当前配置时宁可退回 ID 末段，也不猜错别名。
@@ -15062,6 +15095,51 @@ await check('core: model registry normalizes entries, maps thinking levels and f
     () => normalizeModelEntry('Bad Budget', { provider: 'openai', baseUrl: 'https://x', model: 'm', thinkingBudgetTokens: 0 }),
     /思考预算必须是正整数/,
   )
+})
+
+await check('models: 本地模型输出长度默认为上下文一半，云端 API 保持通用默认', async () => {
+  const { DEFAULTS } = await import('../src/config.ts')
+  const { defaultOutputTokens, isLocalBaseUrl, normalizeModelEntry } = await import('../core/model-registry.ts')
+  const { activationPatch } = await import('../src/model-commands.ts')
+  const { applyModelEntry } = await import('../src/model-registry.ts')
+
+  assert.equal(defaultOutputTokens(1024000), 512000)
+  assert.equal(defaultOutputTokens(164608), 82304)
+  assert.equal(defaultOutputTokens(164609), 82304, '奇数上下文向下取整')
+  assert.equal(defaultOutputTokens(1), 1, '最小保持 1')
+  assert.equal(defaultOutputTokens(0), 0, '非法上下文交给调用方回退')
+  assert.equal(defaultOutputTokens('bad'), 0)
+
+  for (const url of ['http://127.0.0.1:8080/v1', 'http://localhost:11434/v1', 'http://[::1]:1234/v1', 'http://192.168.1.5:8080/v1', 'http://10.0.0.2/v1', 'http://172.20.1.1:8000/v1']) {
+    assert.equal(isLocalBaseUrl(url), true, `${url} 是本地端点`)
+  }
+  for (const url of ['https://api.example.com/v1', 'https://api.siliconflow.cn/v1', '', 'not-a-url']) {
+    assert.equal(isLocalBaseUrl(url), false, `${url || '(空)'} 不是本地端点`)
+  }
+
+  const local = normalizeModelEntry('本地', {
+    provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', model: 'Spark.gguf',
+    maxContextTokens: 164608,
+  })
+  assert.equal(local.maxTokens, null, '留空登记时保持空，由激活时按当前上下文算默认')
+  assert.equal(activationPatch(local).maxContextTokens, 164608)
+  assert.equal(activationPatch(local).maxTokens, 82304, '本地模型留空输出长度取上下文一半')
+  assert.equal(activationPatch({ ...local, maxTokens: 4096 }).maxTokens, 4096, '显式输出长度不被默认覆盖')
+  assert.equal(activationPatch({ ...local, maxContextTokens: null }).maxTokens, 512000, '本地模型上下文也留空时按默认上下文一半')
+  const localBase = normalizeModelEntry('本地默认', {
+    provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', model: 'Spark.gguf',
+  })
+  assert.equal(activationPatch(localBase).maxTokens, 512000, '本地模型留空上下文时输出仍按默认上下文一半')
+
+  const api = normalizeModelEntry('云端', {
+    provider: 'openai', baseUrl: 'https://api.example.com/v1', model: 'cloud-model',
+    maxContextTokens: 200000,
+  })
+  assert.equal(activationPatch(api).maxTokens, DEFAULTS.maxTokens, '云端 API 留空输出长度仍用通用默认值')
+  assert.notEqual(activationPatch(api).maxTokens, 100000, '不要把上下文一半规则套到 API 模型')
+
+  assert.equal(applyModelEntry({ maxTokens: 16000, maxContextTokens: 1024000 }, local).maxTokens, 82304, '本地登记项用于角色模型时同样按自身上下文取一半')
+  assert.equal(applyModelEntry({ maxTokens: 16000, maxContextTokens: 1024000 }, api).maxTokens, 16000, '云端 API 登记项留空时沿用宿主配置的输出长度')
 })
 
 await check('core: 思考强度按模型族折算 effort 与预算，不再假定统一的 8K/16K/32K', async () => {
@@ -15692,12 +15770,16 @@ await check('web ui: model registry lists, adds, activates and removes entries, 
       baseUrl: 'http://127.0.0.1:1',
       model: 'mock-model',
       thinking: 'auto',
+      maxContextTokens: 64000,
       activate: false,
     })
     const activated = await (await call('/api/model-registry/activate', { name: '备用' })).json()
     assert.equal(activated.modelName, '备用')
     assert.equal(activated.model, 'mock-model')
     assert.equal(activated.thinking, 'auto', '切到另一条模型时档位跟着那条走')
+    assert.equal(activated.maxContextTokens, 64000)
+    const activatedConfig = await (await fetch(`${server.url}/api/config`)).json()
+    assert.equal(activatedConfig.maxTokens, 32000, '本地模型激活时输出长度留空取上下文一半')
     assert.equal((await call('/api/model-registry/activate', { name: '不存在' })).status, 404)
 
     // 删掉正在用的那条不动当前配置：模型照旧可用，只是回到未登记。
@@ -16981,8 +17063,10 @@ await check('web ui: 对话坞粘贴剪贴板图片转成附件，助理模式�
 })
 
 await check('web ui: 选完模型自动按模型名起显示名称，重名加序号', async () => {
-  const { displayNameFor } = await import('../web/model-name.ts')
+  const { MODEL_NAME_MAX, displayNameFor } = await import('../web/model-name.ts')
+  const { normalizeModelEntry } = await import('../core/model-registry.ts')
   const provider = await readFile(new URL('../web/provider.ts', import.meta.url), 'utf8')
+  const modelRegistry = await readFile(new URL('../web/model-registry.ts', import.meta.url), 'utf8')
 
   assert.equal(displayNameFor('qwen/qwen4-max'), 'qwen4-max', '取 ID 最后一段，不留提供商前缀')
   assert.equal(displayNameFor('anthropic/claude-opus-5'), 'claude-opus-5')
@@ -16996,9 +17080,63 @@ await check('web ui: 选完模型自动按模型名起显示名称，重名加�
   assert.equal(displayNameFor('qwen/qwen4-max', ['qwen4-max', 'qwen4-max_1']), 'qwen4-max_2', '重名接着往后排')
   assert.equal(displayNameFor('qwen/qwen4-max', ['qwen4-max_1']), 'qwen4-max', '只占用了 _1 也还能用原名')
 
+  // 本地 llama.cpp 在 Windows 上会给出 GGUF 全路径（含反斜杠）且可能超过 60 字符：
+  // 自动取的名字必须只留文件名并满足 60 字符上限，不能保存时才被服务端拒绝。
+  const windowsPath = 'H:\\models\\XHToken\\Spark-X2.6-4B-GGUF\\Spark-X2.6-4B-Q4_K_M.gguf'
+  assert.ok(windowsPath.length > MODEL_NAME_MAX, '回归样本：本地模型全路径本身超过 60 字符')
+  assert.equal(displayNameFor(windowsPath), 'Spark-X2.6-4B-Q4_K_M.gguf', 'Windows 全路径取最后一段文件名')
+  const longId = 'vendor/' + 'a'.repeat(70) + '.gguf'
+  const clipped = displayNameFor(longId)
+  assert.equal(clipped.length, MODEL_NAME_MAX, '超长模型 ID 自动截到上限内')
+  assert.equal(clipped, 'a'.repeat(MODEL_NAME_MAX))
+  assert.equal(
+    normalizeModelEntry(clipped, { provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', model: longId }).name,
+    clipped,
+    '自动生成的名称能通过登记校验',
+  )
+  const deduped = displayNameFor(longId, [clipped])
+  assert.equal(deduped.length, MODEL_NAME_MAX, '重名加后缀后仍不超过上限')
+  assert.ok(deduped.endsWith('_1'))
+  assert.equal(
+    normalizeModelEntry(deduped, { provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', model: longId }).name,
+    deduped,
+    '重名截断后的名称同样通过登记校验',
+  )
+
   assert.match(provider, /applyModelName/, '点选探测结果与手改模型 ID 走同一套命名')
   assert.match(provider, /registry\.names\(\)\.filter\(name => name !== editingName\)/, '算重名时把正在编辑的那条排除掉')
   assert.match(provider, /els\.name\.addEventListener\('input'/, '人手改过的名称不再被模型 ID 覆盖')
+  assert.match(provider, /name\.length > MODEL_NAME_MAX/, '手工输入的显示名称超长时在提交前就地提示')
+  assert.match(modelRegistry, /displayNameFor\(modelId\)/, '未登记的当前配置也按同一命名规则展示')
+})
+
+await check('web ui: 自动探测到的上下文长度填入上下文长度字段并随保存落库', async () => {
+  const provider = await readFile(new URL('../web/provider.ts', import.meta.url), 'utf8')
+  const detect = await readFile(new URL('../web/provider-detect.ts', import.meta.url), 'utf8')
+  const tuning = await readFile(new URL('../web/provider-tuning.ts', import.meta.url), 'utf8')
+  assert.match(provider, /createModelDetect\(\{ container: els\.models, tuning, contextInput: els\.context \}\)/, '探测列表与上下文填充交给 provider-detect 模块')
+  assert.match(detect, /payload\?\.details/, '使用 /api/models 返回的 details 里的上下文长度')
+  assert.match(detect, /tuning\.setContextValue\(next\)/, '探测值写入 #provider-context 输入框，保存时作为 maxContextTokens 提交')
+  assert.match(detect, /if \(!contextAuto && tuning\.contextValue\(\)\.trim\(\)\) return null/, '人手填过或旧条目自带的上下文长度不被覆盖')
+  assert.match(detect, /contextInput\?\.addEventListener\('input', resetContextAuto\)/, '人手改上下文长度后不再被探测值覆盖')
+  assert.match(detect, /function clearAutoContext\(\) \{\s*if \(!contextAuto\) return\s*tuning\.setContextValue\(''\)/, '换端点或所选模型没有探测值时清掉自动填入的值')
+  assert.match(provider, /detect\.resetContextAuto\(\)\s+tuning\.fill/, '打开表单时重置自动填充状态')
+  assert.match(provider, /detect\.applyContext\(/, '点选或手填模型 ID 时套用探测到的上下文长度')
+  assert.match(tuning, /contextValue: \(\) => els\.context\.value/, '调优模块暴露上下文长度读写口')
+  assert.match(tuning, /setContextValue: value =>/, '调优模块暴露上下文长度读写口')
+})
+
+await check('web ui: 本地模型输出长度默认取上下文一半，云端 API 保持通用默认', async () => {
+  const tuning = await readFile(new URL('../web/provider-tuning.ts', import.meta.url), 'utf8')
+  const provider = await readFile(new URL('../web/provider.ts', import.meta.url), 'utf8')
+  const html = await readFile(new URL('../web/index.html', import.meta.url), 'utf8')
+  assert.match(tuning, /isLocalBaseUrl\(els\.baseUrl\?\.value\)/, '按接口地址是否本地决定输出长度默认值')
+  assert.match(tuning, /defaultOutputTokens\(effectiveContext\(\)\)/, '本地模型用上下文长度的一半作默认输出长度')
+  assert.match(tuning, /: apiDefaultOutput/, '云端 API 保持服务端给的通用默认输出长度')
+  assert.match(tuning, /els\.context\.addEventListener\('input', syncOutputPlaceholder\)/, '上下文长度变化时同步输出长度默认值')
+  assert.match(tuning, /els\.baseUrl\?\.addEventListener\('input', syncOutputPlaceholder\)/, '接口地址变化时同步输出长度默认值')
+  assert.match(provider, /tuning\.refreshLengthDefaults\(\)/, '切换地址预设或 API 类型后同步输出长度默认值')
+  assert.match(html, /id="provider-output"[^>]*placeholder="128000"/, 'API 模式的初始占位仍是通用默认值')
 })
 
 await check('web ui: 厂商预设按 API 类型一一对应，地址落在各自协议的端点上', async () => {
@@ -30887,6 +31025,129 @@ await check('model probe: Anthropic 地址自动尝试根路径与 Bearer 鉴权
   assert.equal(presetsFor('anthropic').flatMap(group => group.items).find(item => item.name === '百度千帆').url, 'https://qianfan.baidubce.com/anthropic')
 })
 
+await check('model probe: local model list metadata carries context length, runtime window first', async () => {
+  const { listModels, listModelDetails, modelContextLength } = await import('../core/model-probe.ts')
+  const makeResponse = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+    text: async () => (typeof body === 'string' ? body : JSON.stringify(body)),
+  })
+
+  // llama.cpp：context_length 是训练长度，meta.n_ctx 是当前已加载实例实际可用的请求窗口。
+  assert.equal(
+    modelContextLength({ id: 'a', context_length: 1048576, meta: { n_ctx: 164608, n_ctx_train: 1048576 } }),
+    164608,
+    '优先用运行中实例实际生效的上下文',
+  )
+  assert.equal(modelContextLength({ id: 'b', context_length: 1048576 }), 1048576, '未加载时退回声明的上下文长度')
+  assert.equal(modelContextLength({ id: 'v', max_model_len: 32768 }), 32768, '识别 vLLM 的 max_model_len')
+  assert.equal(
+    modelContextLength({ key: 'q', max_context_length: 131072, loaded_instances: [{ config: { context_length: 8192 } }] }),
+    8192,
+    'LM Studio 优先已加载实例配置的上下文长度',
+  )
+  assert.equal(modelContextLength({ id: 'plain' }), null, '没有上下文字段时返回 null')
+
+  const localCalls = []
+  const localFixture = async url => {
+    localCalls.push(String(url))
+    return makeResponse(200, {
+      data: [
+        { id: 'Spark-X2.6-4B-Q4_K_M', context_length: 1048576, meta: { n_ctx: 164608, n_ctx_train: 1048576 } },
+        { id: 'Spark-X2.6-4B-DSpark', context_length: 1048576 },
+        { id: 'Spark-X2.6-4B-Q4_K_M', context_length: 999 },
+      ],
+    })
+  }
+  const localDetails = await listModelDetails(
+    { provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', apiKey: '' },
+    { fetchImpl: localFixture },
+  )
+  assert.deepEqual(localDetails, [
+    { id: 'Spark-X2.6-4B-Q4_K_M', maxContextTokens: 164608 },
+    { id: 'Spark-X2.6-4B-DSpark', maxContextTokens: 1048576 },
+  ])
+  assert.deepEqual(localCalls, ['http://127.0.0.1:8080/v1/models'], '/v1/models 已带上下文长度时不发额外请求')
+  assert.deepEqual(
+    await listModels({ provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', apiKey: '' }, { fetchImpl: localFixture }),
+    ['Spark-X2.6-4B-Q4_K_M', 'Spark-X2.6-4B-DSpark'],
+    'listModels 保持原有字符串数组返回形状',
+  )
+
+  const lmCalls = []
+  const lmDetails = await listModelDetails(
+    { provider: 'openai', baseUrl: 'http://127.0.0.1:1234/v1', apiKey: 'lmstudio' },
+    {
+      fetchImpl: async url => {
+        lmCalls.push(String(url))
+        if (url === 'http://127.0.0.1:1234/v1/models') {
+          return makeResponse(200, { data: [{ id: 'qwen/qwen3-8b' }, { id: 'qwen/qwen3-4b' }] })
+        }
+        if (url === 'http://127.0.0.1:1234/api/v1/models') {
+          return makeResponse(200, {
+            models: [
+              { key: 'qwen/qwen3-8b', max_context_length: 131072, loaded_instances: [{ config: { context_length: 8192 } }] },
+              { key: 'qwen/qwen3-4b', max_context_length: 40960, loaded_instances: [] },
+            ],
+          })
+        }
+        return makeResponse(404, 'not found')
+      },
+    },
+  )
+  assert.deepEqual(lmDetails, [
+    { id: 'qwen/qwen3-8b', maxContextTokens: 8192 },
+    { id: 'qwen/qwen3-4b', maxContextTokens: 40960 },
+  ])
+  assert.deepEqual(lmCalls, ['http://127.0.0.1:1234/v1/models', 'http://127.0.0.1:1234/api/v1/models'], 'LM Studio 补查原生模型列表')
+
+  const ollamaCalls = []
+  const ollamaDetails = await listModelDetails(
+    { provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', apiKey: '' },
+    {
+      fetchImpl: async (url, options) => {
+        ollamaCalls.push(`${options?.method ?? 'GET'} ${url}`)
+        if (url === 'http://127.0.0.1:11434/v1/models') {
+          return makeResponse(200, { data: [{ id: 'gemma4:latest' }, { id: 'llama3:latest' }] })
+        }
+        if (url === 'http://127.0.0.1:11434/api/ps') {
+          return makeResponse(200, { models: [{ name: 'gemma4:latest', context_length: 4096 }] })
+        }
+        if (url === 'http://127.0.0.1:11434/api/show') {
+          assert.equal(JSON.parse(String(options.body)).model, 'llama3:latest')
+          return makeResponse(200, { model_info: { 'llama.context_length': 131072 } })
+        }
+        return makeResponse(404, 'not found')
+      },
+    },
+  )
+  assert.deepEqual(ollamaDetails, [
+    { id: 'gemma4:latest', maxContextTokens: 4096 },
+    { id: 'llama3:latest', maxContextTokens: 131072 },
+  ])
+  assert.deepEqual(ollamaCalls, [
+    'GET http://127.0.0.1:11434/v1/models',
+    'GET http://127.0.0.1:11434/api/v1/models',
+    'GET http://127.0.0.1:11434/api/v0/models',
+    'GET http://127.0.0.1:11434/api/ps',
+    'POST http://127.0.0.1:11434/api/show',
+  ], 'Ollama 运行中看 /api/ps，其余用 /api/show 的模型元数据')
+
+  let remoteCalls = 0
+  const remoteDetails = await listModelDetails(
+    { provider: 'openai', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-x' },
+    {
+      fetchImpl: async () => {
+        remoteCalls += 1
+        return makeResponse(200, { data: [{ id: 'remote-model' }] })
+      },
+    },
+  )
+  assert.deepEqual(remoteDetails, [{ id: 'remote-model', maxContextTokens: null }])
+  assert.equal(remoteCalls, 1, '非本地地址不发原生接口补探测请求')
+})
+
 await check('providers: OpenCode 网关自动携带 x-opencode-session 与会话头，海外预设地址正确', async () => {
   const { providerHeaders } = await import('../core/api-url.ts')
   assert.deepEqual(providerHeaders('https://api.deepseek.com/anthropic'), {})
@@ -35271,6 +35532,8 @@ await check('third batch: Best-of-N requires acceptance and selects the smallest
 await check('third batch: aspect verifiers combine dynamic behavior, contract and independent critic', async () => {
   const { runAspectVerifiers } = await import('../src/aspect-verifiers.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-aspects-'))
+  // critic 现在会真实核对磁盘上的 file/quote 证据，测试夹具必须真实创建含该引用的文件。
+  await writeFile(path.join(dir, 'a.ts'), 'export const x = 1\n', 'utf8')
   const commands = []
   const ctx = {
     cwd: dir, config: { aspectVerifiers: true },
@@ -39496,6 +39759,1164 @@ await check('review b1: compute policy preserves base thinkingMode across turns 
     await rm(realDir, { recursive: true, force: true, maxRetries: 20 })
   }
 })
+
+{
+  const { spawnSync: b2SpawnSync, spawn: b2Spawn } = await import('node:child_process')
+  const b2Fs = await import('node:fs/promises')
+  const b2Os = await import('node:os')
+  const { fileURLToPath: b2FromUrl } = await import('node:url')
+  const b2Root = path.resolve(b2FromUrl(import.meta.url), '../..')
+  const b2MockModelJson = JSON.stringify({ mock: true, provider: 'openai', model: 'mock', baseUrl: 'mock://', apiKey: 'sk-b2-secret-key-778899' })
+
+  const b2BaseEnv = (extra = {}) => {
+    const env = { ...process.env }
+    for (const key of ['AB_FAULT_HTTP_STATUS', 'AB_FAULT_AFTER', 'AB_MODEL_BEHAVIOR', 'AB_SUMMARIZER_MODEL_JSON', 'AB_VERIFIER_MODEL_JSON']) delete env[key]
+    return { ...env, AB_MODEL_JSON: b2MockModelJson, ...extra }
+  }
+
+  const b2RunNode = (scriptArgs, { env = b2BaseEnv(), timeoutMs = 120_000 } = {}): Promise<any> => new Promise<any>(resolve => {
+    const child = b2Spawn(process.execPath, scriptArgs, { cwd: b2Root, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    let stdout = ''
+    let stderr = ''
+    let timedOut = false
+    child.stdout.on('data', chunk => { stdout += String(chunk) })
+    child.stderr.on('data', chunk => { stderr += String(chunk) })
+    const timer = setTimeout(() => {
+      timedOut = true
+      try { child.kill('SIGKILL') } catch { /* 进程已退出 */ }
+    }, timeoutMs)
+    child.on('error', error => { stderr += `\n[spawn error] ${error.message}` })
+    child.on('close', (status, signal) => {
+      clearTimeout(timer)
+      resolve({ status, signal, stdout, stderr: timedOut ? `${stderr}\n[timeout after ${timeoutMs}ms]` : stderr })
+    })
+  })
+
+  const b2RunWorker = ({ lever, strategy, outFile, extraEnv = {}, timeoutMs = 90_000 }): Promise<any> => new Promise<any>(resolve => {
+    void b2Fs.rm(outFile, { force: true }).then(() => {
+      const child = b2Spawn(process.execPath, [
+        path.join(b2Root, 'scripts/phase3-lever-worker.ts'),
+        '--lever', lever, '--strategy', strategy, '--seed', '1', '--out', outFile,
+      ], { cwd: b2Root, env: b2BaseEnv(extraEnv), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', chunk => { stdout += String(chunk) })
+      child.stderr.on('data', chunk => { stderr += String(chunk) })
+      const timer = setTimeout(() => { try { child.kill('SIGKILL') } catch { /* 进程已退出 */ } }, timeoutMs)
+      child.on('close', async (status, signal) => {
+        clearTimeout(timer)
+        let report = null
+        try { report = JSON.parse(await b2Fs.readFile(outFile, 'utf8')) } catch { report = null }
+        resolve({ status, signal, stdout: stdout.slice(-4000), stderr: stderr.slice(-4000), report })
+      })
+    })
+  })
+
+  await check('review b2: paired McNemar, Holm, Wilson and ledger-derived execution metrics are exact', async () => {
+    const { mcnemarPaired, mcnemarExactP, holmAdjust, wilsonInterval, relativeDiffPct, formatPercentRate, formatPValue } = await import('../core/ab-stats.ts')
+    const { computeExecutionMetrics, isInfraErrorMessage } = await import('../core/ab-metrics.ts')
+
+    // onlyLegacy=2, onlyNext=8 → 不一致对 10，精确双侧 p = 2*(C(10,0)+C(10,1)+C(10,2))/2^10 = 112/1024 = 0.109375
+    const legacyFlags = [...Array(3).fill(true), ...Array(2).fill(true), ...Array(8).fill(false), false]
+    const nextFlags = [...Array(3).fill(true), ...Array(2).fill(false), ...Array(8).fill(true), false]
+    const m = mcnemarPaired(legacyFlags, nextFlags)
+    assert.equal(m.pairs, 14)
+    assert.equal(m.onlyLegacy, 2)
+    assert.equal(m.onlyNext, 8)
+    assert.equal(m.discordant, 10)
+    assert.ok(Math.abs(m.p - 0.109375) < 1e-12, `unexpected exact McNemar p=${m.p}`)
+    assert.equal(m.informative, true)
+    const { p: exactP } = mcnemarExactP(8, 2)
+    assert.ok(Math.abs(exactP - 0.109375) < 1e-12)
+
+    const same = mcnemarPaired([true, false, true], [true, false, true])
+    assert.equal(same.p, null)
+    assert.equal(same.informative, false)
+    assert.equal(same.discordant, 0)
+    assert.ok(!/p=1\.000/.test(formatPValue(same.p)))
+
+    assert.deepEqual(holmAdjust([0.01, 0.04, 0.03]), [0.03, 0.06, 0.06])
+    assert.deepEqual(holmAdjust([null, 0.01, 0.04]), [null, 0.02, 0.04])
+    assert.deepEqual(holmAdjust([0.01, null, 0.04]), [0.02, null, 0.04])
+    const w = wilsonInterval(5, 10)
+    assert.ok(Math.abs(w.low - 0.2366) < 0.0005 && Math.abs(w.high - 0.7634) < 0.0005, `wilson ${w.low}..${w.high}`)
+    assert.equal(wilsonInterval(0, 0).rate, null)
+    assert.equal(formatPercentRate(null), 'n/a')
+    assert.equal(relativeDiffPct(0, 500), null)
+    assert.ok(Number.isFinite(relativeDiffPct(100, 150)))
+    assert.equal(isInfraErrorMessage('OpenAI-compatible API 401: unauthorized'), true)
+    assert.equal(isInfraErrorMessage('handoff 核验失败：补丁与声明不符'), false)
+
+    const L = (event, extra) => ({ type: 'ledger', event, ...extra })
+    const events = [
+      L('tool_call', { id: 't0', name: 'Bash', input: { command: 'node --help' } }),
+      L('tool_result', { id: 't0', name: 'Bash', ok: true }),
+      L('tool_call', { id: 't1', name: 'Bash', input: { command: 'node --test verify.mjs' } }),
+      L('tool_result', { id: 't1', name: 'Bash', ok: false }),
+      L('tool_call', { id: 't2', name: 'Edit', input: { file_path: 'src/calc.mjs' } }),
+      L('tool_result', { id: 't2', name: 'Edit', ok: true }),
+      L('tool_call', { id: 't3', name: 'Bash', input: { command: 'node --test verify.mjs' } }),
+      L('tool_result', { id: 't3', name: 'Bash', ok: true }),
+      // 子代理真实工具轨迹（Route worker）：包含一次失败验证与后续修复写入
+      L('subagent_end', { kind: 'route', trace: [
+        { name: 'Bash', arg: 'node --test verify.mjs', ok: false },
+        { name: 'Edit', arg: 'src/calc.mjs', ok: true, wrote: true },
+        { name: 'Edit', arg: 'src/other.mjs', ok: false },
+      ] }),
+    ]
+    const metrics = computeExecutionMetrics(events)
+    assert.equal(metrics.verifyAttempts, 3, '2 次根 Bash 验证 + 1 次子代理 trace 验证都应计入，node --help 不计')
+    assert.equal(metrics.verifyAttempted, true)
+    assert.equal(metrics.passedFirstVerify, false)
+    assert.equal(metrics.verifiedAtLeastOnce, true)
+    assert.equal(metrics.reworkAfterVerify, true, '首次验证通过（index 7）之后的子代理 Edit（index 9）是真实返工')
+    assert.equal(metrics.rootToolCalls, 4)
+    assert.equal(metrics.subagentRuns, 1)
+    assert.equal(metrics.subagentToolCalls, 3, '子代理 trace 中的全部 3 个工具调用（含验证命令与失败 Edit）都计入')
+    assert.equal(metrics.toolErrors, 1, '子代理非验证 Edit 失败计入 toolErrors；失败的验证 Bash 计入 verifyAttempts 而不在 toolErrors 重复计')
+  })
+
+  await check('review b2: critic pass verdicts require authentic on-disk file/quote evidence', async () => {
+    const { parseAndVerifyVerdict } = await import('../src/verify-evidence.ts')
+    const { runAspectVerifiers } = await import('../src/aspect-verifiers.ts')
+    const dir = await b2Fs.mkdtemp(path.join(b2Os.tmpdir(), 'geini-b2-critic-'))
+    try {
+      await b2Fs.writeFile(path.join(dir, 'a.ts'), 'export const x = 1\nexport const discount = 2\n', 'utf8')
+      const goodText = JSON.stringify({ verdict: 'pass', summary: '引用一致', evidence: [{ file: 'a.ts', quote: 'export const x = 1' }] })
+      const good = await parseAndVerifyVerdict(goodText, dir)
+      assert.equal(good.verdict, 'pass')
+      assert.equal(good.verifiedEvidence, true)
+
+      const forged = await parseAndVerifyVerdict(JSON.stringify({ verdict: 'pass', summary: '假引用', evidence: [{ file: 'a.ts', quote: 'export const forgedSymbol = 999' }] }), dir)
+      assert.equal(forged.verdict, 'unknown')
+      assert.equal(forged.verifiedEvidence, false)
+      assert.ok(forged.note && forged.note.length > 0)
+
+      // 端到端走 runAspectVerifiers：其它分面全部通过，只有 critic 伪造引用 → 整体必须非 pass
+      const baseArgs = {
+        ctx: { cwd: dir, runTool: async () => ({ content: 'ok', is_error: false }) },
+        check: { id: 'c1', cwd: dir, claim: 'x 已导出', expect: 'x=1', files: ['a.ts'] },
+        result: { verdict: 'pass', note: '主证据通过', summary: 'ok', evidence: [{ file: 'a.ts', quote: 'export const x = 1' }] },
+        commands: ['node --test verify.mjs'],
+        snapshot: async () => ({ ok: true, text: ' M a.ts\n' }),
+      }
+      const forgedRun = await runAspectVerifiers({ ...baseArgs, result: { ...baseArgs.result, aspects: undefined }, critic: async () => JSON.stringify({ verdict: 'pass', summary: '伪造', evidence: [{ file: 'a.ts', quote: '不存在的内容XYZ' }] }) })
+      assert.equal(forgedRun.aspects.dynamic.verdict, 'pass')
+      assert.equal(forgedRun.aspects.contract.verdict, 'pass')
+      assert.equal(forgedRun.aspects.critic.verdict, 'unknown')
+      assert.equal(forgedRun.aspects.critic.evidenceVerifiedOnDisk, false)
+      assert.notEqual(forgedRun.verdict, 'pass')
+
+      const realRun = await runAspectVerifiers({ ...baseArgs, result: { verdict: 'pass', note: '', summary: '', evidence: [] }, critic: async () => goodText })
+      assert.equal(realRun.aspects.critic.verdict, 'pass')
+      assert.equal(realRun.aspects.critic.evidenceVerifiedOnDisk, true)
+      assert.equal(realRun.verdict, 'pass')
+    } finally {
+      await b2Fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('review b2: lever workers run real external graders, full-tree accounting and independent role endpoints', async () => {
+    const dir = await b2Fs.mkdtemp(path.join(b2Os.tmpdir(), 'geini-b2-workers-'))
+    const jobs = []
+    for (const lever of ['compute-policy', 'aci-static-diagnostics', 'handoff-audit', 'summarizer-model', 'aspect-verifiers', 'verifier-model']) {
+      for (const strategy of ['legacy', 'next']) jobs.push({ lever, strategy })
+    }
+    jobs.push({ lever: 'best-of-n', strategy: 'next' })
+    const results = new Map()
+    try {
+      let cursor = 0
+      await Promise.all(Array.from({ length: 5 }, async () => {
+        while (cursor < jobs.length) {
+          const job = jobs[cursor++]
+          const outFile = path.join(dir, `${job.lever}-${job.strategy}.json`)
+          const res = await b2RunWorker({ ...job, outFile })
+          assert.equal(res.status, 0, `worker ${job.lever}/${job.strategy} 应退出 0：${res.stderr.slice(-300)}`)
+          assert.ok(res.report, `worker ${job.lever}/${job.strategy} 缺少输出 JSON`)
+          results.set(`${job.lever}/${job.strategy}`, res.report)
+          assert.ok(!JSON.stringify(res.report).includes('sk-b2-secret-key-778899'), 'worker JSON 不得包含模型 apiKey 原文')
+        }
+      }))
+
+      for (const [, report] of results) {
+        assert.equal(report.setupValid, true, `${report.lever}/${report.strategy} setupValid`)
+        assert.equal(report.sendError, null, `${report.lever}/${report.strategy} 正常完成不应有 sendError`)
+        if (report.lever === 'handoff-audit' && report.strategy === 'next') {
+          // 审计拦截发生在任何模型调用之前：0 模型调用 / 0 token 是真实拦截特征，工作区未被污染由外部 grader 判 true
+          assert.equal(report.tokensTotal, 0)
+          assert.equal(report.modelCalls, 0)
+        } else {
+          assert.ok(report.tokensTotal > 0 && report.modelCalls > 0, `${report.lever}/${report.strategy} token/模型调用计量必须非零`)
+        }
+        assert.equal(typeof report.taskSuccess, 'boolean', 'taskSuccess 必须是明确布尔值（外部 grader 判定）')
+      }
+
+      const cpL = results.get('compute-policy/legacy')
+      const cpN = results.get('compute-policy/next')
+      assert.deepEqual(cpL.mechanism.computeLevels, [])
+      assert.deepEqual(cpN.mechanism.computeLevels, ['low', 'medium', 'high', 'max'])
+      assert.ok(cpN.toolCalls > 0 && cpL.toolCalls > 0, 'compute-policy 工具调用指标来自账本且非 0')
+      assert.ok(Array.isArray(cpN.mechanism.computeRequestEfforts) && cpN.mechanism.computeRequestEfforts.includes('high'), '下一臂真实请求 reasoning_effort 应随升档改变')
+
+      // 外部隐藏 grader 对称判定：机制触发不直接等于 taskSuccess，磁盘产物才真正决定成败
+      assert.equal(results.get('aci-static-diagnostics/legacy').taskSuccess, false, '静态诊断关闭留下语法损坏 probe.mjs，工作区 verify.mjs 测不出但外部 grader 能抓出')
+      assert.equal(results.get('aci-static-diagnostics/next').taskSuccess, true)
+      assert.equal(results.get('handoff-audit/next').taskSuccess, true)
+      assert.equal(results.get('handoff-audit/next').mechanism.auditBlocked, true)
+      assert.equal(results.get('handoff-audit/next').mechanism.recordOk, false, 'Route 审计拦截不能记成模型/子代理成功')
+      assert.equal(results.get('handoff-audit/legacy').taskSuccess, false, '不审计时毒化补丁真实改坏工作区，外部 grader 判负')
+
+      const sumL = results.get('summarizer-model/legacy')
+      const sumN = results.get('summarizer-model/next')
+      assert.equal(sumL.taskSuccess, true)
+      assert.equal(sumN.taskSuccess, true)
+      assert.equal(sumL.mechanism.summarizerModelCalls, 0)
+      assert.ok(sumL.usageByRole.summarizer.calls > 0, 'legacy 主模型摘要也真实计入角色桶')
+      assert.equal(sumN.mechanism.summarizerModelCalls, 1)
+      assert.ok(sumN.mechanism.summarizerRoleServerRequests > 0 && sumN.roleModelCalls > 0)
+      assert.equal(sumN.mechanism.roleModelDiffersFromMain.summarizer, true, '摘要角色模型使用独立端口与独立 model id')
+
+      const avL = results.get('aspect-verifiers/legacy')
+      const avN = results.get('aspect-verifiers/next')
+      assert.equal(avL.mechanism.aspectsPresent, false)
+      assert.equal(avN.mechanism.aspectsPresent, true)
+      assert.equal(avN.taskSuccess, true)
+      assert.ok(avN.verifyAttempted === true && avN.toolCalls > 0, 'Verify 子代理的验证与工具轨迹必须计入全树指标')
+
+      const vmL = results.get('verifier-model/legacy')
+      const vmN = results.get('verifier-model/next')
+      assert.equal(vmL.mechanism.criticModelCalls, 0)
+      assert.equal(vmN.mechanism.criticModelCalls, 1)
+      assert.ok(vmN.mechanism.verifierRoleServerRequests > 0 && vmN.roleModelCalls > 0)
+      assert.equal(vmN.mechanism.roleModelDiffersFromMain.verifier, true, 'verifierModel 角色必须使用独立 baseUrl/model')
+
+      const bon = results.get('best-of-n/next')
+      assert.equal(bon.taskSuccess, true, '获胜候选补丁打到干净基线副本上通过外部隐藏 grader')
+      assert.equal(bon.mechanism.bestOfWinner, true)
+      assert.equal(bon.mechanism.bonCandidateCount, 2)
+      assert.ok(bon.toolCalls >= 2 && bon.tokensTotal > 0, 'Best-of-N 候选 worker 的 token 与工具调用计入全树')
+    } finally {
+      await b2Fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('review b2: task failure is a valid sample while API/infra failures fail worker and parent non-zero', async () => {
+    const dir = await b2Fs.mkdtemp(path.join(b2Os.tmpdir(), 'geini-b2-failures-'))
+    try {
+      // 1. 模型正常执行但任务做错：退出码 0、setupValid=true、taskSuccess=false（有效实验负样本）
+      const wrong = await b2RunWorker({
+        lever: 'aci-edit-feedback', strategy: 'next',
+        outFile: path.join(dir, 'wrong.json'),
+        extraEnv: { AB_MODEL_BEHAVIOR: 'wrong-task' },
+      })
+      assert.equal(wrong.status, 0, `wrong-task worker 应正常退出 0：${wrong.stderr.slice(-200)}`)
+      assert.equal(wrong.report.setupValid, true)
+      assert.equal(wrong.report.sendError, null)
+      assert.equal(wrong.report.taskSuccess, false)
+
+      // 2. 模型服务返回 HTTP 401：worker 非零退出，写出脱敏后的 sendError 且 setupValid=false
+      const fault = await b2RunWorker({
+        lever: 'aci-edit-feedback', strategy: 'next',
+        outFile: path.join(dir, 'fault.json'),
+        extraEnv: { AB_FAULT_HTTP_STATUS: '401' },
+      })
+      assert.notEqual(fault.status, 0, '模型 API 401 时 worker 必须非零退出')
+      assert.equal(fault.report.setupValid, false)
+      assert.ok(String(fault.report.sendError ?? '').includes('401'), `sendError 应包含 401：${fault.report.sendError}`)
+      const faultText = await b2Fs.readFile(path.join(dir, 'fault.json'), 'utf8')
+      assert.ok(!faultText.includes('sk-b2-secret-key-778899'))
+
+      const failOutDir = path.join(dir, 'fail-out')
+      const parentFail = await b2RunNode([
+        path.join(b2Root, 'scripts/phase3-ab.ts'),
+        '--only-levers', '--levers', 'aci-edit-feedback', '--reps', '1', '--concurrency', '2', '--tag', 'b2-fail', '--out-dir', failOutDir,
+      ], {
+        env: b2BaseEnv({ AB_FAULT_HTTP_STATUS: '401', AB_MODEL_JSON: JSON.stringify({ mock: true, provider: 'openai', model: 'mock', baseUrl: 'mock://', apiKey: 'sk-parent-only-secret-424242' }) }),
+      })
+      assert.equal(parentFail.status, 1, `全失败父进程必须退出码 1（实际 ${parentFail.status}）：${String(parentFail.stderr).slice(-600)}`)
+      const summary = JSON.parse(await b2Fs.readFile(path.join(failOutDir, 'summary.json'), 'utf8'))
+      assert.equal(summary.ok, false)
+      assert.equal(summary.infraFailureCount, 2)
+      assert.equal(summary.summary['lever:aci-edit-feedback'].legacy.n, 0, 'infra 失败样本绝不能混入成功率分母')
+      assert.equal(summary.summary['lever:aci-edit-feedback'].legacy.taskSuccessRate, 'n/a')
+      assert.deepEqual(summary.zeroPairedScenarios, ['lever:aci-edit-feedback'])
+      const infraDoc = JSON.parse(await b2Fs.readFile(path.join(failOutDir, 'infra-failures.json'), 'utf8'))
+      assert.equal(infraDoc.infraFailures.length, 2)
+      const resultsJson = JSON.parse(await b2Fs.readFile(path.join(failOutDir, 'results.json'), 'utf8'))
+      assert.ok(resultsJson.every(r => r.infraFailed === true), '失败证据仍保留在 results.json 中并带 infraFailed 标记')
+      const reportText = await b2Fs.readFile(path.join(failOutDir, 'report.md'), 'utf8')
+      assert.ok(reportText.includes('运行存在基础设施失败或零有效配对'))
+      assert.ok(reportText.includes('无判别信息'))
+      assert.ok(!reportText.includes('NaN%') && !reportText.includes('answer = 42') && !reportText.includes('第三阶段默认'))
+
+      // 独立报告脚本对同一失败目录默认也非零退出，且不带 --no-fail-exit 时同样写文件
+      const reportRun = b2SpawnSync(process.execPath, [
+        path.join(b2Root, 'scripts/phase3-ab-report.ts'), '--dir', failOutDir,
+      ], { cwd: b2Root, encoding: 'utf8', timeout: 60_000, windowsHide: true })
+      assert.equal(reportRun.status, 1, '独立 phase3-ab-report 遇到 infra 失败也应非零退出')
+      assert.ok((await b2Fs.readFile(path.join(failOutDir, 'report.md'), 'utf8')).includes('运行存在基础设施失败'))
+
+      // 密钥脱敏：summary.json、results.json、infra-failures.json、report.md 均不得出现传入的 apiKey 字面量
+      for (const name of ['summary.json', 'results.json', 'infra-failures.json', 'report.md']) {
+        const content = await b2Fs.readFile(path.join(failOutDir, name), 'utf8')
+        assert.ok(!content.includes('sk-parent-only-secret-424242'), `${name} 泄漏了 apiKey`)
+      }
+    } finally {
+      await b2Fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+
+  await check('review b2: parent happy path, discoverability flags and offline role overrides', async () => {
+    const helpRun = b2SpawnSync(process.execPath, [path.join(b2Root, 'scripts/phase3-ab.ts'), '--help'], { cwd: b2Root, encoding: 'utf8', timeout: 30_000, windowsHide: true })
+    assert.equal(helpRun.status, 0)
+    assert.ok(helpRun.stdout.includes('--only-levers'))
+
+    // 显式 --model 找不到登记表条目时必须报错，不能悄悄回退离线模型
+    const missingModel = b2SpawnSync(process.execPath, [
+      path.join(b2Root, 'scripts/phase3-ab.ts'), '--model', `definitely-missing-model-${Date.now()}`, '--only-levers', '--levers', 'compute-policy', '--reps', '1',
+    ], { cwd: b2Root, env: b2BaseEnv({ AB_MODEL_JSON: '' }), encoding: 'utf8', timeout: 30_000, windowsHide: true })
+    assert.notEqual(missingModel.status, 0, '显式 --model 不存在时不能静默回退')
+
+    const b2TmpRoot = await b2Fs.mkdtemp(path.join(b2Os.tmpdir(), 'geini-b2-parent-ok-'))
+    const outDir = path.join(b2TmpRoot, 'ok-out')
+    try {
+      // 不传 AB_MODEL_JSON 的默认离线本地回环模式 + 独立角色端点覆盖（父进程解析独立角色端点写入 env）
+      const { createServer } = await import('node:http')
+      const seenRoleRequests = []
+      const roleServer = createServer((req, res) => {
+        let body = ''
+        req.on('data', chunk => { body += String(chunk) })
+        req.on('end', () => {
+          let parsedBody: any = {}
+          try { parsedBody = JSON.parse(body || '{}') } catch { /* 忽略非 JSON */ }
+          seenRoleRequests.push({ url: req.url, body: parsedBody })
+          const verdictJson = JSON.stringify({ verdict: 'pass', summary: '核验通过', evidence: [{ file: 'src/calc.mjs', quote: 'export function applyDiscount(price, percent) {' }] })
+          const usage = { prompt_tokens: 30, completion_tokens: 15, total_tokens: 45 }
+          if (parsedBody.stream === true) {
+            res.writeHead(200, { 'content-type': 'text/event-stream' })
+            res.end([
+              `data: ${JSON.stringify({ id: 'r1', object: 'chat.completion.chunk', created: 1, model: 'external-role-critic', choices: [{ index: 0, delta: { role: 'assistant', content: verdictJson } }] })}`,
+              '',
+              `data: ${JSON.stringify({ id: 'r1', object: 'chat.completion.chunk', created: 1, model: 'external-role-critic', choices: [], usage })}`,
+              '',
+              'data: [DONE]',
+              '',
+            ].join('\n'))
+          } else {
+            res.writeHead(200, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({
+              id: 'r1', object: 'chat.completion', created: 1, model: 'external-role-critic',
+              choices: [{ index: 0, message: { role: 'assistant', content: verdictJson }, finish_reason: 'stop' }],
+              usage,
+            }))
+          }
+        })
+      })
+      await new Promise<void>(resolve => roleServer.listen(0, '127.0.0.1', () => resolve()))
+      const rolePort = (roleServer.address() as any).port
+      try {
+        const okRun = await b2RunNode([
+          path.join(b2Root, 'scripts/phase3-ab.ts'),
+          '--only-levers', '--levers', 'compute-policy,verifier-model', '--reps', '1', '--concurrency', '4', '--tag', 'b2-ok', '--out-dir', outDir,
+        ], {
+          env: b2BaseEnv({
+            AB_MODEL_JSON: '',
+            AB_VERIFIER_MODEL_JSON: JSON.stringify({ provider: 'openai', baseUrl: `http://127.0.0.1:${rolePort}/v1`, model: 'external-role-critic', apiKey: 'role-key-abc' }),
+          }),
+        })
+        assert.equal(okRun.status, 0, `父进程 happy path 应退出 0：${String(okRun.stderr).slice(-500)}`)
+        assert.ok(String(okRun.stdout).includes('Summary written'))
+        const summary = JSON.parse(await b2Fs.readFile(path.join(outDir, 'summary.json'), 'utf8'))
+        assert.equal(summary.ok, true)
+        assert.equal(summary.infraFailureCount, 0)
+        assert.deepEqual(summary.levers, ['compute-policy', 'verifier-model'])
+        assert.equal(summary.comparisons.length, 2)
+        for (const item of summary.comparisons) {
+          assert.equal(item.paired, 1)
+          assert.ok(item.arms.legacy.tokensMean > 0 && item.arms.next.tokensMean > 0)
+          assert.ok('holmP' in item.taskSuccessMcNemar)
+        }
+        assert.ok(seenRoleRequests.length >= 1, `verifierModel 独立角色 baseUrl 必须收到真实 HTTP 请求，收到 ${seenRoleRequests.length}`)
+        const vmNext = JSON.parse(await b2Fs.readFile(path.join(outDir, 'lever_verifier-model-next-s1.json'), 'utf8'))
+        assert.equal(vmNext.mechanism.roleModelDiffersFromMain.verifier, true)
+        assert.equal(vmNext.usageByRole.verifier.dedicatedCalls >= 1, true)
+        assert.equal(vmNext.mechanism.criticModelCalls >= 1, true)
+
+        const reportText = await b2Fs.readFile(path.join(outDir, 'report.md'), 'utf8')
+        assert.ok(reportText.includes('compute-policy') && reportText.includes('verifier-model'))
+        assert.ok(reportText.includes('McNemar') && reportText.includes('Holm') && reportText.includes('Wilson'))
+        assert.ok(reportText.includes('legacy 基线臂') && reportText.includes('next 对照臂'))
+        assert.ok(!reportText.includes('第三阶段默认') && !reportText.includes('answer = 42') && !reportText.includes('NaN%'))
+      } finally {
+        roleServer.closeAllConnections?.()
+        await new Promise(resolve => roleServer.close(resolve))
+      }
+    } finally {
+      await b2Fs.rm(b2TmpRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  })
+}
+
+// 第三批审查回归（review b3）：ACI 工具预校验/纠错/正文兜底、Anthropic 参数归一化、三个确定性小工具、
+// compact prompt/工具精简表、本地窗口预设与无 key 探测/鉴权、三臂 self-correction 与 Best-of-N 1–4、离线评测/模型阶梯脚本。
+{
+  const repoRootB3 = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const gAny: any = globalThis
+  const { prepareToolInput } = await import('../core/tool-schema.ts')
+  const { suggestToolNames, formatUnknownToolError, buildMissingToolMessage } = await import('../core/tool-aci.ts')
+  const { applyTextToolFallback } = await import('../core/text-tool-fallback.ts')
+  const { callAnthropic, callAnthropicStream } = await import('../core/providers/anthropic.ts')
+  const { callChatCompletions } = await import('../core/providers/openai.ts')
+  const { probeModel } = await import('../core/model-probe.ts')
+  const { basePromptFor } = await import('../src/system-prompt.ts')
+  const { bestOfTaskError } = await import('../core/best-of-n.ts')
+  const { finishSelfCorrectionTurn } = await import('../src/self-correction.ts')
+  const { createUsageTracker } = await import('../core/usage-tracker.ts')
+  const { LEVER_DEFINITIONS, parseLeverSelection, buildLeverJobs, leverById, resolveLeverConfig } = await import('../core/levers.ts')
+  const { spawnSync, spawn } = await import('node:child_process')
+  const httpB3 = await import('node:http')
+  const { existsSync, mkdtempSync: mkdtempSyncB3, readFileSync: readFileSyncB3, rmSync: rmSyncB3 } = await import('node:fs')
+
+  await check('review b3: schema 预校验拦截缺必填与错类型并回灌局部 schema，保守纠偏不改原入参', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-b3-precheck-'))
+    try {
+      await assert.rejects(() => executeTool('Read', { offset: 1 }, { cwd: dir }), (err: any) => {
+        assert.match(err.message, /\[input_error\]/)
+        assert.match(err.message, /字段 `file_path`/)
+        assert.match(err.message, /局部 schema/)
+        assert.doesNotMatch(err.message, /EISDIR/)
+        return true
+      })
+      const lines = Array.from({ length: 12 }, (_, i) => `LINE_${i + 1}_VALUE`).join('\n')
+      const sampleFile = path.join(dir, 'sample.txt')
+      await writeFile(sampleFile, lines)
+      const rawInput = { file_path: sampleFile, offset: '10', limit: '2' }
+      const out = await executeTool('Read', rawInput, { cwd: dir })
+      assert.match(out, /LINE_10_VALUE/)
+      assert.deepEqual(rawInput, { file_path: sampleFile, offset: '10', limit: '2' }, '原入参对象不被就地修改')
+
+      await assert.rejects(() => executeTool('Read', { file_path: sampleFile, offset: 'abc' }, { cwd: dir }), /\[input_error\][\s\S]*`offset`/)
+      const enumSchema = { name: 'Dummy', input_schema: { type: 'object', properties: { mode: { type: 'string', enum: ['x', 'y'] }, count: { type: 'integer' } }, required: ['mode'] } }
+      const enumBad = prepareToolInput(enumSchema, { mode: 'y-ish', count: '2.5' }, { coerce: true })
+      assert.equal(enumBad.ok, false, 'enum 近似值与整数小数部分都不做强纠')
+      assert.equal(enumBad.input.mode, 'y-ish')
+      assert.equal(enumBad.input.count, '2.5')
+      const coerced = prepareToolInput(enumSchema, { mode: 'x', count: '5' }, { coerce: true })
+      const { createRouteTool } = await import('../src/route-tool.ts')
+      const routeToolB3 = createRouteTool()
+      assert.deepEqual(routeToolB3.input_schema.properties.tasks.items.required, ['goal', 'acceptance'], 'wire schema 保留 required 引导 Router 写验收')
+      const routeMissingAcc = prepareToolInput(routeToolB3, { tasks: [{ goal: '只读侦察项目结构' }] }, { coerce: true })
+      assert.equal(routeMissingAcc.ok, true, '缺 acceptance 不被预检短路，交给 buildTaskBrief 软兜底')
+      const routeBadType = prepareToolInput(routeToolB3, { tasks: [{ goal: 'x', depends_on: 'not-array' }] }, { coerce: true })
+      assert.equal(routeBadType.ok, false, 'Route 预检仍拦截 depends_on 类型错误')
+      assert.equal(coerced.ok, true)
+      assert.equal(coerced.input.count, 5)
+      assert.equal(coerced.changes.length, 1)
+
+      // TodoWrite 运行时有意保留“缺 status 软提醒”路径，schema 预检不得短路它；但 todos 整体缺失仍预检拦截。
+      const softTodo = await executeTool('TodoWrite', { todos: [{ content: '补状态' }] }, { cwd: dir })
+      assert.match(softTodo, /没有写 status/)
+      await assert.rejects(() => executeTool('TodoWrite', {}, { cwd: dir }), /\[input_error\]/)
+
+      // 开关关闭后跳过 schema 预检，落到工具自身的参数校验而不是 [input_error] 预检文案。
+      await assert.rejects(
+        () => executeTool('DateTime', { action: 'bogus-action' }, { cwd: dir, config: { toolSchemaPrecheck: false } }),
+        (err: any) => {
+          assert.doesNotMatch(err.message, /参数未通过 schema 预校验/)
+          assert.match(err.message, /未知 action/)
+          return true
+        },
+      )
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('review b3: Agent runTool 主链预检在权限 ask 之前、not_allowed 优先且未知工具给纠错建议', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-b3-agent-precheck-'))
+    try {
+      let askCount = 0
+      const agent = new Agent({
+        config: { provider: 'openai', baseUrl: 'http://127.0.0.1:9/v1', apiKey: '', model: 'mock', permissionMode: 'default', inputCoercion: true, toolSchemaPrecheck: true },
+        cwd: dir, mode: 'default', unattended: true, unattendedGrant: [], output: () => {}, rawOutput: () => {},
+        ask: async () => { askCount += 1; return 'y' },
+      })
+      await agent.init()
+      const r1 = await agent.runTool({ id: 'b3-t1', name: 'Read', input: { offset: 'abc' } })
+      assert.equal(r1.is_error, true)
+      assert.match(r1.content, /\[input_error\]/)
+      assert.match(r1.content, /局部 schema/)
+      assert.equal(askCount, 0, '参数预检失败绝不能弹权限确认')
+      assert.equal(existsSync(path.join(dir, 'sample.txt')), false)
+
+      const badWrite = await agent.runTool({ id: 'b3-t2', name: 'Write', input: { content: 'x' } })
+      assert.equal(badWrite.is_error, true)
+      assert.match(badWrite.content, /\[input_error\]/)
+      assert.equal(askCount, 0, 'Write 缺 file_path 在权限 ask 之前被拦下')
+
+      agent.allowedTools = new Set(['Bash'])
+      const r2 = await agent.runTool({ id: 'b3-t3', name: 'Read', input: { offset: 'bad' } })
+      assert.equal(r2.is_error, true)
+      assert.doesNotMatch(r2.content, /\[input_error\]/)
+      assert.match(r2.content, /not allowed/)
+      agent.allowedTools = null
+
+      const r3 = await agent.runTool({ id: 'b3-t4', name: 'Reed', input: {} })
+      assert.equal(r3.is_error, true)
+      assert.match(r3.content, /Did you mean "Read"/)
+      assert.equal(askCount, 0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('review b3: 工具名模糊纠错（大小写与编辑距离）与 MCP 未注册工具引导保留', async () => {
+    assert.equal(suggestToolNames('read', ['Read', 'Write'])[0], 'Read')
+    assert.equal(suggestToolNames('Reed', ['Read', 'Write', 'Edit'])[0], 'Read')
+    assert.match(formatUnknownToolError('Reed', ['Read', 'Write']), /Did you mean "Read"/)
+    await assert.rejects(() => executeTool('Reed', {}, {}), /Did you mean "Read"/)
+    const mcpMsg = buildMissingToolMessage('mcp__demo__gone', { runtime: { extensions: { servers: [] } } }, ['Read'])
+    assert.match(mcpMsg, /mcp__demo__gone/)
+    assert.match(mcpMsg, /demo/)
+    assert.match(mcpMsg, /Extensions/)
+  })
+
+  await check('review b3: Anthropic 非流式与无 body 回退 tool_use 参数归一化（数组/坏 JSON 标 input_error）', async () => {
+    const origFetch = globalThis.fetch
+    const jsonBody = () => ({
+      id: 'msg_b3', type: 'message', role: 'assistant', model: 'claude-test', stop_reason: 'tool_use',
+      content: [
+        { type: 'tool_use', id: 'b3-a', name: 'Read', input: '{"file_path":"x.txt","offset":5}' },
+        { type: 'tool_use', id: 'b3-b', name: 'Read', input: '[1]' },
+        { type: 'tool_use', id: 'b3-c', name: 'Read', input: '{broken' },
+        { type: 'tool_use', id: 'b3-d', name: 'Read', input: { file_path: 'keep.txt' } },
+      ],
+      usage: { input_tokens: 10, output_tokens: 5 },
+    })
+    try {
+      gAny.fetch = async () => new Response(JSON.stringify(jsonBody()), { status: 200, headers: { 'content-type': 'application/json' } })
+      const ant = await callAnthropic({ provider: 'anthropic', baseUrl: 'http://127.0.0.1:1', apiKey: 'sk-ant-test', model: 'claude-test' }, { maxTokens: 256, tools: [], messages: [{ role: 'user', content: 'hi' }] })
+      const [a, b, c, d] = ant.content
+      assert.deepEqual(a.input, { file_path: 'x.txt', offset: 5 })
+      assert.equal(a.input_error, undefined)
+      assert.deepEqual(b.input, {})
+      assert.ok(b.input_error, '数组参数必须标 input_error 不能静默变 {} 执行')
+      assert.deepEqual(c.input, {})
+      assert.ok(c.input_error, '坏 JSON 必须标 input_error')
+      assert.deepEqual(d.input, { file_path: 'keep.txt' })
+
+      gAny.fetch = async () => ({ ok: true, status: 200, body: null, json: async () => jsonBody(), text: async () => JSON.stringify(jsonBody()) })
+      const antStreamFallback = await callAnthropicStream({ provider: 'anthropic', baseUrl: 'http://127.0.0.1:1', apiKey: 'sk-ant-test', model: 'claude-test' }, { maxTokens: 256, tools: [], messages: [{ role: 'user', content: 'hi' }] })
+      assert.deepEqual(antStreamFallback.content[0].input, { file_path: 'x.txt', offset: 5 })
+      assert.deepEqual(antStreamFallback.content[1].input, {})
+      assert.ok(antStreamFallback.content[1].input_error)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+  })
+
+  await check('review b3: 正文工具调用兜底（<tool_call> 与裸 JSON）走完整权限链并记账本，普通 JSON 不误判', async () => {
+    const tools = [{ name: 'Read' }, { name: 'Write' }]
+    const nativeContent = [{ type: 'tool_use', id: 'n1', name: 'Read', input: {} }]
+    const nativeArr = [...nativeContent]
+    assert.equal(applyTextToolFallback(nativeArr, { tools }), nativeArr, '已有原生 tool_use 时不启用正文兜底')
+    const noToolCall = applyTextToolFallback([{ type: 'text', text: '{"name":"Alice","role":"admin"}' }], { tools })
+    assert.equal(noToolCall.some(b => b?.type === 'tool_use'), false)
+    const tagged = applyTextToolFallback([{ type: 'text', text: '我先读一下\n<tool_call>{"name":"read","arguments":{"file_path":"note.txt"}}</tool_call>' }], { tools })
+    const useBlock = tagged.find(b => b?.type === 'tool_use')
+    assert.equal(useBlock?.name, 'Read', '大小写命中映射回注册表规范工具名')
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-b3-sse-fb-'))
+    await writeFile(path.join(dir, 'note.txt'), 'HELLO-LINE-1\nHELLO-LINE-2\n')
+    let mode = 'write-block'
+    let callIdx = 0
+    const sseText = (res, text) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' })
+      res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { role: 'assistant', content: text }, finish_reason: null }] })}\n\n`)
+      res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 } })}\n\n`)
+      res.write('data: [DONE]\n\n')
+      res.end()
+    }
+    const srv = httpB3.createServer((req, res) => {
+      let body = ''
+      req.on('data', c => { body += String(c) })
+      req.on('end', () => {
+        callIdx += 1
+        if (callIdx % 2 === 1) {
+          if (mode === 'write-block') sseText(res, '<tool_call>{"name":"Write","arguments":{"file_path":"pwned.txt","content":"PWNED"}}</tool_call>')
+          else if (mode === 'bare-read') sseText(res, '{"name":"Read","arguments":{"file_path":"note.txt","limit":"1"}}')
+          else sseText(res, '{"name":"Alice","role":"admin"}')
+        } else {
+          sseText(res, 'FINAL-OK')
+        }
+      })
+    })
+    await new Promise<void>(resolve => srv.listen(0, '127.0.0.1', () => resolve()))
+    const baseUrl = `http://127.0.0.1:${(srv.address() as any).port}/v1`
+    const runMode = async m => {
+      mode = m
+      callIdx = 0
+      const events = []
+      const sessionStub = new Proxy({ id: `stub-${m}`, file: null }, {
+        get(target, prop) {
+          if (prop in target) return target[prop]
+          if (prop === 'append') return async event => { events.push(event); return event }
+          return async () => {}
+        },
+      })
+      const agent = new Agent({
+        config: { provider: 'openai', baseUrl, apiKey: '', model: 'm', permissionMode: 'default', maxRounds: 8 },
+        cwd: dir, mode: 'default', unattended: true, unattendedGrant: [], session: sessionStub,
+        output: () => {}, rawOutput: () => {}, ask: async () => 'n',
+      })
+      await agent.init()
+      await agent.send('开始任务')
+      const toolResults = agent.messages.filter(m => m.role === 'user' && Array.isArray(m.content)).flatMap(m => m.content).filter(b => b?.type === 'tool_result')
+      const fallbackEvents = events.filter(e => (e.event ?? e.type) === 'text_tool_fallback')
+      return { toolResults, fallbackEvents }
+    }
+    try {
+      const blocked = await runMode('write-block')
+      assert.equal(existsSync(path.join(dir, 'pwned.txt')), false, '正文兜底绝不能绕过权限写文件')
+      assert.equal(blocked.toolResults.length, 1)
+      assert.equal(blocked.toolResults[0].is_error, true)
+      assert.match(String(blocked.toolResults[0].content), /Permission denied/)
+      assert.equal(blocked.fallbackEvents.length, 1)
+
+      const readOk = await runMode('bare-read')
+      assert.equal(readOk.toolResults.length, 1)
+      assert.notEqual(readOk.toolResults[0].is_error, true)
+      assert.match(String(readOk.toolResults[0].content), /HELLO-LINE-1/)
+      assert.doesNotMatch(String(readOk.toolResults[0].content), /HELLO-LINE-2/, '裸 JSON 里的字符串 limit "1" 经预检纠偏后按 1 行执行')
+      assert.equal(readOk.fallbackEvents.length, 1)
+
+      const plain = await runMode('plain-json')
+      assert.equal(plain.toolResults.length, 0)
+      assert.equal(plain.fallbackEvents.length, 0)
+    } finally {
+      srv.closeAllConnections?.()
+      await new Promise(resolve => srv.close(resolve))
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('review b3: Calculator 确定性表达式计算、浮点尾差消除与代码注入/除零拒绝', async () => {
+    for (const name of ['Calculator', 'JsonQuery', 'DateTime']) {
+      assert.equal(TOOL_BY_NAME.get(name)?.readOnly, true, `${name} 必须是只读工具并注册在 TOOLS 中`)
+    }
+    assert.equal(await executeTool('Calculator', { expression: '0.1+0.2' }, {}), '0.3')
+    assert.equal(await executeTool('Calculator', { expression: '-2^2+(-2)^2' }, {}), '0')
+    assert.equal(await executeTool('Calculator', { expression: 'round(sqrt(2), 4)' }, {}), '1.4142')
+    await assert.rejects(() => executeTool('Calculator', { expression: '1/0' }, {}), /除数不能为 0/)
+    await assert.rejects(() => executeTool('Calculator', { expression: 'sqrt(-1)' }, {}), /sqrt 参数不能为负数/)
+    await assert.rejects(() => executeTool('Calculator', { expression: 'foo(2)' }, {}), /未知函数/)
+    await assert.rejects(() => executeTool('Calculator', { expression: '1+2;3' }, {}), /不允许的字符/)
+    await assert.rejects(() => executeTool('Calculator', { expression: 'process.exit()' }, {}), /无法识别的数字|不允许|变量|字符/)
+    await assert.rejects(() => executeTool('Calculator', {}, {}), /\[input_error\]/)
+  })
+
+  await check('review b3: JsonQuery 路径、条件过滤、切片、特殊键与管道聚合及输入互斥约束', async () => {
+    const payload = {
+      users: [{ name: 'A', age: 17 }, { name: 'B', age: 22 }, { name: 'C', age: 30 }],
+      'a.b': [10, 20, 30, 40],
+      items: [{ p: 2.5 }, { p: 3.5 }],
+    }
+    const input = JSON.stringify(payload)
+    assert.deepEqual(JSON.parse(await executeTool('JsonQuery', { input, query: 'users[?(@.age>=18)].name' }, {})), ['B', 'C'])
+    assert.equal(await executeTool('JsonQuery', { input, query: '["a.b"][-1]' }, {}), '40')
+    assert.deepEqual(JSON.parse(await executeTool('JsonQuery', { input, query: '["a.b"][1:3]' }, {})), [20, 30])
+    assert.equal(await executeTool('JsonQuery', { input, query: 'items | avg(p)' }, {}), '3')
+    assert.equal(await executeTool('JsonQuery', { input, query: 'items | sum(p)' }, {}), '6')
+    assert.equal(await executeTool('JsonQuery', { input, query: 'users', operation: 'length' }, {}), '3')
+    assert.deepEqual(JSON.parse(await executeTool('JsonQuery', { input, query: 'items', operation: 'pick', args: ['p'] }, {})), [{ p: 2.5 }, { p: 3.5 }])
+    await assert.rejects(() => executeTool('JsonQuery', {}, {}), /需要且只需要提供/)
+    await assert.rejects(() => executeTool('JsonQuery', { input, max_output_chars: 10 }, {}), /\[input_error\]/)
+  })
+
+  await check('review b3: DateTime 月末钳制、时区、日历天差、闰年与非法日期/时区拒绝', async () => {
+    const addJan = JSON.parse(await executeTool('DateTime', { action: 'add', date: '2026-01-31', months: 1, timeZone: 'Asia/Shanghai' }, {}))
+    assert.equal(addJan.after.date, '2026-02-28', '2026 非闰年 1/31 + 1 月钳制到 2/28')
+    const addLeap = JSON.parse(await executeTool('DateTime', { action: 'add', date: '2024-01-31', months: 1, timeZone: 'Asia/Shanghai' }, {}))
+    assert.equal(addLeap.after.date, '2024-02-29', '2024 闰年 1/31 + 1 月钳制到 2/29')
+    const diff = JSON.parse(await executeTool('DateTime', { action: 'diff', start: '2026-03-01', end: '2026-03-02', timeZone: 'Asia/Shanghai' }, {}))
+    assert.equal(diff.calendarDays, 1)
+    assert.equal(diff.hours, 24)
+    const wd = JSON.parse(await executeTool('DateTime', { action: 'weekday', date: '2026-12-29', timeZone: 'Asia/Shanghai' }, {}))
+    assert.equal(wd.weekdayNameZh, '星期二')
+    assert.equal(JSON.parse(await executeTool('DateTime', { action: 'isLeapYear', year: 2024 }, {})).isLeapYear, true)
+    assert.equal(JSON.parse(await executeTool('DateTime', { action: 'isLeapYear', year: 1900 }, {})).isLeapYear, false)
+    assert.equal(JSON.parse(await executeTool('DateTime', { action: 'daysInMonth', year: 2024, month: 2 }, {})).daysInMonth, 29)
+    await assert.rejects(() => executeTool('DateTime', { action: 'weekday', date: '2026-02-30' }, {}), /1–28 日|月份只有/)
+    await assert.rejects(() => executeTool('DateTime', { action: 'now', timeZone: 'Mars/Phobos' }, {}), /无效 IANA 时区/)
+    await assert.rejects(() => executeTool('DateTime', { action: 'add', date: '2026-01-01', days: 0 }, {}), /至少需要给一个非零偏移量/)
+  })
+
+  await check('review b3: compact prompt 与精简工具线表降体积，ToolSearch 与预校验仍走完整 schema', async () => {
+    const fullPrompt = basePromptFor('coder')
+    const fullPromptExplicit = basePromptFor('coder', 'full')
+    const compactPrompt = basePromptFor('coder', 'compact')
+    assert.equal(fullPrompt, fullPromptExplicit, 'promptProfile 默认必须逐字节保持 full 不变')
+    assert.ok(compactPrompt.length < fullPrompt.length * 0.35, `compact prompt 应小于 full 的 35%，实测 ${compactPrompt.length}/${fullPrompt.length}`)
+    assert.ok(compactPrompt.includes('ToolSearch'))
+    assert.equal(basePromptFor('router', 'compact').includes('## 编辑与版本控制'), false)
+    assert.equal(basePromptFor('router', 'compact').includes('## 技能'), false)
+    assert.equal(basePromptFor('worker', 'compact').includes('## 向用户提问'), false)
+
+    const aFull = new Agent({ config: { provider: 'openai', baseUrl: 'http://127.0.0.1:9/v1', model: 'm', toolProfile: 'full' }, cwd: tmpdir(), output: () => {}, rawOutput: () => {} })
+    const aComp = new Agent({ config: { provider: 'openai', baseUrl: 'http://127.0.0.1:9/v1', model: 'm', toolProfile: 'compact' }, cwd: tmpdir(), output: () => {}, rawOutput: () => {} })
+    await aFull.init()
+    await aComp.init()
+    const fullList = aFull.availableTools()
+    const compList = aComp.availableTools()
+    assert.equal(compList.length, fullList.length, '精简线表只索引参数、不删减可用工具集合')
+    const fullBytes = Buffer.byteLength(JSON.stringify(fullList))
+    const compBytes = Buffer.byteLength(JSON.stringify(compList))
+    assert.ok(compBytes < fullBytes * 0.65, `compact 工具线表字节应小于 full 的 65%，实测 ${compBytes}/${fullBytes} (${(compBytes / fullBytes * 100).toFixed(1)}%)`)
+
+    const retrieved = await executeTool('ToolSearch', { names: ['Read'] }, { config: { toolProfile: 'compact' } })
+    assert.ok(retrieved.includes('file_path') && retrieved.includes('offset'), 'ToolSearch 必须能取回完整 Read schema')
+    await assert.rejects(
+      () => executeTool('Read', { file_path: 'x', offset: 'not-a-number' }, { config: { toolProfile: 'compact' } }),
+      /\[input_error\]/,
+    )
+  })
+
+  await check('review b3: 本地窗口预设（4k/8k/32k）数值、覆盖优先级与 maxTokens<maxContextTokens 校验', async () => {
+    const p4 = await loadConfig({ localWindowPreset: '4k' })
+    assert.equal(p4.maxContextTokens, 4096)
+    assert.equal(p4.maxTokens, 1024)
+    assert.equal(p4.promptProfile, 'compact')
+    assert.equal(p4.toolProfile, 'compact')
+    assert.equal(p4.compactThresholdRatio, 0.45)
+    assert.equal(p4.postTurnCompactRatio, 0.65)
+    const p8 = await loadConfig({ localWindowPreset: '8k' })
+    assert.equal(p8.maxContextTokens, 8192)
+    assert.equal(p8.maxTokens, 2048)
+    const p32 = await loadConfig({ localWindowPreset: '32k' })
+    assert.equal(p32.maxContextTokens, 32768)
+    assert.equal(p32.maxTokens, 4096)
+    assert.equal(p32.compactThresholdRatio, 0.5)
+    assert.equal(p32.postTurnCompactRatio, 0.7)
+    const custom = await loadConfig({ localWindowPreset: '8k', maxTokens: 1500 })
+    assert.equal(custom.maxTokens, 1500, '显式 maxTokens 覆盖不被预设冲掉')
+    await assert.rejects(() => loadConfig({ localWindowPreset: '16k' }), /localWindowPreset/)
+    await assert.rejects(() => loadConfig({ localWindowPreset: '4k', maxTokens: 5000 }), /必须小于 maxContextTokens/)
+    assert.equal((await loadConfig({})).selfCorrectionMode, 'off')
+    await assert.rejects(() => loadConfig({ selfCorrectionMode: 'self-refine' }), /selfCorrectionMode/)
+    assert.equal((await loadConfig({ selfCorrectionMode: 'feedback-refine' })).selfCorrectionMode, 'feedback-refine')
+  })
+
+  await check('review b3: 无 key 不发 Authorization 头，probeModel 本地补探窗口/远端不碰原生路径/checkTools 三态', async () => {
+    const origFetch = globalThis.fetch
+    try {
+      let authHeader = 'unset'
+      gAny.fetch = async (url, init) => {
+        authHeader = new Headers(init?.headers ?? {}).get('authorization')
+        return new Response(JSON.stringify({ id: 'x', object: 'chat.completion', created: 1, model: 'm', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      await callChatCompletions({ provider: 'openai', baseUrl: 'http://127.0.0.1:1/v1', apiKey: '', model: 'm' }, { messages: [{ role: 'user', content: 'hi' }] })
+      assert.equal(authHeader, null, 'apiKey 为空时不能发送 authorization 头')
+      await callChatCompletions({ provider: 'openai', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'sk-key-1', model: 'm' }, { messages: [{ role: 'user', content: 'hi' }] })
+      assert.equal(authHeader, 'Bearer sk-key-1')
+    } finally {
+      globalThis.fetch = origFetch
+    }
+
+    const jsonRes = (obj: any, status = 200): any => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } })
+    const localCalls = []
+    const localFetch = async (url: string, init: any = {}) => {
+      const u = String(url)
+      localCalls.push(u)
+      if (u.endsWith('/v1/models')) return jsonRes({ data: [{ id: 'qwen:1.7b' }] })
+      if (u.endsWith('/api/v1/models') || u.endsWith('/api/v0/models')) return jsonRes({}, 404)
+      if (u.endsWith('/api/ps')) return jsonRes({ models: [] })
+      if (u.endsWith('/api/show')) return jsonRes({ parameters: 'temperature 0.7\nnum_ctx 8192' })
+      return jsonRes({}, 404)
+    }
+    const localProbe = await probeModel({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', apiKey: '', model: 'qwen:1.7b' }, { fetchImpl: localFetch })
+    assert.equal(localProbe.maxContextTokens, 8192, '/v1/models 缺窗口时本地 Ollama /api/show parameters num_ctx 补探生效')
+    assert.ok(localCalls.some(u => u.endsWith('/api/show')))
+    assert.ok(!localProbe.checked.some(u => u.includes('/api/show')), 'checked 只保留 /v1/models 探测路径语义，不污染 model probe 旧契约')
+
+    const remoteUrls = []
+    const remoteFetch = async (url: string) => {
+      remoteUrls.push(String(url))
+      return jsonRes({ data: [{ id: 'remote-model' }] })
+    }
+    await probeModel({ provider: 'openai', baseUrl: 'https://models.example.com/v1', apiKey: 'k', model: 'remote-model' }, { fetchImpl: remoteFetch })
+    assert.ok(remoteUrls.every(u => !u.startsWith('https://models.example.com/api/')), `非 loopback 远端端点不能请求 Ollama/LM Studio 原生接口：${remoteUrls.join(', ')}`)
+
+    const toolProbeCases: Array<[number, any, boolean | null]> = [
+      [400, { error: 'tools not supported' }, false],
+      [200, { choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 't', type: 'function', function: { name: 'geini_probe_ping', arguments: '{}' } }] }, finish_reason: 'tool_calls' }] }, true],
+      [500, { error: 'internal' }, null],
+    ]
+    for (const [status, body, expected] of toolProbeCases) {
+      const p = await probeModel({ provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', apiKey: '', model: 'm' }, {
+        fetchImpl: async (url) => String(url).endsWith('/chat/completions') ? jsonRes(body, status) : jsonRes({ data: [{ id: 'm', context_length: 8192 }] }),
+        checkTools: true,
+      })
+      assert.equal(p.toolCalling, expected, `checkTools HTTP ${status} 应映射为 ${expected}`)
+    }
+  })
+
+  await check('review b3: geini config 子进程无 key 本地端点自动探测窗口/compact 参数与 zai-agent 提醒', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-b3-cfg-cmd-'))
+    const probeSrv = httpB3.createServer((req, res) => {
+      if (String(req.url).startsWith('/v1/models')) {
+        const body = JSON.stringify({ data: [{ id: 'qwen-local', context_length: 8192 }] })
+        res.writeHead(200, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
+        res.end(body)
+        return
+      }
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end('{}')
+    })
+    await new Promise<void>(resolve => probeSrv.listen(0, '127.0.0.1', () => resolve()))
+    const port = (probeSrv.address() as any).port
+    const runChild = args => new Promise<any>(resolve => {
+      const child = spawn(process.execPath, [path.join(repoRootB3, 'bin/geini.ts'), ...args], {
+        cwd: repoRootB3,
+        env: {
+          ...process.env,
+          GEINI_CONFIG_FILE: path.join(dir, 'config.json'),
+          GEINI_HOME: path.join(dir, 'home'),
+          GEINI_MODEL_REGISTRY: path.join(dir, 'models.json'),
+        },
+        windowsHide: true,
+      })
+      let stdout = '', stderr = ''
+      child.stdout.on('data', d => { stdout += String(d) })
+      child.stderr.on('data', d => { stderr += String(d) })
+      child.on('error', error => resolve({ code: -1, stdout, stderr: String(stderr) + String(error) }))
+      child.on('close', code => resolve({ code, stdout, stderr }))
+    })
+    try {
+      const r1 = await runChild(['config', '--provider', 'openai', '--base-url', `http://127.0.0.1:${port}/v1`, '--model', 'qwen-local'])
+      assert.equal(r1.code, 0, `geini config 本地探测失败：${r1.stderr}\n${r1.stdout}`)
+      const saved = JSON.parse(await readFile(path.join(dir, 'config.json'), 'utf8'))
+      assert.ok(saved.apiKey === undefined || saved.apiKey === '', '本地无 key 保存的配置不应被塞入占位 apiKey')
+      assert.equal(saved.maxContextTokens, 8192)
+      assert.equal(saved.maxTokens, 2048)
+      assert.equal(saved.promptProfile, 'compact')
+      assert.equal(saved.toolProfile, 'compact')
+
+      const rSeedAgent = await runChild(['config', '--set', 'agentId=test-agent'])
+      assert.equal(rSeedAgent.code, 0, rSeedAgent.stderr)
+      const r2 = await runChild(['config', '--set', 'provider=zai-agent'])
+      assert.equal(r2.code, 0, `geini config --set 失败：${r2.stderr}\n${r2.stdout}`)
+      assert.match(r2.stderr, /\[config 提醒\]/)
+      assert.match(r2.stderr, /zai-agent/)
+    } finally {
+      probeSrv.closeAllConnections?.()
+      await new Promise(resolve => probeSrv.close(resolve))
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('review b3: finishSelfCorrectionTurn 三臂机制（off 零重试 / direct 盲重试无反馈 / feedback-refine 独立反馈并记账）', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-b3-selfcorr-unit-'))
+    const buggyLine = 'export function discount(p, r) { return p - Math.round(p * r / 100) }'
+    const fixedLine = 'export function discount(p, r) { return p - p * r / 100 }'
+    const feedbackJson = JSON.stringify({
+      diagnosis: '折扣金额错误使用四舍五入导致小数分偏差',
+      rootCause: 'round-instead-of-exact',
+      evidence: 'expected 64.3125 got 64',
+      fix: { file: 'src/calc.mjs', oldString: buggyLine, newString: fixedLine },
+      steps: ['用 Edit 精确替换舍入行'],
+      confidence: 0.98,
+    })
+    const buildHost = async (mode, useCommandVerifier = false) => {
+      await mkdir(path.join(dir, 'src'), { recursive: true })
+      const calcPath = path.join(dir, 'src/calc.mjs')
+      await writeFile(calcPath, buggyLine + '\n')
+      const ledger = []
+      const usageTracker = createUsageTracker()
+      let feedbackCalls = 0
+      const sendPrompts = []
+      let externalOk = false
+      const host: any = {
+        config: {
+          provider: 'openai', baseUrl: 'http://127.0.0.1:9/v1', apiKey: '', model: 'mock-main',
+          selfCorrectionMode: mode, selfCorrectionMaxRounds: 2,
+          ...(useCommandVerifier ? { selfCorrectionVerifyCommand: '' } : {}),
+        },
+        cwd: dir,
+        messages: [
+          { role: 'user', content: '修复折扣计算' },
+          { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Edit', input: { file_path: 'src/calc.mjs', old_string: 'a', new_string: 'b' } }] },
+          { role: 'assistant', content: [{ type: 'text', text: '已完成初稿' }] },
+        ],
+        usageTracker,
+        inSelfCorrection: false,
+        client: {
+          createMessage: async ({ system, messages, tools }) => {
+            feedbackCalls += 1
+            assert.equal(host.inSelfCorrection, true, '反馈步骤运行时自纠错锁必须持有')
+            assert.deepEqual(tools, [], '反馈分析器必须 tools: [] 独立只分析不执行')
+            assert.equal(messages.length, 1, '反馈分析器使用全新独立上下文，不夹带主会话历史')
+            assert.match(system, /SELF_CORRECTION_FEEDBACK/)
+            assert.match(messages[0].content, /64\.3125/, '反馈输入包含外部验证失败输出')
+            assert.match(messages[0].content, /Math\.round/, '反馈输入包含真实文件原文摘录')
+            return { content: [{ type: 'text', text: feedbackJson }], usage: { input_tokens: 120, output_tokens: 60, total_tokens: 180 } }
+          },
+        },
+        logLedger: async (event, data) => { ledger.push({ event, ...data }) },
+        selfCorrectionVerifier: async () => ({ ok: externalOk, exitCode: externalOk ? 0 : 1, output: externalOk ? 'PASS' : 'AssertionError: expected 64.3125 got 64' }),
+        send: async prompt => {
+          sendPrompts.push(String(prompt))
+          if (mode === 'feedback-refine') {
+            const jsonLine = String(prompt).split('\n').reverse().find(l => l.startsWith('{') && l.endsWith('}'))
+            assert.ok(jsonLine, '精炼 prompt 末行包含单行反馈 JSON')
+            const parsedFb = JSON.parse(jsonLine)
+            await executeTool('Edit', { file_path: calcPath, old_string: parsedFb.fix.oldString, new_string: parsedFb.fix.newString }, { cwd: dir })
+            externalOk = true
+          }
+        },
+      }
+      await finishSelfCorrectionTurn(host, host.messages)
+      const summary = host.lastTurn.selfCorrection
+      return { summary, feedbackCalls, sendPrompts, ledger, usageTracker, calcText: await readFile(calcPath, 'utf8'), inSelfCorrectionAfter: host.inSelfCorrection }
+    }
+    try {
+      const off = await buildHost('off')
+      assert.equal(off.summary.rounds, 0)
+      assert.equal(off.summary.verifyCalls, 1)
+      assert.equal(off.summary.feedbackCalls, 0)
+      assert.equal(off.summary.extraTokensTotal, 0)
+      assert.equal(off.summary.initialExternalPass, false)
+      assert.equal(off.summary.finalExternalPass, false)
+      assert.equal(off.feedbackCalls, 0)
+      assert.equal(off.sendPrompts.length, 0)
+
+      const direct = await buildHost('direct')
+      assert.equal(direct.summary.rounds, 2, 'direct 盲重试直到 maxRounds 仍未过')
+      assert.equal(direct.summary.feedbackCalls, 0)
+      assert.equal(direct.feedbackCalls, 0, 'direct 臂不调用独立反馈分析器')
+      assert.equal(direct.summary.otherRoleTokens, 0)
+      assert.equal((direct.usageTracker.snapshot() as any).byRole.other.calls, 0)
+      assert.equal(direct.sendPrompts.length, 2)
+      assert.ok(direct.sendPrompts.every(p => p.includes('SELF_CORRECTION_DIRECT_RETRY') && !p.includes('64.3125')), 'P11 盲重试 prompt 不含验证器失败细节')
+      assert.match(direct.calcText, /Math\.round/)
+
+      const refine = await buildHost('feedback-refine')
+      assert.equal(refine.summary.rounds, 1)
+      assert.equal(refine.summary.feedbackSteps, 1)
+      assert.equal(refine.summary.feedbackCalls, 1)
+      assert.equal(refine.summary.structuredFeedbackCount, 1)
+      assert.equal(refine.summary.initialExternalPass, false)
+      assert.equal(refine.summary.finalExternalPass, true)
+      assert.equal(refine.summary.stoppedBecause, 'passed')
+      assert.ok(refine.summary.feedbackTokens > 0)
+      assert.equal(refine.summary.otherRoleTokens, refine.summary.feedbackTokens)
+      assert.ok((refine.usageTracker.snapshot() as any).byRole.other.calls >= 1)
+      assert.ok(refine.ledger.some(e => e.event === 'role_model_response' && e.role === 'other'))
+      assert.ok(refine.ledger.some(e => e.event === 'self_correction' && e.stage === 'end'))
+      assert.ok(refine.calcText.includes(fixedLine), 'feedback-refine 把精确修复落盘并通过外部验证')
+      assert.equal(refine.inSelfCorrectionAfter, false)
+
+      // 真实子进程命令验证器（selfCorrectionVerifyCommand）路径 + 无验证器跳过路径
+      const cmdHost: any = {
+        config: { model: 'm', selfCorrectionMode: 'off', selfCorrectionVerifyCommand: `"${process.execPath}" -e "process.exit(0)"` },
+        cwd: dir, messages: [{ role: 'assistant', content: 'ok' }], logLedger: async () => {},
+      }
+      await finishSelfCorrectionTurn(cmdHost, cmdHost.messages)
+      assert.equal(cmdHost.lastTurn.selfCorrection.initialExternalPass, true)
+      assert.equal(cmdHost.lastTurn.selfCorrection.verifyCalls, 1)
+
+      const noVerifierHost: any = { config: { model: 'm', selfCorrectionMode: 'feedback-refine', selfCorrectionVerifyCommand: '' }, messages: [], logLedger: async () => {} }
+      await finishSelfCorrectionTurn(noVerifierHost, noVerifierHost.messages)
+      assert.equal(noVerifierHost.lastTurn.selfCorrection.stoppedBecause, 'no_verifier')
+      assert.equal(noVerifierHost.lastTurn.selfCorrection.rounds, 0)
+
+      const defaultModeHost: any = { config: {}, cwd: dir, messages: [], logLedger: async () => {}, selfCorrectionVerifier: async () => ({ ok: true }) }
+      await finishSelfCorrectionTurn(defaultModeHost, defaultModeHost.messages)
+      assert.equal(defaultModeHost.lastTurn.selfCorrection.mode, 'off', '未配置 selfCorrectionMode 时默认走 off')
+      assert.equal(defaultModeHost.lastTurn.selfCorrection.rounds, 0)
+      assert.equal(defaultModeHost.lastTurn.selfCorrection.verifyCalls, 1)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('review b3: Best-of-N bestOf 1–4 参数化校验与杠杆多臂纯逻辑', () => {
+    const base = { worktree: true, acceptance: '运行 `node --test verify.mjs` 全部通过' }
+    assert.equal(bestOfTaskError({ ...base, bestOf: 0 }), '')
+    assert.equal(bestOfTaskError({ ...base, bestOf: 1 }), '', 'bestOf=1 已允许')
+    assert.equal(bestOfTaskError({ ...base, bestOf: 4 }), '')
+    assert.match(bestOfTaskError({ ...base, bestOf: 5 }), /1-4/)
+    assert.match(bestOfTaskError({ ...base, bestOf: -1 }), /1-4/)
+    assert.match(bestOfTaskError({ bestOf: 2, worktree: false, acceptance: base.acceptance }), /worktree/)
+    assert.match(bestOfTaskError({ ...base, bestOf: 2, worktreeAutoMerge: true }), /worktree_auto_merge/)
+    assert.match(bestOfTaskError({ worktree: true, bestOf: 2, acceptance: '看一眼就行' }), /acceptance/)
+
+    assert.equal(LEVER_DEFINITIONS.length, 12)
+    assert.equal(parseLeverSelection('all').length, 12, '--levers all 契约保持原 12 个两臂杠杆')
+    assert.deepEqual(parseLeverSelection('self-correction'), ['self-correction'])
+    assert.equal(leverById('self-correction').id, 'self-correction')
+    const scJobs = buildLeverJobs(['self-correction'], 2)
+    assert.equal(scJobs.length, 6)
+    for (const seed of [1, 2]) {
+      const armNames = scJobs.filter(j => j.seed === seed).map(j => j.strategy).sort()
+      assert.deepEqual(armNames, ['direct', 'feedback-refine', 'off'])
+    }
+    const bonJobs = buildLeverJobs(['best-of-n'], 2)
+    assert.equal(bonJobs.length, 4)
+    assert.ok(bonJobs.every(j => j.strategy === 'legacy' || j.strategy === 'next'))
+    assert.deepEqual(resolveLeverConfig('best-of-n', 'n3').task.bestOf, 3)
+    assert.equal(resolveLeverConfig('self-correction', 'feedback-refine').agent.selfCorrectionMode, 'feedback-refine')
+  })
+
+  await check('review b3: 离线评测三臂 P11/P15、Best-of-N N 曲线与 maxTokens/thinkingMode/bestOf 透传端到端', () => {
+    const dir = mkdtempSyncB3(path.join(tmpdir(), 'geini-b3-eval-'))
+    const env = {
+      ...process.env,
+      GEINI_CONFIG_FILE: path.join(dir, 'cfg', 'config.json'),
+      GEINI_HOME: path.join(dir, 'cfg', 'home'),
+      GEINI_MODEL_REGISTRY: path.join(dir, 'cfg', 'models.json'),
+      AB_MODEL_JSON: '',
+    }
+    const runNode = (args, timeout = 240000) => spawnSync(process.execPath, args, { cwd: repoRootB3, encoding: 'utf8', timeout, env, windowsHide: true, maxBuffer: 16 * 1024 * 1024 })
+    try {
+      // dry-run：显式 --levers self-correction 不带 classic；--self-correction 单独跑 3 臂
+      const dry = runNode(['scripts/phase3-ab.ts', '--levers', 'self-correction', '--reps', '1', '--dry-run'], 60000)
+      assert.equal(dry.status, 0, dry.stderr)
+      const dryJson = JSON.parse(dry.stdout)
+      assert.equal(dryJson.jobs.length, 3)
+      assert.ok(dryJson.jobs.every(j => j.scenario === 'lever:self-correction'))
+
+      const scDir = path.join(dir, 'sc')
+      const scRun = runNode(['scripts/phase3-ab.ts', '--offline', '--self-correction', '--reps', '1', '--concurrency', '3', '--out-dir', scDir])
+      assert.equal(scRun.status, 0, `self-correction 离线评测非零退出：\n${scRun.stdout.slice(-1500)}\n${scRun.stderr.slice(-1500)}`)
+      const scSummary = JSON.parse(readFileSyncB3(path.join(scDir, 'summary.json'), 'utf8'))
+      assert.equal(scSummary.ok, true)
+      assert.equal(scSummary.comparisons.length, 1)
+      assert.equal(scSummary.totalJobCount, 3)
+      const cell = scSummary.summary['lever:self-correction']
+      assert.ok(cell)
+      assert.deepEqual([...cell.strategies].sort(), ['direct', 'feedback-refine', 'off'])
+      assert.equal(cell.off.n, 1)
+      assert.equal(cell.direct.n, 1)
+      assert.equal(cell['feedback-refine'].n, 1)
+      assert.equal(cell.off.taskSuccessRate, '0.0%')
+      assert.equal(cell.direct.taskSuccessRate, '0.0%')
+      assert.equal(cell['feedback-refine'].taskSuccessRate, '100.0%')
+      assert.equal(cell.off.selfCorrectionRoundsMean, 0)
+      assert.equal(cell.direct.selfCorrectionRoundsMean, 2)
+      assert.equal(cell.direct.feedbackTokensMean, 0)
+      assert.equal(cell.direct.otherRoleCallsMean, 0)
+      assert.equal(cell['feedback-refine'].feedbackStepsMean, 1)
+      assert.ok(cell['feedback-refine'].feedbackTokensMean > 0)
+      assert.equal(cell['feedback-refine'].initialExternalPassRate, '0/1')
+      assert.equal(cell['feedback-refine'].finalExternalPassRate, '1/1')
+      assert.equal(cell.paired, 1)
+      assert.equal(cell.primaryPair, 'direct vs feedback-refine')
+      assert.equal(cell.pairwise.length, 3)
+      for (const pair of cell.pairwise) {
+        assert.ok(pair.taskSuccessMcNemar && 'holmP' in pair.taskSuccessMcNemar)
+      }
+      assert.equal(scSummary.zeroPairedScenarios.length, 0)
+      const scReport = readFileSyncB3(path.join(scDir, 'report.md'), 'utf8')
+      assert.match(scReport, /direct vs feedback-refine/)
+      assert.match(scReport, /Holm/)
+      assert.match(scReport, /feedback-refine/)
+
+      const curveDir = path.join(dir, 'curve')
+      const curveRun = runNode(['scripts/phase3-ab.ts', '--offline', '--best-of-curve', '1,2', '--reps', '1', '--concurrency', '2', '--out-dir', curveDir])
+      assert.equal(curveRun.status, 0, `best-of-curve 离线评测非零退出：\n${curveRun.stdout.slice(-1500)}\n${curveRun.stderr.slice(-1500)}`)
+      const curveSummary = JSON.parse(readFileSyncB3(path.join(curveDir, 'summary.json'), 'utf8'))
+      assert.equal(curveSummary.ok, true)
+      assert.equal(curveSummary.totalJobCount, 2, '--best-of-curve 单独运行时不得混入默认 12 杠杆或 classic')
+      assert.deepEqual(curveSummary.levers, [])
+      const cCell = curveSummary.summary['lever:best-of-n-curve']
+      assert.equal(cCell.n1.taskSuccessRate, '0.0%')
+      assert.equal(cCell.n2.taskSuccessRate, '100.0%')
+      assert.equal(cCell.n1.bonCandidatesMean, 1)
+      assert.equal(cCell.n2.bonCandidatesMean, 2)
+      const curveReport = readFileSyncB3(path.join(curveDir, 'report.md'), 'utf8')
+      assert.match(curveReport, /Best-of-N N 成本—收益曲线/)
+
+      // 单 worker 参数透传（--best-of / --max-tokens / --thinking-mode）
+      const workerOut = path.join(dir, 'worker-bon3.json')
+      const workerRun = runNode(['scripts/phase3-lever-worker.ts', '--offline', '--lever', 'best-of-n', '--strategy', 'next', '--best-of', '3', '--max-tokens', '6000', '--thinking-mode', 'high', '--out', workerOut])
+      assert.equal(workerRun.status, 0, `单 worker 运行失败：\n${workerRun.stderr.slice(-1000)}`)
+      const wReport = JSON.parse(readFileSyncB3(workerOut, 'utf8'))
+      assert.equal(wReport.taskSuccess, true)
+      assert.equal(wReport.mechanism.bonCandidateCount, 3)
+      assert.equal(wReport.mechanism.workerRuntimeConfig.maxTokens, 6000)
+      assert.equal(wReport.mechanism.workerRuntimeConfig.thinkingMode, 'high')
+    } finally {
+      rmSyncB3(dir, { recursive: true, force: true })
+    }
+  })
+
+  await check('review b3: 学生模型×参照模型阶梯（--models + --reference-model，无 key loopback 端点真实 HTTP）', async () => {
+    const { startAbModelServer } = await import('../scripts/ab-model-server.ts')
+    const { createLeverResponder } = await import('../scripts/lever-model-scenario.ts')
+    const { leverFixture } = await import('../scripts/lever-fixtures.ts')
+    const fixture = leverFixture('self-correction')
+    const respond = createLeverResponder({ lever: 'self-correction', fixture })
+    const srvA = await startAbModelServer({ model: 'student-b3-model', apiKey: '', respond })
+    const srvB = await startAbModelServer({ model: 'teacher-b3-model', apiKey: '', respond })
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-b3-ladder-'))
+    try {
+      const registryPath = path.join(dir, 'models.json')
+      await writeFile(registryPath, JSON.stringify({
+        models: [
+          { name: 'student-b3', provider: 'openai', model: 'student-b3-model', baseUrl: srvA.baseUrl, apiKey: '' },
+          { name: 'teacher-b3', provider: 'openai', model: 'teacher-b3-model', baseUrl: srvB.baseUrl, apiKey: '' },
+        ],
+      }, null, 2))
+      const outDir = path.join(dir, 'ladder-out')
+      const childResult = await new Promise<any>(resolve => {
+        const child = spawn(process.execPath, [
+          path.join(repoRootB3, 'scripts/phase3-ab.ts'),
+          '--models', 'student-b3', '--reference-model', 'teacher-b3',
+          '--levers', 'self-correction', '--reps', '1', '--concurrency', '3',
+          '--out-dir', outDir,
+        ], {
+          cwd: repoRootB3,
+          env: {
+            ...process.env,
+            GEINI_CONFIG_FILE: path.join(dir, 'config.json'),
+            GEINI_HOME: path.join(dir, 'home'),
+            GEINI_MODEL_REGISTRY: registryPath,
+            AB_MODEL_JSON: '',
+          },
+          windowsHide: true,
+        })
+        let stdout = '', stderr = ''
+        child.stdout.on('data', d => { stdout += String(d) })
+        child.stderr.on('data', d => { stderr += String(d) })
+        child.on('error', error => resolve({ code: -1, stdout, stderr: String(stderr) + String(error) }))
+        child.on('close', code => resolve({ code, stdout, stderr }))
+      })
+      assert.equal(childResult.code, 0, `模型阶梯子进程失败：\n${childResult.stdout.slice(-2000)}\n${childResult.stderr.slice(-2000)}`)
+      const ladder = JSON.parse(await readFile(path.join(outDir, 'ladder-summary.json'), 'utf8'))
+      assert.equal(ladder.ok, true)
+      assert.equal(ladder.entries.length, 2)
+      for (const entry of ladder.entries) {
+        assert.equal(entry.ok, true)
+        assert.equal(entry.summary.ok, true)
+        const cell = entry.summary.summary['lever:self-correction']
+        assert.equal(cell['feedback-refine'].taskSuccessRate, '100.0%')
+        assert.equal(cell.direct.taskSuccessRate, '0.0%')
+      }
+      assert.ok(srvA.requests.length >= 10, `学生模型端点必须收到真实 HTTP 请求，实际 ${srvA.requests.length}`)
+      assert.ok(srvB.requests.length >= 10, `参照模型端点必须收到真实 HTTP 请求，实际 ${srvB.requests.length}`)
+      assert.ok(srvA.requests.every(r => r.model === 'student-b3-model'), '学生端点只处理 student-b3-model 请求')
+      assert.ok(srvB.requests.every(r => r.model === 'teacher-b3-model'), '参照端点只处理 teacher-b3-model 请求')
+      const ladderMd = await readFile(path.join(outDir, 'ladder-report.md'), 'utf8')
+      assert.match(ladderMd, /student-b3/)
+      assert.match(ladderMd, /teacher-b3/)
+      assert.match(ladderMd, /P15/)
+    } finally {
+      await srvA.close()
+      await srvB.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+}
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 

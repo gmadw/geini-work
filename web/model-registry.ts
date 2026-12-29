@@ -1,7 +1,7 @@
 // 模型面板的左页：已登记的模型。点一行切换过去，右侧两枚按钮分别是编辑与删除。
 // 读写的是 ~/.geini/models.json（服务端代劳），面板自己不缓存条目。
 import { icon, showToast } from './view.ts'
-import { THINKING_LABELS } from '/core/model-registry.ts'
+import { THINKING_LABELS, displayNameFor } from '/core/model-registry.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -127,7 +127,7 @@ export function createModelRegistry({ api, onEdit, onChanged }) {
     const name = document.createElement('span')
     name.className = 'model-name'
     const modelId = String(current.model ?? '').trim()
-    name.textContent = modelId.split('/').pop() || '当前配置'
+    name.textContent = displayNameFor(modelId) || '当前配置'
     head.append(name, badge('未登记'))
 
     const id = document.createElement('p')

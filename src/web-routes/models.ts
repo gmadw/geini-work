@@ -1,7 +1,7 @@
 // Web 宿主 models 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
 import { modelLabel, normalizeModelEntry, redactEntry, thinkingLevel } from '../../core/model-registry.ts'
-import { listModels } from '../../core/model-probe.ts'
+import { listModelDetails } from '../../core/model-probe.ts'
 import { PROVIDERS } from '../config.ts'
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
 import { loadModelRegistry, removeModelEntry, upsertModelEntry } from '../model-registry.ts'
@@ -176,11 +176,11 @@ export function createModelsRoutes(api) {
           ? body.apiKey.trim()
           : (existing?.apiKey ?? (sameCurrent ? api.liveConfig.apiKey : ''))
         try {
-          const models = await listModels({ provider, baseUrl, apiKey })
-          sendJson(res, 200, { ok: true, models })
+          const details = await listModelDetails({ provider, baseUrl, apiKey })
+          sendJson(res, 200, { ok: true, models: details.map(item => item.id), details })
         } catch (error) {
           // 探测失败是可预期的用户输入问题，交给面板就地显示，不抛 500。
-          sendJson(res, 200, { ok: false, models: [], error: error.message })
+          sendJson(res, 200, { ok: false, models: [], details: [], error: error.message })
         }
         return
       },

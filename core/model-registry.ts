@@ -15,6 +15,30 @@ export {
 const PRICE_FIELDS = ['input', 'output', 'cacheRead']
 const CLOCK = /^([01]\d|2[0-3]):([0-5]\d)$/
 
+// 登记名长度上限：服务端校验与 displayNameFor 自动命名共用，自动生成的名字必须先满足它。
+export const MODEL_NAME_MAX = 60
+
+// 输出长度留空时的默认值：取上下文长度的一半（向下取整，至少 1）。
+export function defaultOutputTokens(maxContextTokens) {
+  const context = Number(maxContextTokens)
+  if (!Number.isFinite(context) || context <= 0) return 0
+  return Math.max(1, Math.floor(context / 2))
+}
+
+// 本地模型端点：本机回环与局域网私网地址（与自动探测补查本地接口的范围一致），
+// 用来区分本地模型与云端 API：只有本地模型才把输出长度默认取成上下文的一半。
+export function isLocalBaseUrl(baseUrl) {
+  try {
+    const host = new URL(String(baseUrl ?? '').trim()).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    return host === 'localhost' || host === '::1' || host === '0.0.0.0'
+      || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)
+      || /^172\.(?:1[6-9]|2\d|3[01])\./.test(host)
+  } catch {
+    // 空地址或非法 URL 不算本地端点。
+    return false
+  }
+}
+
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
@@ -80,7 +104,7 @@ function normalizePricing(raw, where) {
 export function normalizeModelEntry(name, raw) {
   const id = String(name ?? '').trim()
   if (!id) throw new Error('模型名称不能为空')
-  if (id.length > 60) throw new Error('模型名称不要超过 60 个字符')
+  if (id.length > MODEL_NAME_MAX) throw new Error(`模型名称不要超过 ${MODEL_NAME_MAX} 个字符`)
   if (!isPlainObject(raw)) throw new Error(`模型「${id}」的配置必须是对象`)
 
   const provider = String(raw.provider ?? '').trim()
@@ -139,13 +163,27 @@ export function findActiveEntry(entries, config: any, { name = '' }: any = {}) {
   return list.find(entry => entryMatches(entry, config)) ?? null
 }
 
+// 模型 ID 的最后一段：提供商前缀用 /，本地推理服务在 Windows 上会给出反斜杠全路径（.gguf）。
+function modelIdTail(id) {
+  const parts = String(id ?? '').replace(/\\/g, '/').split('/').filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : String(id ?? '')
+}
+
+// 按 UTF-16 长度截断并保留完整字符：与登记名校验的 .length 口径一致，截完不留尾部空白。
+function clipName(text, max) {
+  if (text.length <= max) return text
+  let cut = text.slice(0, Math.max(0, max))
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1)
+  return cut.trimEnd()
+}
+
 // 顶栏与输入坞显示的名字：登记过就用名称，没登记就退到模型 ID 的末段，
 // 完整的 ID 留在 tooltip 与面板里，不假装它有名字。
 export function modelLabel(entry: any, modelId) {
   if (entry?.name) return entry.name
   const id = String(modelId ?? '').trim()
   if (!id) return '—'
-  return id.split('/').pop() || id
+  return modelIdTail(id) || id
 }
 
 // 一条模型 ID 该显示成什么名字：回答末尾、顶栏与输入坞共用这一套。
@@ -162,17 +200,23 @@ export function modelLabelFor(entries = [], config: any = {}, modelId = '') {
   return modelLabel(null, id)
 }
 
-// 登记名默认取模型 ID 末段（qwen/qwen4-max → qwen4-max），重名从 _1 开始加后缀。
+// 登记名默认取模型 ID 末段（qwen/qwen4-max → qwen4-max，Windows 全路径取最后一个文件名），
+// 超长时截到 60 字符以内（连同重名后缀），重名从 _1 开始加后缀。
 // 浏览器面板与服务端共用这条规则，避免同一个模型在两处得到不同名字。
 export function displayNameFor(modelId, taken = []) {
   const id = String(modelId ?? '').trim()
   if (!id) return ''
-  const tail = id.split('/').pop().trim() || id
+  const tail = modelIdTail(id)
   const used = new Set(taken.map(name => String(name ?? '').trim()).filter(Boolean))
-  if (!used.has(tail)) return tail
+  const base = clipName(tail, MODEL_NAME_MAX)
+  if (!used.has(base)) return base
   let index = 1
-  while (used.has(`${tail}_${index}`)) index += 1
-  return `${tail}_${index}`
+  while (true) {
+    const suffix = `_${index}`
+    const candidate = `${clipName(tail, MODEL_NAME_MAX - suffix.length)}${suffix}`
+    if (!used.has(candidate)) return candidate
+    index += 1
+  }
 }
 
 // 当前生效配置 → 登记表条目。终端 geini config 保存后必须同步写一份到 models.json：

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { normalizeAdvisorIdentity } from '../core/advisor.ts'
 import { REASONING_EFFORT_VALUES } from '../core/thinking.ts'
 import { VOICE_DEFAULTS, mergeVoiceConfig } from '../core/voice.ts'
-import { mergeConfigPatch } from '../core/config-patch.ts'
+import { mergeConfigPatch } from '../core/config-patch.ts'; import { ACI_DEFAULTS, validateAciConfig } from '../core/aci-config.ts'
 import { atomicWriteJson, atomicWriteText, queueFileOperation } from './atomic-json.ts'
 
 const DEFAULT_CONFIG_DIR = path.join(homedir(), '.geini')
@@ -60,7 +60,7 @@ export const THINKING_MODES = ['auto', 'off', 'on']
 export const REASONING_EFFORTS = REASONING_EFFORT_VALUES
 export const PROMPT_CACHING_MODES = ['auto', 'on', 'off']
 
-export const DEFAULTS = {
+export const DEFAULTS = { ...ACI_DEFAULTS,
   provider: 'openai',
   baseUrl: 'https://api.siliconflow.cn/v1',
   model: 'deepseek-ai/DeepSeek-V4.1-Flash',
@@ -351,7 +351,7 @@ function validate(config) {
   config.advisorModel = config.advisorModel.trim()
   config.advisorModelKey = normalizeAdvisorIdentity(config.advisorModelKey)
   config.voice = mergeVoiceConfig(config.voice)
-  validatePricing(config.pricing)
+  validatePricing(config.pricing); validateAciConfig(config)
   return config
 }
 
