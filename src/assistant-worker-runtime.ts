@@ -26,6 +26,37 @@ async function connectInheritedMcp(router, runtime) {
   return warnings
 }
 
+// 继承 Router 已开启的技能（只读技能指令与 references/ 天然属于上下文，不像项目代码那样因目录不同而隔离）。
+// 同名技能优先在目标项目自己的 catalog 里解析（项目覆盖同名技能）；Router 私有项目技能按原 file 透传。
+async function inheritEnabledSkills(router, runtime) {
+  const warnings: string[] = []
+  const names = typeof router?.enabledSkillNames === 'function' ? router.enabledSkillNames() : []
+  if (!names.length || !runtime.extensions) return warnings
+  const sourceMap = router.runtime?.extensions?.skills ?? router.runtime?.skills
+  let fallbackTouched = false
+  for (const name of names) {
+    try {
+      if (runtime.extensions.resolveSkill(name)) {
+        await runtime.extensions.enableSkill(name)
+      } else {
+        const source = sourceMap?.get?.(name) ?? [...(sourceMap?.values?.() ?? [])].find(item => item?.name === name)
+        if (source?.file) {
+          runtime.extensions.enabledSkills.set(source.name || name, {
+            name: source.name || name,
+            description: source.description || '',
+            file: source.file,
+          })
+          fallbackTouched = true
+        }
+      }
+    } catch (error) {
+      warnings.push(`技能 ${name} 在执行工作区启用失败：${error.message}`)
+    }
+  }
+  if (fallbackTouched) runtime.extensions.syncSkillTool()
+  return warnings
+}
+
 export async function acquireWorkerRuntime(router, project, { createRuntimeFn = createRuntime }: any = {}) {
   const key = poolKey(project.path)
   let entry = pool.get(key)
@@ -39,7 +70,8 @@ export async function acquireWorkerRuntime(router, project, { createRuntimeFn = 
       // 记忆由 spawnWorker 按任务相关性切片注入，关掉 runtime 的全量记忆块避免重复。
       runtime.memory = []
       const mcpWarnings = await connectInheritedMcp(router, runtime)
-      return { runtime, mcpWarnings }
+      const skillWarnings = await inheritEnabledSkills(router, runtime)
+      return { runtime, mcpWarnings: [...mcpWarnings, ...skillWarnings], skillWarnings }
     })()
     entry = { refs: 0, ready }
     pool.set(key, entry)

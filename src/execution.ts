@@ -2,7 +2,7 @@
 import { spawnSync } from 'node:child_process'
 import { normalizeExecution } from '../core/exec-backend.ts'
 import { executionRefusal } from '../core/exec-backend.ts'
-import { sandboxRefusal } from '../core/sandbox.ts'
+import { effectiveSandboxStatus, sandboxRefusal } from '../core/sandbox.ts'
 
 const probeCache = new Map()
 
@@ -40,9 +40,9 @@ export function resolveExecution(raw, { probe = probeBackend }: any = {}): any {
 
 // 执行前检查的统一入口：先看重启型沙箱（P1-5），再看执行后端。返回 null 表示放行。
 export function bashPreflight(config, sandbox, execution = null, toolName = 'Bash') {
-  const sandboxReason = sandboxRefusal(sandbox, toolName)
-  if (sandboxReason) return { blockedBy: 'sandbox', reason: sandboxReason }
   const status = execution ?? resolveExecution(config?.execution)
+  const sandboxReason = sandboxRefusal(effectiveSandboxStatus(sandbox, status), toolName)
+  if (sandboxReason) return { blockedBy: 'sandbox', reason: sandboxReason }
   const executionReason = executionRefusal(status, toolName)
   if (executionReason) return { blockedBy: 'execution', reason: executionReason }
   return null

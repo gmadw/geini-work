@@ -9,7 +9,7 @@ import { editTool, writeTool } from './file-edit-tools.ts'
 import { createSymbolTools } from './symbol-tools.ts'
 import { resolveRgPath, runRipgrep } from './ripgrep.ts'
 import { wrapWithSandbox } from './sandbox.ts'
-import { dockerArgv, sshArgv } from '../core/exec-backend.ts'
+import { dockerArgv, resolveContainerNetwork, sshArgv } from '../core/exec-backend.ts'
 import { bashPreflight, resolveExecution } from './execution.ts'
 import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from './process-utils.ts'
 import { WEB_TOOLS } from './web-tools.ts'
@@ -205,7 +205,7 @@ async function grepTool(input, ctx) {
 export function buildBashCommand(command, { cwd, shell: requestedShell = 'auto', sandbox = null, execution = null }: any = {}) {
   const exec = execution ?? { backend: 'local', available: true }
   const remote = exec.backend === 'docker'
-    ? { command: 'docker', args: dockerArgv({ command, cwd, network: exec.network ?? sandbox?.network ?? 'host' }, exec.docker) }
+    ? { command: 'docker', args: dockerArgv({ command, cwd, network: resolveContainerNetwork(exec, sandbox) }, exec.docker) }
     : exec.backend === 'ssh'
       ? { command: 'ssh', args: sshArgv({ command, target: exec.ssh.target, port: exec.ssh.port, workdir: exec.ssh.workdir || '' }) }
       : null

@@ -1,6 +1,6 @@
 # Description Rubric — 写好 description 的 4 要素
 
-> `description` 是 LLM 决定打不打开 skill 的唯一依据。写不好 → 该用没用（漏触发），或不该用却用了（误触发）。本文档列 4 要素 + 用 Mavis 现有 skill 做正反例。
+> `description` 是 LLM 决定打不打开 skill 的主要依据。写不好 → 该用没用（漏触发），或不该用却用了（误触发）。本文档列 4 要素 + 用 geini 现有 skill 风格做正反例。
 
 ## 4 要素
 
@@ -11,20 +11,20 @@
 3. **Near misses**：什么相邻请求**不该**触发它
 4. **适度 pushy**：扩大召回的同时给出明确边界，避免"模糊不愿用"
 
-## 例 1：skill-creator vs skill-refiner 的边界
+## 例 1：新建 Skill vs 深度调研 vs 改进既有 Skill 的边界
 
-这两个 skill 都处理 Skill，但交付阶段不同：一个创建新 Skill，一个改进既有 Skill。
+这些请求都和"写东西 / 技能"相邻，但交付物完全不同：
 
 **skill-creator**：
-> Use when the user wants to create a new reusable Skill from requirements, examples, or an existing workflow. Do not use it merely to review or tune an existing Skill.
+> Create a new geini skill with a short eval-driven loop. Use when the user asks to create a skill, turn a repeated workflow into a skill, or build a new reusable procedure. To improve an existing skill, edit its SKILL.md directly and rerun lint.
 
-**skill-refiner**：
-> Use when the user wants to review, debug, evaluate, or improve an existing Skill. Do not use it to scaffold a brand-new Skill from scratch.
+**deep-research**（geini 内置技能风格）：
+> 深度调研某个主题并给出带可核验来源的研究报告。Use when the user asks for multi-source investigation, comparison of options, or an in-depth report. Do not use for quick single-fact lookups.
 
-**为什么这两条都写得好**：
-- 两条都明确声明交付阶段：new 与 existing
-- 两条都写出相邻请求的排除条件
-- 输入对象和目标状态不同，不会同时触发
+**为什么这两条写得清楚**：
+- 第一条明确锁定交付物是**新的 skill 包**（SKILL.md + 可选 references/scripts），且排除了"改进已有 skill"和"跑一下已有 skill"
+- 第二条锁定交付物是**带来源的调研报告**，排除了单点事实速查
+- 关键词、触发场景、相邻排除项互不重叠
 
 ## 例 2：docx vs pptx 的近义区分
 
@@ -45,19 +45,19 @@
 ## 反例：什么是写得不好的 description
 
 **反例 A**（太抽象，触发不稳定）：
-```
+```text
 description: A useful skill for working with files.
 ```
 问题：什么文件？什么操作？模型不知道什么时候该用。
 
 **反例 B**（只堆关键词，没有 when 和边界）：
-```
+```text
 description: PDF, text, extract, OCR, parse, document, file
 ```
 问题：可能任何提到 PDF 的请求都触发，包括其实该用 `docx` 或其他相邻 skill 的。
 
 **反例 C**（把"什么时候不该用"漏掉）：
-```
+```text
 description: Use this skill to handle PDF files.
 ```
 问题：用户说"生成 PDF 报告"也会触发它。
@@ -69,7 +69,8 @@ description: Use this skill to handle PDF files.
 - [ ] 一句话说出做什么了吗？
 - [ ] 给了 ≥ 2 个具体触发短语吗（含中英文如果用户混用）？
 - [ ] 显式列了"不该触发"的相邻情况吗？
-- [ ] 适度 pushy（用 "load this skill when" / "trigger on" 等明确语气），但没夸大能力？
+- [ ] 适度 pushy（用 "Use when" / "Load this when" 等明确语气），但没夸大能力？
+- [ ] 长度在一句到四句之间、没有堆砌整段教程正文？（lint 要求 description 含 `when` / `trigger` / `use this` / `load this` 或引号短语之一）
 
 ## "适度 pushy" 的尺度
 
@@ -77,7 +78,4 @@ description: Use this skill to handle PDF files.
 **正确**：`Use this skill when X. Triggers on phrases like Y / Z` → 明确召回意图
 **过度**：`MUST always use this skill for any X-related task` → 把模型限死，反而过拟合
 
-参考 mavis 现有 skill 的 description（如 `lark-tools`）的写法：
-> Use this skill **whenever** the user mentions anything related to Feishu or Lark, including but not limited to: ...
-
-`whenever` + `including but not limited to` 是适度 pushy 的范例：扩大召回 + 留扩展空间。
+参考 geini 内置技能（`skill-creator`、`skill-vetter`、`deep-research`）的写法：能力动词开头 + `Use when ...` + 明确的排除条件。

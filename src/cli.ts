@@ -1047,7 +1047,6 @@ export async function main(argv) {
     const repoRoot = fileURLToPath(new URL('..', import.meta.url))
     const result = await installGeiniCommand({
       repoRoot,
-      entry: fileURLToPath(new URL('../bin/geini.ts', import.meta.url)),
       log: text => process.stdout.write(text + '\n'),
       force: true,
     })

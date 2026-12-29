@@ -1,19 +1,15 @@
 ---
 name: skill-creator
 description: |
-  Create a new Mavis skill with a short eval-driven loop. Use when the user asks to
+  Create a new geini skill with a short eval-driven loop. Use when the user asks to
   create a skill, turn a repeated workflow into a skill, or build a new reusable procedure.
-  Do not use for improving or fixing an existing skill (use skill-refiner instead),
-  or when the user only wants to run a skill or learn what skills exist.
-descriptions:
-  zh-Hans: "创建新的 Mavis skill，用短 eval 循环把重复工作流沉淀为可复用流程。"
-displayNames:
-  zh-Hans: "创建 Skill"
+  To improve an existing skill, edit its SKILL.md directly with Edit and rerun lint instead
+  of creating a duplicate. Do not use this skill merely to run a skill or list skills.
 ---
 
 # Skill Creator
 
-Turn a reusable workflow into a dense skill, then verify it against a real prompt.
+Turn a reusable workflow into a dense skill for geini, then verify it against a real prompt.
 
 ## Inputs to collect
 
@@ -24,134 +20,129 @@ Collect only the missing information:
 3. **Boundaries**: What nearby requests should not trigger it?
 4. **Success bar**: What does one good run look like?
 
-If the user only has a vague idea, clarify the request before continuing. Do not invent a long interview flow inside this skill.
+If the user only has a vague idea, clarify the request before continuing. Do not invent a long interview flow.
 
-## Mandatory platform command router
+## Platform and shell facts (geini specifics)
 
-This skill intentionally keeps executable shell recipes OUT of `SKILL.md`. Before you run any command for this skill, select exactly one platform command reference and use only that file's recipes.
-
-Router:
-
-1. Read `<agent-context>.platform`.
-2. If `platform` is `win32`:
+1. Read `Platform:` and `Shell:` under `# Environment` in your system prompt (`win32`, `darwin`, or `linux`).
+2. If `Platform:` is `win32`:
    - REQUIRED: read `references/commands-windows-powershell.md`.
-   - Use PowerShell recipes from that file only.
-   - Do NOT use bash snippets, `/tmp/...`, `mkdir -p`, `cat <<EOF`, or `python3` assumptions.
-3. If `platform` is `darwin` or `linux`:
-   - REQUIRED: read `references/commands-macos-linux.md`.
-   - Use bash/zsh recipes from that file only.
-4. If `platform` is missing or unknown:
-   - Do a tiny preflight to identify the shell/platform before running anything.
-   - If still unclear, ask the user which environment is running the command.
+   - geini's `Bash` tool on Windows auto-selects **Git Bash** for POSIX-style commands and **cmd.exe** for Windows syntax (`shell` parameter: `auto` / `git-bash` / `cmd`); it does **not** default to PowerShell.
+   - To run PowerShell syntax, pass it explicitly via `powershell -NoProfile -Command "..."` with `shell: "cmd"` (or `pwsh` if installed).
+   - Prefer `Read` / `Write` / `Edit` / `Glob` / `Grep` over shell file edits: they handle UTF-8 and paths without shell-quoting bugs.
+3. If `Platform:` is `darwin` or `linux`:
+   - REQUIRED: read `references/commands-macos-linux.md` (`/bin/sh` or user shell recipes).
+4. `Write` automatically creates missing parent directories and expands a leading `~` to the user home directory.
 
-Never translate shell commands across platforms from memory. The platform reference files own every recipe this skill needs (`run-lint`, `eval-scratch-dir`, `baseline-output-paths`).
+Never guess shell syntax across platforms. When a command is plain `node "<script>" "<arg>"`, it works unchanged in every shell — prefer that form.
 
 ## Procedure
 
 1. Check whether a matching skill already exists.
 
-Check the `<available_skills>` block already in your context — it lists every skill's name and description. Call `skill({ name: "<name>" })` to read a candidate in full.
+Call the `Extensions` tool with `{ "action": "list" }` to list the full skill catalog (shows `[on]` / `[off]` and descriptions), and check the skills block in your system prompt. To inspect a candidate's body, call `Extensions` with `{ "action": "enable", "type": "skill", "name": "<name>" }` (enables it and returns its `Location`, `Base directory`, and body), or `Skill` `{ "name": "<name>" }` if it is already enabled.
 
-If a nearby skill already covers the use case, **do not create a duplicate**. Instead, tell
-the user to use `skill-refiner` to extend or improve the existing skill.
+If a nearby skill already covers the use case, **do not create a duplicate**. Offer to improve the existing skill with `Edit` on its `SKILL.md`, then rerun lint. If that skill ships bundled inside geini's package `skills/` directory (may be read-only and overwritten by package updates), first copy it to `~/.geini/skills/<name>/` (or `<repo>/skills/<name>/`) and edit that override copy.
 
 2. Determine the skill scope.
 
-Use the three-question test to decide where the skill lives:
+geini discovers skills in priority order: `<cwd>/skills` > `~/.geini/skills` > `~/.agents/skills` > plugin skill dirs > bundled package `skills/`. First match wins for the same skill name.
 
-- **Will the answer change for a different user?** → User skill (`{{DATA_DIR}}/skills/`)
-- **Does it hold true across projects?** → Agent skill (`{{DATA_DIR}}/agents/<name>/skills/`)
-- **Only relevant to the current project?** → Project skill (`<repo>/.minimax/skills/` — the native workspace skill root; existing workspace skill roots also work)
+Use the three-question test to pick the location:
 
-3. Capture the reusable workflow from the lightest source available.
+- **Only relevant to the current project?** → Project skill: `<repo>/skills/<skill-name>/` (`<repo>` is the workspace root `cwd`; highest priority, version-controlled with the repo).
+- **Holds true across projects for this user in geini?** → User skill: `~/.geini/skills/<skill-name>/`.
+- **Should also be shared with other agent harnesses that read `.agents/skills`?** → Shared user skill: `~/.agents/skills/<skill-name>/` (if `GEINI_AGENTS_HOME` is set, that home's `skills/` replaces `~/.agents/skills`).
+
+If a `workspace_boundary` restricts writes to a project `workspaceRoot` (for example inside assistant Worker sessions), use `<repo>/skills/<skill-name>/` inside that workspace rather than failing on user-home paths.
+
+3. Capture the reusable workflow and check preconditions.
 
 - Prefer the just-finished conversation or user-provided workflow doc.
 - Condense it into the minimum procedure another model needs.
-- If the trigger, inputs, outputs, or permissions are not stated, call `ask_user` for them before writing the skill; do not invent them. Do not ask about anything the conversation already states.
+- If the trigger, inputs, outputs, or permissions are not stated, call `AskUserQuestion` before writing; do not invent them and do not ask what the conversation already states.
+- Creating files and running lint requires non-plan mode. If the session is in `plan` mode (`Write` and non-readonly `Bash` are hard-blocked), ask the user to switch out of plan mode first.
 
 4. Design the skill around progressive disclosure.
 
 - Put trigger/boundary information in frontmatter `description`, not in a `When to use` section.
 - Keep `SKILL.md` focused on execution rules: procedure, output contract, failure handling.
-- Move bulky background, schemas, or variants into `references/`.
-- Add `scripts/` only for deterministic local work.
+- Move bulky background, schemas, or variants into `references/` and link them from `SKILL.md`.
+- Add `scripts/` only for deterministic local work (see `references/when-to-bundle-scripts.md`).
 
 5. Draft `SKILL.md` with high information density.
 
-- Keep body sections short and imperative.
-- Remove README-style teaching, feature tours, redundant trigger lists, and API-overview prose.
-- Keep only one or two canonical examples.
-- Follow `references/skill-template.md`, `references/description-rubric.md`, and `references/anti-patterns.md`.
-- **Windows adaptation**: if the skill contains shell commands, scripts, or `python3` references, add a `## Windows (win32) platform notes` section with PowerShell equivalents or cross-platform alternatives. Pure-process skills (no shell commands) can skip this.
+Follow `references/skill-template.md`, `references/description-rubric.md`, and `references/anti-patterns.md`:
+- Body sections short and imperative; no README-style teaching or API tours; at most 1–2 canonical examples.
+- Only geini tools and parameters that actually exist: `Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `Skill`, `Extensions`, `AskUserQuestion`, `Task` (`description` + `prompt` + optional `role`), `TaskManage`, `Wait`, `Memory`.
+- **Windows adaptation**: if the skill contains shell commands or script invocations, add a `## Windows (win32) platform notes` section explaining how `Bash` behaves on Windows (Git Bash / cmd.exe selection, `shell` parameter, explicit `powershell -NoProfile -Command` when PowerShell is required, or `py`/`python` instead of `python3`). Pure-procedure skills with no shell commands can skip this.
 
-Write the skill into the location determined in step 2:
-
-```
-{{DATA_DIR}}/skills/<skill-name>/
-{{DATA_DIR}}/agents/<agent-name>/skills/<skill-name>/
-<repo>/.minimax/skills/<skill-name>/
-```
-
-Use this structure only when needed:
+Write with `Write` using an absolute path (or `~/.geini/skills/...`) into `<skill-root>/SKILL.md`. Optional structure (only when needed):
 
 ```
 <skill-root>/
 ├── SKILL.md
-├── scripts/        # deterministic local work only
+├── scripts/        # deterministic local Node.js scripts only
 └── references/     # bulk material the main file should not inline
 ```
 
-Do not create extra scaffolding by default: `README.md`, `CHANGELOG.md`, `install.sh`, `.env`, `.env.example`, `.gitignore`, `assets/`, or `evals/`.
+Do not create `README.md`, `CHANGELOG.md`, `INSTALLATION.md`, `install.sh`, `.env`, `.env.example`, `.gitignore`, or `evals/` inside the skill directory (`lint-skill.js` rejects human-doc files).
 
-For script bundling rules, see `references/when-to-bundle-scripts.md`.
+6. Lint before enable and eval.
 
-6. Lint before eval.
+Locate this creator's own directory: call `Skill` `{ "name": "skill-creator" }` (if it returns Unknown skill because it is off by default, enable it via `Extensions` `{ "action": "enable", "type": "skill", "name": "skill-creator" }` first). Read the `Base directory:` line from its output — call that absolute path `<BASE>`.
 
-First locate the skill-creator install directory: call `skill({ name: "skill-creator" })` and take the directory of the returned `Location:` path. Then use the `run-lint` recipe from the selected platform command reference to run `node scripts/lint-skill.js` against the new skill path.
+Run lint through `Bash` (one plain command, no shell variables, works on every shell):
 
-Check for complete frontmatter, matching kebab-case names, a useful description, main-file size,
-forbidden files, and valid `references/` links.
+```text
+node "<BASE>/scripts/lint-skill.js" "<skillDir>"
+```
 
-Do not move on until lint passes.
+Replace `<skillDir>` with the absolute path of the new skill directory. Lint checks frontmatter, kebab-case `name` equal to the directory name, trigger phrase in `description`, body ≤ 500 lines, forbidden files, existing `references/*.md` links, and foreign-harness tool/placeholder patterns. Do not move on until it exits 0 (approve the `Bash` permission prompt if asked).
+
+After lint passes, enable the new skill in this session with `Extensions` `{ "action": "enable", "type": "skill", "name": "<skill-name>" }`. geini re-scans skill directories on enable when a skill is not in its cached catalog yet, so a freshly written skill can be enabled without restarting. After enabling, `Skill` loads it by name and `Read` / `Grep` / `Glob` can read files under its returned `Base directory` (skill directories are read-only to boundary-restricted Workers, never writable). In later sessions users can also turn it on with `/skills on <name>`.
 
 7. Eval against a real user prompt.
 
-Eval compares "with-skill" vs "without-skill" on a real prompt.
+Eval compares "with-skill" vs "baseline" on one genuine prompt `<EVAL_PROMPT>` that should trigger the skill.
 
-**Pick a real eval prompt first**: a genuine user question that should trigger this skill.
+Use two synchronous `Task` calls in the **same turn** so they run in parallel and both results come back directly in their `tool_result`s (omit `run_in_background`; do not end the turn to wait for background notices). Use `role: "explore"` and have subagents return their trace and answer in their final reply text rather than writing files:
 
-Launch two Task tool calls (subagents) in the same turn so they run in parallel —
-Task calls in one turn already run concurrently, and each one is awaited before the
-turn continues. Use the
-`baseline-output-paths` recipe from the platform command reference for the writable
-scratch directory (do NOT hardcode `/tmp/`):
+- Why `role: "explore"` + return-in-reply: subagents cannot ask the user for permission (`ask` answers no). In `default` mode a subagent's `Write` or non-readonly `Bash` would fail with Permission denied, and `explore` gives read-only tools in `plan` mode where `Read`/`Grep` run without prompts. Returning text in the final reply works in every permission mode.
 
-1. **Producer**: "Load skill at `<SKILL_PATH>`, use it to handle: `<EVAL_PROMPT>`.
-   Write your process and output to `<scratch>/eval-<skill-name>/with-skill.md`."
-2. **Baseline**: "Handle this task without loading any skill: `<EVAL_PROMPT>`.
-   Write your process and output to `<scratch>/eval-<skill-name>/baseline.md`."
+Call 1 (with-skill) — point `Read` at the exact `SKILL.md` path you just wrote, so the eval tests this exact file even if a higher-priority project skill has the same name:
 
-Both eval tasks write process and output files under the scratch directory, so each Desktop
-Task call must use `agent_name: worker`. A background launch returns a task id immediately,
-not the result. Each finished task resumes this conversation with a completion notice, so do
-not poll with `task_query` or repeated `task_output` waits; end the turn and wait. After both
-notices arrive, read each result once with `task_output`, then read the two files and write the
-comparison verdict yourself, covering all 5 points:
+```json
+{
+  "description": "eval-<skill-name>-with-skill",
+  "role": "explore",
+  "prompt": "先用 Read 读取技能文件 <absolute-path-to-new-SKILL.md>（并按其中说明用 Read 读取它引用的 references/ 文件），严格按该技能处理任务：\n<EVAL_PROMPT>\n要求：只做只读操作，不要 Write/Edit 文件。在最终回复里完整给出：1) 你实际执行的关键步骤与顺序；2) 最终交付结果全文。"
+}
+```
+
+Call 2 (baseline) — explicitly forbid loading the skill (the child shares the session runtime, where the skill may now be enabled):
+
+```json
+{
+  "description": "eval-<skill-name>-baseline",
+  "role": "explore",
+  "prompt": "不要调用 Skill 或 Extensions 工具加载技能，也不要读取 <skillDir> 目录下的任何文件。仅凭你自己的通用能力处理任务：\n<EVAL_PROMPT>\n要求：只做只读操作，不要 Write/Edit 文件。在最终回复里完整给出：1) 你实际执行的关键步骤与顺序；2) 最终交付结果全文。"
+}
+```
+
+When both `Task` results return, compare them yourself and write the verdict covering all 5 points:
 
 1. **Is with-skill actually better?** — explicit verdict: yes / no / mixed.
 2. **If better, where?** — concrete to a procedure step or output-contract difference.
-3. **If not better or worse, why?** — did the skill add unnecessary steps, overfit to a fixed
-   format, or constrain the model's judgment?
-4. **Improvement suggestions** — 3-5 concrete changes to `SKILL.md` or `references/`.
-5. **Should a script be bundled?** — check the producer's process for a repeated deterministic
-   action; also sanity-check token use (with-skill should not burn 2x baseline tokens without a
-   quality gain).
+3. **If not better or worse, why?** — unnecessary steps, overfit to a fixed format, or over-constraining judgment?
+4. **Improvement suggestions** — 3–5 concrete changes to `SKILL.md` or `references/`.
+5. **Should a script be bundled?** — look for repeated deterministic steps in the producer's trace, and sanity-check output/process length (with-skill should not be 2x longer without a quality gain).
+
+Only if the user asks to keep the evaluation as files, write the two outputs and verdict yourself with `Write` into a workspace directory (never ask the eval subagents to write them).
 
 8. Iterate only if eval exposes a real weakness.
 
-Read the comparison output, improve the skill, then repeat lint and eval.
-
-Stop when any of these is true:
+Improve the skill with `Edit`, re-run lint, and repeat the eval pair. Stop when any of these is true:
 - the user is satisfied
 - the skill clearly beats or matches baseline without major regressions
 - two rounds in a row produce no meaningful gain
@@ -159,14 +150,15 @@ Stop when any of these is true:
 ## Output contract
 
 Deliver:
-- a skill under the appropriate scope directory (user / agent / project)
-- a passing lint result
+- a skill under the chosen scope directory (project `skills/` / `~/.geini/skills` / `~/.agents/skills`)
+- a passing lint result and the skill enabled for the current session
 - at least one evaluation round where the skill is not worse than baseline
 
 ## Failure handling
 
 - If lint keeps failing, rewrite the skill more simply instead of padding it.
-- If eval says the skill is worse than baseline, check whether the problem is description quality, body bloat, over-strict procedure, or whether the skill should exist at all.
+- If eval says the skill is worse than baseline, check description quality, body bloat, over-strict procedure, or whether the skill should exist at all.
+- If a subagent fails on permissions, confirm it was told not to write files and to return its answer as text.
 - If the user cancels the idea, remove the unfinished skill directory instead of keeping a half-product.
 
 ## Examples
@@ -174,19 +166,18 @@ Deliver:
 **Input**: "I just figured out how to check someone's availability in Feishu Calendar. Turn this into a skill."
 
 **Good path**:
-1. Check `<available_skills>` in context and find no existing availability-checking skill.
-2. Ask the scope question: this is user-agnostic and cross-project, so agent skill.
-3. Draft a concise `SKILL.md` with the procedure, lint it, run eval.
+1. Call `Extensions` `{ "action": "list" }` to check for an existing calendar or availability skill.
+2. Pick scope: cross-project personal workflow → `~/.geini/skills/calendar-availability/` (or `<repo>/skills/calendar-availability/` if project-specific).
+3. Draft a concise `SKILL.md`, lint it, enable it with `Extensions`, run the two synchronous `Task` eval calls in one turn, compare, and summarize.
 
-**Bad path**: immediately create a brand-new skill without checking for overlap first, or try to
-extend an existing calendar skill in this creator instead of directing to skill-refiner.
+**Bad path**: immediately create a brand-new skill without checking overlap, or hand-edit files inside an npm-installed package `skills/` directory that a reinstall will overwrite.
 
 ## Additional resources
 
-- `references/commands-macos-linux.md` - bash/zsh recipes (darwin/linux)
-- `references/commands-windows-powershell.md` - PowerShell recipes (win32)
+- `references/commands-macos-linux.md` - macOS / Linux shell recipes and lint command
+- `references/commands-windows-powershell.md` - Windows Bash / cmd / PowerShell rules and lint command
 - `references/skill-template.md` - section skeleton
 - `references/description-rubric.md` - description guidance
 - `references/anti-patterns.md` - common failure modes
-- `references/when-to-bundle-scripts.md` - script vs subagent vs direct procedure
-- `scripts/lint-skill.js` - deterministic validation
+- `references/when-to-bundle-scripts.md` - script vs Task subagent vs direct procedure
+- `scripts/lint-skill.js` - deterministic validation (run with `node "<BASE>/scripts/lint-skill.js" "<skillDir>"`)

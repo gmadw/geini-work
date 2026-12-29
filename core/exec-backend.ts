@@ -33,7 +33,15 @@ export function normalizeExecution(raw) {
   }
   const workdir = String(sshRaw.workdir ?? '').trim()
   if (workdir && /[\r\n\0]/.test(workdir)) errors.push('execution.ssh.workdir 不能包含换行或空字符')
-  const network = String(source.network ?? 'host').trim().toLowerCase() === 'none' ? 'none' : 'host'
+  // execution.network 未显式给出时保留 null，让容器网络继承 sandbox.network；
+  // 'ask' 是合法档位（默认断网、联网经权限门单次放行），非法笔误写进 errors 走 fail-closed。
+  const rawNetwork = source.network
+  let network = null
+  if (rawNetwork !== undefined && rawNetwork !== null && String(rawNetwork).trim() !== '') {
+    const candidate = String(rawNetwork).trim().toLowerCase()
+    if (candidate === 'host' || candidate === 'none' || candidate === 'ask') network = candidate
+    else errors.push(`execution.network 无效："${rawNetwork}"（支持 host / none / ask；省略则继承 sandbox.network）`)
+  }
   return {
     config: {
       backend: EXEC_BACKENDS.includes(backend) ? backend : 'local',
@@ -50,11 +58,17 @@ export function shellSingleQuote(value) {
   return `'${String(value ?? '').replace(/'/g, `'\\''`)}'`
 }
 
+// 容器实际网络档位：execution.network 显式配置优先，否则继承 sandbox.network，再兜底 host。
+export function resolveContainerNetwork(execution, sandbox) {
+  const value = String(execution?.network ?? sandbox?.network ?? 'host').trim().toLowerCase()
+  return value === 'none' || value === 'ask' || value === 'host' ? value : 'host'
+}
+
 // docker 后端：把宿主工作目录挂到容器的 /workspace，在容器里跑 /bin/sh -c。
-// 默认共享宿主网络（与 local 一致），network=none 时加 --network none 断网。
+// host 用默认 bridge；none 断网；ask 与 seatbelt/bwrap 语义一致（默认断网，联网在权限门单次放行后传 host）。
 export function dockerArgv({ command, cwd, network = 'host' }, docker) {
   const args = ['run', '--rm', '-i', '-v', `${cwd}:/workspace`, '-w', '/workspace']
-  if (network === 'none') args.push('--network', 'none')
+  if (network === 'none' || network === 'ask') args.push('--network', 'none')
   args.push(String(docker?.image ?? ''), '/bin/sh', '-c', String(command ?? ''))
   return args
 }

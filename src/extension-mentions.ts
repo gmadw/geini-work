@@ -149,6 +149,7 @@ export function extensionPromptBlock({
     '- `{"action":"enable","type":"skill","name":"..."}` 开启技能并取回完整 SKILL.md',
     '- `{"action":"enable","type":"mcp","name":"..."}` 连接服务器，它的工具在下一步可用',
     '- 用户没点名时才需要 list；点名或已经开启的直接用，不要为了确认再查一遍。',
+    '- 开启后的技能可用 Skill 按名加载（返回 Location、Base directory 与正文），也可用 Read/Grep 读取 Base directory 下的 references/ 或 scripts/ 文件（技能目录只读）。',
   )
   return lines.join('\n')
 }

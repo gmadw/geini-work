@@ -17,6 +17,19 @@ const README_SMELLS = [
   '### As a Node module',
   '## API',
 ];
+// geini 中根本不存在的外部宿主 API / 模板占位符 / 工具名：写进技能正文会让模型照着调用然后报错。
+const FOREIGN_HARNESS_PATTERNS = [
+  { re: /\btask_query\b/, label: 'task_query（geini 无此工具；后台句柄用 TaskManage 查看或 Wait 等待，默认同步 Task 直接返回结果）' },
+  { re: /\btask_output\b/, label: 'task_output（geini 无此工具；同步 Task 结果直接在 tool_result 返回，后台任务完成时自动注入或用 Wait 等待）' },
+  { re: /["']?agent_name["']?\s*:/, label: 'agent_name 参数（geini Task 参数为 description + prompt + 可选 role / agent 画像名）' },
+  { re: /\bskill\s*\(\s*\{/, label: '小写 skill({...}) 调用写法（geini 技能加载工具名是 Skill）' },
+  { re: /\{\{\s*DATA_DIR\s*\}\}/, label: '{{DATA_DIR}} 模板占位符（geini 不做 SKILL.md 模板插值；用 ~/.geini/skills、~/.agents/skills 或 <repo>/skills 真实路径）' },
+  { re: /\.minimax\//, label: '.minimax/ 目录（geini 项目技能目录是 <repo>/skills/）' },
+  { re: /<agent-context>/, label: '<agent-context> 上下文块（geini 系统提示里是 # Environment 下的 Platform: / Shell: 行）' },
+  { re: /<available_skills>/, label: '<available_skills> 标签（geini 用 Extensions 工具 list 查看技能目录，或看系统提示里的技能索引）' },
+  { re: /\bskill-refiner\b/, label: 'skill-refiner（geini 未内置此技能；改进既有技能直接 Edit 它的 SKILL.md 并重新跑 lint）' },
+  { re: /\bcall\s+mavis\b|\bmavis\s*\(\s*\{/, label: 'mavis 工具调用（geini 无 mavis 工具，按具体能力用 Task / Extensions / CronCreate 等工具）' },
+];
 
 function fail(msg) {
   console.error(`[FAIL] ${msg}`);
@@ -131,7 +144,7 @@ function lintSkill(skillDir) {
 
   for (const key of FORBIDDEN_FRONTMATTER_KEYS) {
     if (key in frontmatter) {
-      allOk = fail(`frontmatter contains forbidden key "${key}" (Mavis does not recognize this; remove it)`) && allOk;
+      allOk = fail(`frontmatter contains forbidden key "${key}" (geini does not recognize this key; remove it)`) && allOk;
     }
   }
   if (FORBIDDEN_FRONTMATTER_KEYS.every((k) => !(k in frontmatter))) {
@@ -182,6 +195,30 @@ function lintSkill(skillDir) {
   }
   if (uniqueRefs.length > 0 && uniqueRefs.every((r) => existsSync(join(dirAbs, 'references', r)))) {
     ok(`all ${uniqueRefs.length} references/*.md links resolve`);
+  }
+
+  // 扫描 SKILL.md 与 references/ 下全部 .md：外部宿主工具契约写在参考文件里同样会把模型带偏。
+  const refDirAbs = join(dirAbs, 'references');
+  const markdownFiles = [skillMdPath];
+  if (existsSync(refDirAbs) && statSync(refDirAbs).isDirectory()) {
+    for (const name of readdirSync(refDirAbs)) {
+      if (name.endsWith('.md') && statSync(join(refDirAbs, name)).isFile()) {
+        markdownFiles.push(join(refDirAbs, name));
+      }
+    }
+  }
+  let foreignCount = 0;
+  for (const file of markdownFiles) {
+    const text = readFileSync(file, 'utf-8');
+    for (const item of FOREIGN_HARNESS_PATTERNS) {
+      if (item.re.test(text)) {
+        foreignCount += 1;
+        allOk = fail(`foreign harness contract in ${file.slice(dirAbs.length + 1)}: ${item.label}`) && allOk;
+      }
+    }
+  }
+  if (foreignCount === 0) {
+    ok('no foreign harness tool/placeholder contracts in SKILL.md or references/*.md');
   }
 
   console.log('');

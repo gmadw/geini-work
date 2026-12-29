@@ -5,6 +5,14 @@
 
 ## [Unreleased]
 
+## [3.10.2] - 2026-12-29
+
+- 修复执行后端 `network` 默认压成 `host` 导致覆盖沙箱网络档位的问题：`execution.network` 未设置时继承 `sandbox.network`（`host`/`none`/`ask` 三档与逐条放行语义一致），容器 `ask`/`none` 落 `--network none`。
+- 打通本地沙箱不可用但 `execution.backend=docker` 可用时的隔离状态合成（`effectiveSandboxStatus`）：`sandbox.mode=require` 与 Docker 隔离不再互斥拒绝，Web `/api/state`、启动提示、账本与 `bashPreflight` 保持一致。
+- `Skill` 工具声明 `readOnly: true` 并返回 `Location` / `Base directory`，只读边界（含 Worker `readOnly` scope 与 plan 模式）允许读取技能目录内 `references/`、`scripts/`，技能目录本身始终只读且禁用后即时收回权限；Worker 默认工具白名单纳入 `Skill`，池化 Worker runtime 继承 Router 已开启技能；`bundled skills`（包内 `skills/`）进入最低优先级技能目录并随 npm 包发布，`skill-creator` 契约重写为 geini 原生工具/路径/shell 语义，`lint-skill.js` 拦截外部宿主契约残留。
+- 测试与门禁健壮性：`acpChild` 增加请求超时、stderr 诊断、子进程退出/EPIPE 立即 reject 与整棵进程树清理；`scripts/gate.ts` 每步墙钟超时（`GEINI_GATE_STEP_TIMEOUT_MS` 可覆盖）并超时/信号终止进程树；`terminateProcessTree` 修复永久去重吞掉二次升级清理的问题并清扫孤儿孙进程；干净克隆/解包不再因缺少 `vendor/rg` 或外层 `.git` 失败（内置 Grep 纯 JS 回退实测、`GEINI_BUNDLED_RG_TEST=1` 严格校验捆绑二进制、自建临时 git 仓库、内置技能断言自包含）；消除 TUI 拖选高亮用例的回合并发竞态。
+- npm 包与真实入口：包名改为合法的 `geini-work`，源码根 `package.json` 保持 `.ts` 直跑入口不变，可安装包通过 `scripts/build-npm-package.ts`（`npm run build:package` / `pack:package` / `publish:package`）在 `build/npm-package` 生成纯 JS 暂存包（内置 `stripTypeScriptTypes` 剥离类型、`.ts/.mts` 导入改写为 `.js/.mjs`、模块图闭合与非 `node:` 外部依赖审计，规避 Node 拒绝剥离 `node_modules` 内 `.ts` 的平台限制）；根 `prepack` 护栏（`scripts/guard-raw-npm-pack.ts`）默认拦截误在源码根目录裸 `npm pack`/`npm publish`；npm `bin.geini` 指向带 shebang 的真实入口 `bin/geini-cli.mjs`（纯 JS 前置校验 Node ≥ 22.18、共享 `src/startup.ts` 预检、不写 PATH 启动器、同进程执行 `src/cli.ts` `main()`），`defaultEntryPath` / `shell-command` / `web-server` 静态层兼容源码 `.ts` 与编译 `.js` 双形态，`files` 纳入内置技能；新增 `scripts/package-smoke.ts`（`npm run test:package`，已纳入 `verify`/`gate`）做真实暂存构建、`npm pack` 与全新缓存离线全局安装端到端冒烟（覆盖 shim、包名导入、内置技能与引用、MCP `.mjs`、Web 静态资源与 lint 脚本）。
+
 ## [3.10.1] - 2026-12-29
 
 - 版本号更新到 3.10.1

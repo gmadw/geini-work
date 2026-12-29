@@ -316,6 +316,7 @@ async function staticStamp() {
     // 清单按 .ts 记录；若条目为遗留 .js 名，则回落同名 .ts 文件取戳记。
     const candidates = [name]
     if (name.endsWith('.js')) candidates.push(`${name.slice(0, -3)}.ts`)
+    if (name.endsWith('.ts')) candidates.push(`${name.slice(0, -3)}.js`)
     let stamped = false
     for (const candidate of candidates) {
       try {
@@ -358,11 +359,13 @@ async function serveStatic(req, res, root, pathname, method) {
   const prefix = root.endsWith(path.sep) ? root : root + path.sep
   if (requested !== root && !requested.startsWith(prefix)) throw new HttpError(403, 'forbidden path')
 
-  // 迁移期兼容：旧 .js 请求在磁盘上不存在时回落同名 .ts（.mjs → .mts），
-  // 这样 core/ 先改名、web/ 后改名时浏览器不用同步切换。
+  // 双向扩展名兼容：源码树里请求 .js 可回落同名 .ts（服务端剥类型下发）；
+  // 编译后的 npm 安装包里浏览器 index.html 仍请求 .ts，可回落已剥离类型的同名 .js（.mts → .mjs）。
   const candidates = [requested]
   if (requested.endsWith('.js')) candidates.push(`${requested.slice(0, -3)}.ts`)
   else if (requested.endsWith('.mjs')) candidates.push(`${requested.slice(0, -4)}.mts`)
+  else if (requested.endsWith('.ts')) candidates.push(`${requested.slice(0, -3)}.js`)
+  else if (requested.endsWith('.mts')) candidates.push(`${requested.slice(0, -4)}.mjs`)
 
   let file = requested
   let stats

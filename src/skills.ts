@@ -1,7 +1,63 @@
 import { readdir, readFile, open } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { AGENTS_HOME, sharedSkillDir } from './shared-agents.ts'
 import { geiniPath } from './config.ts'
+
+// 随包/仓库内置技能目录（最低优先级）：排在项目、用户、共享与插件目录之后，先到先得。
+export function bundledSkillsDir() {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills')
+}
+
+function orderedSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME, bundledDir = bundledSkillsDir() }) {
+  const raw = [
+    path.join(cwd, 'skills'),
+    geiniPath('skills'),
+    sharedSkillDir(agentsHome),
+    ...(Array.isArray(extraDirs) ? extraDirs : []),
+    ...(bundledDir ? [bundledDir] : []),
+  ]
+  const out = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim()) continue
+    const full = path.resolve(item.trim())
+    const key = process.platform === 'win32' ? full.toLowerCase() : full
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(full)
+  }
+  return out
+}
+
+// 当前生效技能对应的目录集合：给 workspaceBoundary 做“只读附加根”，禁用后下一次调用自然消失。
+export function skillBaseDirs(skills) {
+  const values = skills instanceof Map
+    ? [...skills.values()]
+    : Array.isArray(skills)
+      ? skills
+      : skills && typeof skills[Symbol.iterator] === 'function'
+        ? [...skills]
+        : []
+  const dirs = []
+  const seen = new Set()
+  for (const item of values) {
+    const file = typeof item?.file === 'string' ? item.file.trim() : ''
+    if (!file) continue
+    const dir = path.dirname(path.resolve(file))
+    const key = process.platform === 'win32' ? dir.toLowerCase() : dir
+    if (seen.has(key)) continue
+    seen.add(key)
+    dirs.push(dir)
+  }
+  return dirs
+}
+
+// 统一返回格式：先给 Location 与 Base directory 绝对路径，再给正文，模型可直接据此 Read references/scripts。
+export function formatSkillOutput({ file, body }) {
+  const abs = path.resolve(String(file ?? ''))
+  return `Location: ${abs}\nBase directory: ${path.dirname(abs)}\n\n${String(body ?? '').trim()}`
+}
 
 function unquote(value) {
   const text = String(value ?? '').trim()
@@ -127,17 +183,12 @@ export async function readSkillDescription(file) {
   }
 }
 
-export function skillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME }) {
-  return [
-    path.join(cwd, 'skills'),
-    geiniPath('skills'),
-    sharedSkillDir(agentsHome),
-    ...extraDirs,
-  ]
+export function skillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME, bundledDir = bundledSkillsDir() }) {
+  return orderedSkillDirs({ cwd, extraDirs, agentsHome, bundledDir })
 }
 
-export async function loadSkills({ cwd, extraDirs = [], agentsHome = AGENTS_HOME }) {
-  const dirs = skillDirs({ cwd, extraDirs, agentsHome })
+export async function loadSkills({ cwd, extraDirs = [], agentsHome = AGENTS_HOME, bundledDir = bundledSkillsDir() }) {
+  const dirs = skillDirs({ cwd, extraDirs, agentsHome, bundledDir })
   const skills = new Map()
 
   for (const dir of dirs) {
@@ -175,6 +226,7 @@ export function skillsIndex(skills) {
   return [
     '# Skills',
     'When a skill below matches the task, call the Skill tool with its name to load the full instructions before acting.',
+    'The Skill tool output starts with Location and Base directory; use Read (or Grep/Glob) on that Base directory to read bundled references/ or scripts/ files.',
     '',
     ...lines,
   ].join('\n')
@@ -183,7 +235,9 @@ export function skillsIndex(skills) {
 export function createSkillTool(skills) {
   return {
     name: 'Skill',
-    description: 'Load a skill\'s full instructions by name. Use when a skill description matches the task.',
+    readOnly: true,
+    description:
+      'Load a skill\'s full instructions by name. Use when a skill description matches the task. Returns Location and Base directory plus the body so bundled references/scripts can be read with file tools.',
     input_schema: {
       type: 'object',
       properties: {
@@ -198,7 +252,7 @@ export function createSkillTool(skills) {
         throw new Error(`Unknown skill "${input.name}". Available: ${available}`)
       }
       const { body } = parseFrontmatter(await readFile(skill.file, 'utf8'))
-      return body.trim()
+      return formatSkillOutput({ file: skill.file, body })
     },
   }
 }

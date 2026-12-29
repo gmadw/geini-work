@@ -2,6 +2,8 @@
 // 真正的隔离由外部程序执行（Linux 的 bwrap、macOS 的 sandbox-exec），
 // 探测与包装在 src/sandbox.ts；这里只放纯逻辑，便于在任何平台上测试。
 
+import { resolveContainerNetwork } from './exec-backend.ts'
+
 export const SANDBOX_MODES = ['off', 'auto', 'require']
 export const SANDBOX_NETWORKS = ['host', 'ask', 'none']
 
@@ -45,14 +47,56 @@ export function formatSandboxNotice(status: any = {}) {
     if (status.source === 'job') return '[sandbox] 该任务声明不使用沙箱，命令不受沙箱约束'
     return ''
   }
-  const where = `mode=${mode} · network=${status.network ?? 'host'}`
-  if (status.available) return `[sandbox] ${status.backend} 已启用（${where}）`
+  const network = status.network ?? 'host'
+  const where = `mode=${mode} · network=${network}`
+  if (status.available) {
+    if (status.backend === 'docker') {
+      const netNote = network === 'none' ? '容器断网' : network === 'ask' ? '联网逐条询问放行，未放行命令断网' : '容器默认可联网'
+      const detail = status.reason ? ` · ${status.reason}` : ''
+      return `[sandbox] docker 容器隔离已启用（${where} · ${netNote}）${detail}`
+    }
+    return `[sandbox] ${status.backend} 已启用（${where}）`
+  }
   const reason = status.reason || '没有可用的后端'
   // require 拿不到隔离时不能降级成"无隔离执行"：说清命令会被拒绝，并给出解除办法。
   if (mode === 'require') {
     return `[sandbox] 不可用：${reason}（${where}）；Bash 命令将被拒绝。把 sandbox.mode 改为 auto 可降级为无隔离执行，或本次启动加 --no-sandbox`
   }
   return `[sandbox] 不可用：${reason}（${where}）；命令将以无隔离方式执行`
+}
+
+// 把“本地文件系统沙箱”和“Docker 执行后端”合成一份统一的隔离状态，供预检、提示与账本使用。
+// 注意不改调用方持有的原始 sandbox：本地 wrapWithSandbox 仍只认 bwrap/seatbelt，docker 走 dockerArgv。
+// ssh 只是远端 shell，不提供任何沙箱隔离承诺，因此不能顶替 require。
+export function effectiveSandboxStatus(sandbox: any = {}, execution: any = null): any {
+  const base = sandbox && typeof sandbox === 'object' ? sandbox : {}
+  const mode = base.mode ?? 'off'
+  if (mode === 'off' || execution?.backend !== 'docker') {
+    if (mode === 'require' && base.available !== true && execution?.backend === 'ssh' && execution?.invalid !== true) {
+      return { ...base, reason: `${base.reason || '本地沙箱不可用'}；execution.backend=ssh 仅切换远端 shell，不提供沙箱隔离` }
+    }
+    return base
+  }
+  const network = resolveContainerNetwork(execution, base)
+  if (base.available !== true && execution?.available === true && execution?.invalid !== true) {
+    const localNote = base.reason ? `本地沙箱不可用（${base.reason}）` : '本地无内置沙箱后端'
+    return {
+      ...base,
+      available: true,
+      degraded: false,
+      backend: 'docker',
+      localBackend: base.backend ?? 'none',
+      localReason: base.reason ?? '',
+      network,
+      reason: `${localNote}，改由 Docker 容器提供命令隔离`,
+    }
+  }
+  if (base.available !== true && mode === 'require' && execution?.invalid !== true) {
+    const dockerReason = execution?.reason || '本机找不到可用的 docker 客户端'
+    const localReason = base.reason || '本地沙箱不可用'
+    return { ...base, network, reason: `${localReason}；Docker 后端也不可用（${dockerReason}）` }
+  }
+  return { ...base, network: base.network ?? network }
 }
 
 // mode=require 的底线：后端不可用时拒绝启动命令，而不是静默跑在无隔离环境里。

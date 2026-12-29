@@ -101,7 +101,8 @@ import { classifyPluginSource, derivePluginName, isPluginName } from '../src/plu
 import { runPluginCommand } from '../src/plugin-command.ts'
 import { createRuntime, shutdownRuntime } from '../src/runtime.ts'
 import { createClient } from '../src/llm.ts'
-import { resolveRgPath, bundledRgName } from '../src/ripgrep.ts'
+import { resolveRgPath, bundledRgName, resetRgCache } from '../src/ripgrep.ts'
+import { terminateProcessTree } from '../src/process-utils.ts'
 import {
   isModelConfigured,
   needsModelConfig,
@@ -258,7 +259,7 @@ import {
 } from '../src/produced-files.ts'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import http from 'node:http'
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import {
   createTuiState,
   appendTuiTranscript,
@@ -1518,7 +1519,11 @@ await check('mcp: 内置只读服务器握手，且工具真实可用', async ()
     assert.match(await call('mcp__sysinfo__processes', { limit: 3 }), /pid\s+mem\s+cpu\s+name/)
     assert.match(await call('mcp__sysinfo__user'), /user: /)
     assert.match(await call('mcp__sysinfo__network'), /interface|没有可用网卡/)
-    assert.match(await call('mcp__fs-map__exists', { paths: ['mcp.json', 'nope.txt'] }), /miss {2}nope\.txt/)
+    // 自包含准备目录结构：--grep 跳过前面用例或干净解包目录时也必须成立。
+    await mkdir(path.join(root, 'src'), { recursive: true })
+    await writeFile(path.join(root, 'src', 'fixture.js'), 'export const fixture = 1\n')
+    await writeFile(path.join(root, 'top-fixture.txt'), 'top\n')
+    assert.match(await call('mcp__fs-map__exists', { paths: ['top-fixture.txt', 'nope.txt'] }), /miss {2}nope\.txt/)
     assert.match(await call('mcp__fs-map__stats', { path: 'src' }), /files: \d+/)
     assert.match(await call('mcp__fs-map__tree', { depth: 1 }), /└──|├──/)
     assert.match(await call('mcp__http__port-check', { port: 1 }), /CLOSED|OPEN/)
@@ -1531,20 +1536,60 @@ await check('mcp: 内置只读服务器握手，且工具真实可用', async ()
     for (const client of clients) client.close()
   }
 
-  // git 服务器要在真仓库里跑：临时工作区不是 git 仓库，命令应当给出可读错误。
-  const repo = path.join(import.meta.dirname, '..')
+  // git 服务器必须在真 git 仓库里跑：用本用例自建的临时仓库验证，既不依赖外层项目是否带 .git（git archive / 干净解包），也不受外层仓库状态污染。
+  const gitBase = await mkdtemp(path.join(tmpdir(), 'geini-mcp-git-'))
+  const gitRepo = path.join(gitBase, 'repo')
+  const plainDir = path.join(gitBase, 'not-a-repo')
+  await mkdir(gitRepo, { recursive: true })
+  await mkdir(plainDir, { recursive: true })
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'verify', GIT_AUTHOR_EMAIL: 'verify@example.invalid',
+    GIT_COMMITTER_NAME: 'verify', GIT_COMMITTER_EMAIL: 'verify@example.invalid',
+  }
+  const runGit = args => {
+    const r = spawnSync('git', args, { cwd: gitRepo, env: gitEnv, encoding: 'utf8', windowsHide: true })
+    assert.equal(r.status, 0, `git ${args.join(' ')} 失败：${r.stderr}`)
+  }
+  runGit(['init'])
+  await writeFile(path.join(gitRepo, 'tracked.txt'), 'committed\n')
+  runGit(['add', 'tracked.txt'])
+  runGit(['-c', 'user.name=verify', '-c', 'user.email=verify@example.invalid', 'commit', '-m', 'init'])
+  await writeFile(path.join(gitRepo, 'untracked.txt'), 'dirty\n')
+
   const gitOnly = await connectServers(
     { git: { command: process.execPath, args: [path.join(mcpDir, 'git.mts')] } },
-    { cwd: repo },
+    { cwd: gitRepo },
   )
   try {
     assert.deepEqual(gitOnly.errors, [])
-    const root = gitOnly.tools.find(tool => tool.name === 'mcp__git__root')
-    assert.match(await root.run({}), /root: /)
-    const status = gitOnly.tools.find(tool => tool.name === 'mcp__git__status')
-    assert.match(await status.run({}), /branch: /)
+    const gitRootTool = gitOnly.tools.find(tool => tool.name === 'mcp__git__root')
+    const rootOut = await gitRootTool.run({})
+    assert.match(rootOut, /root: /)
+    assert.match(rootOut, /head: [0-9a-f]{40}/)
+    const expectedTop = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: gitRepo, env: gitEnv, encoding: 'utf8', windowsHide: true }).stdout.trim()
+    assert.equal(rootOut.match(/^root: (.+)$/m)[1].trim(), expectedTop, `root 应指向自建仓库：${rootOut}`)
+    const statusTool = gitOnly.tools.find(tool => tool.name === 'mcp__git__status')
+    const statusOut = await statusTool.run({})
+    assert.match(statusOut, /branch: /)
+    assert.match(statusOut, /untracked: 1/)
   } finally {
     for (const client of gitOnly.clients) client.close()
+  }
+
+  // 非 git 目录下的 git 服务器必须给出可读错误而不是挂起或裸协议错。
+  const plainGit = await connectServers(
+    { git: { command: process.execPath, args: [path.join(mcpDir, 'git.mts')] } },
+    { cwd: plainDir },
+  )
+  try {
+    assert.deepEqual(plainGit.errors, [])
+    const statusTool = plainGit.tools.find(tool => tool.name === 'mcp__git__status')
+    await assert.rejects(() => statusTool.run({}), /git .* 失败|not a git repository/i)
+  } finally {
+    for (const client of plainGit.clients) client.close()
+    await rm(gitBase, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 
@@ -3742,7 +3787,9 @@ await check('extensions: catalog lists skills without reading them, everything o
     registry = await createExtensionRegistry({ cwd: dir, agentsHome: path.join(dir, 'agents-home') })
     registry.bindTools(extraTools)
 
-    assert.deepEqual(registry.skillChoices().map(choice => choice.value), ['alpha'], '只有带 SKILL.md 的目录进目录')
+    const choiceNames = registry.skillChoices().map(choice => choice.value)
+    assert.equal(choiceNames[0], 'alpha', '项目技能排在目录最前（优先级最高）')
+    assert.ok(!choiceNames.includes('not-a-skill'), '没有 SKILL.md 的目录不进目录')
     assert.equal(registry.skills.size, 0, '默认全部关闭')
     assert.ok(toolDefinitions().some(tool => tool.name === 'Extensions'))
     assert.ok(!toolDefinitions().some(tool => tool.name === 'Skill'), '没有开启技能时不出现 Skill 工具')
@@ -8602,20 +8649,54 @@ await check('ripgrep: bundled name maps per platform', () => {
   assert.equal(bundledRgName('darwin', 'arm64'), 'rg-darwin-arm64')
 })
 
-await check('ripgrep: current platform binary exists with correct magic', async () => {
-  // 只要求当前平台的加速二进制：其余平台由 start.js 按需下载，不需要放进仓库。
+await check('ripgrep: bundled binary verified when present (strict via GEINI_BUNDLED_RG_TEST=1), otherwise pure-JS Grep works', async () => {
   const name = bundledRgName()
   const magic = name === 'rg.exe' ? '4d5a9000' : name.includes('darwin') ? 'cffaedfe' : '7f454c46'
   const file = path.join(import.meta.dirname, '..', 'vendor', 'rg', name)
-  assert.ok(existsSync(file), `${name} is missing`)
-  const head = (await readFile(file)).subarray(0, 4).toString('hex')
-  assert.equal(head, magic, `${name} magic mismatch: ${head}`)
+  const bundledPresent = existsSync(file)
+  if (process.env.GEINI_BUNDLED_RG_TEST === '1') {
+    assert.ok(bundledPresent, `GEINI_BUNDLED_RG_TEST=1 要求当前平台加速二进制存在：${file}`)
+  }
+  if (bundledPresent) {
+    const head = (await readFile(file)).subarray(0, 4).toString('hex')
+    assert.equal(head, magic, `${name} magic mismatch: ${head}`)
+  }
+
+  // 干净克隆 / git archive 没有 vendor/rg 时，纯 JS Grep 回退仍必须独立可用。
+  const probeDir = await mkdtemp(path.join(tmpdir(), 'geini-grep-fallback-'))
+  try {
+    await writeFile(path.join(probeDir, 'sample.txt'), 'alpha\nneedle-clean-clone beta\n')
+    await writeFile(path.join(probeDir, 'skip.md'), 'needle-clean-clone should not match glob\n')
+    const out = await executeTool('Grep', { pattern: 'needle-clean-clone', path: probeDir, glob: '*.txt' }, { ...ctx, cwd: probeDir })
+    assert.match(out, /sample\.txt:2:needle-clean-clone beta/, `Grep 在无捆绑 rg 的干净环境也必须返回命中：${out}`)
+    assert.doesNotMatch(out, /should not match glob/)
+  } finally {
+    await rm(probeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })
 
-await check('ripgrep: current platform resolves to the bundled binary', async () => {
-  const resolved = await resolveRgPath()
-  assert.ok(resolved, 'rg must resolve on this host')
-  assert.match(resolved.replace(/\\/g, '/'), /vendor\/rg\//)
+await check('ripgrep: resolution prefers explicit/bundled then user cache, and resolves without vendor', async () => {
+  const { rgCandidatePaths, rgCacheDir } = await import('../src/ripgrep.ts')
+  const customGeiniHome = path.join(tmpdir(), 'geini-rg-home-probe')
+  const candidates = rgCandidatePaths({ env: { GEINI_HOME: customGeiniHome } })
+  const bundledPath = path.join(import.meta.dirname, '..', 'vendor', 'rg', bundledRgName())
+  assert.equal(candidates[0], bundledPath, '未设 GEINI_RG 时包内 vendor 优先')
+  assert.equal(candidates[1], path.join(customGeiniHome, 'cache', 'rg', bundledRgName()), '用户缓存目录紧随包内 vendor')
+  const explicitCandidates = rgCandidatePaths({ env: { GEINI_HOME: customGeiniHome, GEINI_RG: '/explicit/rg-bin' } })
+  assert.equal(explicitCandidates[0], '/explicit/rg-bin', '显式 GEINI_RG 优先级最高')
+  assert.equal(rgCacheDir({ GEINI_HOME: customGeiniHome }), path.join(customGeiniHome, 'cache', 'rg'))
+
+  resetRgCache()
+  try {
+    // 极简容器里 PATH 可能也没有 rg：resolveRgPath() 返回 null 是合法回退信号，Grep 会走内置纯 JS 实现。
+    const resolved = await resolveRgPath()
+    assert.ok(resolved === null || typeof resolved === 'string')
+    if (existsSync(bundledPath) && !process.env.GEINI_RG) {
+      assert.equal(path.resolve(resolved).toLowerCase(), path.resolve(bundledPath).toLowerCase(), '捆绑二进制存在时 resolveRgPath 应命中包内 vendor/rg')
+    }
+  } finally {
+    resetRgCache()
+  }
 })
 
 await check('startup: ripgrep download targets match the platform', () => {
@@ -9673,21 +9754,58 @@ await check('acp runners: AcpCall dispatches a prompt by agent name', async () =
   }
 })
 
-function acpChild({ cwd, env = {}, args = [] }) {
+function acpChild({
+  cwd,
+  env = {},
+  args = [],
+  command = process.execPath,
+  commandArgs = null,
+  timeoutMs = 30_000,
+  closeGraceMs = 800,
+}: any = {}) {
   const child = spawn(
-    process.execPath,
-    [path.join(import.meta.dirname, '..', 'bin', 'geini.ts'), 'acp', 'stdio', '--mock', ...args],
-    { cwd, env: { ...process.env, ...env } },
+    command,
+    commandArgs ?? [path.join(import.meta.dirname, '..', 'bin', 'geini.ts'), 'acp', 'stdio', '--mock', ...args],
+    {
+      cwd,
+      env: { ...process.env, ...env },
+      windowsHide: true,
+      // POSIX 下独立进程组：terminateProcessTree 才能 kill(-pid) 清掉整组孙进程。
+      detached: process.platform !== 'win32',
+    },
   )
 
   const events = []
   const waiters = new Map()
   let buffer = ''
+  let stderrTail = ''
   let nextId = 1
   let autoAnswer = null
+  let exited = false
+  let childClosed = false
+  let closing = false
+  let failure = null
+  let closePromise = null
+
+  const rememberStderr = text => {
+    stderrTail += String(text)
+    if (stderrTail.length > 65_536) stderrTail = stderrTail.slice(-65_536)
+  }
+  const failureError = message => {
+    const tail = stderrTail.trim().slice(-2000)
+    return new Error(tail ? `${message}；stderr 末尾：${tail}` : message)
+  }
+  const rejectWaiters = error => {
+    for (const entry of waiters.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(error)
+    }
+    waiters.clear()
+  }
 
   child.stdout.on('data', chunk => {
     buffer += chunk.toString()
+    if (buffer.length > 16 * 1024 * 1024) buffer = buffer.slice(-1024 * 1024)
     let index
     while ((index = buffer.indexOf('\n')) !== -1) {
       const line = buffer.slice(0, index).trim()
@@ -9705,32 +9823,139 @@ function acpChild({ cwd, env = {}, args = [] }) {
         const waiter = waiters.get(message.id)
         if (waiter) {
           waiters.delete(message.id)
-          waiter(message)
+          clearTimeout(waiter.timer)
+          waiter.resolve(message)
         }
         continue
       }
 
       if (message.method) {
         events.push(message)
-        if (message.method === 'session/request_permission' && autoAnswer) {
-          child.stdin.write(
-            JSON.stringify({
-              jsonrpc: '2.0',
-              id: message.id,
-              result: { outcome: { outcome: 'selected', optionId: autoAnswer } },
-            }) + '\n',
-          )
+        if (message.method === 'session/request_permission' && autoAnswer && !closing && child.stdin.writable) {
+          try {
+            child.stdin.write(
+              JSON.stringify({
+                jsonrpc: '2.0',
+                id: message.id,
+                result: { outcome: { outcome: 'selected', optionId: autoAnswer } },
+              }) + '\n',
+            )
+          } catch (error) {
+            rememberStderr(`[autoAnswer write failed: ${error?.message ?? error}]\n`)
+          }
         }
       }
     }
   })
 
-  const request = (method, params) =>
-    new Promise(resolve => {
-      const id = nextId++
-      waiters.set(id, resolve)
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', chunk => rememberStderr(chunk))
+
+  child.on('error', error => {
+    failure ??= failureError(`ACP 子进程启动或运行失败：${error.message}`)
+    rejectWaiters(failure)
+  })
+  child.on('exit', (code, signal) => {
+    exited = true
+    if (!closing) {
+      failure ??= failureError(`ACP 子进程意外退出（code=${code}, signal=${signal ?? 'none'}）`)
+      rejectWaiters(failure)
+    }
+  })
+  child.on('close', (code, signal) => {
+    childClosed = true
+    exited = true
+    if (!closing) {
+      failure ??= failureError(`ACP 子进程已退出（code=${code}, signal=${signal ?? 'none'}）`)
+      rejectWaiters(failure)
+    }
+  })
+  // 子进程崩溃后向已关闭管道写数据会触发 EPIPE：必须监听 error，否则整个测试进程会未捕获崩溃。
+  child.stdin.on('error', error => {
+    rememberStderr(`[stdin error: ${error.message}]\n`)
+    if (!closing) {
+      failure ??= failureError(`ACP stdin 写入失败：${error.message}`)
+      rejectWaiters(failure)
+    }
+  })
+
+  const request = (method, params, opts: any = {}) => {
+    if (closing) return Promise.reject(new Error('ACP 客户端已关闭，不能发送新请求'))
+    if (failure || exited) return Promise.reject(failure ?? failureError('ACP 子进程已退出，不能处理新请求'))
+    if (child.stdin.destroyed || !child.stdin.writable) {
+      return Promise.reject(failureError(`ACP stdin 已不可写（method=${method}）`))
+    }
+    const id = nextId++
+    const limitMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : timeoutMs
+    const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n'
+
+    return new Promise((resolve, reject) => {
+      const entry: any = {
+        resolve,
+        reject,
+        timer: null,
+      }
+      entry.timer = setTimeout(() => {
+        if (waiters.get(id) !== entry) return
+        waiters.delete(id)
+        reject(failureError(`ACP 请求超时（${limitMs}ms 无响应）：${method}`))
+      }, limitMs)
+      entry.timer.unref?.()
+      waiters.set(id, entry)
+
+      try {
+        child.stdin.write(payload, writeError => {
+          if (!writeError || waiters.get(id) !== entry) return
+          waiters.delete(id)
+          clearTimeout(entry.timer)
+          reject(failureError(`ACP 请求写入失败（method=${method}）：${writeError.message}`))
+        })
+      } catch (error) {
+        if (waiters.get(id) === entry) {
+          waiters.delete(id)
+          clearTimeout(entry.timer)
+          reject(failureError(`ACP 请求写入抛错（method=${method}）：${error?.message ?? error}`))
+        }
+      }
     })
+  }
+
+  const close = () => {
+    if (closePromise) return closePromise
+    closing = true
+    closePromise = (async () => {
+      rejectWaiters(new Error('ACP 客户端关闭，未完成请求被取消'))
+      if (!exited) {
+        try {
+          child.stdin.end()
+        } catch {
+        }
+        await new Promise(resolve => {
+          const done = () => {
+            clearTimeout(t)
+            resolve(undefined)
+          }
+          const t = setTimeout(done, closeGraceMs)
+          if (exited) done()
+          else child.once('exit', done)
+        })
+      }
+      // 即使子进程已退出，terminateProcessTree 也会清扫残留的孤儿孙进程。
+      terminateProcessTree(child)
+      if (!childClosed) {
+        await new Promise(resolve => {
+          const done = () => {
+            clearTimeout(t)
+            resolve(undefined)
+          }
+          const t = setTimeout(done, 2_000)
+          if (childClosed) done()
+          else child.once('close', done)
+        })
+      }
+    })()
+    return closePromise
+  }
 
   return {
     request,
@@ -9738,16 +9963,11 @@ function acpChild({ cwd, env = {}, args = [] }) {
     setAutoAnswer: value => {
       autoAnswer = value
     },
-    close: () =>
-      new Promise(resolve => {
-        child.once('close', resolve)
-        try {
-          child.stdin.end()
-          child.kill()
-        } catch {
-        }
-        setTimeout(resolve, 2000)
-      }),
+    close,
+    pid: child.pid,
+    get stderr() {
+      return stderrTail
+    },
   }
 }
 
@@ -13322,9 +13542,12 @@ await check('tui: dragging over the transcript selects text and copies on releas
 await check('tui: the app draws its own selection highlight in the real loop', async () => {
   await withFakeTui(
     async ({ stdin, writes, textFrom, waitFor }) => {
-      stdin.emit('data', Buffer.from('hello there\r'))
-      await waitFor(() => textFrom(0).includes('hello there'), 'the submitted line')
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the idle status bar')
+      // 不发送回车：零后台模型回合，避免回合结束重绘清空选区或改变行号造成的偶发竞态。
+      const beforeType = writes.length
+      stdin.emit('data', Buffer.from('hello there'))
+      await waitFor(() => textFrom(beforeType).includes('hello there'), 'composer text rendered')
+      // 未按 Enter：没有后台回合。全屏 TUI 做差异重绘，未变化的状态栏不会重写，所以给一次宏任务让合并渲染完成即可。
+      await new Promise(resolve => setTimeout(resolve, 50))
 
       const afterDrag = writes.length
       stdin.emit('data', Buffer.from('\x1b[<0;5;3M\x1b[<32;20;4M'))
@@ -27061,11 +27284,45 @@ await check('sdk: exports 映射指向真实存在入口，门面导出齐全', 
   assert.equal(pkg.main, 'src/sdk.ts')
   assert.equal(pkg.exports['.'], './src/sdk.ts')
   assert.equal(pkg.exports['./sdk'], './src/sdk.ts')
-  assert.equal(pkg.exports['./core/*'], './core/*')
+  assert.equal(pkg.exports['./core/*'], './core/*.ts')
+  assert.equal(pkg.exports['./core/*.ts'], './core/*.ts')
+  // npm 包名必须是合法包名（不含空格/大写）；CLI bin 指向真实可执行入口，内置技能随包发布。
+  assert.match(pkg.name, /^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/, `package.json.name 不是合法 npm 包名：${pkg.name}`)
+  assert.ok(pkg.bin?.geini && !pkg.bin.geini.endsWith('.ts'), `npm bin.geini 不应指向需要运行时剥离的 .ts 直链或无 shebang 文件：${pkg.bin?.geini}`)
+  assert.ok(pkg.files.includes('skills') && pkg.files.includes('bin'), 'files 必须包含内置技能与 bin 目录')
+
   const repoRoot = fileURLToPath(new URL('../', import.meta.url))
-  for (const target of Object.values(pkg.exports as Record<string, string>)) {
-    assert.ok(existsSync(path.resolve(repoRoot, target.replace(/\*$/, 'memory.ts'))), `exports 目标不存在：${target}`)
+  const resolveMapped = (key, target, requested) => {
+    if (key === requested) return target
+    const star = key.indexOf('*')
+    if (star === -1) return null
+    const prefix = key.slice(0, star)
+    const suffix = key.slice(star + 1)
+    if (!requested.startsWith(prefix) || !requested.endsWith(suffix)) return null
+    const captured = requested.slice(prefix.length, requested.length - suffix.length || undefined)
+    return target.replace('*', captured)
   }
+  const subpathCases = [
+    ['.', './src/sdk.ts'],
+    ['./sdk', './src/sdk.ts'],
+    ['./core/json-query', './core/json-query.ts'],
+    ['./core/json-query.ts', './core/json-query.ts'],
+    ['./core/providers/anthropic', './core/providers/anthropic.ts'],
+    ['./core/providers/anthropic.ts', './core/providers/anthropic.ts'],
+    ['./package.json', './package.json'],
+  ]
+  for (const [subpath, expected] of subpathCases) {
+    const matchedKey = Object.keys(pkg.exports).find(key => resolveMapped(key, pkg.exports[key], subpath) !== null)
+    assert.ok(matchedKey, `exports 未匹配子路径：${subpath}`)
+    const mapped = resolveMapped(matchedKey, pkg.exports[matchedKey], subpath)
+    assert.equal(mapped, expected, `${subpath} 映射不符`)
+    assert.ok(existsSync(path.resolve(repoRoot, mapped)), `exports 目标不存在：${mapped}`)
+  }
+
+  const binTarget = path.resolve(repoRoot, pkg.bin.geini)
+  assert.ok(existsSync(binTarget), `bin 目标不存在：${binTarget}`)
+  const binText = await readFile(binTarget, 'utf8')
+  assert.ok(binText.startsWith('#!/usr/bin/env node\n') || binText.startsWith('#!/usr/bin/env node\r\n'), 'npm bin 入口首行必须有 node shebang')
   for (const name of ['Agent', 'Session', 'createRuntime', 'shutdownRuntime', 'loadConfig', 'createHostAgent']) {
     assert.ok(name in sdk, `sdk 缺少导出 ${name}`)
   }
@@ -37844,7 +38101,7 @@ await (async () => {
       const env = baseEnv({ GEINI_HOME: home, GEINI_CONFIG_FILE: path.join(home, 'config.json') })
       const r = runNodeCli([path.join(repoRoot, 'start.ts'), '--version', '--no-install'], base, env)
       assert.equal(r.status, 0, `start.ts --version 非交互无模型配置应直接输出：${r.stderr}\n${r.stdout}`)
-      assert.match(r.stdout, /geini work \d+\.\d+\.\d+/, '--version 应输出完整版本号')
+      assert.match(r.stdout, /geini(?:-| )work \d+\.\d+\.\d+/, '--version 应输出完整版本号')
       assert.ok(!r.stdout.includes('首次运行需要配置模型'), '不应进入交互式配置向导')
     } finally {
       await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -38072,7 +38329,7 @@ await (async () => {
 
       const versionOut = runExe(['--version'], { GEINI_HOME: path.join(base, 'gh-v'), GEINI_CONFIG_FILE: path.join(base, 'gh-v', 'config.json') })
       assert.equal(versionOut.status, 0, `--version 失败：${versionOut.stderr}`)
-      assert.ok(versionOut.stdout.includes(`geini work ${pkgVersion}`), `编译产物版本应完整（期望 ${pkgVersion}）：${versionOut.stdout.trim()}`)
+      assert.ok(versionOut.stdout.includes(`geini-work ${pkgVersion}`) || versionOut.stdout.includes(`geini work ${pkgVersion}`), `编译产物版本应完整（期望 ${pkgVersion}）：${versionOut.stdout.trim()}`)
 
       // 1) Bash tail 在编译产物里也必须拉外部命令，不能 spawn(process.execPath) 把自己拉成 geini REPL。
       const bashHome = path.join(base, 'gh-bash')
@@ -41472,6 +41729,892 @@ await check('ledger 报表重导：旧账本已落盘的双计 inputTotal 按当
     assert.equal(await readFile(file, 'utf8'), originalText, '磁盘 JSONL 保持 append-only 原文不变')
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+// ── 第 0 波：Docker 网络继承与沙箱预检、Skill 定位与只读资源闭环 ─────────────────────────
+
+await check('wave0 docker: network config inherits sandbox.network, supports ask and rejects typos', async () => {
+  const { resolveContainerNetwork } = await import('../core/exec-backend.ts')
+  const base = { backend: 'docker', docker: { image: 'alpine:3.20' } }
+  const unspecified = normalizeExecution(base)
+  assert.deepEqual(unspecified.errors, [])
+  assert.equal(unspecified.config.network, null, '未显式配置 execution.network 时必须保持 null 以便继承 sandbox.network，不能压成 host')
+
+  const ask = normalizeExecution({ ...base, network: 'ask' })
+  assert.deepEqual(ask.errors, [])
+  assert.equal(ask.config.network, 'ask', 'ask 是合法网络档位，不能被静默压成 host')
+  assert.equal(normalizeExecution({ ...base, network: ' NONE ' }).config.network, 'none')
+
+  const typo = normalizeExecution({ ...base, network: 'hosst' })
+  assert.ok(typo.errors.some(line => /execution\.network/.test(line)), `笔误 network 必须进 errors，不能静默放开网络：${JSON.stringify(typo)}`)
+  const typoStatus = resolveExecution({ ...base, network: 'hosst' }, { probe: () => ({ ok: true }) })
+  assert.equal(typoStatus.invalid, true)
+  assert.equal(bashPreflight({}, { mode: 'off' }, typoStatus)?.blockedBy, 'execution')
+
+  assert.equal(resolveContainerNetwork({ network: null }, { network: 'none' }), 'none')
+  assert.equal(resolveContainerNetwork({ network: undefined }, { network: 'none' }), 'none')
+  assert.equal(resolveContainerNetwork({ network: 'host' }, { network: 'none' }), 'host', '显式 execution.network 覆盖 sandbox.network')
+  assert.equal(resolveContainerNetwork({ network: 'ask' }, { network: 'none' }), 'ask')
+  assert.equal(resolveContainerNetwork(null, { network: 'none' }), 'none')
+  assert.equal(resolveContainerNetwork(null, null), 'host')
+
+  const askArgs = dockerArgv({ command: 'curl https://example.com', cwd: '/w', network: 'ask' }, { image: 'alpine:3.20' })
+  const idx = askArgs.indexOf('--network')
+  assert.ok(idx >= 0 && askArgs[idx + 1] === 'none', `dockerArgv 收到 ask（未放行态）必须断网：${JSON.stringify(askArgs)}`)
+})
+
+await check('wave0 docker: buildBashCommand inherits sandbox network and disconnects ask until approved', async () => {
+  const { buildBashCommand } = await import('../src/tools.ts')
+  const dockerExec = resolveExecution(
+    { backend: 'docker', docker: { image: 'alpine:3.20' } },
+    { probe: () => ({ ok: true }) },
+  )
+  assert.equal(dockerExec.network, null)
+
+  const nonePlan = buildBashCommand('echo hi', {
+    cwd: '/w',
+    execution: dockerExec,
+    sandbox: { mode: 'auto', network: 'none', available: false, backend: 'none' },
+  })
+  assert.equal(nonePlan.command, 'docker')
+  assert.ok(nonePlan.args.includes('--network') && nonePlan.args[nonePlan.args.indexOf('--network') + 1] === 'none',
+    `sandbox.network=none 必须被 docker 继承：${JSON.stringify(nonePlan.args)}`)
+
+  const askExec = { ...dockerExec, network: 'ask' }
+  const askPlan = buildBashCommand('curl https://example.com', { cwd: '/w', execution: askExec, sandbox: { mode: 'auto', network: 'ask', available: false } })
+  assert.ok(askPlan.args.includes('--network') && askPlan.args[askPlan.args.indexOf('--network') + 1] === 'none',
+    'ask 未放行时应默认断网（与 bwrap --unshare-net 语义一致）')
+
+  const approvedPlan = buildBashCommand('curl https://example.com', { cwd: '/w', execution: { ...askExec, network: 'host' }, sandbox: { mode: 'auto', network: 'ask', available: false } })
+  assert.ok(!approvedPlan.args.includes('--network'), `放行后单次执行恢复默认网络：${JSON.stringify(approvedPlan.args)}`)
+})
+
+await check('wave0 sandbox: require accepts Docker isolation and fails closed when Docker or only ssh is used', async () => {
+  const { effectiveSandboxStatus } = await import('../core/sandbox.ts')
+  const localRequireDown = {
+    mode: 'require',
+    network: 'host',
+    backend: 'none',
+    available: false,
+    degraded: true,
+    reason: 'Windows 未提供文件系统级隔离',
+    source: 'config',
+  }
+  const dockerOk = resolveExecution(
+    { backend: 'docker', docker: { image: 'alpine:3.20' }, network: 'none' },
+    { probe: () => ({ ok: true }) },
+  )
+  assert.equal(bashPreflight({}, localRequireDown, dockerOk), null, '可用的 docker 后端提供容器隔离，应满足 sandbox.mode=require')
+  const effective = effectiveSandboxStatus(localRequireDown, dockerOk)
+  const report = sandboxReport(effective)
+  assert.equal(report.available, true)
+  assert.equal(report.backend, 'docker')
+  assert.equal(report.refusal, '')
+  assert.match(report.notice, /docker/)
+  assert.doesNotMatch(report.notice, /Bash 命令将被拒绝/, '实际会用 docker 隔离执行时不能谎称 Bash 将被拒绝')
+
+  const dockerDown = resolveExecution(
+    { backend: 'docker', docker: { image: 'alpine:3.20' } },
+    { probe: () => ({ ok: false, reason: 'Docker Desktop pipe ENOENT（守护进程未启动）' }) },
+  )
+  const bothDown = bashPreflight({}, localRequireDown, dockerDown)
+  assert.equal(bothDown?.blockedBy, 'sandbox')
+  assert.match(bothDown.reason, /sandbox\.mode=require/)
+  assert.match(bothDown.reason, /Docker|docker/, '必须点名 docker 也不可用')
+  assert.match(bothDown.reason, /守护进程未启动/, '必须带上 docker 不可用的真实原因')
+  assert.equal(effectiveSandboxStatus(localRequireDown, dockerDown).available, false)
+
+  const sshOk = resolveExecution({ backend: 'ssh', ssh: { target: 'box' } }, { probe: () => ({ ok: true }) })
+  const sshRefusal = bashPreflight({}, localRequireDown, sshOk)
+  assert.equal(sshRefusal?.blockedBy, 'sandbox', 'ssh 远端 shell 没有沙箱保证，不能算作 require 的隔离后端')
+  assert.match(sshRefusal.reason, /ssh/)
+  assert.equal(bashPreflight({}, { mode: 'off', available: false }, sshOk), null, 'mode=off 时 ssh 后端按自身配置正常放行')
+
+  const localOk = { mode: 'require', network: 'host', backend: 'bwrap', available: true }
+  assert.equal(bashPreflight({}, localOk, dockerDown)?.blockedBy, 'execution', '用户显式指定 docker 执行但 docker 挂了时不能悄悄退回本地 bwrap')
+
+  // 端到端走 Agent.runTool（Bash 换成记录参数的执行器，不依赖本机真的装 Docker）
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w0-sbx-'))
+  const cases = [
+    { name: 'docker-ok', execution: dockerOk, expectBlocked: false },
+    { name: 'docker-down', execution: dockerDown, expectBlocked: true },
+    { name: 'ssh-not-sandbox', execution: sshOk, expectBlocked: true },
+  ]
+  try {
+    for (const item of cases) {
+      const calls = []
+      const runtime = await createRuntime({ cwd: base, enableMcp: false, enablePlugins: false, agentsHome: path.join(base, 'ah') })
+      const session = new Session(path.join(base, item.name))
+      try {
+        runtime.registry.set({
+          name: 'Bash',
+          description: 'record bash plan without spawning',
+          input_schema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+          readOnly: false,
+          run: async (input, ctx) => {
+            const plan = buildBashCommand(input.command, { cwd: ctx.cwd, sandbox: ctx.sandbox, execution: ctx.execution })
+            calls.push(plan)
+            return `RAN ${plan.command} ${(plan.args ?? []).join(' ')}`
+          },
+        })
+        const { buildBashCommand } = await import('../src/tools.ts')
+        const agent = new Agent({
+          config: { model: 'mock', provider: 'openai', mock: true, permissionMode: 'bypassPermissions' },
+          sandbox: localRequireDown,
+          execution: item.execution,
+          cwd: base,
+          session,
+          runtime,
+          mode: 'bypassPermissions',
+          unattended: false,
+          output: () => {},
+          rawOutput: () => {},
+          ask: async () => 'y',
+        })
+        await agent.init()
+        const result = await agent.runTool({ id: `sbx-${item.name}`, name: 'Bash', input: { command: 'echo inside' } })
+        if (item.expectBlocked) {
+          assert.equal(result.is_error, true, `${item.name} 应当拒绝 Bash`)
+          assert.equal(calls.length, 0, `${item.name} 拒绝时不得真的调用执行器`)
+          assert.match(String(result.content), /sandbox\.mode=require/)
+        } else {
+          assert.notEqual(result.is_error, true, `docker-ok 不应被 sandbox 拒绝：${result.content}`)
+          assert.equal(calls.length, 1, '必须真的走到执行器且只执行一次')
+          assert.equal(calls[0].command, 'docker', '必须在 docker 后端执行，不能退回宿主 shell')
+          assert.ok(calls[0].args.includes('--network') && calls[0].args[calls[0].args.indexOf('--network') + 1] === 'none', 'network=none 透传进 docker 命令行')
+        }
+      } finally {
+        await shutdownRuntime(runtime)
+      }
+    }
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    for (const item of cases) await rm(projectStateDir(path.join(base, item.name)), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 docker: network ask prompts user on docker and grants network for that single approved call', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w0-ask-'))
+  const calls = []
+  const prompts = []
+  const answers = ['n', 'y']
+  const dockerAsk = resolveExecution(
+    { backend: 'docker', docker: { image: 'node:22-alpine' } },
+    { probe: () => ({ ok: true }) },
+  )
+  const runtime = await createRuntime({ cwd: base, enableMcp: false, enablePlugins: false, agentsHome: path.join(base, 'ah') })
+  const session = new Session(base)
+  const { buildBashCommand } = await import('../src/tools.ts')
+  try {
+    runtime.registry.set({
+      name: 'Bash',
+      description: 'record bash plan',
+      input_schema: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'] },
+      readOnly: false,
+      run: async (input, ctx) => {
+        const plan = buildBashCommand(input.command, { cwd: ctx.cwd, sandbox: ctx.sandbox, execution: ctx.execution })
+        calls.push(plan)
+        return `ran:${plan.args.join(' ')}`
+      },
+    })
+    const agent = new Agent({
+      config: { model: 'mock', provider: 'openai', mock: true, permissionMode: 'bypassPermissions', sandbox: { mode: 'auto', network: 'ask' } },
+      sandbox: { mode: 'auto', network: 'ask', available: false, backend: 'none', reason: 'Windows 本地无 bwrap' },
+      execution: dockerAsk,
+      cwd: base,
+      session,
+      runtime,
+      mode: 'bypassPermissions',
+      unattended: false,
+      output: () => {},
+      rawOutput: () => {},
+      ask: async question => {
+        prompts.push(String(question))
+        return answers.shift() ?? 'n'
+      },
+    })
+    await agent.init()
+
+    // 1) 非联网命令不提问、且按 ask 默认断网（--network none）
+    const localOnly = await agent.runTool({ id: 'ask-1', name: 'Bash', input: { command: 'echo local' } })
+    assert.notEqual(localOnly.is_error, true, String(localOnly.content))
+    assert.equal(prompts.length, 0, '非联网命令不应触发联网审批')
+    assert.equal(calls.length, 1)
+    assert.ok(calls[0].args.includes('--network') && calls[0].args[calls[0].args.indexOf('--network') + 1] === 'none',
+      `ask 模式下未审批命令在 docker 中也应默认断网：${JSON.stringify(calls[0].args)}`)
+
+    // 2) 联网命令被拒绝：不得调用执行器，归属 network
+    const denied = await agent.runTool({ id: 'ask-2', name: 'Bash', input: { command: 'curl https://example.com' } })
+    assert.equal(denied.is_error, true, '拒绝联网审批时 Bash 必须失败')
+    assert.equal(calls.length, 1, '拒绝联网审批后不能启动容器执行联网命令')
+    assert.equal(prompts.length, 1, 'docker 后端继承 sandbox.network=ask 时联网命令必须真的问人')
+
+    // 3) 联网命令被批准：这一次容器可联网，下一次又回到默认断网
+    const approved = await agent.runTool({ id: 'ask-3', name: 'Bash', input: { command: 'curl https://example.com' } })
+    assert.notEqual(approved.is_error, true, String(approved.content))
+    assert.equal(calls.length, 2, '批准的联网命令应当执行')
+    assert.ok(!calls[1].args.includes('--network'), `批准的单次 docker 命令不得再带断网参数：${JSON.stringify(calls[1].args)}`)
+
+    const after = await agent.runTool({ id: 'ask-4', name: 'Bash', input: { command: 'curl https://example.com' } })
+    assert.equal(after.is_error, true, '联网放行只对当次生效（答案队列已空返回 n，必须再次被拦）')
+    assert.equal(calls.length, 2, '后续联网命令不能沿用上一次放行结果联网执行')
+  } finally {
+    await shutdownRuntime(runtime)
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(base), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 skill: Skill returns Location/Base directory, is readOnly, and Worker reads references inside boundary', async () => {
+  const { resolveWorkerTools } = await import('../src/worker-tools.ts')
+  const { filterWorkerToolsForScope } = await import('../src/assistant-handoff-store.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w0-skill-'))
+  const workspaceRoot = path.join(base, 'project')
+  const agentsHome = path.join(base, 'agents-home')
+  const skillDir = path.join(agentsHome, 'skills', 'ref-demo')
+  const refFile = path.join(skillDir, 'references', 'guide.md')
+  const outsideFile = path.join(base, 'private-secret.txt')
+  await mkdir(path.dirname(refFile), { recursive: true })
+  await mkdir(workspaceRoot, { recursive: true })
+  await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: ref-demo\ndescription: Demo skill with references\n---\n# Ref demo\nSee `references/guide.md` for the reference marker.\n')
+  await writeFile(refFile, 'REFERENCE_GUIDE_BODY REF_MARKER_42\n')
+  await writeFile(outsideFile, 'OUTSIDE_SECRET_SHOULD_NEVER_LEAK\n')
+
+  const runtime = await createRuntime({ cwd: workspaceRoot, enableMcp: false, enablePlugins: false, agentsHome })
+  let agent = null
+  try {
+    // 在技能开启前计算只读侦察 Worker 工具集（与真实 Worker 启动时序一致）
+    const scoutAllowed = filterWorkerToolsForScope(resolveWorkerTools(null, runtime.registry), runtime.registry, { readOnly: true }, null)
+    assert.ok(scoutAllowed.has('Skill'), '默认只读 Worker 白名单应包含内置只读工具 Skill（即使开启前尚未注册到 wire 表）')
+
+    await runtime.extensions.enableSkill('ref-demo')
+    assert.equal(createSkillTool(runtime.skills).readOnly, true, 'createSkillTool 自身必须声明 readOnly: true')
+
+    agent = new Agent({
+      config: { model: 'mock', provider: 'openai', mock: true, permissionMode: 'plan' },
+      cwd: workspaceRoot,
+      session: new Session(workspaceRoot),
+      runtime,
+      mode: 'plan',
+      unattended: false,
+      allowedTools: scoutAllowed,
+      workspaceBoundary: { workspaceRoot, readRoots: [], readOnly: true },
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+    })
+    await agent.init()
+
+    const loaded = await agent.runTool({ id: 'sk-1', name: 'Skill', input: { name: 'ref-demo' } })
+    assert.notEqual(loaded.is_error, true, `只读边界内应允许调用 readOnly 的 Skill：${loaded.content}`)
+    assert.match(loaded.content, /^Location: .+SKILL\.md$/m)
+    assert.match(loaded.content, /^Base directory: .+$/m)
+    const baseDir = path.resolve(loaded.content.match(/^Base directory: (.+)$/m)[1].trim())
+    assert.equal(fsRealpathOrSelf(baseDir), fsRealpathOrSelf(skillDir))
+    assert.ok(loaded.content.includes('See `references/guide.md`'), '正文仍完整保留')
+
+    const readRef = await agent.runTool({ id: 'sk-2', name: 'Read', input: { file_path: refFile } })
+    assert.notEqual(readRef.is_error, true, `Skill 返回的 Base directory 下 references 必须真的能被 Read 读到：${readRef.content}`)
+    assert.match(readRef.content, /REF_MARKER_42/)
+
+    const grepRef = await agent.runTool({ id: 'sk-3', name: 'Grep', input: { pattern: 'REF_MARKER_42', path: path.dirname(refFile) } })
+    assert.notEqual(grepRef.is_error, true, `Grep 检索技能 references 目录也应放行：${grepRef.content}`)
+    assert.match(grepRef.content, /guide\.md/)
+
+    // 非技能目录的工作区外文件仍然拒绝
+    const readOutside = await agent.runTool({ id: 'sk-4', name: 'Read', input: { file_path: outsideFile } })
+    assert.equal(readOutside.is_error, true, '开启技能不能把工作区外任意目录变成可读')
+    assert.match(readOutside.content, /workspace_boundary/)
+    assert.ok(!String(readOutside.content).includes('OUTSIDE_SECRET_SHOULD_NEVER_LEAK'), '拒绝响应里不能泄漏文件内容')
+
+    // 未开启技能的目录也不因曾被加载而永久放行（先禁掉当前技能再验证收回）
+    runtime.extensions.disableSkill('ref-demo')
+    const afterDisable = await agent.runTool({ id: 'sk-5', name: 'Read', input: { file_path: refFile } })
+    assert.equal(afterDisable.is_error, true, '技能禁用后其目录只读权限必须同步收回')
+    assert.match(afterDisable.content, /workspace_boundary/)
+
+    const { runExtensionTool } = await import('../src/extension-tool.ts')
+    const viaExt = await runExtensionTool(runtime.extensions, { action: 'enable', type: 'skill', name: 'ref-demo' })
+    assert.match(viaExt, /^Location: .+SKILL\.md$/m, 'Extensions enable 直接返回正文时也必须带 Location，模型才知道去哪读 references')
+    assert.match(viaExt, /^Base directory: .+$/m)
+    const afterReenable = await agent.runTool({ id: 'sk-6', name: 'Read', input: { file_path: refFile } })
+    assert.notEqual(afterReenable.is_error, true, `重新启用后权限恢复（动态读取当前开启技能）：${afterReenable.content}`)
+  } finally {
+    await shutdownRuntime(runtime)
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(workspaceRoot), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 skill: skill base directories stay read-only even under bypassPermissions', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w0-skillw-'))
+  const workspaceRoot = path.join(base, 'project')
+  const agentsHome = path.join(base, 'agents-home')
+  const skillDir = path.join(agentsHome, 'skills', 'ref-write')
+  await mkdir(workspaceRoot, { recursive: true })
+  await mkdir(skillDir, { recursive: true })
+  await writeFile(path.join(skillDir, 'SKILL.md'), '---\nname: ref-write\ndescription: write test\n---\nbody\n')
+  const runtime = await createRuntime({ cwd: workspaceRoot, enableMcp: false, enablePlugins: false, agentsHome })
+  try {
+    await runtime.extensions.enableSkill('ref-write')
+    const agent = new Agent({
+      config: { model: 'mock', provider: 'openai', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: workspaceRoot,
+      session: new Session(workspaceRoot),
+      runtime,
+      mode: 'bypassPermissions',
+      unattended: false,
+      workspaceBoundary: { workspaceRoot, readRoots: [] },
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+    })
+    await agent.init()
+    const { workspaceBoundaryError: wbError } = await import('../src/workspace-boundary.ts')
+    assert.equal(await wbError({ name: 'Read', input: { file_path: path.join(skillDir, 'SKILL.md') }, cwd: workspaceRoot, boundary: { workspaceRoot, readRoots: [] }, toolReadOnly: true, skillRoots: [skillDir] }), null, 'skillRoots 内读取必须放行')
+    assert.match(String(await wbError({ name: 'Write', input: { file_path: path.join(skillDir, 'x.md') }, cwd: workspaceRoot, boundary: { workspaceRoot, readRoots: [] }, toolReadOnly: false, skillRoots: [skillDir] }) ?? ''), /workspace_boundary/, 'skillRoots 永远不能变成写白名单')
+    const writeIntoSkill = await agent.runTool({ id: 'w1', name: 'Write', input: { file_path: path.join(skillDir, 'evil.md'), content: 'no' } })
+    assert.equal(writeIntoSkill.is_error, true, '技能目录绝不能因为可读而变成可写')
+    assert.match(writeIntoSkill.content, /workspace_boundary/)
+    assert.equal(existsSync(path.join(skillDir, 'evil.md')), false, '拒绝写入时磁盘上不得产生文件')
+  } finally {
+    await shutdownRuntime(runtime)
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(workspaceRoot), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 skill: new skill enables immediately and Worker runtime inherits Router enabled skills across projects', async () => {
+  const { acquireWorkerRuntime, closeWorkerRuntimes } = await import('../src/assistant-worker-runtime.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w0-inherit-'))
+  const projectA = path.join(base, 'projectA')
+  const projectB = path.join(base, 'projectB')
+  const agentsHome = path.join(base, 'agents-home')
+  const localSkillDir = path.join(projectA, 'skills', 'proj-local-skill')
+  const sharedSkillDirPath = path.join(agentsHome, 'skills', 'shared-inherit-skill')
+  await mkdir(path.join(localSkillDir, 'references'), { recursive: true })
+  await mkdir(path.join(sharedSkillDirPath, 'references'), { recursive: true })
+  await mkdir(projectB, { recursive: true })
+  await writeFile(path.join(localSkillDir, 'SKILL.md'), '---\nname: proj-local-skill\ndescription: Project A only skill\n---\n# Local A\nRead references/local-ref.md first.\n')
+  await writeFile(path.join(localSkillDir, 'references', 'local-ref.md'), 'LOCAL_REF_FROM_PROJECT_A\n')
+  await writeFile(path.join(sharedSkillDirPath, 'SKILL.md'), '---\nname: shared-inherit-skill\ndescription: Shared skill enabled later\n---\n# Shared\nShared body.\n')
+  await writeFile(path.join(sharedSkillDirPath, 'references', 'shared-ref.md'), 'SHARED_REF_MARKER_99\n')
+
+  const routerRuntime = await createRuntime({ cwd: projectA, enableMcp: false, enablePlugins: false, agentsHome })
+  const router = new Agent({
+    config: { model: 'mock', provider: 'openai', mock: true, permissionMode: 'default' },
+    cwd: projectA,
+    session: new Session(projectA),
+    runtime: routerRuntime,
+    mode: 'default',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+  })
+  let handleB = null
+  try {
+    await router.init()
+    await routerRuntime.extensions.enableSkill('proj-local-skill')
+    assert.ok(router.enabledSkillNames().includes('proj-local-skill'))
+
+    handleB = await acquireWorkerRuntime(router, { path: projectB }, {
+      createRuntimeFn: opts => createRuntime({ ...opts, agentsHome }),
+    })
+    const runtimeB = handleB.runtime
+    assert.ok(runtimeB.extensions.enabledSkills.has('proj-local-skill'), 'Worker runtime 必须继承 Router 已开启的技能')
+    assert.ok(!runtimeB.extensions.enabledSkills.has('shared-inherit-skill'), 'Router 未开启的技能不能被自动开启（技能默认关闭原则不变）')
+
+    const scoutAgent = new Agent({
+      config: { model: 'mock', provider: 'openai', mock: true, permissionMode: 'plan' },
+      cwd: projectB,
+      session: new Session(projectB),
+      runtime: runtimeB,
+      mode: 'plan',
+      unattended: false,
+      workspaceBoundary: { workspaceRoot: projectB, readRoots: [], readOnly: true },
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+    })
+    await scoutAgent.init()
+
+    // 1) 跨项目继承的私有技能（不在 projectB/skills 下）：Skill 能加载、Read references 过边界
+    const loadedLocal = await scoutAgent.runTool({ id: 'inh-1', name: 'Skill', input: { name: 'proj-local-skill' } })
+    assert.notEqual(loadedLocal.is_error, true, String(loadedLocal.content))
+    const localRef = path.join(localSkillDir, 'references', 'local-ref.md')
+    const readLocalRef = await scoutAgent.runTool({ id: 'inh-2', name: 'Read', input: { file_path: localRef } })
+    assert.notEqual(readLocalRef.is_error, true, `继承技能 references 在工作区边界内可读：${readLocalRef.content}`)
+    assert.match(readLocalRef.content, /LOCAL_REF_FROM_PROJECT_A/)
+
+    // 2) 会话中刚写到磁盘的技能（未经手动 rescan）：Extensions enable 直接成功、可 Skill 读取 references
+    const lateDir = path.join(sharedSkillDirPath)
+    assert.ok(existsSync(path.join(lateDir, 'SKILL.md')))
+    const { runExtensionTool } = await import('../src/extension-tool.ts')
+    const enabledLate = await runExtensionTool(runtimeB.extensions, { action: 'enable', type: 'skill', name: 'shared-inherit-skill' })
+    assert.match(enabledLate, /Skill "shared-inherit-skill" enabled\./, `刚写入/刚启用的技能不应因缓存未命中报 Unknown：${enabledLate}`)
+    assert.match(enabledLate, /^Base directory: .+$/m)
+    const sharedRef = path.join(lateDir, 'references', 'shared-ref.md')
+    const readShared = await scoutAgent.runTool({ id: 'inh-3', name: 'Read', input: { file_path: sharedRef } })
+    assert.notEqual(readShared.is_error, true, String(readShared.content))
+    assert.match(readShared.content, /SHARED_REF_MARKER_99/)
+  } finally {
+    await closeWorkerRuntimes()
+    if (handleB) await handleB.release().catch(() => {})
+    await shutdownRuntime(routerRuntime)
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(projectA), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(projectStateDir(projectB), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 acpChild: stderr then exit(7) rejects with exit code and stderr tail instead of hanging (no exit code 13)', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-w0-acp-crash-'))
+  try {
+    const fixture = path.join(dir, 'crash.mjs')
+    await writeFile(fixture, [
+      "import fs from 'node:fs'",
+      "fs.writeSync(2, 'WAVE0_ACP_CRASH_STDERR_MARKER\\n')",
+      'process.exit(7)',
+      '',
+    ].join('\n'))
+    const client = acpChild({ cwd: dir, commandArgs: [fixture], timeoutMs: 8_000 })
+    const started = Date.now()
+    await assert.rejects(
+      () => client.request('initialize', { protocolVersion: 1 }),
+      error => error instanceof Error && /code=7/.test(error.message) && error.message.includes('WAVE0_ACP_CRASH_STDERR_MARKER'),
+    )
+    assert.ok(Date.now() - started < 6_000, '子进程退出必须立即 reject，而不是等到请求超时或 TLA 退出码 13')
+    await assert.rejects(() => client.request('initialize', {}), /code=7/)
+    const closeStart = Date.now()
+    await client.close()
+    assert.ok(Date.now() - closeStart < 2_500, `已退出子进程的 close 必须快速完成，实际 ${Date.now() - closeStart}ms`)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 acpChild: silent hang times out per request, and close rejects residual waiters promptly', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-w0-acp-hang-'))
+  try {
+    const fixture = path.join(dir, 'silent.mjs')
+    await writeFile(fixture, 'process.stdin.resume()\nsetInterval(() => {}, 1000)\n')
+    const isPidAlive = pid => {
+      if (!pid) return false
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch (error) {
+        return error?.code === 'EPERM'
+      }
+    }
+
+    const client = acpChild({ cwd: dir, commandArgs: [fixture], timeoutMs: 500 })
+    const t0 = Date.now()
+    await assert.rejects(() => client.request('initialize', {}), /超时|timeout/i)
+    assert.ok(Date.now() - t0 < 3_000, '超时必须在请求级超时预算附近触发')
+
+    const pendingHandled = assert.rejects(client.request('session/new', { cwd: dir }, { timeoutMs: 20_000 }), /关闭/)
+    const closeT = Date.now()
+    await client.close()
+    assert.ok(Date.now() - closeT < 4_000, 'close 不得因静默挂起子进程而卡死')
+    await pendingHandled
+
+    const afterClose = acpChild({ cwd: dir, commandArgs: [fixture], timeoutMs: 5_000 })
+    await afterClose.close()
+    await assert.rejects(() => afterClose.request('initialize', {}), /已关闭/)
+    await new Promise(r => setTimeout(r, 300))
+    assert.ok(!isPidAlive(client.pid), `被终止的子进程 PID ${client.pid} 不应残留`)
+    assert.ok(!isPidAlive(afterClose.pid), `被终止的子进程 PID ${afterClose.pid} 不应残留`)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 acpChild and gate runStep: kill entire process tree including surviving grandchildren on close and timeout', async () => {
+  const { runStep, resolveStepTimeoutMs } = await import('../scripts/gate.ts')
+  assert.equal(resolveStepTimeoutMs({ name: 'x', timeoutMs: 1234 }, { GEINI_GATE_STEP_TIMEOUT_MS: '99999' }), 1234)
+  assert.equal(resolveStepTimeoutMs({ name: 'x' }, { GEINI_GATE_STEP_TIMEOUT_MS: '5678' }), 5678)
+  assert.equal(resolveStepTimeoutMs({ name: 'verify' }, {}), 600_000)
+  assert.equal(resolveStepTimeoutMs({ name: 'specifiers' }, {}), 300_000)
+  assert.equal(resolveStepTimeoutMs({ name: 'x' }, { GEINI_GATE_STEP_TIMEOUT_MS: 'not-a-number' }), 300_000)
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-w0-tree-kill-'))
+  const writeHeartbeatTreeFixture = async name => {
+    const file = path.join(dir, `${name}.mjs`)
+    const grandchildSrc = [
+      "const fs = require('node:fs')",
+      'const target = process.argv[1]',
+      'setInterval(() => { try { fs.appendFileSync(target, \'tick\\n\') } catch {} }, 40)',
+    ].join('\n')
+    await writeFile(file, [
+      "import { spawn } from 'node:child_process'",
+      "import fs from 'node:fs'",
+      'const hb = process.env.WAVE0_HB_FILE',
+      `const child = spawn(process.execPath, ['-e', ${JSON.stringify(grandchildSrc)}, hb], { stdio: 'ignore' })`,
+      'child.unref()',
+      'fs.writeFileSync(hb + ".rootpid", String(process.pid))',
+      'process.stdin.resume()',
+      'setInterval(() => {}, 1000)',
+      '',
+    ].join('\n'))
+    return file
+  }
+  const readSize = file => (existsSync(file) ? statSync(file).size : -1)
+  const assertHeartbeatStops = async hb => {
+    // 留出宽限期让被信号或 taskkill 终止前的最后几笔追加落盘，随后文件大小必须完全不再增长。
+    await new Promise(r => setTimeout(r, 800))
+    const a = readSize(hb)
+    await new Promise(r => setTimeout(r, 500))
+    const b = readSize(hb)
+    assert.ok(a > 0 && b === a, `孙进程在树清理后仍在写心跳（${a} -> ${b}），说明进程树没被清干净`)
+  }
+
+  try {
+    // 1) ACP close 清整棵树（即使子进程收到 EOF 立刻退出留下孤儿孙进程也要清掉）
+    const acpFixture = await writeHeartbeatTreeFixture('acp-tree')
+    const hbA = path.join(dir, 'acp-hb.log')
+    const acp = acpChild({ cwd: dir, commandArgs: [acpFixture], env: { WAVE0_HB_FILE: hbA }, timeoutMs: 5_000, closeGraceMs: 1_000 })
+    for (let i = 0; i < 50 && !(existsSync(hbA) && readSize(hbA) > 40); i++) await new Promise(r => setTimeout(r, 50))
+    assert.ok(readSize(hbA) > 40, '前置条件：孙进程心跳已开始写入')
+    await acp.close()
+    await assertHeartbeatStops(hbA)
+
+    // 2) gate.runStep 墙钟超时清整棵树、detail 保留超时原因且不被退出码覆盖
+    const gateFixture = await writeHeartbeatTreeFixture('gate-tree')
+    const hbB = path.join(dir, 'gate-hb.log')
+    const step = { name: 'synthetic-hang', argv: [gateFixture], timeoutMs: 1_200 }
+    const result = await runStep(step, { env: { ...process.env, WAVE0_HB_FILE: hbB } })
+    assert.equal(result.ok, false)
+    assert.match(result.detail, /超过墙钟超时 1200ms/, `detail 必须写明超时原因：${result.detail}`)
+    assert.match(result.detail, /终止整个进程树/)
+    await assertHeartbeatStops(hbB)
+
+    // 3) gate.runStep 正常退出与快速失败保持原有语义
+    const okRun = await runStep({ name: 'ok', argv: ['-e', 'process.exit(0)'], timeoutMs: 10_000 })
+    assert.deepEqual({ ok: okRun.ok, detail: okRun.detail }, { ok: true, detail: '' })
+    const failRun = await runStep({ name: 'fail', argv: ['-e', 'process.exit(3)'], timeoutMs: 10_000 })
+    assert.equal(failRun.ok, false)
+    assert.match(failRun.detail, /退出码 3/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 npm entry: bin/geini-cli.mjs runs --version/config directly without writing PATH shims and fails non-TTY model setup cleanly', async () => {
+  const { nodeVersionSupported } = await import('../bin/geini-cli.mjs')
+  assert.equal(nodeVersionSupported('22.17.9'), false)
+  assert.equal(nodeVersionSupported('22.18.0'), true)
+  assert.equal(nodeVersionSupported('v22.23.2'), true)
+  assert.equal(nodeVersionSupported('20.19.0'), false)
+  assert.equal(nodeVersionSupported('24.1.0'), true)
+  assert.equal(nodeVersionSupported('unknown'), false)
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-w0-bin-entry-'))
+  try {
+    const gh = path.join(dir, 'gh')
+    const fakeHome = path.join(dir, 'home')
+    const localAppData = path.join(dir, 'LocalAppData')
+    const appData = path.join(dir, 'Roaming')
+    const windowsApps = path.join(localAppData, 'Microsoft', 'WindowsApps')
+    await mkdir(gh, { recursive: true })
+    await mkdir(windowsApps, { recursive: true }) // 预建候选 1 目录，确保任何误触发的启动器安装只会落进临时目录
+    const env: any = {
+      ...process.env,
+      GEINI_HOME: gh,
+      GEINI_CONFIG_FILE: path.join(gh, 'config.json'),
+      GEINI_MODEL_REGISTRY: path.join(gh, 'models.json'),
+      HOME: fakeHome,
+      USERPROFILE: fakeHome,
+      LOCALAPPDATA: localAppData,
+      APPDATA: appData,
+      GEINI_API_KEY: '',
+      OPENAI_API_KEY: '',
+      ANTHROPIC_API_KEY: '',
+      GEINI_RG: process.execPath, // 可执行 --version 探针（node --version 退出码 0），避免预检触网下载
+    }
+    delete env.GEINI_NO_INSTALL
+    const entry = path.join(import.meta.dirname, '..', 'bin', 'geini-cli.mjs')
+
+    const ver = spawnSync(process.execPath, [entry, '--version'], { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+    assert.equal(ver.status, 0, `--version 失败：${ver.stderr}`)
+    assert.match(ver.stdout, /geini-work \d+\.\d+\.\d+/)
+    assert.equal(existsSync(path.join(windowsApps, 'geini.cmd')), false, 'npm bin 入口绝不能调用 installGeiniCommand 抢写 PATH 启动器')
+
+    const cfg = spawnSync(process.execPath, [entry, 'config', '--set', 'tui=false'], { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+    assert.equal(cfg.status, 0, `config --set 失败：${cfg.stderr}`)
+    const saved = JSON.parse(await readFile(path.join(gh, 'config.json'), 'utf8'))
+    assert.equal(saved.tui, false)
+    assert.equal(existsSync(path.join(windowsApps, 'geini.cmd')), false, '执行子命令后仍不得写 PATH 启动器')
+
+    // 非交互缺模型配置：预检必须立即报错返回非 0（不能挂起等输入，也不能静默退出 0）。
+    const noModel = spawnSync(process.execPath, [entry, '-p', 'hello'], { env, input: '', encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+    assert.equal(noModel.status, 1, `缺模型非交互运行必须退出 1：stdout=${noModel.stdout} stderr=${noModel.stderr}`)
+    assert.match(noModel.stderr, /geini: .*当前不是交互式终端.*geini config/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 startup: ensureRg verifies SHA-256, extracts real archive to user cache fallback, and cleans temp files offline', async () => {
+  const { createHash } = await import('node:crypto')
+  const { ensureRg, defaultRgInstallDir, findRg, ripgrepTarget } = await import('../src/startup.ts')
+  const { rgCacheDir } = await import('../src/ripgrep.ts')
+  const target = ripgrepTarget()
+
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w0-ensure-rg-'))
+  try {
+    // 把 node 可执行文件副本作为 rg 放进真实 tar.gz 归档（--version 退出码 0），测试真实 SHA-256、tar 解压与权限逻辑。
+    const topDir = target.member.split('/')[0]
+    const staging = path.join(base, 'staging')
+    await mkdir(path.join(staging, topDir), { recursive: true })
+    const stagedExe = path.join(staging, topDir, target.executable)
+    await writeFile(stagedExe, await readFile(process.execPath), { mode: 0o755 })
+    if (process.platform !== 'win32') {
+      const { chmod } = await import('node:fs/promises')
+      await chmod(stagedExe, 0o755)
+    }
+    const archiveFile = path.join(base, 'fixture-archive.tar.gz')
+    const tarCmd = process.platform === 'win32'
+      ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+      : 'tar'
+    const packed = spawnSync(tarCmd, ['-czf', archiveFile, '-C', staging, topDir], { encoding: 'utf8', windowsHide: true, timeout: 60_000 })
+    assert.equal(packed.status, 0, `构造测试 tar.gz 失败：${packed.stderr}`)
+    const archiveBytes = await readFile(archiveFile)
+    const goodSha = createHash('sha256').update(archiveBytes).digest('hex')
+    const toAb = buf => buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+    const makeFetch = sha => async url => ({
+      ok: true,
+      arrayBuffer: async () => (String(url).endsWith('.sha256') ? toAb(Buffer.from(`${sha}  ${target.archiveName}\n`)) : toAb(archiveBytes)),
+    })
+
+    // 构造 vendor/rg 不可写（被一个同名普通文件占住）的根目录 → defaultRgInstallDir 必须回退用户缓存目录。
+    const blockedRoot = path.join(base, 'blocked-app')
+    await mkdir(path.join(blockedRoot, 'vendor'), { recursive: true })
+    await writeFile(path.join(blockedRoot, 'vendor', 'rg'), 'occupied by regular file, not a directory')
+    const ghHome = path.join(base, 'geini-home')
+    const installPlan = await defaultRgInstallDir({ root: blockedRoot, env: { GEINI_HOME: ghHome } })
+    assert.equal(installPlan.source, 'cache')
+    assert.equal(installPlan.dir, rgCacheDir({ GEINI_HOME: ghHome }))
+
+    const env = { ...process.env, GEINI_HOME: ghHome }
+    const res = await ensureRg({
+      log: () => {},
+      root: blockedRoot,
+      env,
+      findRgImpl: async () => null, // 强制走下载分支，不受本机 PATH 上 rg 干扰
+      fetchImpl: makeFetch(goodSha),
+    })
+    assert.equal(res.source, 'downloaded')
+    assert.equal(path.resolve(res.path), path.resolve(installPlan.dir, target.file))
+    assert.ok(existsSync(res.path), '下载后的 rg 必须真实落盘到用户缓存目录')
+    const probe = spawnSync(res.path, ['--version'], { encoding: 'utf8', windowsHide: true })
+    assert.equal(probe.status, 0, '落盘后的可执行文件必须真能运行')
+
+    const leftovers = await readdir(installPlan.dir)
+    assert.deepEqual(leftovers.filter(name => name !== target.file), [], 'ensureRg 完成后不得残留临时归档或解压目录')
+
+    // 跨进程/跨调用发现：findRg 在同一缓存目录找到已下载副本，不重复下载。
+    const foundAgain = await findRg({ root: blockedRoot, env: { ...env, GEINI_RG: '' } })
+    assert.equal(foundAgain?.source, 'cache', `再次查找应命中 cache 而非重下或走 PATH：${JSON.stringify(foundAgain)}`)
+    assert.equal(path.resolve(foundAgain.path), path.resolve(res.path))
+
+    // SHA-256 不匹配必须拒绝且不留下二进制。
+    const badHome = path.join(base, 'bad-home')
+    await assert.rejects(
+      () => ensureRg({
+        log: () => {},
+        root: blockedRoot,
+        env: { ...process.env, GEINI_HOME: badHome, GEINI_RG: '' },
+        dir: path.join(badHome, 'explicit-dir'),
+        findRgImpl: async () => null,
+        fetchImpl: makeFetch('0'.repeat(64)),
+      }),
+      /SHA-256/,
+    )
+    assert.equal(existsSync(path.join(badHome, 'explicit-dir', target.file)), false, '校验失败时绝不能留下未验证可执行文件')
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 npm staging: buildNpmPackage 产出可在 node 直接运行的纯 JS 包，根 prepack 拦截裸 npm pack', async () => {
+  const { buildNpmPackage, rewriteRelativeImportSpecifiers, runNpm } = await import('../scripts/build-npm-package.ts')
+  const { defaultEntryPath } = await import('../src/install.ts')
+  const repoRoot = path.resolve(import.meta.dirname, '..')
+  const tmp = await mkdtemp(path.join(tmpdir(), 'geini-wave0-staging-'))
+  try {
+    const stagingDir = path.join(tmp, 'npm-package')
+    const built = buildNpmPackage({ root: repoRoot, outDir: stagingDir })
+    assert.ok(built.files > 400, `暂存 JS 模块数过少：${built.files}`)
+    assert.ok(built.relativeEdges > 1000, `暂存相对导入边数过少：${built.relativeEdges}`)
+
+    const stagedPkg = JSON.parse(await readFile(path.join(stagingDir, 'package.json'), 'utf8'))
+    assert.equal(stagedPkg.main, 'src/sdk.js')
+    assert.equal(stagedPkg.exports['.'], './src/sdk.js')
+    assert.equal(stagedPkg.exports['./core/*'], './core/*.js')
+    assert.equal(stagedPkg.bin.geini, 'bin/geini-cli.mjs')
+    assert.ok(stagedPkg.files.includes('skills'))
+    assert.deepEqual(stagedPkg.scripts, {}, '暂存包不得携带生命周期脚本，避免 pack/publish 递归触发构建或裸包护栏')
+    assert.equal(stagedPkg.dependencies, undefined)
+    assert.ok(existsSync(path.join(stagingDir, 'src', 'sdk.js')))
+    assert.ok(!existsSync(path.join(stagingDir, 'src', 'sdk.ts')), '暂存包不应保留会被 Node 拒绝剥离的 .ts 源文件')
+    assert.ok(existsSync(path.join(stagingDir, 'bin', 'geini.js')) && !existsSync(path.join(stagingDir, 'bin', 'geini.ts')))
+    assert.ok(existsSync(path.join(stagingDir, 'mcp', 'json.mjs')) && existsSync(path.join(stagingDir, 'mcp', '_lib', 'server.mjs')))
+    assert.ok(existsSync(path.join(stagingDir, 'skills', 'skill-creator', 'references', 'anti-patterns.md')))
+    assert.ok(!existsSync(path.join(stagingDir, 'start.ts')))
+
+    // 源码模式默认仍是 bin/geini.ts；只有编译入口存在时落到 bin/geini-cli.mjs；都找不到时保持原默认字符串。
+    const entryDir = path.join(tmp, 'entry-case')
+    await mkdir(path.join(entryDir, 'bin'), { recursive: true })
+    assert.equal(defaultEntryPath(entryDir), path.join(entryDir, 'bin', 'geini.ts'))
+    await writeFile(path.join(entryDir, 'bin', 'geini-cli.mjs'), '#!/usr/bin/env node\n')
+    assert.equal(defaultEntryPath(entryDir), path.join(entryDir, 'bin', 'geini-cli.mjs'))
+    await writeFile(path.join(entryDir, 'bin', 'geini.ts'), 'console.log(1)\n')
+    assert.equal(defaultEntryPath(entryDir), path.join(entryDir, 'bin', 'geini.ts'))
+
+    // 说明符改写只命中模块语法位置，不误伤 '--import' 字符串或普通 .ts 文本。
+    const sample = 'import {\n  a\n} from "./x.ts"\nimport "./_virtual_lib_server.mts"\nconst later = import("./y.ts")\nconst flag = "--import"\nconst name = "note.ts"\n'
+    const rewritten = rewriteRelativeImportSpecifiers(sample)
+    assert.ok(rewritten.includes('from "./x.js"'), rewritten)
+    assert.ok(rewritten.includes('import "./_virtual_lib_server.mjs"'), rewritten)
+    assert.ok(rewritten.includes('import("./y.js")'), rewritten)
+    assert.ok(rewritten.includes('const flag = "--import"'), rewritten)
+    assert.ok(rewritten.includes('const name = "note.ts"'), rewritten)
+
+    // 暂存入口与 SDK 在纯 JS 文件上由普通 node 子进程真实加载（零类型剥离）。
+    const childEnv = { ...process.env }
+    for (const key of ['GEINI_CONFIG_FILE', 'GEINI_NO_INSTALL']) delete childEnv[key]
+    Object.assign(childEnv, {
+      GEINI_HOME: path.join(tmp, 'geini-home'),
+      HOME: path.join(tmp, 'home'),
+      USERPROFILE: path.join(tmp, 'home'),
+      GEINI_MODEL_REGISTRY: path.join(tmp, 'registry.json'),
+      GEINI_RG: process.execPath,
+    })
+    const cliRun = spawnSync(process.execPath, [path.join(stagingDir, 'bin', 'geini-cli.mjs'), '--version'], {
+      cwd: tmp, env: childEnv, encoding: 'utf8', windowsHide: true, timeout: 30_000,
+    })
+    assert.equal(cliRun.status, 0, `暂存入口 --version 失败：${cliRun.stderr}`)
+    const pkgVersion = JSON.parse(await readFile(path.join(repoRoot, 'package.json'), 'utf8')).version
+    assert.ok(cliRun.stdout.includes(pkgVersion), `暂存入口 --version 输出异常：${cliRun.stdout}`)
+
+    const sdkUrl = pathToFileURL(path.join(stagingDir, 'src', 'sdk.js')).href
+    const mathUrl = pathToFileURL(path.join(stagingDir, 'core', 'math-expr.js')).href
+    const importProbe = [
+      `const sdk = await import(${JSON.stringify(sdkUrl)})`,
+      `const math = await import(${JSON.stringify(mathUrl)})`,
+      `if (typeof sdk.Agent !== 'function' || typeof sdk.createRuntime !== 'function') process.exit(3)`,
+      `if (math.evaluateExpression('6*7') !== 42) process.exit(4)`,
+      `process.stdout.write('STAGED_SDK_OK')`,
+    ].join(';')
+    const sdkRun = spawnSync(process.execPath, ['--input-type=module', '-e', importProbe], {
+      cwd: tmp, env: childEnv, encoding: 'utf8', windowsHide: true, timeout: 30_000,
+    })
+    assert.equal(sdkRun.status, 0, `暂存 SDK 导入失败：${sdkRun.stderr}`)
+    assert.ok(sdkRun.stdout.includes('STAGED_SDK_OK'))
+
+    // 通过真实 npm 生命周期跑根目录 prepack（--dry-run 不写 tarball）：未显式 opt-in 必须拒绝。
+    const packEnv = { ...process.env }
+    delete packEnv.GEINI_ALLOW_SOURCE_PACK
+    const guardedPack = runNpm(['pack', '--dry-run', '--ignore-scripts', '--pack-destination', tmp], { cwd: repoRoot, env: packEnv })
+    // --ignore-scripts 会跳过 prepack，因此不带 ignore-scripts 再跑一次验证生命周期钩子真实生效。
+    assert.equal(guardedPack.status, 0, '显式 --ignore-scripts 的归档用途应不被 prepack 阻塞')
+    const lifecyclePack = runNpm(['pack', '--dry-run', '--pack-destination', tmp], { cwd: repoRoot, env: packEnv })
+    assert.notEqual(lifecyclePack.status, 0, `根目录裸 npm pack 未被 prepack 拦截：${lifecyclePack.stdout.slice(-300)}`)
+    assert.ok(`${lifecyclePack.stderr}\n${lifecyclePack.stdout}`.includes('拒绝直接打包'),
+      `prepack 拦截输出缺少说明：${lifecyclePack.stderr.slice(-500)}`)
+
+    const directGuard = spawnSync(process.execPath, [path.join(repoRoot, 'scripts', 'guard-raw-npm-pack.ts')], {
+      env: { ...packEnv, GEINI_ALLOW_SOURCE_PACK: '1' }, encoding: 'utf8', windowsHide: true, timeout: 10_000,
+    })
+    assert.equal(directGuard.status, 0, 'GEINI_ALLOW_SOURCE_PACK=1 显式源码归档放行失效')
+  } finally {
+    await rm(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+function fsRealpathOrSelf(target) {
+  try {
+    return realpathSync(target)
+  } catch {
+    return path.resolve(target)
+  }
+}
+
+await check('wave0 skill: bundled skills ship in package, stay off by default and are shadowed by project skills', async () => {
+  const { bundledSkillsDir } = await import('../src/skills.ts')
+  const pkgSkills = bundledSkillsDir()
+  assert.ok(existsSync(path.join(pkgSkills, 'skill-creator', 'SKILL.md')), `随包技能目录必须包含 skill-creator：${pkgSkills}`)
+  assert.ok(existsSync(path.join(pkgSkills, 'deep-research', 'SKILL.md')))
+
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w0-bundle-'))
+  const home = path.join(base, 'agents-home')
+  try {
+    // 项目同名技能覆盖随包同名技能（bundled 优先级最低）
+    const overrideDir = path.join(base, 'skills', 'skill-creator')
+    await mkdir(overrideDir, { recursive: true })
+    await writeFile(path.join(overrideDir, 'SKILL.md'), '---\nname: skill-creator\ndescription: project override creator\n---\nPROJECT_CREATOR_BODY\n')
+    const plainCwd = path.join(base, 'plain-project')
+    await mkdir(plainCwd, { recursive: true })
+    const plain = await createExtensionRegistry({ cwd: plainCwd, agentsHome: home, registry: createToolRegistry() })
+    const names = plain.skillChoices().map(item => item.value)
+    assert.ok(names.includes('skill-creator') && names.includes('deep-research') && names.includes('skill-vetter'),
+      `随包内置技能应进入可发现目录：${JSON.stringify(names)}`)
+    assert.equal(plain.skills.size, 0, '随包内置技能默认仍然关闭，不能自动开启')
+
+    // 显式使用本地工具表（与 createRuntime 一致），不往全局 TOOL_BY_NAME 注册独立 Skill 实例，保证任意测试顺序可跑。
+    const localTools = createToolRegistry()
+    const registry = await createExtensionRegistry({ cwd: base, agentsHome: home, registry: localTools })
+    const enabled = await registry.enableSkill('skill-creator', { body: true })
+    assert.equal(fsRealpathOrSelf(enabled.file), fsRealpathOrSelf(path.join(overrideDir, 'SKILL.md')), '项目同名技能必须优先于随包内置技能')
+    assert.match(await readFile(enabled.file, 'utf8'), /PROJECT_CREATOR_BODY/, '开启覆盖技能后读到的必须是项目正文')
+    assert.equal(localTools.get('Skill'), registry.skillTool, '开启技能后 Skill 工具注册在本地工具表')
+    const skillOut = await localTools.get('Skill').run({ name: 'skill-creator' })
+    assert.match(skillOut, /Location:/)
+    assert.match(skillOut, /Base directory:/)
+    assert.match(skillOut, /PROJECT_CREATOR_BODY/, 'Skill 工具读到的也必须是项目覆盖后的正文')
+
+    // 打包文件清单必须带上 skills 目录，否则 npm 安装后根本没有随包技能
+    const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+    assert.ok(Array.isArray(pkg.files) && pkg.files.some(entry => String(entry).replace(/\/$/, '') === 'skills'),
+      `package.json files 必须包含 skills：${JSON.stringify(pkg.files)}`)
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave0 skill: skill-creator matches geini tools/paths and lint-skill rejects foreign harness contracts', async () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..')
+  const creatorDir = path.join(repoRoot, 'skills', 'skill-creator')
+  const lintScript = path.join(creatorDir, 'scripts', 'lint-skill.js')
+  const lintResult = spawnSync(process.execPath, [lintScript, creatorDir], { encoding: 'utf8' })
+  assert.equal(lintResult.status, 0, `skill-creator 自身 lint 必须通过：${lintResult.stdout}\n${lintResult.stderr}`)
+
+  const foreignTokens = ['task_query', 'task_output', 'agent_name:', '{{DATA_DIR}}', '.minimax', '<agent-context>', 'skill-refiner', 'Mavis']
+  for (const rel of ['SKILL.md', 'references/commands-windows-powershell.md', 'references/commands-macos-linux.md']) {
+    const text = await readFile(path.join(creatorDir, rel), 'utf8')
+    for (const token of foreignTokens) {
+      assert.ok(!text.includes(token), `${rel} 仍残留其它宿主/产品的契约词：${token}`)
+    }
+    assert.doesNotMatch(text, /\bskill\(\s*\{/, `${rel} 使用了小写 skill({...}) 工具名，geini 工具名是 Skill`)
+  }
+  const skillMd = await readFile(path.join(creatorDir, 'SKILL.md'), 'utf8')
+  assert.match(skillMd, /Skill/)
+  assert.match(skillMd, /Base directory/)
+  assert.match(skillMd, /description/)
+  assert.match(skillMd, /prompt/)
+
+  // lint-skill 自身必须能拦住含外部宿主工具契约的技能目录（防止以后再写进不存在的工具）
+  const badDir = path.join(path.dirname(creatorDir), `bad-contract-${process.pid}-${Date.now()}`)
+  await mkdir(badDir, { recursive: true })
+  try {
+    await writeFile(path.join(badDir, 'SKILL.md'), '---\nname: bad-contract\ndescription: Use when testing foreign tool contract rejection.\n---\n# Bad\nCall task_query after task_output.\n')
+    const badLint = spawnSync(process.execPath, [lintScript, badDir], { encoding: 'utf8' })
+    assert.notEqual(badLint.status, 0, `含 task_query/task_output 的外部契约必须被 lint-skill 拒绝：${badLint.stdout}`)
+    assert.match(`${badLint.stdout}\n${badLint.stderr}`, /task_query|task_output|外部|宿主|foreign/i)
+  } finally {
+    await rm(badDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 

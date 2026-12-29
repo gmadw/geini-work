@@ -2,7 +2,7 @@ import { readdir, readFile, access } from 'node:fs/promises'
 import path from 'node:path'
 import { AGENTS_HOME, sharedSkillDir } from './shared-agents.ts'
 import { geiniPath } from './config.ts'
-import { parseFrontmatter, readSkillDescription, createSkillTool } from './skills.ts'
+import { parseFrontmatter, readSkillDescription, createSkillTool, bundledSkillsDir } from './skills.ts'
 import { enrichMcpServers, loadMcpCatalog } from './mcp.ts'
 import { connectMcpServer, disableMcpServer, refreshMcpTools as refreshMcpToolsOn, scheduleMcpToolRefresh as scheduleMcpRefreshOn } from './mcp-extensions.ts'
 import { registerTool, TOOL_BY_NAME } from './tools.ts'
@@ -11,13 +11,25 @@ import { createExtensionTool } from './extension-tool.ts'
 
 const SKILL_FILE = 'SKILL.md'
 
-export function extensionSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME }) {
-  return [
+export function extensionSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME, bundledDir = bundledSkillsDir() }) {
+  const raw = [
     path.join(cwd, 'skills'),
     geiniPath('skills'),
     sharedSkillDir(agentsHome),
-    ...extraDirs,
+    ...(Array.isArray(extraDirs) ? extraDirs : []),
+    ...(bundledDir ? [bundledDir] : []),
   ]
+  const out = []
+  const seen = new Set()
+  for (const item of raw) {
+    if (typeof item !== 'string' || !item.trim()) continue
+    const full = path.resolve(item.trim())
+    const key = process.platform === 'win32' ? full.toLowerCase() : full
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(full)
+  }
+  return out
 }
 
 export class ExtensionRegistry {
@@ -31,6 +43,7 @@ export class ExtensionRegistry {
   declare mcpToolCacheFile: any
   declare onToolsChanged: any
   declare extraSkillDirs: any
+  declare bundledDir: any
   declare agentsHome: any
   declare catalog: any
   declare mcpCatalog: any
@@ -44,13 +57,14 @@ export class ExtensionRegistry {
   declare skillTool: any
   declare tool: any
 
-  constructor({ cwd, extraSkillDirs = [], agentsHome = AGENTS_HOME, mcpServers = {}, mcpNotes = {}, mcpCatalogFile, mcpToolCacheFile, registry = null }: any = {}) {
+  constructor({ cwd, extraSkillDirs = [], agentsHome = AGENTS_HOME, mcpServers = {}, mcpNotes = {}, mcpCatalogFile, mcpToolCacheFile, registry = null, bundledDir = bundledSkillsDir() }: any = {}) {
     this.cwd = cwd
     this.registry = registry
     this.mcpCatalogFile = mcpCatalogFile
     this.mcpToolCacheFile = mcpToolCacheFile
     this.onToolsChanged = null
     this.extraSkillDirs = extraSkillDirs
+    this.bundledDir = bundledDir
     this.agentsHome = agentsHome
     this.catalog = new Map()
     this.mcpCatalog = new Map(Object.entries(mcpServers ?? {}))
@@ -110,7 +124,7 @@ export class ExtensionRegistry {
   async rescan({ cwd = this.cwd, extraSkillDirs = this.extraSkillDirs }: any = {}) {
     this.cwd = cwd
     this.extraSkillDirs = extraSkillDirs
-    const dirs = extensionSkillDirs({ cwd, extraDirs: extraSkillDirs, agentsHome: this.agentsHome })
+    const dirs = extensionSkillDirs({ cwd, extraDirs: extraSkillDirs, agentsHome: this.agentsHome, bundledDir: this.bundledDir })
     const next = new Map()
 
     for (const dir of dirs) {
@@ -213,7 +227,12 @@ export class ExtensionRegistry {
   }
 
   async enableSkill(name, { body = false, selected = false }: any = {}) {
-    const entry = this.resolveSkill(name)
+    let entry = this.resolveSkill(name)
+    if (!entry) {
+      // 会话内刚写到磁盘的技能还没进 catalog：启用前先重扫一次目录再判 Unknown，不要求用户重启会话。
+      await this.rescan({ cwd: this.cwd, extraSkillDirs: this.extraSkillDirs })
+      entry = this.resolveSkill(name)
+    }
     if (!entry) {
       const available = [...this.catalog.values()].map(item => item.name).join(', ') || '(none)'
       throw new Error(`Unknown skill "${name}". Available: ${available}`)

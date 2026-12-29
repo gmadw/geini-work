@@ -117,30 +117,111 @@ export function decodeProcessOutput(buffer, { platform = process.platform }: any
   return lines.map(line => decodeLine(line, platform)).join('')
 }
 
-const terminated = new WeakSet()
+// 只合并极短时间窗口内的并发重复调用；像钩子超时后 1s 再次调用的强制升级不能被永久吞掉。
+const lastTerminatedAt = new WeakMap()
+const TERMINATE_DEDUPE_MS = 250
 
-export function terminateProcessTree(child) {
-  if (!child?.pid || terminated.has(child)) return
-  terminated.add(child)
+function killWindowsProcessTree(rootPid, child) {
+  let fallback = false
+  const killChild = () => {
+    if (fallback) return
+    fallback = true
+    try {
+      child.kill('SIGKILL')
+    } catch {
+    }
+  }
 
-  if (process.platform === 'win32') {
-    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-      windowsHide: true,
-      stdio: 'ignore',
-    })
-    let fallback = false
-    const killChild = () => {
-      if (fallback) return
-      fallback = true
+  // 主进程先退出时 Windows 不会重设子进程的 PPID：用快照做一次 BFS，把仍存活的各级孙进程按 PID 清掉。
+  const sweepOrphans = () => {
+    let snapshot
+    try {
+      snapshot = spawn('wmic', ['process', 'get', 'ProcessId,ParentProcessId', '/format:csv'], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      })
+    } catch {
+      return
+    }
+    let out = ''
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      const childrenOf = new Map()
+      for (const row of out.split(/\r?\n/)) {
+        const parts = row.trim().split(',')
+        if (parts.length < 3 || parts[0] === 'Node') continue
+        const ppid = Number(parts[parts.length - 2])
+        const pid = Number(parts[parts.length - 1])
+        if (!Number.isInteger(ppid) || !Number.isInteger(pid) || pid <= 0) continue
+        const list = childrenOf.get(ppid)
+        if (list) list.push(pid)
+        else childrenOf.set(ppid, [pid])
+      }
+      const root = Number(rootPid)
+      const seen = new Set([root])
+      const queue = [root]
+      const pids = []
+      while (queue.length) {
+        const current = queue.shift()
+        for (const next of childrenOf.get(current) ?? []) {
+          if (seen.has(next)) continue
+          seen.add(next)
+          pids.push(next)
+          queue.push(next)
+        }
+      }
+      if (pids.length === 0) return
+      const killArgs = ['/F']
+      for (const pid of pids) killArgs.push('/PID', String(pid))
       try {
-        child.kill('SIGKILL')
+        const cleaner = spawn('taskkill', killArgs, { windowsHide: true, stdio: 'ignore' })
+        cleaner.once('error', () => {})
       } catch {
       }
     }
+    const timer = setTimeout(() => {
+      try {
+        snapshot.kill()
+      } catch {
+      }
+      finish()
+    }, 4000)
+    timer.unref?.()
+    snapshot.stdout.on('data', chunk => {
+      if (out.length < 16 * 1024 * 1024) out += chunk.toString('utf8')
+    })
+    snapshot.once('error', finish)
+    snapshot.once('close', finish)
+  }
+
+  try {
+    const killer = spawn('taskkill', ['/PID', String(rootPid), '/T', '/F'], {
+      windowsHide: true,
+      stdio: 'ignore',
+    })
     killer.once('error', killChild)
     killer.once('close', code => {
       if (code !== 0) killChild()
+      sweepOrphans()
     })
+  } catch {
+    killChild()
+    sweepOrphans()
+  }
+}
+
+export function terminateProcessTree(child) {
+  if (!child?.pid) return
+  const now = Date.now()
+  const last = lastTerminatedAt.get(child)
+  if (last !== undefined && now - last < TERMINATE_DEDUPE_MS) return
+  lastTerminatedAt.set(child, now)
+
+  if (process.platform === 'win32') {
+    killWindowsProcessTree(child.pid, child)
     return
   }
 

@@ -1,10 +1,14 @@
 // Extensions 工具：把注册表的开关能力暴露给模型。注册表负责状态，这里只做输入输出。
+import { formatSkillOutput } from './skills.ts'
 export async function runExtensionTool(registry, input: any = {}) {
   const action = String(input.action ?? 'list')
   const type = String(input.type ?? '').trim()
   const name = String(input.name ?? '').trim()
 
   if (action === 'list' || action === 'status') {
+    if (typeof registry.rescan === 'function') {
+      await registry.rescan({ cwd: registry.cwd, extraSkillDirs: registry.extraSkillDirs })
+    }
     const skills = await registry.listSkills({ describe: true })
     const servers = registry.listMcp()
     const lines = []
@@ -43,7 +47,7 @@ export async function runExtensionTool(registry, input: any = {}) {
   if (type === 'skill') {
     if (action === 'enable') {
       const skill = await registry.enableSkill(name, { body: true })
-      return `Skill "${skill.name}" enabled.\n\n${skill.body}`
+      return `Skill "${skill.name}" enabled.\n\n${formatSkillOutput(skill)}`
     }
     const skill = registry.disableSkill(name)
     return `Skill "${skill.name}" disabled.`

@@ -23,6 +23,9 @@ const EXCLUDED_KEYS = new Set([...WORKER_EXCLUDED].map(name => name.toLowerCase(
 
 export function resolveWorkerTools(profile, registry = null) {
   const available = new Map<any, any>(toolDefinitions(registry).map(tool => [tool.name.toLowerCase(), tool.name]))
+  // Skill 是按需注册的工具（没有开启技能时不在 wire 表里）：默认 Worker 白名单预先带上它，
+  // 否则 Worker 运行中途开启技能后再调 Skill 会被 allowedTools 拦成 not_allowed。
+  if (!available.has('skill')) available.set('skill', 'Skill')
   const names = [...available.values()]
 
   if (!profile?.tools?.length) {

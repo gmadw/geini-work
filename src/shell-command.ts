@@ -6,7 +6,9 @@ import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { nodeCommand } from './node-runtime.ts'
 
-const TAIL_HELPER = fileURLToPath(new URL('./tail-stdin.ts', import.meta.url))
+const TAIL_HELPER_TS = fileURLToPath(new URL('./tail-stdin.ts', import.meta.url))
+// 源码直跑用 .ts；编译后的 npm 安装包同目录是剥离类型后的 .js。
+const TAIL_HELPER = existsSync(TAIL_HELPER_TS) ? TAIL_HELPER_TS : fileURLToPath(new URL('./tail-stdin.js', import.meta.url))
 // Bun 单文件产物里 TAIL_HELPER 指向虚拟路径（磁盘不存在）：退回内联脚本交给真实 node -e 执行。
 const INLINE_TAIL = "let s='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>s+=c).on('end',()=>{const t=s.replace(/\\r?\\n$/,'');const l=t?t.split(/\\r?\\n/):[];const c=Math.max(1,Number(process.argv[1])||10);process.stdout.write(l.slice(-c).join('\\n')+(l.length?'\\n':''))})"
 

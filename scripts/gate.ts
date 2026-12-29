@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // 质量门禁：把分散的验证资产串成一条命令，本地与 CI 共用同一套口径。
 // 用法：node scripts/gate.ts [--only verify,typecheck,...] [--skip name] [--list] [--bail]
-// 步骤来源：package.json 的 verify 链（含红队/Web 边界/技能候选等专项）、typecheck、
-// specifiers:check、arch、memory:eval、long-task-quality、prompt-shadow（解析 JSON 断言全部通过）。
+// 超时：默认每个步骤墙钟上限（verify 600s、package-smoke 240s、其余 300s），可用环境变量
+// GEINI_GATE_STEP_TIMEOUT_MS（毫秒）或步骤自身的 timeoutMs 覆盖；超时或收到 SIGINT/SIGTERM 时终止整棵子进程树。
 
 import { spawn } from 'node:child_process'
 import { access, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import process from 'node:process'
 import { fileURLToPath } from 'node:url'
+import { terminateProcessTree } from '../src/process-utils.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -78,26 +79,88 @@ function gradeShadow(stdout) {
   return failing.length ? `影子评测未通过 ${failing.length} 项：\n  ${failing.join('\n  ')}` : ''
 }
 
-function runStep(step: any): Promise<{ ok: boolean; ms: number; detail: string }> {
+export function resolveStepTimeoutMs(step: any = {}, env: any = process.env) {
+  const positive = value => {
+    const num = Number(value)
+    return Number.isFinite(num) && num > 0 ? num : null
+  }
+  return (
+    positive(step.timeoutMs)
+    ?? positive(env.GEINI_GATE_STEP_TIMEOUT_MS)
+    ?? (step.name === 'verify' ? 600_000 : step.name === 'package-smoke' ? 240_000 : 300_000)
+  )
+}
+
+const activeChildren = new Set()
+
+export function stopActiveSteps() {
+  for (const child of [...activeChildren]) terminateProcessTree(child)
+}
+
+export function runStep(step: any, { env = process.env, cwd = root, drainMs = 5_000 }: any = {}): Promise<{ ok: boolean; ms: number; detail: string }> {
   return new Promise(resolve => {
     const started = Date.now()
+    const timeoutMs = resolveStepTimeoutMs(step, env)
     const capture = typeof step.evaluate === 'function'
     const child = spawn(process.execPath, step.argv, {
-      cwd: root,
+      cwd,
       stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-      env: gateEnv(),
+      env: gateEnv(env),
+      windowsHide: true,
+      detached: process.platform !== 'win32',
     })
+    activeChildren.add(child)
     let stdout = ''
+    let settled = false
+    let timedOut = false
+    let timeoutDetail = ''
+    let timer = null
+    let drainTimer = null
+    const finish = result => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      if (drainTimer) clearTimeout(drainTimer)
+      activeChildren.delete(child)
+      resolve(result)
+    }
+
+    timer = setTimeout(() => {
+      timedOut = true
+      timeoutDetail = `超过墙钟超时 ${timeoutMs}ms，已终止整个进程树`
+      process.stderr.write(`\n[gate] ${step.name ?? 'step'} ${timeoutDetail}\n`)
+      terminateProcessTree(child)
+      // 极端情况下残留孙进程仍占住 stdio 管道时 close 不会立即到：兜底保证 runStep 必然 settle。
+      drainTimer = setTimeout(() => {
+        finish({ ok: false, ms: Date.now() - started, detail: `${timeoutDetail}${capture && stdout ? `\n${stdout.slice(-2000)}` : ''}` })
+      }, drainMs)
+      drainTimer.unref?.()
+    }, timeoutMs)
+
     if (capture) child.stdout.on('data', chunk => (stdout += chunk))
-    child.on('error', error => resolve({ ok: false, ms: Date.now() - started, detail: `无法启动：${error.message}` }))
+    child.on('error', error => {
+      finish({
+        ok: false,
+        ms: Date.now() - started,
+        detail: timedOut ? timeoutDetail : `无法启动：${error.message}`,
+      })
+    })
     child.on('close', code => {
       const ms = Date.now() - started
-      if (code !== 0) return resolve({ ok: false, ms, detail: capture ? `退出码 ${code}\n${stdout.slice(-2000)}` : `退出码 ${code}` })
+      if (timedOut) {
+        const extra = code !== null && code !== 0 ? `（终止退出码 ${code}）` : ''
+        return finish({
+          ok: false,
+          ms,
+          detail: `${timeoutDetail}${extra}${capture && stdout ? `\n${stdout.slice(-2000)}` : ''}`,
+        })
+      }
+      if (code !== 0) return finish({ ok: false, ms, detail: capture ? `退出码 ${code}\n${stdout.slice(-2000)}` : `退出码 ${code}` })
       if (capture) {
         const failure = step.evaluate(stdout)
-        if (failure) return resolve({ ok: false, ms, detail: failure })
+        if (failure) return finish({ ok: false, ms, detail: failure })
       }
-      resolve({ ok: true, ms, detail: '' })
+      finish({ ok: true, ms, detail: '' })
     })
   })
 }
@@ -124,25 +187,40 @@ async function main() {
 
   const failures = []
   const totalStarted = Date.now()
+  const onSignal = signal => {
+    process.stderr.write(`\ngate: 收到 ${signal}，正在终止活动子进程树...\n`)
+    stopActiveSteps()
+    process.exit(signal === 'SIGINT' ? 130 : 143)
+  }
+  const sigint = () => onSignal('SIGINT')
+  const sigterm = () => onSignal('SIGTERM')
+  process.on('SIGINT', sigint)
+  process.on('SIGTERM', sigterm)
   process.stdout.write(`gate: ${selected.length} steps（${selected.map(step => step.name).join(' → ')}）\n`)
-  for (const [index, step] of selected.entries()) {
-    const prefix = `[${index + 1}/${selected.length}] ${step.name}`
-    if (!step.argv) {
-      failures.push({ name: step.name, detail: step.missing })
-      process.stdout.write(`${prefix} ... FAIL\n  ${step.missing}\n`)
-      if (bail) break
-      continue
+  try {
+    for (const [index, step] of selected.entries()) {
+      const prefix = `[${index + 1}/${selected.length}] ${step.name}`
+      if (!step.argv) {
+        failures.push({ name: step.name, detail: step.missing })
+        process.stdout.write(`${prefix} ... FAIL\n  ${step.missing}\n`)
+        if (bail) break
+        continue
+      }
+      process.stdout.write(`${prefix} ... `)
+      const result = await runStep(step)
+      if (result.ok) {
+        process.stdout.write(`ok (${(result.ms / 1000).toFixed(1)}s)\n`)
+      } else {
+        process.stdout.write(`FAIL (${(result.ms / 1000).toFixed(1)}s)\n`)
+        if (result.detail) process.stdout.write(`  ${result.detail.split('\n').join('\n  ')}\n`)
+        failures.push({ name: step.name, detail: result.detail })
+        if (bail) break
+      }
     }
-    process.stdout.write(`${prefix} ... `)
-    const result = await runStep(step)
-    if (result.ok) {
-      process.stdout.write(`ok (${(result.ms / 1000).toFixed(1)}s)\n`)
-    } else {
-      process.stdout.write(`FAIL (${(result.ms / 1000).toFixed(1)}s)\n`)
-      if (result.detail) process.stdout.write(`  ${result.detail.split('\n').join('\n  ')}\n`)
-      failures.push({ name: step.name, detail: result.detail })
-      if (bail) break
-    }
+  } finally {
+    process.off('SIGINT', sigint)
+    process.off('SIGTERM', sigterm)
+    stopActiveSteps()
   }
 
   const totalSec = ((Date.now() - totalStarted) / 1000).toFixed(1)

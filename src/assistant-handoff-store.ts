@@ -208,7 +208,7 @@ export async function prepareWorkerExecution({ project, task, runId = '' }) {
 export function filterWorkerToolsForScope(allowed, registry, task, worktreeInfo) {
   // workspaceRoot 在任务启动时固定；禁止 Worker 用 EnterWorktree/ExitWorktree 把 cwd 切走绕开固定边界。
   let names = [...allowed].filter(name => name !== 'EnterWorktree' && name !== 'ExitWorktree')
-  if (task.readOnly) names = names.filter(name => registry?.get?.(name)?.readOnly === true)
+  if (task.readOnly) names = names.filter(name => name === 'Skill' || registry?.get?.(name)?.readOnly === true)
   const result = new Set(names)
   if (!result.size) {
     throw new Error(`任务 "${task.id}" 收窄后没有可用工具：${task.readOnly ? '只读侦察要求工具带 readOnly 标记，请检查画像 tools' : '请检查画像 tools'}`)

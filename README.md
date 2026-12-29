@@ -388,7 +388,7 @@ Windows 启动时会检测 Git Bash 的真实路径，并写入智能体的环�
 | `auto` | 用后端隔离（根只读，工作区与临时目录可写） | 启动提示写明「命令将以无隔离方式执行」 |
 | `require` | 用后端隔离 | **拒绝 `Bash`**：命令不启动，返回带原因与解除办法的错误，账本记 `blockedBy: "sandbox"` |
 
-后端：Linux 用 `bwrap`（启动前真的起一次最小沙箱做探测，部分发行版禁用非特权 user namespace 时会判为不可用），macOS 用系统自带的 `sandbox-exec`；sandbox 只包 `Bash` 的命令执行，文件工具仍由权限模式与路径边界把关。`network` 取 `host`（共享宿主网络）、`none`（断网）或 `ask`（断网，命中包安装/下载/远端操作等特征时改问一次人）。
+后端：Linux 用 `bwrap`（启动前真的起一次最小沙箱做探测，部分发行版禁用非特权 user namespace 时会判为不可用），macOS 用系统自带的 `sandbox-exec`；sandbox 只包 `Bash` 的命令执行，文件工具仍由权限模式与路径边界把关。`network` 取 `host`（共享宿主网络）、`none`（断网）或 `ask`（默认断网，命中包安装/下载/远端操作等联网特征时改问一次人，放行后仅该一次命令以 `host` 运行，不改写持久配置）。使用 Docker 执行后端时，`execution.network` 未显式设置会继承此处的 `sandbox.network`。
 
 **Windows**：没有内核级的文件系统隔离后端，`detectSandbox()` 直接判为不可用。因此 Windows 上 `mode=require` 不会假装有边界，而是按 fail-closed 拒绝 `Bash`（`mode=auto` 会明确提示后无隔离执行，`off` 保持默认不隔离）。需要真正隔离时，请在 WSL2 或容器里运行 geini。`GET /api/state` 会带上 `sandbox` 字段（`mode` / `available` / `degraded` / `reason` / `notice` / `refusal`），Web 客户端与脚本据此识别当前机器的拒绝状态；启动提示与账本 `sandbox_verdict` 同样记录 `mode`、`available`、`degraded`。
 
@@ -411,11 +411,11 @@ Windows 启动时会检测 Git Bash 的真实路径，并写入智能体的环�
 | `backend` | 行为 |
 | --- | --- |
 | `local`（默认） | 在本机按原规则选择 Git Bash / cmd / `/bin/sh` |
-| `docker` | `docker run --rm -i -v <cwd>:/workspace -w /workspace <image> /bin/sh -c <command>`；`network: "none"` 时加 `--network none` |
+| `docker` | `docker run --rm -i -v <cwd>:/workspace -w /workspace <image> /bin/sh -c <command>`；网络档位取 `execution.network`（未设置时继承 `sandbox.network`，再兜底 `host`），`none` 与未放行的 `ask` 都加 `--network none` |
 | `ssh` | `ssh -T [-p port] <target> "<command>"`；配置 `workdir` 时先 `cd`（已做 shell 单引号转义） |
 
 - **fail-closed**：启动时探测 `docker --version` / `ssh -V`；后端已配置但本机不可用时，`Bash` 直接拒绝（`[execution] 已拒绝 Bash，命令没有执行`），绝不悄悄退回本机执行。账本 `tool_result` 记 `blockedBy: "execution"`，`sandbox_verdict` 同条带上 `execution` 摘要，`GET /api/state` 新增 `execution` 字段（`backend` / `available` / `reason`，docker 带 `image`、ssh 带 `target`）。
-- **与沙箱的关系**：`sandbox` 只包 `local` 路径；`docker` / `ssh` 不叠本地沙箱（容器与远端主机本身就是边界）。`sandbox.mode=require` 且本地后端不可用时仍先按沙箱拒绝。
+- **与沙箱的关系**：`sandbox` 只包 `local` 路径；`docker` / `ssh` 不叠本地 bwrap/seatbelt。**Docker 本身就是隔离后端**：本地沙箱不可用（如 Windows）但 Docker 客户端可用时，`effectiveSandboxStatus` 会把有效沙箱状态合成 `available: true, backend: 'docker'`（同时保留 `localBackend` / `localReason` 与合成后的 `network`），`sandbox.mode=require` 与 Docker 隔离不再互斥拒绝；Web `/api/state`、启动提示、`bashPreflight` 与账本 `sandbox_verdict` 读取同一合成结果。只有本地沙箱与 Docker **都不可用**时 `require` 才 fail-closed 拒绝（`reason` 同时列出两边原因）。`ssh` 只切换远端 shell、不提供沙箱隔离，不享受 Docker 的合成放行。Docker 网络档位为 `ask`（显式配置或继承 `sandbox.network: "ask"`）且 `sandbox.mode !== 'off'` 时，默认容器断网；命中联网特征的 Bash 命令经权限门放行后，只对**这一次**工具调用把容器网络切为 `host`（下一条命令恢复断网，被拒绝则命令不执行且账本记 `blockedBy: "network"`）。
 - **边界**：ssh 依赖本机 `ssh` 客户端与已配置好的免密登录/agent；命令超时会结束本地 `ssh` 进程，但不保证远端进程立刻退出；docker 模式会把当前工作目录直接挂载进容器（容器内以 `--rm` 一次性运行）。子代理继承父会话的执行后端配置。
 
 ## Agent 执行机制
@@ -778,6 +778,8 @@ geini web --host 0.0.0.0 --token s3cret
 
 技能和 MCP 默认关闭，启动时只做发现，不读取全部技能正文或预连服务器。可通过 `$技能名`、`@服务器名`、`Extensions` 工具、`/skills`、`/mcp` 或浏览器面板开启。
 
+开启技能后可用 `Skill` 工具按名加载完整指令：返回头部带 `Location:` 与 `Base directory:`，随后是技能正文（`Skill` 工具本身标为 `readOnly: true`）。只读工作区边界（含 Worker `readOnly` scope 与 plan 模式）放行读取技能目录内的 `references/`、`scripts/` 等资源文件，但**技能目录始终只读不可写**，技能禁用后边界立即收回。Worker 默认工具白名单包含 `Skill`，池化 Worker runtime 创建时会继承 Router 已开启的技能（跨工作区也能读到源技能目录下的 `references/`），Router 会话中途新写或新开启的技能无需手动 rescan 即可生效。技能目录优先级从高到低为：工作区 `skills/` > 用户 `~/.geini/skills` > `~/.agents/skills` > 插件附加目录 > **包内内置技能（`bundled skills`，最低优先级，同名工作区技能覆盖内置版本）**；npm 安装包通过 `files` 携带 `skills/`（不含运行时工作区目录 `.workspace`）。
+
 MCP 配置位于 `~/.geini/mcp.json`：
 
 ```json
@@ -864,7 +866,7 @@ geini plugin remove <name>
 
 ## 嵌入为 SDK（二次开发）
 
-除命令行与浏览器工作台外，geini 可以作为库嵌入自己的宿主程序（Electron、IDE 插件、自研前端的后端）。入口是 `src/sdk.ts`，在 `package.json` 的 `exports` 里映射为 `geini work`（`.` 与 `./sdk`）；直接引用源码路径 `import … from './src/sdk.ts'` 同样可用，零运行时依赖、Node ≥ 22.18 直接跑，无需构建。
+除命令行与浏览器工作台外，geini 可以作为库嵌入自己的宿主程序（Electron、IDE 插件、自研前端的后端）。源码仓库的唯一稳定出口是 `src/sdk.ts`（根 `package.json` 的 `main` 与 `exports` 的 `.`、`./sdk` 均指向 `./src/sdk.ts`）；源码目录外也可通过包名 `geini-work` 导入（`.`、`./sdk` 与 `./core/*`）。源码形态零运行时依赖、Node ≥ 22.18 直接跑 `.ts` 无需构建；npm 离线 tarball 安装包（`npm run pack:package` 产出）在 `build/npm-package` 暂存包里已把同一实现剥离类型编译为 `./src/sdk.js`（`exports` 的 `.`、`./sdk` 指向 `./src/sdk.js`，`./core/*` 支持裸名与 `.js` 扩展名），因为 Node 22+ 禁止类型剥离 `node_modules` 目录内的 `.ts` 文件。
 
 ```ts
 import { createHostAgent } from './src/sdk.ts'
@@ -1107,8 +1109,35 @@ node scripts/build-cli.ts --all
 
 - Windows 可生成内嵌运行时的 `dist/geini.exe`。
 - 其他平台生成使用本机 Node.js 的启动器。
-- `bin/geini.ts` 保持可直接运行，构建不改变源码入口。
+- `bin/geini.ts` 保持可直接运行（且按仓库硬约束无 shebang），构建不改变源码入口。
 - `geini web` 需要源码目录中的 `web/` 静态资源。
+
+### npm 包（纯 JS 暂存包打包、离线安装与发布）
+
+源码根目录 `package.json` 的 `main`/`exports` 指向 `.ts`（供仓库零构建直跑与本地 SDK 引用），但 **Node 22+ 会拒绝剥离 `node_modules` 目录下 `.ts` 文件的类型**（`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`）。因此可安装到全局/项目 `node_modules` 的 npm 包必须先经暂存构建剥离类型为纯 JS：
+
+```bash
+# 构建 build/npm-package 纯 JS 暂存包并打包出 build/geini-work-<version>.tgz
+npm run pack:package
+
+# 离线安装 tarball 到全局（npm 生成真实 bin shim，命令名为 geini）
+npm install -g --offline ./build/geini-work-3.10.2.tgz
+geini --version
+geini config --set model=...
+
+# 仅构建暂存目录，或做发布前 dry-run 检查（--registry 等参数透传给 npm）
+npm run build:package
+npm run publish:package -- --dry-run --registry=https://registry.npmjs.org
+
+# 真实发布（按你配置的 registry 与权限）
+npm run publish:package -- --registry=https://registry.npmjs.org
+```
+
+- **暂存构建做了什么**（`scripts/build-npm-package.ts`）：复用内置 `stripTypeScriptTypes`（与 Web 静态服务同一引擎，零额外构建依赖）把 `bin/`、`src/`、`core/`、`web/` 的 `.ts` 转成 `.js`、`mcp/` 的 `.mts` 转成 `.mjs`，并把 `from` / `import` / `import(...)` 的相对 `.ts`、`.mts` 说明符改写为 `.js`、`.mjs`；`bin/geini-cli.mjs` 保持带 shebang 原样收录（内部动态 import 同步改写到 `.js`）。`web-server.ts` 静态层同时支持 `.ts` 请求回落同名 `.js`，所以安装包内浏览器请求 `/app.ts` 会直接拿到编译后的 `web/app.js`。
+- **模块图闭合与零依赖审计**：构建结束立即扫描全部暂存 JS 模块，断言 ① 无任何残留 `.ts/.mts` 相对导入；② 每条相对导入都精确指向暂存目录里真实存在的文件；③ 所有非相对导入全部是 `node:` 内置模块（不依赖 `package.json` 自报，按真实模块图证明零运行时依赖）。
+- **入口与预检分离**：`bin/geini-cli.mjs` 是 npm `bin` 的真实入口（首行 `#!/usr/bin/env node`，加载任何 `.ts` 前先校验 Node ≥ 22.18），在 `src/startup.ts` 跑完 `ensureRg` / 模型配置预检后，在同一进程内直接执行 `src/cli.ts` 的 `main()`；它**不会**调用 `installGeiniCommand` 往 PATH 写 `geini.cmd` 覆盖 npm 自己的 bin shim。`start.ts` 保留源码仓库入口与显式 `node start.ts install` 语义。
+- **根目录裸打包护栏**：根 `package.json` 的 `prepack`（`scripts/guard-raw-npm-pack.ts`）默认拒绝在源码根目录直接 `npm pack` / `npm publish`（退出 1 并提示正确命令），避免误把不可在 `node_modules` 运行的 `.ts` 包发上 registry。暂存目录 `package.json` 的 `scripts` 为空，不会二次触发构建或护栏。确有源码归档需求时可显式设 `GEINI_ALLOW_SOURCE_PACK=1` 或用 `npm pack --ignore-scripts`。
+- **真实离线安装冒烟**：`npm run test:package`（`scripts/package-smoke.ts`，已接入 `verify` 链与 `gate` 独立 `package-smoke` 步骤）会完整走一遍：暂存构建 → 真实 `npm pack`（核对文件清单、无 `.ts` 代码混入、无 `node_modules`/`.workspace`/`.git`）→ 全新空 `npm_config_cache` 下 `npm install -g --offline` 安装 tarball 到隔离 prefix → 调用 npm 生成的 bin shim（`--version` / `--help` / `config --set` 写配置且不污染 PATH）→ 外部消费者按包名导入 `geini-work` / `geini-work/sdk` / `geini-work/core/*`（裸名与 `.js` 双写法）→ 包内内置技能发现、`Location`/`Base directory` 与 `references` 读取、项目同名技能覆盖 → 包内 `mcp/json.mjs` stdio MCP 握手与 `tools/list` → 包内 `geini web` 静态 `/app.ts`、`/core/math-expr.ts` 回落下发编译后 JS → 包内 `lint-skill.js` 实跑 `skill-creator`。
 
 ## 版本号管理
 

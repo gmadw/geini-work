@@ -732,8 +732,25 @@ node scripts/build-cli.ts --all
 
 - On Windows it can build `dist/geini.exe` with the runtime embedded.
 - Other platforms build a launcher using the local Node.js.
-- `bin/geini.ts` remains directly runnable; building does not change the source entry point.
+- `bin/geini.ts` remains directly runnable (without a shebang by project rule); building does not change the source entry point.
 - `geini web` needs the `web/` static assets from the source directory.
+
+### npm package (pure-JS staging build, offline install, and publish)
+
+Node 22+ refuses to strip types for `.ts` files under `node_modules`. The source root `package.json` therefore keeps `.ts` entry points for direct in-repo execution, while publishable tarballs are built from a compiled staging directory:
+
+```bash
+npm run pack:package                 # builds build/npm-package and writes build/geini-work-<version>.tgz
+npm install -g --offline ./build/geini-work-3.10.2.tgz
+npm run build:package                # build staging directory only
+npm run publish:package -- --dry-run --registry=https://registry.npmjs.org
+npm run publish:package -- --registry=https://registry.npmjs.org
+```
+
+- `scripts/build-npm-package.ts` uses Node's built-in `stripTypeScriptTypes` to compile `bin/`, `src/`, `core/`, `web/` `.ts` files to `.js` and `mcp/` `.mts` files to `.mjs`, rewrites relative `.ts`/`.mts` import specifiers, and bundles `skills/` (excluding `.workspace`). It then audits the whole staged module graph: no remaining `.ts`/`.mts` imports, every relative import resolves to a real staged file, and all bare imports are `node:` built-ins (proving zero runtime dependencies).
+- The npm bin shim points to `bin/geini-cli.mjs` (with shebang and a pre-import Node >=22.18 check). It runs the shared startup preflight (`src/startup.ts`) and then calls `src/cli.ts` `main()` in-process without writing PATH launchers. In staging, `main`/`exports` point to `src/sdk.js` and `bin` exposes `bin/geini-cli.mjs` plus compiled `bin/geini.js`; installed SDK subpaths are `geini-work`, `geini-work/sdk`, and `geini-work/core/*` (extensionless or `.js`).
+- Root `prepack` (`scripts/guard-raw-npm-pack.ts`) blocks running bare `npm pack` / `npm publish` against the raw `.ts` root package (override explicitly with `GEINI_ALLOW_SOURCE_PACK=1` for source-only archives).
+- `npm run test:package` (`scripts/package-smoke.ts`, part of `verify` and a `package-smoke` step in `gate`) runs a real end-to-end smoke check: staging build → `npm pack` → offline `npm install -g` with a fresh empty cache into an isolated prefix → npm-generated bin shim (`--version`, `--help`, `config --set`) → consumer bare-specifier imports of `geini-work` and `core` exports → bundled skill discovery, `Location`/`Base directory`, reference reads and project overrides → stdio MCP handshake and `tools/list` on packaged `mcp/json.mjs` → Web static `.ts`-to-`.js` fallback → packaged `lint-skill.js` on `skill-creator`.
 
 ## Version management
 

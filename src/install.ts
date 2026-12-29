@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import { access, chmod, constants, lstat, mkdir, readFile, readlink, stat, symlink, unlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -6,6 +7,18 @@ export const SHIM_MARKER = 'geini launcher shim'
 
 export function launcherName(platform = process.platform) {
   return platform === 'win32' ? 'geini.cmd' : 'geini'
+}
+
+// 源码仓库入口是 bin/geini.ts；编译后的 npm 安装包（node_modules 内不能放 .ts 让 Node 剥离）入口是 bin/geini-cli.mjs。
+// 都找不到（如测试临时目录）时保持原默认路径字符串，兼容既有调用方断言。
+export function defaultEntryPath(repoRoot) {
+  const tsEntry = path.join(repoRoot, 'bin', 'geini.ts')
+  if (existsSync(tsEntry)) return tsEntry
+  const cliEntry = path.join(repoRoot, 'bin', 'geini-cli.mjs')
+  if (existsSync(cliEntry)) return cliEntry
+  const jsEntry = path.join(repoRoot, 'bin', 'geini.js')
+  if (existsSync(jsEntry)) return jsEntry
+  return tsEntry
 }
 
 export function homeDir(env = process.env) {
@@ -133,7 +146,7 @@ async function inspect(target) {
 
 export async function installLauncher({
   repoRoot,
-  entry = path.join(repoRoot, 'bin', 'geini.ts'),
+  entry = defaultEntryPath(repoRoot),
   platform = process.platform,
   env = process.env,
   home = homeDir(env),
@@ -204,7 +217,7 @@ export function manualHint(result, platform = process.platform) {
 
 export async function installGeiniCommand({
   repoRoot,
-  entry = path.join(repoRoot, 'bin', 'geini.ts'),
+  entry = defaultEntryPath(repoRoot),
   log = console.log,
   force = false,
   platform = process.platform,

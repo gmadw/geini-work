@@ -1,9 +1,17 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { access, chmod, constants, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 let cached
+
+// 用户级 ripgrep 缓存目录：包内 vendor 只读或全局安装时，下载结果落在这里并跨进程复用。
+// 每次动态读环境变量，测试覆盖 GEINI_HOME 后无需重新加载模块。
+export function rgCacheDir(env = process.env) {
+  const home = String(env.GEINI_HOME ?? '').trim()
+  return join(home ? resolve(home) : join(homedir(), '.geini'), 'cache', 'rg')
+}
 
 export function bundledRgName(platform = process.platform, arch = process.arch) {
   const cpu = arch === 'arm64' ? 'arm64' : 'x64'
@@ -39,17 +47,20 @@ function probePathBinary() {
   }
 }
 
-export async function resolveRgPath() {
-  if (cached !== undefined) return cached
-
+export function rgCandidatePaths({ env = process.env }: any = {}) {
   const bundled = fileURLToPath(new URL(`../vendor/rg/${bundledRgName()}`, import.meta.url))
   const legacy = fileURLToPath(new URL('../vendor/rg/rg', import.meta.url))
   const name = bundledRgName()
   const near = process.execPath ? dirname(process.execPath) : ''
   const beside = near ? [join(near, name), join(near, 'vendor', 'rg', name), join(near, 'rg', name)] : []
+  const cacheCandidate = join(rgCacheDir(env), bundledRgName())
+  return [env.GEINI_RG, bundled, cacheCandidate, ...beside, legacy, '/usr/bin/rg', '/usr/local/bin/rg'].filter(Boolean)
+}
 
-  const candidates = [process.env.GEINI_RG, bundled, ...beside, legacy, '/usr/bin/rg', '/usr/local/bin/rg'].filter(Boolean)
-  for (const candidate of candidates) {
+export async function resolveRgPath() {
+  if (cached !== undefined) return cached
+
+  for (const candidate of rgCandidatePaths()) {
     if (await isExecutable(candidate)) {
       cached = candidate
       return cached

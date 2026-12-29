@@ -1,4 +1,4 @@
-// Route Worker 的文件路径硬边界：workspaceRoot 可写，readRoots 额外只读，跨项目写默认拒绝。
+// Route Worker 的文件路径硬边界：workspaceRoot 可写，readRoots 与 skillRoots（当前生效技能目录）额外只读，跨项目写默认拒绝。
 // 校验发生在 Agent.runTool 调工具之前（不依赖提示词自觉）；Bash 不在此按参数路径判死，仍走权限模式与沙箱。
 
 import { realpathSync } from 'node:fs'
@@ -68,7 +68,7 @@ async function assertWritableTarget(root, full) {
   }
 }
 
-export async function workspaceBoundaryError({ name, input = {}, cwd, boundary = null, toolReadOnly = false, subDirs = [] }: any = {}) {
+export async function workspaceBoundaryError({ name, input = {}, cwd, boundary = null, toolReadOnly = false, subDirs = [], skillRoots = [] }: any = {}) {
   if (!boundary) return null
   const base = String(cwd ?? boundary.workspaceRoot ?? '').trim()
   const workspaceRoot = path.resolve(base, String(boundary.workspaceRoot ?? cwd ?? '.').trim() || '.')
@@ -76,7 +76,12 @@ export async function workspaceBoundaryError({ name, input = {}, cwd, boundary =
     .map(item => String(item ?? '').trim())
     .filter(Boolean)
     .map(item => path.resolve(base, item))
-  const allRoots = [workspaceRoot, ...readRoots]
+  const skillDirs = (Array.isArray(skillRoots) ? skillRoots : [])
+    .map(item => String(item ?? '').trim())
+    .filter(Boolean)
+    .map(item => path.resolve(base, item))
+  // 注意：skillDirs 只并入读根（allRoots），写校验仍然只对 workspaceRoot 执行，技能目录永不因此可写。
+  const allRoots = [...new Set([workspaceRoot, ...readRoots, ...skillDirs])]
 
   if (boundary.readOnly === true && toolReadOnly !== true) {
     return `[workspace_boundary] 只读侦察（scout）任务只允许 readOnly 工具，已拦截 ${name}；需要写文件请改用普通任务并限定在目标 project 内。`

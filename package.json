@@ -1,6 +1,6 @@
 {
-  "name": "geini work",
-  "version": "3.10.1",
+  "name": "geini-work",
+  "version": "3.10.2",
   "description": "A zero-dependency CLI and web coding agent: tool loop, permission gate, sessions, memory, skills/MCP, subagents and decision ledger.",
   "author": "gmadw",
   "license": "SEE LICENSE IN LICENSE",
@@ -18,22 +18,28 @@
   ],
   "type": "module",
   "bin": {
-    "geini": "bin/geini.ts"
+    "geini": "bin/geini-cli.mjs"
   },
   "main": "src/sdk.ts",
   "exports": {
     ".": "./src/sdk.ts",
     "./sdk": "./src/sdk.ts",
-    "./core/*": "./core/*",
+    "./core/*.ts": "./core/*.ts",
+    "./core/*": "./core/*.ts",
     "./package.json": "./package.json"
   },
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
+    "prepack": "node scripts/guard-raw-npm-pack.ts",
+    "build:package": "node scripts/build-npm-package.ts",
+    "pack:package": "node scripts/build-npm-package.ts --pack",
+    "publish:package": "node scripts/build-npm-package.ts --publish",
     "start": "node start.ts",
     "web": "node bin/geini.ts web",
-    "verify": "node test/verify.ts && node test/context-overflow.ts && node test/assistant-routing.ts && node test/round-continuation.ts && node test/long-task-p0.ts && node test/long-task-p1.ts && node test/shell-compat.ts && node test/model-provider-keys.ts && node test/web-security.ts && node test/redteam.ts && node test/skill-candidates.ts",
+    "verify": "node test/verify.ts && node test/context-overflow.ts && node test/assistant-routing.ts && node test/round-continuation.ts && node test/long-task-p0.ts && node test/long-task-p1.ts && node test/shell-compat.ts && node test/model-provider-keys.ts && node test/web-security.ts && node test/redteam.ts && node test/skill-candidates.ts && node scripts/package-smoke.ts",
+    "test:package": "node scripts/package-smoke.ts",
     "redteam": "node test/redteam.ts",
     "gate": "node scripts/gate.ts",
     "arch": "node scripts/arch-check.ts",
@@ -59,6 +65,7 @@
     "core",
     "web",
     "mcp",
+    "skills",
     "start.ts",
     "start.cmd",
     "README.md",

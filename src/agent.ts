@@ -4,7 +4,7 @@ import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } f
 import { buildSystemPromptParts, buildStableSystemParts, buildRuntimeContextParts } from './system-prompt.ts'
 import { createClient, isContextOverflowError } from './llm.ts'
 import { runHooks, loadHooks, mergeHooks } from './hooks.ts'
-import { skillsIndex, loadSkills, createSkillTool } from './skills.ts'
+import { skillsIndex, loadSkills, createSkillTool, skillBaseDirs } from './skills.ts'
 import { loadPlugins } from './plugins.ts'
 import { compactMessages, degradeSummary, localSummary, messagesTokens, planCompaction, SUMMARY_PREFIX, SUMMARY_STAGES, toolResultTokens, estimateTokens, isUserIntentMessage } from './compact.ts'
 import {
@@ -79,8 +79,8 @@ import {
   resolvePricing,
   systemSectionStats,
 } from '../core/ledger.ts'
-import { matchNetworkCommand, sandboxSummary } from '../core/sandbox.ts'
-import { executionSummary } from '../core/exec-backend.ts'
+import { effectiveSandboxStatus, matchNetworkCommand, sandboxSummary } from '../core/sandbox.ts'
+import { executionSummary, resolveContainerNetwork } from '../core/exec-backend.ts'
 import { applyPostDecision, mergePreDecisions } from '../core/tool-pipeline.ts'
 import { announceSandbox, resolveSandbox } from './sandbox.ts'
 import { bashPreflight, resolveExecution } from './execution.ts'
@@ -780,6 +780,11 @@ export class Agent {
     return (this.runtime.mcp?.clients ?? []).map(client => client.name)
   }
 
+  enabledSkillNames() {
+    const map = this.runtime?.extensions?.skills ?? this.runtime?.skills
+    return map instanceof Map ? [...map.keys()] : []
+  }
+
   injectionSnapshot() {
     const entries = this.memory ?? this.runtime.memory ?? []
     const selection = this.memorySelection ?? null
@@ -1182,7 +1187,7 @@ export class Agent {
   async init() {
     this.throwIfAborted()
     // 沙箱状态决定"这次运行能干什么"，启动时说一句；默认 off 且没人显式关过就保持安静。
-    announceSandbox(this.sandbox)
+    announceSandbox(effectiveSandboxStatus(this.sandbox, this.execution))
     // web / acp 每个回合都会换一个 Agent；cwd 变了就重新发现技能目录（不读正文）。
     const extensions = this.runtime.extensions
     if (extensions?.rescan && extensions.cwd !== this.cwd) {
@@ -3197,6 +3202,8 @@ export class Agent {
         cwd: this.ctx.cwd,
           boundary: this.workspaceBoundary, subDirs: this.ctx.subDirs,
         toolReadOnly: this.toolByName(name)?.readOnly === true,
+        // 只并入当前生效技能的目录（与 Skill 工具实际读取的 Map 同源）：技能禁用后下一次调用立即收回。
+        skillRoots: skillBaseDirs(this.runtime?.extensions?.skills ?? this.runtime?.skills),
       }).catch(error => error.message)
       if (boundaryError) {
         blockedBy = 'workspace_boundary'
@@ -3282,10 +3289,11 @@ export class Agent {
       }
 
       // sandbox.network=ask：命令看起来要联网时，把"放不放它出网"交给人；放行后这一条带网执行。
-      const networkWanted =
-        this.sandbox?.mode !== 'off' && this.sandbox?.available && this.sandbox?.network === 'ask' && name === 'Bash'
-          ? matchNetworkCommand(input?.command)
-          : null
+      // Docker 后端即使本地没有 bwrap/seatbelt（如 Windows），同样能用 --network none 落实 ask 断网语义。
+      const dockerActive = this.execution?.backend === 'docker' && this.execution?.available === true && this.execution?.invalid !== true
+      const networkAskActive = this.sandbox?.mode !== 'off' && this.sandbox?.network === 'ask'
+        && (this.sandbox?.available === true || (dockerActive && resolveContainerNetwork(this.execution, this.sandbox) === 'ask'))
+      const networkWanted = networkAskActive && name === 'Bash' ? matchNetworkCommand(input?.command) : null
       // pre-execute 的最终决定：守卫、钩子、网络需求取最严。deny 已在上面先行返回，
       // 这里通常只剩 ask；用同一个函数表达优先级，避免又写一遍 || 的隐含顺序。
       const preDecision = mergePreDecisions({ guard, hook: pre, network: networkWanted })
@@ -3352,8 +3360,10 @@ export class Agent {
           this.print(`\n\x1b[33m[tool_started 落盘失败：${error.message}]\x1b[0m`)
         }
         execStartedAt = Date.now()
-        // 联网放行只对这一次调用生效：换一份 ctx，别把 host 网络永久写到 agent 上。
-        const toolCtx = networkWanted ? { ...this.ctx, sandbox: { ...this.sandbox, network: 'host' } } : this.ctx
+        // 联网放行只对这一次调用生效：换一份 ctx，别把 host 网络永久写到 agent 上（docker 与本地沙箱同步放开这一条）。
+        const toolCtx = networkWanted
+          ? { ...this.ctx, sandbox: { ...this.ctx.sandbox, network: 'host' }, execution: { ...this.ctx.execution, network: 'host' } }
+          : this.ctx
         const output = await executeTool(name, input, toolCtx)
         if (name === 'Bash' && typeof output === 'string') bashExitCode = lastExitCode(output)
         await this.contextRefresh
@@ -3917,7 +3927,7 @@ export class Agent {
       model: this.config.model,
       provider: this.config.provider ?? null,
       cwd: this.cwd,
-      sandbox: sandboxSummary(this.sandbox),
+      sandbox: sandboxSummary(effectiveSandboxStatus(this.sandbox, this.execution)),
       // 无人值守 + 高权限必须能在事后查出来：光看 mode 分不清"人在旁边"和"有人签了字"。
       unattended: this.unattended,
       unattendedGrant: this.unattended ? this.unattendedGrant : [],
@@ -3937,11 +3947,12 @@ export class Agent {
     // 子代理没有自己的会话，状态由父会话承担，不重复记账。
     if (!this.sandboxLogged && this.session) {
       this.sandboxLogged = true
+      const effectiveSandbox = effectiveSandboxStatus(this.sandbox, this.execution)
       await this.logLedger('sandbox_verdict', {
-        ...sandboxSummary(this.sandbox), execution: executionSummary(this.execution),
-        degraded: this.sandbox?.degraded === true,
+        ...sandboxSummary(effectiveSandbox), execution: executionSummary(this.execution),
+        degraded: effectiveSandbox?.degraded === true,
         source: this.sandbox?.source ?? 'config',
-        reason: this.sandbox?.reason ?? '',
+        reason: effectiveSandbox?.reason ?? '',
       })
     }
 
