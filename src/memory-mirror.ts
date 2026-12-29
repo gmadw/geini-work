@@ -1,6 +1,6 @@
 // 记忆镜像的 Node 适配层：定位 geini 的项目/全局记忆与会话目录，读取、合并
-// 并原子写出 MCP server-memory 可读的知识图谱 JSONL。
-// CLI 在 scripts/memory-mirror.mjs；内置 cron 任务 memory-mirror 也调用这里。
+// 并原子写出 MCP server-memory 可读的知识图谱 JSONL。写回与 MCP memory 共用同一把文件锁。
+// CLI 在 scripts/memory-mirror.ts；内置 cron 任务 memory-mirror 也调用这里。
 
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
@@ -18,9 +18,9 @@ import {
   nameOnce,
   parseGraphText,
   parseMemoryEntries,
-  serializeGraph,
   sessionEntityFromText,
 } from '../core/memory-mirror.ts'
+import { loadGraphState, serializeGraphState, withFileLock } from '../mcp/_lib/memory-store.mts'
 
 export const MIRROR_OUTPUT_NAME = 'memory-mcp.jsonl'
 export const MEMORY_SCOPES = ['all', 'project', 'global', 'off']
@@ -98,7 +98,9 @@ async function writeAtomic(file, content) {
     await writeFile(temp, content, 'utf8')
     await rename(temp, file)
   } catch (error) {
-    await unlink(temp).catch(() => {})
+    await unlink(temp).catch(() => {
+      // 清理临时文件失败不能掩盖真正导致写入失败的原始错误。
+    })
     throw error
   }
 }
@@ -126,6 +128,7 @@ export async function mirrorMemory({
   maxObs = 40,
   maxSessions = 10,
   keepExisting = false,
+  lockOptions,
 }: any = {}) {
   const scope = String(memory || 'all').toLowerCase()
   if (!MEMORY_SCOPES.includes(scope)) {
@@ -136,19 +139,14 @@ export async function mirrorMemory({
   const outPath = resolveMirrorPath(out, baseDir)
   const projectDir = resolveMirrorPath(project, baseDir)
   const notes = []
-  let graph = { entities: [], relations: [] }
-
-  if (keepExisting) {
-    graph = mergeGraph(graph, await readGraph(outPath))
-    notes.push(`保留已有：${graph.entities.length} 个 entity`)
-  }
+  let incoming = { entities: [], relations: [] }
 
   if (scope !== 'off') {
     const collected = await collectGeiniMemory(projectDir, scope)
     if (collected.entities.length === 0) {
       notes.push('geini 记忆：没有条目（memory.md / memory.cold.md 不存在或为空）')
     } else {
-      graph = mergeGraph(graph, { entities: nameOnce(collected.entities), relations: [] })
+      incoming = mergeGraph(incoming, { entities: nameOnce(collected.entities), relations: [] })
       notes.push(`geini 记忆：${collected.entities.length} 条，来自 ${collected.files.join(', ')}`)
     }
   }
@@ -164,7 +162,7 @@ export async function mirrorMemory({
       if (opencodeOption !== 'auto') throw new Error(`opencode 记忆文件不存在：${candidates[0]}`)
     } else {
       const extra = await readGraph(found)
-      graph = mergeGraph(graph, extra)
+      incoming = mergeGraph(incoming, extra)
       notes.push(`opencode：${extra.entities.length} entity / ${extra.relations.length} relation，来自 ${found}`)
     }
   }
@@ -173,7 +171,7 @@ export async function mirrorMemory({
   for (const wanted of sessionFiles ?? []) {
     const file = await resolveSessionFile(String(wanted), { project: projectDir, baseDir })
     const entity = sessionEntityFromText(await readFile(file, 'utf8'), file, { maxObs: obsLimit })
-    graph = mergeGraph(graph, { entities: [entity], relations: [] })
+    incoming = mergeGraph(incoming, { entities: [entity], relations: [] })
     notes.push(`会话：${entity.name}（${entity.observations.length} 条 observation）`)
   }
 
@@ -187,11 +185,23 @@ export async function mirrorMemory({
       const file = path.join(dir, name)
       entities.push(sessionEntityFromText(await readFile(file, 'utf8'), file, { maxObs: obsLimit }))
     }
-    graph = mergeGraph(graph, { entities, relations: [] })
+    incoming = mergeGraph(incoming, { entities, relations: [] })
     if (entities.length) notes.push(`会话：导出 ${entities.length} 个（${dir}）`)
   }
 
-  await writeAtomic(outPath, serializeGraph(graph))
+  // 来源收集不占用目标文件锁；写回阶段与 MemoryGraphStore.withLock 共用 `${out}.lock`。
+  // --keep-existing 必须在锁内重新读最新图谱再合并，否则先读旧快照再整份写回会抹掉锁等待期间提交的写入。
+  const graph = await withFileLock(`${outPath}.lock`, async () => {
+    if (!keepExisting) {
+      await writeAtomic(outPath, serializeGraphState(incoming))
+      return incoming
+    }
+    const { graph: existing, unreadable } = await loadGraphState(outPath)
+    notes.unshift(`保留已有：${existing.entities.length} 个 entity`)
+    const merged = mergeGraph(existing, incoming)
+    await writeAtomic(outPath, serializeGraphState(merged, unreadable))
+    return merged
+  }, lockOptions)
   notes.push(`写出：${outPath}（${graph.entities.length} entity / ${graph.relations.length} relation）`)
   return { out: outPath, entities: graph.entities.length, relations: graph.relations.length, notes }
 }

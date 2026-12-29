@@ -330,11 +330,13 @@ async function bashTool(input, ctx) {
   const deadline = Number(ctx.deadline) || 0
   const remaining = deadline > 0 ? deadline - Date.now() : null
   if (remaining !== null && remaining <= 0) throw new Error('本轮墙钟预算已用尽，不再启动新的 Bash 命令')
-  const timeout = remaining === null ? input.timeout : Math.max(1, Math.min(input.timeout ?? 120_000, remaining))
+  // 前台最多等 10 分钟（默认 2 分钟）：模型传超大 timeout 会把主循环挂半小时以上；超时后任务可转后台继续跑。
+  const inputTimeout = input.timeout === undefined || input.timeout === null ? undefined : Math.min(600_000, Math.max(1, Number(input.timeout) || 120_000))
+  const timeout = remaining === null ? inputTimeout : Math.max(1, Math.min(inputTimeout ?? 120_000, remaining))
   // 只有"工具自己的超时"才转后台：被本轮墙钟预算掐断的命令必须当场结束，
   // 否则预算墙就形同虚设。并发上限由宿主给，超了就当普通超时处理。
   // 没写 timeout 等于默认 120s；不能拿 0 去比 remaining，否则墙钟 < 120s 时任何命令都会被误判成"用户自己设了更短的超时"。
-  const requestedTimeout = input.timeout ?? 120_000
+  const requestedTimeout = inputTimeout ?? 120_000
   const allowBackground =
     typeof ctx?.startBackground === 'function'
     && (typeof ctx?.canBackground !== 'function' || ctx.canBackground())
@@ -578,7 +580,7 @@ export const TOOLS = [
         command: { type: 'string' },
         description: { type: 'string' },
         shell: { type: 'string', enum: ['auto', 'git-bash', 'cmd'], description: 'Shell selection (default auto)' },
-        timeout: { type: 'number', description: 'Milliseconds (default 120000)' },
+        timeout: { type: 'number', description: 'Milliseconds (default 120000; foreground wait capped at 600000, longer commands continue in background)' },
       },
       required: ['command'],
     },

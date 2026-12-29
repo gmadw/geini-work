@@ -331,7 +331,7 @@ export async function runAdvisor(options) {
       if (bounded.signal.aborted) throw bounded.signal.reason ?? new Error('Operation aborted')
       const raw = (response.content ?? []).filter(block => block.type === 'text').map(block => block.text ?? '').join('\n').trim()
       const report = parseAdvisorReport(raw, packed.evidence, { adviceIds: packed.adviceIds })
-      const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: resolvedConfig?.usageInputIncludesCache })
+      const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: resolvedConfig?.usageInputIncludesCache, baseUrl: resolvedConfig?.baseUrl })
       const pricing = resolvePricing(resolvedConfig, resolvedConfig.model, process.env)
       const cost = estimateCost(usage, pricing)
       last = {

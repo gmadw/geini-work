@@ -15,7 +15,7 @@ function textOf(response) {
 export function accountModelResponse(host, response, options: any = {}) {
   const config = host?.config ?? host?.ctx?.config ?? {}
   const role = options.role ?? 'main'
-  const usage = options.usage ?? normalizeUsage(response?.usage ?? {}, { inputIncludesCache: config?.usageInputIncludesCache })
+  const usage = options.usage ?? normalizeUsage(response?.usage ?? {}, { inputIncludesCache: config?.usageInputIncludesCache, baseUrl: config?.baseUrl })
   const pricing = resolvePricing(config, options.pricingModel ?? config?.model ?? '', process.env)
   const cost = options.cost !== undefined ? options.cost : estimateCost(usage, pricing)
   const tracker = host?.usageTracker ?? host?.ctx?.usageTracker ?? null

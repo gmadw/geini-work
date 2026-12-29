@@ -38,22 +38,19 @@ export async function planFileChunks(
   }
 }
 
-// 与 core/verify.ts 同口径：容忍模型数行号差一两行，但必须在所负责块附近找到 quote 原文，防止编造引用。
+// 证据必须落在产出该报告的同一分块行号范围内（绑定调度器写入的 report.id，模型本就不会输出 chunkId）。
+// quote 核对仍容忍行号附近一两行偏差，防止模型数行号略有偏移时误杀真实引用。
 function verifyReportEvidence(reports: any[], selectedChunks: any[], lines: string[]) {
   const byId = new Map(selectedChunks.map(chunk => [chunk.id, chunk]))
   const collapse = value => String(value ?? '').replace(/\s+/g, ' ').trim()
   let dropped = 0
   for (const report of reports) {
+    const chunk = byId.get(report?.id)
     for (const finding of report?.findings || []) {
       const evidence = Array.isArray(finding.evidence) ? finding.evidence : []
       const kept = evidence.filter(item => {
         const line = Number(item?.line)
-        if (!Number.isInteger(line) || line < 1 || line > lines.length) {
-          dropped += 1
-          return false
-        }
-        const chunk = byId.get(item.chunkId)
-        if (chunk && (line < chunk.startLine || line > chunk.endLine)) {
+        if (!chunk || !Number.isInteger(line) || line < chunk.startLine || line > chunk.endLine) {
           dropped += 1
           return false
         }
@@ -83,7 +80,7 @@ function chunkPrompt({ file, chunk, total, question }) {
     'confidence 如实给：没有直接证据就写低值，不要一律写 1。',
     '最后只输出一个 JSON 对象，不要别的文字：',
     '{"findings":[{"claim":"一句话结论","confidence":0.0,"evidence":[{"line":1,"quote":"原文片段"}],"needs":["c12"]}],"notes":""}',
-    'evidence 的 line 必须是真实行号；没有证据就把 evidence 留空数组。',
+    `evidence 的 line 必须是第 ${chunk.startLine}–${chunk.endLine} 行范围内的真实行号，quote 取自该行附近原文；没有证据就把 evidence 留空数组。`,
   ].join('\n')
 }
 
@@ -183,7 +180,7 @@ export async function runDigest({
   const result = reduceReports(reports, { chunks: selected })
   const baseText = renderDigest(result, { file, question })
   const evidenceNote = unverifiedEvidence > 0
-    ? `\n\n（另有 ${unverifiedEvidence} 条证据未通过核对（行号越界或与原文不符），已剔除并相应降权。）`
+    ? `\n\n（另有 ${unverifiedEvidence} 条证据未通过核对（行号不在所属分块范围内或与原文不符），已剔除并相应降权。）`
     : ''
   await logLedger?.('digest_end', {
     file,

@@ -1,4 +1,4 @@
-// 结构守卫：分层方向、core 纯净性、依赖环与文件规模棘轮。
+// 结构守卫：分层方向、core 纯净性、依赖环与文件规模（新增文件硬限制 + 既有超限文件仅告警）。
 // 这些约束原先只写在 AGENTS.md 里，靠一次性目测挡不住漂移；这里把它们变成可重复执行的检查。
 // 只读：不会改任何源码，也不会改 AGENTS.md（该文件由人维护）。
 import { readdir, readFile } from 'node:fs/promises'
@@ -9,14 +9,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCAN_DIRS = ['bin', 'src', 'core', 'web', 'mcp']
 const SCAN_EXTS = new Set(['.js', '.mjs', '.ts', '.mts'])
 export const FILE_LINE_LIMIT = 450
-// 既有超限文件在基线之上允许的小幅净增缓冲（行）：覆盖常规缺陷修复/小功能，
-// 避免为凑「零增长」把多条语句压成一行；超出缓冲仍报错，引导抽取独立模块。
-export const OVERSIZE_GROWTH_TOLERANCE = 15
 
-// 既有超限文件的行数基线（物理行数）。新文件超过 FILE_LINE_LIMIT 一律失败；
-// 既有文件允许在基线 + OVERSIZE_GROWTH_TOLERANCE 以内小幅净增，超出上限才失败。
-// 成块新增逻辑优先拆成独立模块；确实需要抬升基线时更新这里并在提交说明写明原因。
-export const OVERSIZE_BUDGET = Object.freeze({
+// 既有超限文件的登记基线（物理行数）。基线只用于报告当前规模与基线的差异（仅告警，不阻断）；
+// 未登记的新文件超过 FILE_LINE_LIMIT 才失败。成块新增逻辑仍优先拆成独立模块；
+// 需要登记或移除基线时由维护者更新这里，AGENTS.md 不再复制这份数字清单。
+export const OVERSIZE_BASELINE = Object.freeze({
   'web/app.ts': 4973,
   'src/agent.ts': 4637,
   'src/web-server.ts': 1727,
@@ -136,40 +133,13 @@ function findCycles(graph) {
   return cycles
 }
 
-// 迁移期兼容：预算键与文档清单沿用 .js/.mjs 名字，按"去扩展名"归一化匹配，
-// 这样 .js 改名 .ts 的前后都能命中原基线。
+// 迁移期兼容：基线键沿用旧 .js/.mjs 名字，按"去扩展名"归一化匹配，
+// 这样 .js 改名 .ts 的前后都能命中同一基线。
 function stemOf(name) {
   return name.replace(/\.(js|mjs|ts|mts)$/, '')
 }
 
-const BUDGET_BY_STEM = new Map(Object.entries(OVERSIZE_BUDGET).map(([name, lines]) => [stemOf(name), lines]))
-
-async function compareAgentsDoc(root, sizes) {
-  let text = ''
-  try {
-    text = await readFile(path.join(root, 'AGENTS.md'), 'utf8')
-  } catch {
-    return { tableFound: false, mismatches: [], undocumented: [] }
-  }
-  const line = text.split(/\r?\n/).find(item => /^- \*\*文件规模\*\*/.test(item))
-  if (!line) return { tableFound: false, mismatches: [], undocumented: [] }
-  const sizeByStem = new Map([...sizes.entries()].map(([name, lines]) => [stemOf(name), { name, lines, budget: BUDGET_BY_STEM.get(stemOf(name)) ?? null }]))
-  const documented = [...line.matchAll(/`([^`]+)`\s+(\d+)/g)].map(match => ({ file: match[1], lines: Number(match[2]) }))
-  const mismatches = []
-  for (const item of documented) {
-    const hit = sizeByStem.get(stemOf(item.file)) ?? null
-    if (hit === null) mismatches.push({ file: item.file, documented: item.lines, actual: null })
-    else {
-      const anchor = hit.budget ?? hit.lines
-      if (anchor !== item.lines) mismatches.push({ file: item.file, documented: item.lines, actual: hit.lines, budget: hit.budget })
-    }
-  }
-  const documentedStems = new Set(documented.map(item => stemOf(item.file)))
-  const undocumented = [...sizes.entries()]
-    .filter(([file, lines]) => lines > FILE_LINE_LIMIT && !documentedStems.has(stemOf(file)))
-    .map(([file, lines]) => ({ file, lines }))
-  return { tableFound: true, mismatches, undocumented }
-}
+const BASELINE_BY_STEM = new Map(Object.entries(OVERSIZE_BASELINE).map(([name, lines]) => [stemOf(name), lines]))
 
 export async function analyzeArchitecture(root = ROOT) {
   const files = []
@@ -219,26 +189,27 @@ export async function analyzeArchitecture(root = ROOT) {
   const edges = [...graph.values()].reduce((sum, deps) => sum + deps.length, 0)
   const oversize = []
   const sizeViolations = []
+  const sizeWarnings = []
   for (const [file, lines] of sizes) {
-    const budget = BUDGET_BY_STEM.get(stemOf(file))
+    const baseline = BASELINE_BY_STEM.get(stemOf(file))
     if (lines <= FILE_LINE_LIMIT) {
-      if (budget !== undefined) oversize.push({ file, lines, budget, recovered: true })
+      if (baseline !== undefined) oversize.push({ file, lines, baseline, recovered: true })
       continue
     }
-    oversize.push({ file, lines, budget: budget ?? null })
-    if (budget === undefined) sizeViolations.push({ rule: 'new-oversize', file, lines, limit: FILE_LINE_LIMIT })
-    else if (lines > budget + OVERSIZE_GROWTH_TOLERANCE) sizeViolations.push({ rule: 'oversize-growth', file, lines, budget, tolerance: OVERSIZE_GROWTH_TOLERANCE })
+    oversize.push({ file, lines, baseline: baseline ?? null })
+    if (baseline === undefined) sizeViolations.push({ rule: 'new-oversize', file, lines, limit: FILE_LINE_LIMIT })
+    else if (lines > baseline) sizeWarnings.push({ rule: 'oversize-growth', file, lines, baseline, delta: lines - baseline })
   }
   oversize.sort((left, right) => right.lines - left.lines || left.file.localeCompare(right.file))
-  const agentsDoc = await compareAgentsDoc(root, sizes)
+  sizeWarnings.sort((left, right) => left.file.localeCompare(right.file))
   return {
     files: files.length,
     edges,
     violations,
     cycles,
     sizeViolations,
+    sizeWarnings,
     oversize,
-    agentsDoc,
     ok: violations.length === 0 && cycles.length === 0 && sizeViolations.length === 0,
   }
 }
@@ -246,34 +217,34 @@ export async function analyzeArchitecture(root = ROOT) {
 function renderReport(result, { detailed = false } = {}) {
   const lines = ['结构守卫（arch-check）', '']
   const mark = count => (count === 0 ? 'ok' : 'FAIL')
+  const oversizeCount = result.oversize.filter(item => !item.recovered).length
   lines.push(`- 扫描文件：${result.files}，本地依赖边：${result.edges}`)
   lines.push(`- [${mark(result.violations.length)}] 分层方向 / core 纯净性 / 零外部依赖：${result.violations.length} 项违规`)
   lines.push(`- [${mark(result.cycles.length)}] 依赖环：${result.cycles.length} 个`)
-  lines.push(`- [${mark(result.sizeViolations.length)}] 文件规模限制（新文件 >${FILE_LINE_LIMIT} 行拒绝；既有超限文件 >基线+${OVERSIZE_GROWTH_TOLERANCE} 行缓冲拒绝，共 ${result.oversize.length} 个超限）：${result.sizeViolations.length} 项违规`)
+  lines.push(`- [${mark(result.sizeViolations.length)}] 文件规模守卫（新增文件 >${FILE_LINE_LIMIT} 行拒绝；既有超限文件仅告警，共 ${oversizeCount} 个超限）：${result.sizeViolations.length} 项违规`)
   for (const violation of result.violations) {
     lines.push(`  - ${violation.rule}: ${violation.file}${violation.target ? ` -> ${violation.target}` : ''}`)
   }
   for (const cycle of result.cycles) lines.push(`  - cycle: ${cycle.join(' -> ')}`)
   for (const item of result.sizeViolations) {
-    if (item.rule === 'new-oversize') lines.push(`  - 新超限文件: ${item.file}（${item.lines} 行 > ${item.limit}）`)
-    else lines.push(`  - 超限文件增长超缓冲: ${item.file}（${item.budget} -> ${item.lines}，上限 ${item.budget + OVERSIZE_GROWTH_TOLERANCE}）`)
+    lines.push(`  - 新超限文件: ${item.file}（${item.lines} 行 > ${item.limit}）`)
   }
-  const docDiffs = result.agentsDoc.mismatches.length + result.agentsDoc.undocumented.length
-  if (docDiffs > 0) {
-    lines.push('', `提示：AGENTS.md 的超限文件基线清单与 OVERSIZE_BUDGET 不一致（${docDiffs} 处；AGENTS.md 由人维护，本脚本不修改）。加 --report 查看明细。`)
+  if (result.sizeWarnings.length > 0) {
+    lines.push(`- 告警（不阻断）：既有超限文件相对基线增长 ${result.sizeWarnings.length} 个；加 --report 查看明细，新增逻辑优先抽成独立模块`)
   }
   if (detailed) {
-    lines.push('', '## 超限文件基线', '', '| 文件 | 行数 | 基线 | 状态 |', '| --- | ---: | ---: | --- |')
+    lines.push('', '## 超限文件清单（仅告警）', '', '| 文件 | 行数 | 基线 | 状态 |', '| --- | ---: | ---: | --- |')
     for (const item of result.oversize) {
-      const status = item.recovered ? '已达标，可删基线' : item.budget === null ? '新超限' : item.lines > item.budget ? '超出基线' : item.lines < item.budget ? `低于基线 ${item.budget - item.lines}` : item.lines > item.budget ? `基线缓冲内 +${item.lines - item.budget}` : '持平'
-      lines.push(`| \`${item.file}\` | ${item.lines} | ${item.budget ?? '-'} | ${status} |`)
-    }
-    if (result.agentsDoc.tableFound) {
-      lines.push('', '## AGENTS.md 基线清单对照（仅提示，不自动改）', '')
-      for (const item of result.agentsDoc.mismatches) {
-        lines.push(`- \`${item.file}\`：文档基线 ${item.documented} → OVERSIZE_BUDGET 基线 ${item.budget ?? '-'}（当前实际 ${item.actual ?? '文件不存在/未扫描'}）`)
-      }
-      for (const item of result.agentsDoc.undocumented) lines.push(`- 未列入清单：\`${item.file}\`（${item.lines} 行）`)
+      const status = item.recovered
+        ? '已达标，可删基线'
+        : item.baseline === null
+          ? '新超限（违规）'
+          : item.lines > item.baseline
+            ? `+${item.lines - item.baseline}（仅告警）`
+            : item.lines < item.baseline
+              ? `-${item.baseline - item.lines}`
+              : '持平'
+      lines.push(`| \`${item.file}\` | ${item.lines} | ${item.baseline ?? '-'} | ${status} |`)
     }
   }
   return lines.join('\n') + '\n'

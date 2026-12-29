@@ -45,7 +45,7 @@ web
 
 - `dependencies` 必须保持为空；Node 适配层只能用 `node:` 内置模块；`core/**` 平台无关（不得 import `node:*`、不得出现 `process`、不得 `require(`）。
 - ESM only；`bin/geini.js` 首行不能是 `#!`；`src/*` 兼容 shim 必须与 `core/` 导出完全相同的实现。
-- 新增/既有文件规模遵循 `scripts/arch-check.mjs` 行数棘轮；新能力必须补 `test/verify.js` 用例并通过 `node test/verify.js`（0 failed）。
+- 文件规模遵循 `scripts/arch-check.ts` 结构守卫：新增文件 ≤450 行（硬限制），既有超限文件仅告警不阻断；新能力必须补 `test/verify.ts` 用例并通过 `node test/verify.ts`（0 failed）。
 - `AGENTS.md` 由维护者维护，智能体默认只读不写。
 
 **安全与权限约束**

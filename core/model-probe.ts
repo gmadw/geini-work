@@ -125,7 +125,7 @@ export function ollamaNumCtx(shown) {
   return m ? positiveNumber(Number(m[1])) : null
 }
 
-export function modelContextLength(entry) {
+function loadedContextLength(entry) {
   if (!entry || typeof entry !== 'object') return null
   if (Array.isArray(entry.loaded_instances)) {
     for (const instance of entry.loaded_instances) {
@@ -133,9 +133,12 @@ export function modelContextLength(entry) {
       if (loaded) return loaded
     }
   }
-  const runtime = positiveNumber(entry.meta?.n_ctx)
-  if (runtime) return runtime
-  return findContext(entry)
+  return positiveNumber(entry.meta?.n_ctx)
+}
+
+export function modelContextLength(entry) {
+  if (!entry || typeof entry !== 'object') return null
+  return loadedContextLength(entry) ?? findContext(entry)
 }
 
 function findThinking(value, depth = 0) {
@@ -292,7 +295,7 @@ async function fetchJsonQuiet(url, headers, { fetchImpl = fetch, method = 'GET',
 // 本地推理服务的 /v1/models 常常只给 id（Ollama、LM Studio），真正的上下文长度在各自的原生接口里：
 // LM Studio 的 /api/v1/models、/api/v0/models；Ollama 的 /api/ps（运行中实际生效）与 /api/show（模型上限）。
 // 只在本地/内网地址且 /v1/models 没给出上下文时补充探测，失败按没有处理，不影响模型列表。
-async function enrichLocalContexts(config, details: any[], { fetchImpl = fetch, timeoutMs = 8000 }: any = {}) {
+async function enrichLocalContexts(config, details: any[], { fetchImpl = fetch, timeoutMs = 8000, checkLoadedRuntime = false }: any = {}) {
   let base
   try {
     base = new URL(String(config.baseUrl ?? '').trim())
@@ -301,7 +304,8 @@ async function enrichLocalContexts(config, details: any[], { fetchImpl = fetch, 
   }
   if (!isLocalHost(base.hostname)) return
   const missing = () => details.filter(item => !item.maxContextTokens)
-  if (!missing().length) return
+  // 默认保持“已有上下文就不发额外请求”的快速契约；仅 probeModel 传 checkLoadedRuntime 复核运行中实例窗口。
+  const wantNativeList = () => checkLoadedRuntime || missing().length > 0
   const key = String(config.apiKey ?? '').trim()
   const headers = key ? { authorization: `Bearer ${key}`, 'x-api-key': key } : {}
   const deadline = Date.now() + Math.min(4000, timeoutMs)
@@ -311,19 +315,23 @@ async function enrichLocalContexts(config, details: any[], { fetchImpl = fetch, 
     const contexts = new Map()
     for (const entry of entries) {
       const id = entryId(entry)
-      const context = modelContextLength(entry)
-      if (id && context) contexts.set(id, context)
+      const loaded = loadedContextLength(entry)
+      const context = loaded ?? modelContextLength(entry)
+      if (id && context) contexts.set(id, { context, loaded: Boolean(loaded) })
     }
     if (!contexts.size) return
     for (const item of details) {
-      if (item.maxContextTokens) continue
       const alias = item.id.endsWith(':latest') ? item.id.slice(0, -':latest'.length) : `${item.id}:latest`
-      const context = contexts.get(item.id) ?? contexts.get(alias)
-      if (context) item.maxContextTokens = context
+      const found = contexts.get(item.id) ?? contexts.get(alias)
+      if (!found) continue
+      // 已加载实例的运行窗口优先于 /v1/models 给出的训练上限（如 LM Studio max_context_length=128k 但实际只加载了 8k）。
+      if (found.loaded) item.maxContextTokens = found.context
+      else if (!item.maxContextTokens) item.maxContextTokens = found.context
     }
   }
+  if (!wantNativeList()) return
   for (const path of ['/api/v1/models', '/api/v0/models']) {
-    if (!missing().length || remaining() <= 0) break
+    if (!wantNativeList() || remaining() <= 0) break
     const json = await fetchJsonQuiet(`${base.origin}${path}`, headers, {
       fetchImpl,
       timeoutMs: Math.min(2500, remaining()),
@@ -401,15 +409,13 @@ export async function probeModel(config, { fetchImpl = fetch, checkTools = false
     result.maxContextTokens = modelContextLength(metadata)
     result.thinkingMode = findThinking(metadata)
   }
-  // Ollama / LM Studio 的 /v1/models 往往不带上下文字段：本地地址补探原生接口（运行中 /api/ps、模型参数 num_ctx、model_info）。
+  // Ollama / LM Studio 的 /v1/models 往往不带窗口或只给训练上限：本地地址补探原生接口（运行中实例窗口优先）。
   // enrichLocalContexts 内部限定 isLocalHost，远端端点不会多发任何请求。
-  if (!result.maxContextTokens) {
-    const details = [{ id: config.model, maxContextTokens: null }]
-    await enrichLocalContexts(config, details, { fetchImpl })
-    if (details[0].maxContextTokens) {
-      result.maxContextTokens = details[0].maxContextTokens
-      result.source = result.source === 'unknown' ? 'native-local' : `${result.source}+native-local`
-    }
+  const details = [{ id: config.model, maxContextTokens: result.maxContextTokens ?? null }]
+  await enrichLocalContexts(config, details, { fetchImpl, checkLoadedRuntime: true })
+  if (details[0].maxContextTokens && details[0].maxContextTokens !== result.maxContextTokens) {
+    result.maxContextTokens = details[0].maxContextTokens
+    result.source = result.source === 'unknown' ? 'native-local' : `${result.source}+native-local`
   }
   if (checkTools) {
     const probed = await probeToolCalling(config, { fetchImpl })

@@ -9,6 +9,19 @@ import { createMockBackend } from './mock.ts'
 export { LlmError }
 
 // 只识别上游明确表示“输入上下文过长”的错误；max_tokens 配置错误或普通 400 不能触发压缩重试。
+// 从上游上下文超限报错里提取服务端真实窗口大小（llama.cpp / LM Studio 的 n_ctx 或文字提示）。
+export function parseServerContextLimit(errorOrText) {
+  let body = ''
+  try { body = typeof errorOrText?.body === 'string' ? errorOrText.body : JSON.stringify(errorOrText?.body ?? '') } catch { body = '' }
+  const text = String(typeof errorOrText === 'string' ? errorOrText : `${errorOrText?.message ?? ''}\n${body}`).slice(0, 20_000)
+  for (const re of [/"n_ctx"\s*:\s*(\d+)/i, /available context size\s*\((\d+)\s*tokens?\)/i, /maximum context length is\s+(\d+)\s+tokens?/i]) {
+    const match = re.exec(text)
+    const value = match ? Number(match[1]) : 0
+    if (Number.isInteger(value) && value > 0) return value
+  }
+  return null
+}
+
 export function isContextOverflowError(error) {
   let body = ''
   if (typeof error?.body === 'string') body = error.body

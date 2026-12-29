@@ -3784,9 +3784,9 @@ function outgoingMessage(text, items = state.attachments) {
   for (const item of items) {
     if (item.kind === 'skill') lines.push(`先调用 Skill 工具加载技能「${item.name}」，再按它的说明完成下面的请求。`)
     else if (item.kind === 'mcp') lines.push(`这次优先使用 MCP 服务器「${item.name}」提供的工具${item.tools ? `（${item.tools} 个）` : ''}。`)
-    else if (item.kind === 'file') lines.push(`附件已存到工作区：${item.rel || item.path}`)
-    else if (item.kind === 'paste') lines.push(`临时文档「${item.name}」已保存（${item.lines ?? 1} 行、${item.chars ?? 0} 字）：${item.rel || item.path}\n请先读取该文档的完整内容，再按下面的请求处理。`)
-    else if (item.kind === 'folder' && item.mode === 'copy') lines.push(`文件夹已复制到工作区：${item.rel || item.path}（原目录 ${item.source}），后续改动都落在这份副本上。`)
+    else if (item.kind === 'file') lines.push(`附件已存到工作区：${item.path || item.rel}`)
+    else if (item.kind === 'paste') lines.push(`临时文档「${item.name}」已保存（${item.lines ?? 1} 行、${item.chars ?? 0} 字）：${item.path || item.rel}\n请用 Read 按上面的完整路径先读取该文档的完整内容（它在工作区 .geini 下，不是用户主目录 ~/.geini），再按下面的请求处理。`)
+    else if (item.kind === 'folder' && item.mode === 'copy') lines.push(`文件夹已复制到工作区：${item.path || item.rel}（原目录 ${item.source}），后续改动都落在这份副本上。`)
     else if (item.kind === 'folder') lines.push(`文件夹（只读引用，未复制）：${item.path}\n需要读取时直接按这个路径打开，不要复制到工作区；若要改文件，先说明再动手。`)
     else if (item.kind === 'session') lines.push(`会话档案已读入本次上下文：${item.path}${item.total ? `（${item.total} 条发言，节选 ${item.shown} 条）` : ''}。需要更多细节时调用 MCP 服务器 session-recall 的 search_session 或 read_session。`)
   }

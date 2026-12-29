@@ -64,7 +64,7 @@ export function detectShell() {
 export function looksLikeCmdCommand(command) {
   const source = String(command ?? '')
   return /2\s*>\s*nul|%[^\s%]+%|\.(?:cmd|bat)(?:\s|"|$)|(?:^|(?:&&|\||;)\s*)(?:dir|type|findstr|move|copy|ren|del|rmdir|where|powershell|pwsh|cmd)(?:\s|$)/i.test(source)
-    || /[^&]&[^&]/.test(source)
+    || /[^&>]&(?![&>])/.test(source)
 }
 
 export function selectShell(command, { requested = 'auto' }: any = {}) {

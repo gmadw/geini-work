@@ -1,9 +1,9 @@
 
 import { readFileSync } from 'node:fs'
-import { createClient as createCoreClient, LlmError, isContextOverflowError } from '../core/client.ts'
+import { createClient as createCoreClient, LlmError, isContextOverflowError, parseServerContextLimit } from '../core/client.ts'
 import { prepareMediaPayload } from './media.ts'
 
-export { LlmError, isContextOverflowError }
+export { LlmError, isContextOverflowError, parseServerContextLimit }
 
 function loadScenarioFromEnv() {
   const file = process.env.GEINI_MOCK_SCRIPT

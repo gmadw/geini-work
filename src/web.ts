@@ -135,7 +135,11 @@ export async function fetchLimited(url, {
   }
   if (!response.ok) {
     await response.body?.cancel()
-    throw new Error(`HTTP ${response.status}：${url}`)
+    const host = new URL(url).hostname
+    const hint = response.status === 404 && /(^|\.)github\.com$|(^|\.)raw\.githubusercontent\.com$/i.test(host)
+      ? '（GitHub 404：分支名或文件路径可能不存在；仓库默认分支可能是 master 而非 main，可查 https://api.github.com/repos/<owner>/<repo> 的 default_branch）'
+      : ''
+    throw new Error(`HTTP ${response.status}：${url}${hint}`)
   }
 
   const reader = response.body?.getReader()

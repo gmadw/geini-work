@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 
 import { normalizeShellCommand } from '../src/shell-command.ts'
-import { detectShell, findGitBash, selectShell } from '../src/shell-runtime.ts'
+import { detectShell, findGitBash, looksLikeCmdCommand, selectShell } from '../src/shell-runtime.ts'
 import { executeTool, TOOL_BY_NAME } from '../src/tools.ts'
 import { buildRuntimeContextParts } from '../src/system-prompt.ts'
 
@@ -44,12 +44,23 @@ await check('Git Bash detection uses real paths and excludes the WSL stub', () =
   assert.equal(wsl, null)
 })
 
+await check('2>&1 / >&2 重定向不会被当成 cmd 单 & 分隔符', () => {
+  assert.equal(looksLikeCmdCommand('python -m pip uninstall gguf -y --quiet 2>&1 | tail -2; rm -f x'), false)
+  assert.equal(looksLikeCmdCommand('node a.js 2>&1'), false)
+  assert.equal(looksLikeCmdCommand('echo x >&2'), false)
+  assert.equal(looksLikeCmdCommand('echo a & echo b'), true)
+  assert.equal(looksLikeCmdCommand('echo a&echo b'), true)
+  assert.equal(looksLikeCmdCommand('echo ok 2>nul'), true)
+  assert.equal(looksLikeCmdCommand('dir .'), true)
+})
+
 await check('auto selects Git Bash for POSIX and cmd for Windows syntax', () => {
   if (process.platform !== 'win32') return
   const detected = detectShell()
   if (!detected.gitBash) return
   assert.equal(selectShell('ls -la .').kind, 'git-bash')
   assert.equal(selectShell('printf "x" | tail -1').kind, 'git-bash')
+  assert.equal(selectShell('python -m pip uninstall gguf -y --quiet 2>&1 | tail -2; echo done').kind, 'git-bash')
   assert.equal(selectShell('dir .').kind, 'cmd')
   assert.equal(selectShell('echo ok 2>nul').kind, 'cmd')
   assert.equal(selectShell('"D:\\TOOL\\app\\native-image.cmd" --version').kind, 'cmd')
@@ -92,6 +103,11 @@ await check('Git Bash runs ls/tail, cmd runs dir, and clean-PATH fallback still 
     assert.match(tailed, /two/)
     assert.doesNotMatch(tailed, /one/)
     assert.match(tailed, /exit code: 0/)
+
+    const mixed = await executeTool('Bash', { command: 'printf "one\\ntwo\\nthree\\n" 2>&1 | tail -2; echo after', shell: 'auto' }, ctx)
+    assert.match(mixed, /exit code: 0/, String(mixed))
+    assert.match(mixed, /two[\s\S]*three/)
+    assert.match(mixed, /after/)
   }
 
   const dir = await executeTool('Bash', { command: 'dir .' }, ctx)

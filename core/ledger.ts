@@ -62,6 +62,15 @@ function looksLikeInputIncludesCache({ input, cacheRead, cacheWrite }) {
 
 // 记录上"input 是否已含缓存"的生效口径。落盘标记可能是按字段名判出来的（网关错配时会判错），
 // 读取时用同一特征自愈；inputExcludesCacheForced 是配置强制的口径，自愈不许翻回去。
+function isLoopbackBaseUrl(baseUrl) {
+  try {
+    const host = new URL(String(baseUrl ?? '')).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    return host === 'localhost' || host === '::1' || host.startsWith('127.')
+  } catch {
+    return false
+  }
+}
+
 function inputIncludesCacheOf(usage: any = {}) {
   if (usage.inputExcludesCacheForced) return false
   if (usage.inputExcludesCache !== true) return true
@@ -89,11 +98,14 @@ export function normalizeUsage(usage: any = {}, options: any = {}) {
   const cacheWrite = count(usage.cache_creation_input_tokens)
   const override = options.inputIncludesCache
   const forced = override === true || override === false || override === 'true' || override === 'false'
+  // LM Studio / llama.cpp 等本地 Anthropic 兼容层把 prompt_tokens 原样写进 input_tokens（已含缓存读），
+  // 而缓存 token 数未必是 128 倍数：回环端点且 cacheWrite=0、input>=cacheRead 时直接按已含缓存处理，避免分母双计。
+  const loopbackIncludes = messagesStyle && !forced && isLoopbackBaseUrl(options.baseUrl) && cacheWrite === 0 && input >= cacheRead
   const includesCache = !messagesStyle
     ? true
     : forced
       ? override === true || override === 'true'
-      : looksLikeInputIncludesCache({ input, cacheRead, cacheWrite })
+      : loopbackIncludes || looksLikeInputIncludesCache({ input, cacheRead, cacheWrite })
   const inputExcludesCache = messagesStyle && !includesCache
   // 配置强制出的 Messages 口径留记号：读取侧的特征自愈不许把强制口径再翻回去。
   const forcedExcludes = inputExcludesCache && forced

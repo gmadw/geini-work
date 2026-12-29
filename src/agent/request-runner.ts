@@ -2,7 +2,7 @@
 // 模型请求协作者：一次请求的预算流式读取、流中断重试与上下文溢出压缩重试都在这里。
 // 记账仍由 send() 在拿到响应后完成；这里只负责把响应与请求前的 token 基线交回去。
 
-import { isContextOverflowError } from '../llm.ts'
+import { isContextOverflowError, parseServerContextLimit } from '../llm.ts'
 import { estimateTokens, messageTokens, messagesTokens, toolResultTokens } from '../compact.ts'
 import { usableBudget } from '../../core/budget.ts'
 import { preview } from '../../core/ledger.ts'
@@ -15,6 +15,29 @@ function transportErrorDetail(error) {
   const own = String(error?.message ?? error ?? '').trim()
   const cause = String(error?.cause?.message ?? '').trim()
   return cause && cause !== own ? `${own || cause}（${cause}）` : own || cause || 'unknown error'
+}
+
+// 尚未达到完整脱敏正则阈值、但后续 delta 可能补全为凭据的尾部上下文（前缀本身含空格，
+// 例如 `Bearer ` 或 `token = `）。命中起点后必须保留在缓冲里，不能按内部空格提前切走。
+const INCOMPLETE_SECRET_RES = [
+  /\bBearer(?:\s+[A-Za-z0-9._-]*)?$/i,
+  /[?&](?:token|api[_-]?key|secret|password|passwd|auth|signature|sig|x-amz-signature)=[A-Za-z0-9._~%+-]*$/i,
+  /\b(?:api[_-]?key|secret(?:[_-]?key)?|password|passwd|token|[a-z][a-z0-9]*(?:[_-][a-z0-9]+)*[_-](?:key|token|secret|password|passwd))\b\s*[:=]\s*["']?[^\s"';,]*$/i,
+]
+
+function incompleteSecretStart(raw) {
+  // 只回看尾部窗口控制单次开销；完整凭据一旦被脱敏正则命中，下方 startsWith 校验仍会拦住错误切点。
+  const offset = Math.max(0, raw.length - 8192)
+  const tail = raw.slice(offset)
+  let start = raw.length
+  for (const re of INCOMPLETE_SECRET_RES) {
+    const match = re.exec(tail)
+    if (match) start = Math.min(start, offset + match.index)
+  }
+  // 私钥块出现 END 标记前整块都会被替换；按换行切走前半段会丢掉 BEGIN 上下文，导致后续密钥行原样外泄。
+  const begin = raw.lastIndexOf('-----BEGIN')
+  if (begin !== -1 && begin > raw.lastIndexOf('-----END')) start = Math.min(start, begin)
+  return start
 }
 
 // 每次模型请求使用独立的 AbortController：预算超时不能污染父会话的取消信号，
@@ -80,17 +103,18 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
   let contextRetryUsed = false
   let transientAttempts = 0
   // 凭据与 URL token 可能跨多个 SSE delta：在原始未发射文本上保留尾部缓冲，只发射与全文脱敏结果
-  // 前缀一致的部分，避免半截密钥先上屏、剩余半截再拼成完整密钥（流式凭据实时脱敏契约）。
+  // 前缀一致的部分，且切点不越过未完成凭据起点，避免半截密钥先上屏、剩余半截再拼成完整密钥。
   let streamRawTail = ''
   const redactStream = text => redactOutputSecrets(text, agent.toolSecretValues ?? []).text
   const flushStreamTail = force => {
     if (!streamRawTail) return
     const fullRedacted = redactStream(streamRawTail)
-    // 普通正文按最近的空白边界即时放行（只留最后一个未闭合词），长 URL/密钥串则最多保留 2048 字符回看窗。
+    // 普通正文按最近的空白边界即时放行；未完成凭据（含 Bearer / token = 内部空格与未闭合私钥块）之前正常放行。
     const floor = Math.max(0, streamRawTail.length - 2048)
-    let cut = force ? streamRawTail.length : floor
+    const limit = force ? streamRawTail.length : Math.min(streamRawTail.length, incompleteSecretStart(streamRawTail))
+    let cut = force ? streamRawTail.length : Math.min(floor, limit)
     if (!force) {
-      for (let i = streamRawTail.length - 1; i >= floor; i -= 1) {
+      for (let i = limit - 1; i >= floor; i -= 1) {
         if (/\s/.test(streamRawTail[i])) {
           cut = i + 1
           break
@@ -171,14 +195,26 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
       // 上游拒绝超长请求时，滚动摘要旧消息并在同一轮重试；已输出正文则不盲目重放。
       if (contextRetryUsed || streamed || !isContextOverflowError(error)) throw error
       contextRetryUsed = true
+      // 服务端报错里给出的真实窗口比静态配置更准：同步给本轮后续压缩阈值与输出预留判断。
+      const previousWindow = Number(agent.config?.maxContextTokens) || 0
+      const serverWindow = parseServerContextLimit(error)
+      if (serverWindow && serverWindow < previousWindow && agent.config) {
+        agent.config.maxContextTokens = serverWindow
+        if (Number(agent.config.maxTokens) >= serverWindow) agent.config.maxTokens = Math.max(256, Math.floor(serverWindow * 0.25))
+      }
       const compacted = await agent.maybeCompact({ force: true, tools })
       await agent.logLedger('context_overflow', {
         round: rounds,
         compacted: compacted.compacted,
         error: preview(error?.message ?? String(error), 600),
+        ...(serverWindow ? { serverWindow, previousWindow } : {}),
       })
       if (!compacted.compacted) {
-        throw new Error('Model context is full and no older messages can be compacted', { cause: error })
+        throw new Error(
+          `Model context is full and no older messages can be compacted：服务端上下文窗口限制为 ${serverWindow || previousWindow || '未知'} tokens，而当前系统提示、工具 schema 与本轮消息已超出。上游报错：${preview(error?.message ?? String(error), 300)}。` +
+          '请调大本地推理服务加载的上下文（如 LM Studio Context Length / llama.cpp -c），或在 geini config 开启 localWindowPreset（如 8k，启用 compact 提示与精简工具表）后重试。',
+          { cause: error },
+        )
       }
       // 上下文溢出后 maybeCompact 改写了 messages：重试前必须重算基线，否则真实 usage 会对到旧数组。
       requestMessageTokens = messagesTokens(agent.requestMessages())
@@ -196,6 +232,7 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
     }
     // 已吐过正文 delta 再重试会把同一段回答在终端/UI 上重复拼一遍：和上下文溢出同一原则，已输出的不盲目重放。
     if (response?.stop_reason !== 'stream_interrupted' || attempt >= 2 || streamed) break
+    await agent.logLedger('model_stream_retry', { round: rounds, attempt: attempt + 1, reason: 'stream_interrupted' })
     agent.print('\n\x1b[33m[model stream interrupted: retrying]\x1b[0m')
   }
   const normalizedResponse = normalizeResponseTextToolCalls(response, { tools: agent.availableTools?.() ?? [], enabled: agent.config?.textToolFallback !== false })

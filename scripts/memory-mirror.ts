@@ -53,7 +53,7 @@ export function parseMirrorArgs(argv) {
 }
 
 const helpText = () => `用法：
-  node scripts/memory-mirror.mjs [选项]
+  node scripts/memory-mirror.ts [选项]
   npm run memory:mirror -- [选项]
 
 输出：
@@ -69,15 +69,15 @@ const helpText = () => `用法：
 限制：
   --max-obs <n>                  每个 entity 最多保留多少条 observation，默认 40
   --max-sessions <n>             --sessions 时最多导出几个会话，默认 10
-  --keep-existing                保留 --out 里已有、本次来源没覆盖的 entity / relation
+  --keep-existing                保留 --out 里已有的 entity / relation（与 MCP memory 共用文件锁，在锁内读最新图谱合并）
 
 定时任务：
   geini cron add --schedule "daily 03:00" --kind memory-mirror [--out <path>]
   geini cron run <id>
 
 示例：
-  node scripts/memory-mirror.mjs
-  node scripts/memory-mirror.mjs --out ~/.geini/memory-mcp.jsonl --sessions
+  node scripts/memory-mirror.ts
+  node scripts/memory-mirror.ts --out ~/.geini/memory-mcp.jsonl --sessions
 `
 
 export async function main(argv = process.argv.slice(2)) {

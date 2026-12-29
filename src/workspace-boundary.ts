@@ -8,14 +8,16 @@ import { resolveWorkspaceReadPath, resolveWorkspaceWritePath } from './workspace
 
 const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'DbExecute'])
 const DIR_READ_TOOLS = new Set(['Glob', 'Grep', 'ProjectProfile'])
-const READ_PATH_TOOLS = new Set(['Read', 'ViewMedia', ...DIR_READ_TOOLS, 'DbQuery', 'DbSchema', 'DbFind', 'Digest'])
+const READ_PATH_TOOLS = new Set([
+  'Read', 'ViewMedia', ...DIR_READ_TOOLS, 'DbQuery', 'DbSchema', 'DbFind', 'Digest', 'RepoOutline', 'FindSymbol',
+])
 
 function nonEmpty(value) {
   return typeof value === 'string' && value.trim() ? value : null
 }
 
-// 必须与工具自身的路径解析保持一致：Read/Edit/Glob/Grep/ViewMedia/ProjectProfile 支持 ~ 展开与子目录定位，
-// Write 只做 ~ 展开落在主目录；Db 与 Digest 则直接按 cwd 解析 dbPath / dir / file_path。
+// 必须与工具自身的路径解析保持一致：Read/Edit/Glob/Grep/ViewMedia/ProjectProfile/RepoOutline/FindSymbol
+// 支持 ~ 展开与子目录定位，Write 只做 ~ 展开落在主目录；Db 与 Digest 则直接按 cwd 解析 dbPath / dir / file_path。
 // 若解析器本身报错（例如子目录同名歧义），返回 null 交给工具给出原生的可读错误，不误记成边界拦截。
 async function resolveToolPath(name, input, base, subDirs) {
   try {
@@ -27,7 +29,9 @@ async function resolveToolPath(name, input, base, subDirs) {
       const raw = nonEmpty(input?.file_path)
       return raw ? await resolveWorkspaceReadPath(base, subDirs, raw) : null
     }
-    if (DIR_READ_TOOLS.has(name)) return await resolveWorkspaceReadPath(base, subDirs, input?.path ?? '.')
+    if (DIR_READ_TOOLS.has(name) || name === 'RepoOutline' || name === 'FindSymbol') {
+      return await resolveWorkspaceReadPath(base, subDirs, input?.path ?? '.')
+    }
     if (name === 'DbQuery' || name === 'DbSchema' || name === 'DbExecute') {
       const raw = nonEmpty(input?.dbPath)
       return raw ? path.resolve(base, raw) : null

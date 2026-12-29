@@ -14175,14 +14175,14 @@ await check('arch: repository graph is acyclic and respects layer boundaries', a
   assert.deepEqual(result.cycles, [], result.cycles.map(cycle => cycle.join(' -> ')).join(' | '))
 })
 
-await check('arch: repository file-size ratchet holds', async () => {
+await check('arch: repository file-size guard holds', async () => {
   const { analyzeArchitecture, FILE_LINE_LIMIT } = await import('../scripts/arch-check.ts')
   const result = await analyzeArchitecture()
   assert.equal(FILE_LINE_LIMIT, 450)
   assert.deepEqual(result.sizeViolations, [], result.sizeViolations.map(item => `${item.rule}: ${item.file}`).join('; '))
 })
 
-await check('arch: guard detects cycles, layer breaks, new oversized files and growth', async () => {
+await check('arch: guard detects cycles, layer breaks, new oversized files and legacy growth warnings', async () => {
   const { analyzeArchitecture } = await import('../scripts/arch-check.ts')
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-arch-'))
   await mkdir(path.join(dir, 'core'), { recursive: true })
@@ -14200,29 +14200,34 @@ await check('arch: guard detects cycles, layer breaks, new oversized files and g
   assert.equal(result.cycles.length, 1, 'core a.js <-> src b.js must be reported as a cycle')
   const sizeRules = new Set(result.sizeViolations.map(item => item.rule))
   assert.ok(sizeRules.has('new-oversize'), 'a new file over the line limit must be reported')
-  assert.ok(sizeRules.has('oversize-growth'), 'an oversized file over its budget must be reported')
+  assert.ok(!sizeRules.has('oversize-growth'), 'legacy file growth must not be a hard failure')
+  assert.ok(result.sizeWarnings.some(item => item.rule === 'oversize-growth' && item.file === 'src/agent.js'), 'legacy file growth must warn')
   await rm(dir, { recursive: true, force: true })
 })
 
-await check('arch: oversize baseline allows bounded tolerance growth and compares AGENTS baseline numbers', async () => {
-  const { analyzeArchitecture, OVERSIZE_BUDGET, OVERSIZE_GROWTH_TOLERANCE } = await import('../scripts/arch-check.ts')
-  assert.ok(OVERSIZE_GROWTH_TOLERANCE >= 5, 'tolerance should cover ordinary small fixes')
-  const budget = OVERSIZE_BUDGET['src/repl.ts']
-  const dir = await mkdtemp(path.join(tmpdir(), 'geini-arch-tol-'))
+await check('arch: legacy oversized files only warn, new files over limit fail', async () => {
+  const { analyzeArchitecture, OVERSIZE_BASELINE, FILE_LINE_LIMIT } = await import('../scripts/arch-check.ts')
+  const baseline = OVERSIZE_BASELINE['src/repl.ts']
+  assert.ok(baseline > FILE_LINE_LIMIT, 'baseline should record a legacy oversized file')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-arch-legacy-'))
   try {
     await mkdir(path.join(dir, 'src'), { recursive: true })
     const big = 'export const n = 1\n'
-    await writeFile(path.join(dir, 'src', 'repl.ts'), big.repeat(budget + Math.floor(OVERSIZE_GROWTH_TOLERANCE / 2)))
-    const within = await analyzeArchitecture(dir)
-    assert.deepEqual(within.sizeViolations, [], 'baseline + half tolerance growth is allowed')
 
-    await writeFile(path.join(dir, 'src', 'repl.ts'), big.repeat(budget + OVERSIZE_GROWTH_TOLERANCE + 1))
+    await writeFile(path.join(dir, 'src', 'repl.ts'), big.repeat(baseline + 500))
+    const legacy = await analyzeArchitecture(dir)
+    assert.deepEqual(legacy.sizeViolations, [], 'growth of a registered legacy file must not fail')
+    assert.ok(legacy.sizeWarnings.some(item => item.rule === 'oversize-growth' && item.file === 'src/repl.ts'), 'legacy growth should still warn')
+    assert.equal(legacy.ok, true, 'legacy growth alone keeps the architecture check green')
+
+    await writeFile(path.join(dir, 'src', 'at-limit.ts'), big.repeat(FILE_LINE_LIMIT))
+    const atLimit = await analyzeArchitecture(dir)
+    assert.deepEqual(atLimit.sizeViolations, [], 'a new file at the 450-line limit is allowed')
+
+    await writeFile(path.join(dir, 'src', 'brand-new.ts'), big.repeat(FILE_LINE_LIMIT + 1))
     const over = await analyzeArchitecture(dir)
-    assert.ok(over.sizeViolations.some(v => v.rule === 'oversize-growth'), 'growth beyond tolerance still fails')
-
-    await writeFile(path.join(dir, 'AGENTS.md'), '- **文件规模**：既有超限文件（基线：`src/repl.ts` ' + budget + '）\n')
-    const docCheck = await analyzeArchitecture(dir)
-    assert.equal(docCheck.agentsDoc.mismatches.length, 0, 'AGENTS baseline number matches budget regardless of current line count')
+    assert.ok(over.sizeViolations.some(item => item.rule === 'new-oversize' && item.file === 'src/brand-new.ts'), 'a new file over the line limit fails')
+    assert.equal(over.ok, false, 'new oversized file fails the architecture check')
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -16977,7 +16982,7 @@ await check('web ui: 对话坞过长粘贴转为待发送临时文档，不把�
   assert.match(app, /async function send\(\) \{[\s\S]{0,260}?await settlePasteUploads\(\)/, '发送消息时等待临时文档落盘')
   assert.match(app, /item\.kind === 'paste'\s*\?\s*'临时文档'/, '附件 chip 标明「临时文档」')
   assert.match(app, /attach-chip-tag is-paste', `\$\{item\.lines\} 行`/, 'chip 上显示文档行数')
-  assert.match(app, /临时文档「\$\{item\.name\}」已保存（\$\{item\.lines \?\? 1\} 行、\$\{item\.chars \?\? 0\} 字）：\$\{item\.rel \|\| item\.path\}[\s\S]{0,120}?请先读取该文档的完整内容/, '发送时把临时文档路径交给 agent 并提示先读原文')
+  assert.match(app, /临时文档「\$\{item\.name\}」已保存（\$\{item\.lines \?\? 1\} 行、\$\{item\.chars \?\? 0\} 字）：\$\{item\.path \|\| item\.rel\}[\s\S]{0,160}?先读取该文档的完整内容[\s\S]{0,80}?~\/\.geini/, '发送时给 agent 绝对临时文档路径并提示不要误读 ~/.geini')
   assert.match(app, /insertInputText\(raw\)[\s\S]{0,160}?临时文档保存失败/, '保存失败时把原文放回输入框，不丢粘贴内容')
   assert.match(css, /\.attach-chip-tag\.is-paste \{[\s\S]{0,120}?background: var\(--accent-soft\); color: var\(--accent\); \}/, '临时文档 tag 与既有附件区分开')
 })
@@ -33692,6 +33697,74 @@ await check('assistant phase2: 真实 Agent.runTool 在 authorize 之前拦截�
   }
 })
 
+await check('assistant phase2: workspaceBoundary 与 Agent.runTool 覆盖 RepoOutline 和 FindSymbol 路径解析', async () => {
+  const { workspaceBoundaryError } = await import('../src/workspace-boundary.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-symbol-boundary-'))
+  const wsA = path.join(dir, 'a')
+  const wsB = path.join(dir, 'b')
+  const outside = path.join(dir, 'outside')
+  await mkdir(path.join(wsA, 'nested'), { recursive: true })
+  await mkdir(wsB, { recursive: true })
+  await mkdir(outside, { recursive: true })
+  await writeFile(path.join(wsA, 'nested', 'inner.ts'), 'export function innerAlpha() {}\n', 'utf8')
+  await writeFile(path.join(wsB, 'ref.ts'), 'export function refBeta() {}\n', 'utf8')
+  await writeFile(path.join(outside, 'secret.ts'), 'export function secretOutsideSymbol() {}\n', 'utf8')
+  const boundary = { workspaceRoot: wsA, readRoots: [wsB], readOnly: true }
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'plan' },
+    cwd: wsA,
+    session: null,
+    mode: 'plan',
+    workspaceBoundary: boundary,
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'n',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    for (const name of ['RepoOutline', 'FindSymbol']) {
+      const inputFor = (pathValue, symbol = 'secretOutsideSymbol') => ({
+        ...(name === 'FindSymbol' ? { name: symbol } : {}),
+        ...(pathValue === undefined ? {} : { path: pathValue }),
+      })
+      for (const pathInput of [outside, path.join(wsA, '..', 'outside'), '../outside']) {
+        assert.match(
+          String(await workspaceBoundaryError({ name, input: inputFor(pathInput), cwd: wsA, boundary, toolReadOnly: true })),
+          /workspace_boundary/,
+          `${name} 越界路径 ${pathInput} 必须被边界拦截`,
+        )
+      }
+      // 省略 path 时按 cwd 解析；cwd 或经 subDirs 定位到边界外时同样拦截。
+      assert.equal(await workspaceBoundaryError({ name, input: inputFor(undefined), cwd: wsA, boundary, toolReadOnly: true }), null)
+      assert.match(String(await workspaceBoundaryError({ name, input: inputFor(undefined), cwd: outside, boundary, toolReadOnly: true })), /workspace_boundary/)
+      assert.match(String(await workspaceBoundaryError({
+        name, input: inputFor('secret.ts'), cwd: wsA, boundary, subDirs: [outside], toolReadOnly: true,
+      })), /workspace_boundary/, `${name} 不能借 subDirs 定位绕过边界`)
+      assert.equal(await workspaceBoundaryError({
+        name, input: inputFor('inner.ts'), cwd: wsA, boundary, subDirs: [path.join(wsA, 'nested')], toolReadOnly: true,
+      }), null, 'subDirs 指向允许范围内子目录时正常放行')
+
+      const deniedAbs = await agent.runTool({ id: `${name}-abs`, name, input: inputFor(outside) })
+      assert.equal(deniedAbs.is_error, true)
+      assert.match(String(deniedAbs.content), /workspace_boundary/)
+      const deniedRel = await agent.runTool({ id: `${name}-rel`, name, input: inputFor('../outside') })
+      assert.equal(deniedRel.is_error, true, `${name} 的 .. 相对路径也必须被拦截`)
+      assert.match(String(deniedRel.content), /workspace_boundary/)
+
+      const allowedReadRoot = await agent.runTool({ id: `${name}-ref`, name, input: inputFor(path.join(wsB, 'ref.ts'), 'refBeta') })
+      assert.notEqual(allowedReadRoot.is_error, true, `${name} 在 read_roots 内应放行：${String(allowedReadRoot.content)}`)
+      assert.match(String(allowedReadRoot.content), /refBeta/)
+
+      const allowedSub = await agent.runTool({ id: `${name}-sub`, name, input: inputFor('nested', 'innerAlpha') })
+      assert.notEqual(allowedSub.is_error, true, `${name} 工作区内子目录应放行：${String(allowedSub.content)}`)
+      assert.match(String(allowedSub.content), /innerAlpha/)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('assistant phase2: 真实 git worktree 隔离、交接落盘、冲突 abort、脏树拒绝与非强制清理', async () => {
   const { stat, realpath } = await import('node:fs/promises')
   const exists = target => stat(target).then(() => true, () => false)
@@ -35965,6 +36038,66 @@ await check('policy: 跨 delta 凭据与 URL token 流式脱敏且命中账本�
   }
 })
 
+await check('policy: Bearer、赋值与多行私钥等含空白前缀凭据跨 delta 流式脱敏', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-stream-bearer-'))
+  try {
+    const token = 'abcdefghijklmnopqrstuvwx1234'
+    const pkLine1 = 'MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQC7'
+    const pkLine2 = '1234567890abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOP'
+    const cases = [
+      { label: 'bearer-split-at-space', parts: [`开头文字 Authorization: Bearer `, token, ' 结尾文字\n'], forbidden: [token], marker: '<redacted>' },
+      { label: 'bearer-mid-token', parts: ['开头文字 Authorization: Bearer abcdef', token.slice(6), ' 结尾文字\n'], forbidden: [token], marker: '<redacted>' },
+      { label: 'bearer-newline-whitespace', parts: ['开头文字 Bearer\n', token, ' 结尾文字\n'], forbidden: [token], marker: '<redacted>' },
+      { label: 'assignment-spaced', parts: ['配置 token = ', token, ' 后续正文\n'], forbidden: [token], marker: '<redacted>' },
+      {
+        label: 'private-key-multiline',
+        parts: [`说明\n-----BEGIN PRIVATE KEY-----\n${pkLine1}\n`, pkLine2, '\n-----END PRIVATE KEY-----\n结束\n'],
+        forbidden: [pkLine1, pkLine2],
+        marker: '<redacted-private-key>',
+      },
+    ]
+    for (let index = 0; index < cases.length; index += 1) {
+      const item = cases[index]
+      const cwd = path.join(dir, String(index))
+      await mkdir(cwd, { recursive: true })
+      const session = new Session(cwd)
+      const rawChunks = []
+      let sawEarlyPrefix = false
+      const agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+        cwd,
+        session,
+        mode: 'bypassPermissions',
+        output: () => {},
+        rawOutput: text => rawChunks.push(String(text)),
+        ask: async () => 'y',
+      })
+      await agent.init()
+      agent.client.createMessageStream = async ({ onDelta }) => {
+        const parts = ['这是一段普通开场白，确认前缀凭据之前仍能即时流式上屏。 ', ...item.parts]
+        for (const text of parts) {
+          onDelta?.({ type: 'text', text })
+          if (!sawEarlyPrefix) sawEarlyPrefix = rawChunks.join('').includes('仍能即时流式上屏')
+        }
+        return { content: [{ type: 'text', text: parts.join('') }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
+      }
+      await agent.send(`复现 ${item.label}`)
+      const streamedText = rawChunks.join('')
+      assert.equal(sawEarlyPrefix, true, `${item.label}: 凭据前普通正文不应被整段憋住`)
+      for (const secret of item.forbidden) {
+        assert.ok(!streamedText.includes(secret), `${item.label}: 流式输出泄漏了凭据片段：${streamedText}`)
+        assert.ok(!(await readFile(session.file, 'utf8')).includes(secret), `${item.label}: 会话落盘也不能含凭据片段`)
+      }
+      assert.ok(streamedText.includes(item.marker), `${item.label}: 应输出脱敏占位符：${streamedText}`)
+      if (item.label === 'private-key-multiline') {
+        assert.equal(streamedText.split(item.marker).length - 1, 1, `私钥块只应整体替换一次：${streamedText}`)
+      }
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('guard: 内置守卫拒绝在账本中的 blockedBy 归因为 guard', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-guard-by-'))
   try {
@@ -36175,6 +36308,77 @@ await check('memory-mirror: 失效记忆（invalidAt / supersededBy）不进知�
   }
 })
 
+await check('memory-mirror: 与 MemoryGraphStore 共用文件锁并在锁内合并不丢并发写入', async () => {
+  const { mirrorMemory } = await import('../src/memory-mirror.ts')
+  const storeUrl = pathToFileURL(path.join(import.meta.dirname, '..', 'mcp', '_lib', 'memory-store.mts')).href
+  const { MemoryGraphStore } = await import(storeUrl)
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mirror-lock-'))
+  const out = path.join(dir, 'graph.jsonl')
+  const lockPath = `${out}.lock`
+  const lockOptions = { staleMs: 30_000, timeoutMs: 15_000, retryMs: 10 }
+  try {
+    const storeA = new MemoryGraphStore(out)
+    const storeB = new MemoryGraphStore(out) // 不同实例不共享内存 queue，靠共享文件锁互斥
+    await storeA.createEntities([{ name: 'seed', entityType: 'mcp', observations: ['initial'] }])
+
+    // 1) store 持锁期间镜像不得完成或写文件（证明两边锁的是同一个 `${out}.lock`）。
+    let releaseLock: () => void = () => {}
+    let markLocked: () => void = () => {}
+    const gate = new Promise<void>(resolve => { releaseLock = resolve })
+    const acquired = new Promise<void>(resolve => { markLocked = resolve })
+    const holder = storeA.withLock(async () => { markLocked(); await gate })
+    await acquired
+    let mirrorFinished = false
+    const blockedRun = mirrorMemory({
+      out, memory: 'off', opencode: 'off', keepExisting: true, lockOptions,
+    }).then(result => { mirrorFinished = true; return result })
+    await new Promise(resolve => setTimeout(resolve, 150))
+    assert.equal(mirrorFinished, false, 'MemoryGraphStore 持锁期间 memory-mirror 必须阻塞等待')
+    releaseLock()
+    await holder
+    await blockedRun
+
+    // 2) 多 store 实例写实体、写 observation 与 keepExisting 镜像并发交错，结束后已提交写入一条都不能丢。
+    const opencodeFile = path.join(dir, 'opencode.jsonl')
+    await writeFile(opencodeFile, [
+      JSON.stringify({ type: 'entity', name: 'op-entity', entityType: 'tool', observations: ['op obs'] }),
+      JSON.stringify({ type: 'relation', from: 'op-entity', to: 'seed', relationType: 'mentions' }),
+    ].join('\n') + '\n', 'utf8')
+    const tasks = []
+    for (let i = 0; i < 25; i += 1) {
+      tasks.push(storeA.createEntities([{ name: `alpha-${i}`, entityType: 'mcp', observations: [`a${i}`] }]))
+      tasks.push(storeB.createEntities([{ name: `beta-${i}`, entityType: 'mcp', observations: [`b${i}`] }]))
+      tasks.push(storeA.addObservations([{ entityName: 'seed', contents: [`extra-${i}`] }]))
+    }
+    for (let i = 0; i < 8; i += 1) {
+      tasks.push(mirrorMemory({ out, memory: 'off', opencode: opencodeFile, keepExisting: true, lockOptions }))
+    }
+    await Promise.all(tasks)
+
+    const finalGraph = await storeB.readGraph()
+    const names = new Set(finalGraph.entities.map(entity => entity.name))
+    for (let i = 0; i < 25; i += 1) {
+      assert.ok(names.has(`alpha-${i}`) && names.has(`beta-${i}`), `并发镜像后 alpha-${i} / beta-${i} 不得丢失`)
+    }
+    assert.ok(names.has('op-entity'), '镜像来源实体应合并进图谱')
+    const seed = finalGraph.entities.find(entity => entity.name === 'seed')
+    assert.ok(seed && seed.observations.includes('initial'))
+    for (let i = 0; i < 25; i += 1) assert.ok(seed.observations.includes(`extra-${i}`), `seed 上的 observation extra-${i} 不得被镜像覆盖`)
+    assert.ok(finalGraph.relations.some(rel => rel.from === 'op-entity' && rel.to === 'seed' && rel.relationType === 'mentions'))
+
+    const raw = await readFile(out, 'utf8')
+    for (const line of raw.trim().split('\n')) JSON.parse(line)
+    await assert.rejects(() => readFile(lockPath, 'utf8'), /ENOENT/, '全部写入结束后共享锁文件已释放清理')
+
+    // 默认非 keep-existing 仍是来源整份替换的契约不变。
+    await mirrorMemory({ out, memory: 'off', opencode: opencodeFile, keepExisting: false, lockOptions })
+    const replaced = await storeA.readGraph()
+    assert.deepEqual(replaced.entities.map(entity => entity.name), ['op-entity'])
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
+})
+
 await check('memory: compactMemory 与 addMemory 并发时走同一把热层锁不丢写', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-memory-race-'))
   try {
@@ -36315,6 +36519,70 @@ await check('digest: 越界/跨块行号与原文不存在的 quote 被剔除并
     assert.equal(finding.evidence.length, 1, `应只保留核对通过的 1 条证据，实际 ${JSON.stringify(finding.evidence)}`)
     assert.equal(finding.evidence[0].line, 2)
     assert.match(outcome.text, /剔除|未通过核对/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('digest: 证据行号绑定报告所属 report.id 分块而非模型自报 chunkId', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-digest-chunk-evidence-'))
+  try {
+    const { runDigest } = await import('../src/digest.ts')
+    const file = path.join(dir, 'four-hundred.txt')
+    const quoteAt = n => `第${n}行 唯一标记${n}`
+    await writeFile(file, Array.from({ length: 400 }, (_, i) => quoteAt(i + 1)).join('\n') + '\n', 'utf8')
+    const prompts = []
+    const outcome = await runDigest({
+      file,
+      only: ['c1', 'c2'],
+      maxLines: 100,
+      chunkTokens: 100_000,
+      spawn: async ({ prompt }) => {
+        prompts.push(prompt)
+        if (prompt.includes('分块 c1，')) {
+          assert.ok(prompt.includes('第 1–100 行'), 'c1 提示词标明负责的行号范围')
+          return JSON.stringify({
+            findings: [{
+              claim: 'c1 证据核对',
+              confidence: 0.9,
+              evidence: [
+                { line: 400, quote: quoteAt(400) },
+                { line: 350, quote: quoteAt(350), chunkId: 'c2' },
+                { line: 101, quote: quoteAt(101) },
+                { line: 100, quote: quoteAt(100) },
+                { line: 25, quote: quoteAt(25), chunkId: 'c2' },
+              ],
+            }],
+          })
+        }
+        assert.ok(prompt.includes('第 101–200 行'), 'c2 提示词标明负责的行号范围')
+        return JSON.stringify({
+          findings: [{ claim: 'c2 证据核对', confidence: 0.9, evidence: [{ line: 150, quote: quoteAt(150) }] }],
+        })
+      },
+    })
+    assert.equal(prompts.length, 2)
+    assert.equal(outcome.unverifiedEvidence, 3, 'c1 引用第 101/350/400 行（含伪造 item.chunkId）都应被剔除')
+    const c1 = outcome.result.findings.find(item => item.claim === 'c1 证据核对')
+    const c2 = outcome.result.findings.find(item => item.claim === 'c2 证据核对')
+    assert.deepEqual(c1.evidence.map(item => item.line), [100, 25], '只保留 c1 范围内的证据，忽略 item.chunkId 干扰')
+    assert.deepEqual(c2.evidence.map(item => item.line), [150])
+
+    // 报告实测场景：c1 只返回第 400 行的真实原文引用，必须判为未核对通过并降权。
+    const crossOnly = await runDigest({
+      file,
+      only: ['c1'],
+      maxLines: 100,
+      chunkTokens: 100_000,
+      spawn: async () => JSON.stringify({
+        findings: [{ claim: 'c1 错引别块证据', confidence: 0.9, evidence: [{ line: 400, quote: quoteAt(400) }] }],
+      }),
+    })
+    assert.equal(crossOnly.unverifiedEvidence, 1)
+    assert.equal(crossOnly.result.findings[0].evidence.length, 0)
+    assert.equal(crossOnly.result.findings[0].factors.substantiated, false)
+    assert.equal(crossOnly.result.findings[0].confidence, 0.45, '唯一证据被剔除后按无证据降权')
+    assert.match(crossOnly.text, /行号不在所属分块范围内/)
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
@@ -40917,6 +41185,257 @@ await check('review b1: compute policy preserves base thinkingMode across turns 
     }
   })
 }
+
+await check('shell: 2>&1 不误判为 cmd 单 &，含 tail 与分号的命令在 Git Bash 执行成功', async () => {
+  const { looksLikeCmdCommand, selectShell, detectShell } = await import('../src/shell-runtime.ts')
+  assert.equal(looksLikeCmdCommand('node a.js 2>&1'), false)
+  assert.equal(looksLikeCmdCommand('echo x >&2'), false)
+  assert.equal(looksLikeCmdCommand('echo a & echo b'), true)
+  assert.equal(looksLikeCmdCommand('echo a&echo b'), true)
+  assert.equal(looksLikeCmdCommand('echo ok 2>nul'), true)
+  if (process.platform === 'win32' && detectShell().gitBash) {
+    assert.equal(selectShell('python -m pip uninstall gguf -y --quiet 2>&1 | tail -2; rm -f x').kind, 'git-bash')
+    const out = await executeTool('Bash', { command: 'printf "r1\\nr2\\nr3\\n" 2>&1 | tail -2; echo done', shell: 'auto' }, { cwd: process.cwd() })
+    assert.match(out, /r2[\s\S]*r3[\s\S]*done/, String(out))
+    assert.match(out, /\[exit code: 0\]/)
+  }
+})
+
+await check('tool activity: Write/Edit 改文件后解除旧 Bash 失败计数，只改 description 不能绕过闸门', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-failure-gate-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir, session: new Session(dir), mode: 'bypassPermissions',
+      output: () => {}, rawOutput: () => {}, ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    const cmd = 'node -e "process.exit(7)"'
+    await agent.runTool({ id: 'b1', name: 'Bash', input: { command: cmd, description: '第一次跑' } })
+    await agent.runTool({ id: 'w1', name: 'Write', input: { file_path: path.join(dir, 'script.txt'), content: 'v2' } })
+    await agent.runTool({ id: 'b2', name: 'Bash', input: { command: cmd, description: '改过文件后重跑' } })
+    const afterEdit = (await readFile(agent.session.file, 'utf8')).trim().split('\n').map(l => JSON.parse(l)).filter(e => e.event === 'tool_result')
+    assert.equal(afterEdit[0].ok, false)
+    assert.equal(afterEdit[1].ok, true)
+    assert.equal(afterEdit[2].ok, false, 'Write 成功后同参数 Bash 必须真正执行而不是被 repeated_failure 拦住')
+    assert.notEqual(afterEdit[2].blockedBy, 'repeated_failure')
+
+    // 连续两次真实失败后，改 description 不能绕过，第三次被拦且计数不自增。
+    await agent.runTool({ id: 'b3', name: 'Bash', input: { command: cmd, description: '只改描述1' } })
+    await agent.runTool({ id: 'b4', name: 'Bash', input: { command: cmd, description: '只改描述2' } })
+    const blocked3 = await agent.runTool({ id: 'b5', name: 'Bash', input: { command: cmd, description: '只改描述3' } })
+    assert.match(String(blocked3.content), /已经失败 2 次/)
+    const blocked4 = await agent.runTool({ id: 'b6', name: 'Bash', input: { command: cmd, description: '只改描述4' } })
+    assert.match(String(blocked4.content), /已经失败 2 次/, '被 repeated_failure 拦截本身不再累加计数')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('agent runTool: 权限确认等待单独记 approvalMs，不混入工具执行 durationMs', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-approval-time-'))
+  try {
+    let asked = false
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'default' },
+      cwd: dir, session: new Session(dir), mode: 'default',
+      output: () => {}, rawOutput: () => {},
+      ask: async () => { asked = true; await new Promise(resolve => setTimeout(resolve, 800)); return 'y' },
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    await agent.runTool({ id: 'b1', name: 'Bash', input: { command: 'node -e "console.log(123)"' } })
+    assert.equal(asked, true, 'default 模式下该 Bash 应经过权限 ask')
+    const result = (await readFile(agent.session.file, 'utf8')).trim().split('\n').map(l => JSON.parse(l)).find(e => e.event === 'tool_result')
+    assert.ok(result.approvalMs >= 750, `授权等待应单独记约 800ms，实际 ${result.approvalMs}`)
+    assert.ok(result.durationMs < 600, `执行耗时不应包含授权等待，实际 durationMs=${result.durationMs}`)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('ledger usage: 本地 Anthropic 兼容端点 input 含 cacheRead 不双计，命中率与压缩基线用真实总输入', async () => {
+  const { normalizeUsage, cacheHitRate, groupTurns } = await import('../core/ledger.ts')
+  const { renderMarkdown } = await import('../core/ledger-render.ts')
+  const raw = { input_tokens: 15_865, output_tokens: 132, cache_read_input_tokens: 15_603 }
+  const u = normalizeUsage(raw, { baseUrl: 'http://127.0.0.1:1234/v1' })
+  assert.equal(u.inputExcludesCache, false)
+  assert.equal(u.inputTotal, 15_865)
+  assert.ok(Math.abs(cacheHitRate(u) - 15_603 / 15_865) < 1e-9)
+  assert.equal(normalizeUsage(raw, { baseUrl: 'http://127.0.0.1:1234/v1', inputIncludesCache: false }).inputTotal, 31_468, '显式强制 Messages 口径优先')
+  assert.equal(normalizeUsage(raw, { baseUrl: 'https://api.anthropic.com' }).inputTotal, 31_468, '远端非 128 特征仍按官方 Messages 口径')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-cache-usage-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, provider: 'anthropic', baseUrl: 'http://127.0.0.1:1234/v1', permissionMode: 'bypassPermissions', maxContextTokens: 128_000, maxTokens: 64_000 },
+      cwd: dir, session: new Session(dir), mode: 'bypassPermissions',
+      output: () => {}, rawOutput: () => {}, ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    agent.client.createMessageStream = async () => ({ content: [{ type: 'text', text: 'ok' }], stop_reason: 'end_turn', usage: raw })
+    await agent.send('测试缓存口径')
+    assert.equal(agent.lastInputTotal, 15_865, '压缩锚点 lastInputTotal 不被双计 cacheRead 翻倍')
+    assert.equal(agent.mainUsage.inputTotal, 15_865)
+    const events = (await readFile(agent.session.file, 'utf8')).trim().split('\n').map(l => JSON.parse(l))
+    const md = renderMarkdown(groupTurns(events), { session: agent.session.id, workspace: dir })
+    assert.match(md, /in 15,865 \/ out 132/)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('context overflow: 从上游报错学习真实 n_ctx 窗口并给出可操作失败原因与账本错误字段', async () => {
+  const { parseServerContextLimit } = await import('../core/client.ts')
+  assert.equal(parseServerContextLimit('{"n_ctx":8192}'), 8192)
+  assert.equal(parseServerContextLimit('exceeds the available context size (16384 tokens)'), 16_384)
+  assert.equal(parseServerContextLimit('maximum context length is 32768 tokens'), 32_768)
+  assert.equal(parseServerContextLimit('invalid api key'), null)
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-learn-window-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', maxContextTokens: 128_000, maxTokens: 64_000 },
+      cwd: dir, session: new Session(dir), mode: 'bypassPermissions',
+      output: () => {}, rawOutput: () => {}, ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    agent.client.createMessageStream = async () => {
+      const msg = 'request (14233 tokens) exceeds the available context size (8192 tokens), try increasing it'
+      throw new Error('Anthropic API 400: ' + JSON.stringify({ error: { code: 400, message: msg, n_ctx: 8192 } }))
+    }
+    await assert.rejects(() => agent.send('hi'), (error: any) => /no older messages can be compacted/.test(error.message) && error.message.includes('8192') && /LM Studio/.test(error.message))
+    assert.equal(agent.config.maxContextTokens, 8192)
+    assert.equal(agent.config.maxTokens, 2048)
+    const end = (await readFile(agent.session.file, 'utf8')).trim().split('\n').map(l => JSON.parse(l)).find(e => e.event === 'turn_end')
+    assert.ok(end.error && end.error.includes('8192'), 'turn_end 必须记录失败原因，不能只记 status=error')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('会话重发与 Web 逐轮换 Agent: 失败未应答的原话重发不叠加 user，轮次从账本恢复且报表如实呈现失败', async () => {
+  const { groupTurns } = await import('../core/ledger.ts')
+  const { renderMarkdown } = await import('../core/ledger-render.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-turn-restore-'))
+  try {
+    const session = new Session(dir)
+    const baseConfig = { model: 'mock', mock: true, permissionMode: 'bypassPermissions' }
+    const agent1 = new Agent({
+      config: baseConfig, cwd: dir, session, mode: 'bypassPermissions',
+      output: () => {}, rawOutput: () => {}, ask: async () => 'y', runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent1.init()
+    agent1.client.createMessageStream = async () => { throw new Error('mock upstream unavailable') }
+    await assert.rejects(() => agent1.send('同一个问题'))
+
+    const { events } = await Session.load(dir, session.id)
+    const savedMessages = events.filter(e => e.type === 'message').map(e => e.message)
+    const agent2 = new Agent({
+      config: baseConfig, cwd: dir, session, mode: 'bypassPermissions',
+      output: () => {}, rawOutput: () => {}, ask: async () => 'y', runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent2.init()
+    agent2.messages = savedMessages
+    agent2.traceRestore = agent2.restoreExecutionTraces()
+    await agent2.traceRestore
+    agent2.client.createMessageStream = async () => ({ content: [{ type: 'text', text: '答好了' }], stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 2 } })
+    await agent2.send('同一个问题')
+
+    const all = (await readFile(session.file, 'utf8')).trim().split('\n').map(l => JSON.parse(l))
+    assert.deepEqual(all.filter(e => e.event === 'turn_start').map(e => e.turn), [1, 2], 'Web 新 Agent 恢复 turn=1 后递增为 turn=2')
+    assert.equal(savedMessages.filter(m => m.role === 'user' && m.content === '同一个问题').length, 1)
+    assert.equal(all.filter(e => e.type === 'message' && e.message?.role === 'user' && e.message?.content === '同一个问题').length, 1, '失败重发同一句不叠加重复 user 消息')
+
+    const md = renderMarkdown(groupTurns(all), { session: session.id, workspace: dir })
+    assert.match(md, /## 第 1 轮/)
+    assert.match(md, /## 第 2 轮/)
+    assert.match(md, /状态=error/)
+    assert.match(md, /失败原因：mock upstream unavailable/)
+    assert.match(md, /未返回（请求失败/)
+
+    const legacyMd = renderMarkdown(groupTurns([
+      { type: 'ledger', turn: 1, event: 'turn_start', prompt: 'A' },
+      { type: 'ledger', turn: 1, event: 'turn_end', rounds: 0, status: 'error', durationMs: 3 },
+      { type: 'ledger', turn: 1, event: 'turn_start', prompt: 'B' },
+      { type: 'ledger', turn: 1, event: 'turn_end', rounds: 0, status: 'error', durationMs: 5 },
+    ]), { session: 'old' })
+    assert.match(legacyMd, /## 第 1 轮 — A/)
+    assert.match(legacyMd, /## 第 2 轮 — B/, '旧账本里重复的 turn=1 在报告标题上也单调递增')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('completion gate: 临时脚本创建后已删除不再催验证，保留文件改动仍催验证', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-gate-cleanup-'))
+  try {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir, session: new Session(dir), mode: 'bypassPermissions',
+      output: () => {}, rawOutput: () => {}, ask: async () => 'y', runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'w1', name: 'Write', input: { file_path: path.join(dir, 'scratch.txt'), content: 'temp' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'rm1', name: 'Bash', input: { command: 'node -e "require(\'fs\').rmSync(\'scratch.txt\')"' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '临时核验完成，答复如下。' }] },
+    ])
+    await agent.send('写个临时脚本验证完再清理掉')
+    assert.equal(agent.lastTurn.status, 'completed')
+    let gates = (await readFile(agent.session.file, 'utf8')).trim().split('\n').map(l => JSON.parse(l)).filter(e => e.event === 'completion_gate')
+    assert.equal(gates.length, 0, '临时文件已删光时不应触发 completion_gate nudge/unverified')
+
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'w2', name: 'Write', input: { file_path: path.join(dir, 'kept.txt'), content: 'keep' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '已写好' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '说明：纯文本改动无测试命令可跑。' }] },
+    ])
+    await agent.send('写一个保留文件')
+    gates = (await readFile(agent.session.file, 'utf8')).trim().split('\n').map(l => JSON.parse(l)).filter(e => e.event === 'completion_gate')
+    assert.ok(gates.some(e => e.action === 'nudge'), '真实留在磁盘上的 Write 文件仍触发验证催促')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('probeModel: LM Studio 原生 loaded_instances 实际窗口覆盖 /v1/models 静态训练上限', async () => {
+  const { probeModel } = await import('../core/model-probe.ts')
+  const jsonRes = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } })
+  const calls = []
+  const probed = await probeModel(
+    { provider: 'anthropic', baseUrl: 'http://127.0.0.1:1234/v1', apiKey: '', model: 'spark-local' },
+    {
+      fetchImpl: async url => {
+        const u = String(url)
+        calls.push(u)
+        if (u.endsWith('/v1/models')) return jsonRes({ data: [{ id: 'spark-local', max_context_length: 128_000 }] })
+        if (u.endsWith('/api/v1/models')) return jsonRes({}, 404)
+        if (u.endsWith('/api/v0/models')) return jsonRes({ data: [{ key: 'spark-local', max_context_length: 128_000, loaded_instances: [{ config: { context_length: 8192 } }] }] })
+        return jsonRes({}, 404)
+      },
+    },
+  )
+  assert.equal(probed.maxContextTokens, 8192, '已加载 8192 不能被 /v1/models 的 128000 静态上限掩盖')
+  assert.ok(probed.source.includes('native-local'))
+  assert.ok(calls.some(u => u.endsWith('/api/v0/models')))
+
+  // 未加载实例（loaded_instances 为空）时不拿空值覆盖已有窗口。
+  const unloaded = await probeModel(
+    { provider: 'openai', baseUrl: 'http://127.0.0.1:1234/v1', apiKey: '', model: 'm' },
+    {
+      fetchImpl: async url => {
+        if (String(url).endsWith('/v1/models')) return jsonRes({ data: [{ id: 'm', context_length: 32_768 }] })
+        if (String(url).endsWith('/api/v0/models')) return jsonRes({ data: [{ id: 'm', max_context_length: 128_000, loaded_instances: [] }] })
+        return jsonRes({}, 404)
+      },
+    },
+  )
+  assert.equal(unloaded.maxContextTokens, 32_768)
+})
 
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 

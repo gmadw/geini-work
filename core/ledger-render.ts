@@ -3,7 +3,7 @@
 // 纯字符串拼装，不读文件、不碰 node:*。
 
 import { patchFromToolCall } from './diff.ts'
-import { messageText, preview, sessionTotals, cacheHitRate, formatCacheHit } from './ledger.ts'
+import { messageText, preview, sessionTotals, cacheHitRate, formatCacheHit, inputTotalOf } from './ledger.ts'
 
 const RULE = '─'.repeat(58)
 
@@ -36,7 +36,7 @@ function usageText(usage) {
   if (!usage?.known) return 'usage 未提供'
   const cached = usage.cacheRead ? ` · cache ${formatCount(usage.cacheRead)}` : ''
   const written = usage.cacheWrite ? ` · write ${formatCount(usage.cacheWrite)}` : ''
-  return `in ${formatCount(usage.input)} / out ${formatCount(usage.output)}${cached}${written}${formatCacheHit(cacheHitRate(usage))}`
+  return `in ${formatCount(inputTotalOf(usage))} / out ${formatCount(usage.output)}${cached}${written}${formatCacheHit(cacheHitRate(usage))}`
 }
 
 function money(cost) {
@@ -187,9 +187,13 @@ export function renderMarkdown(turns = [], { session = '', workspace = '', model
     '',
   ]
 
-  for (const turn of turns) {
+  for (let index = 0; index < turns.length; index += 1) {
+    const turn = turns[index]
     const start = turn.start ?? {}
-    lines.push(`## 第 ${turn.turn} 轮 — ${short(start.prompt, 60) || '(无 prompt)'}`, '')
+    // 逐轮换 Agent 的旧会话可能把多轮都记成 turn=1：报告标题保持单调递增，不改原始 turn 字段。
+    const previousNumber = index > 0 ? Number(turns[index - 1].turn) || 0 : 0
+    const titleTurn = (Number(turn.turn) || 0) > previousNumber ? turn.turn : index + 1
+    lines.push(`## 第 ${titleTurn} 轮 — ${short(start.prompt, 60) || '(无 prompt)'}`, '')
     lines.push('**用户请求**', '', String(start.prompt ?? ''), '')
 
     const injection = turn.injection
@@ -216,11 +220,15 @@ export function renderMarkdown(turns = [], { session = '', workspace = '', model
       const response = round.response ?? {}
       lines.push(`### 第 ${round.round} 轮模型调用`, '')
       lines.push(
-        `- 请求：${request.messages ?? '-'} 条消息 · ${formatCount(request.messageTokens ?? 0)} token · ${request.toolCount ?? 0} 个工具`,
+        `- 请求：${request.messages ?? '-'} 条对话消息 · 对话估算 ${formatCount(request.messageTokens ?? 0)} token（系统提示约 ${formatCount(request.systemTokens ?? 0)} token 另计） · ${request.toolCount ?? 0} 个工具`,
       )
-      lines.push(
-        `- 响应：stop=${response.stopReason ?? '-'} · ${usageText(response.usage)} · ${formatDuration(response.durationMs ?? 0)}${money(response.cost)}`,
-      )
+      if (round.response) {
+        lines.push(
+          `- 响应：stop=${response.stopReason ?? '-'} · ${usageText(response.usage)} · ${formatDuration(response.durationMs ?? 0)}${money(response.cost)}`,
+        )
+      } else {
+        lines.push('- 响应：未返回（请求失败、中止或未完成，详见本轮结束状态）')
+      }
       if (round.response?.said) lines.push('', `assistant：${short(round.response.said, 300)}`)
       lines.push('')
 
@@ -234,8 +242,11 @@ export function renderMarkdown(turns = [], { session = '', workspace = '', model
           lines.push('> 没有结果：任务在工具返回前中断。', '')
           continue
         }
+        const timing = result.approvalMs > 1000
+          ? `执行 ${formatDuration(result.durationMs ?? 0)}（授权/前置等待 ${formatDuration(result.approvalMs)}）`
+          : formatDuration(result.durationMs ?? 0)
         lines.push(
-          `结果：${result.ok === false ? '**失败**' : '成功'} · ${formatCount(result.bytes ?? 0)} 字节 · ${formatDuration(result.durationMs ?? 0)}`,
+          `结果：${result.ok === false ? '**失败**' : '成功'} · ${formatCount(result.bytes ?? 0)} 字节 · ${timing}`,
           '',
         )
         const body = result.error || result.preview
@@ -256,10 +267,12 @@ export function renderMarkdown(turns = [], { session = '', workspace = '', model
     }
 
     if (turn.end) {
+      const statusLabel = turn.end.status && turn.end.status !== 'completed' ? `状态=${turn.end.status} · ` : ''
       lines.push(
-        `**本轮结束**：${turn.end.rounds ?? turn.roundList.length} 轮 · ${formatDuration(turn.end.durationMs ?? 0)} · ${usageText(turn.usage)}${money(turn.cost)}`,
+        `**本轮结束**：${turn.end.rounds ?? turn.roundList.length} 轮 · ${statusLabel}${formatDuration(turn.end.durationMs ?? 0)} · ${usageText(turn.usage)}${money(turn.cost)}`,
         '',
       )
+      if (turn.end.error) lines.push(`> 失败原因：${short(turn.end.error, 500)}`, '')
     }
   }
 

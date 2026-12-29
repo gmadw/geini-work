@@ -14,6 +14,7 @@ import {
   createBreakerState,
 } from '../core/breaker.ts'
 import { COMPLETION_GATE_NUDGE, gateCompletion, isVerificationCommand, verifyReportOverall } from '../core/completion-gate.ts'
+import { summarizeInput, toolFailureKey, updateTurnFailures, hasUnansweredDuplicateUser, pendingWriteEvidence } from '../core/tool-activity.ts'
 import { planToolBatches } from '../core/tool-batch.ts'
 import { isParallelReadTool, LEGACY_PARALLEL_READ_NAMES, PARALLEL_READ_SCHEDULE_BLOCK } from '../core/tool-policy.ts'
 import { recallHintFor, isRecallHintLine } from './recall-hints.ts'
@@ -48,6 +49,7 @@ import { memoryBlock, loadMemory, rankedMemoryBlock, selectMemory } from './memo
 import { runBuiltinHooks } from './builtin-hooks.ts'
 import { basename, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { sessionArtifactsDir } from './config.ts'
 import { workspaceSnapshot, gitStatusSnapshot } from './workspace-signature.ts'
 import { loadTodos, renderRecitation, saveTodos, todoFile } from './todos.ts'
@@ -983,6 +985,7 @@ export class Agent {
           continue
         }
         if (event.type !== 'ledger') continue
+        if (event.event === 'turn_start') this.turn = Math.max(this.turn, Number(event.turn) || 0)
         if (event.event === 'tool_call') {
           calls.set(event.id, event)
         } else if (event.event === 'tool_result') {
@@ -2500,10 +2503,10 @@ export class Agent {
   // 工件轨迹与失败清单由宿主从工具调用记录确定性生成，不交给模型摘要：
   // 自由摘要把文件路径当低熵内容静默丢弃，是压缩最常丢的那一类信息。
   noteToolOutcome({ name, input, ok, blockedBy, round }) {
-    noteAgentComputeSignal(this, { name, ok, blockedBy, command: input?.command, file: input?.file_path, repeatedFailures: this.turnFailures.get(toolKey(name, input)) ?? 0 })
+    noteAgentComputeSignal(this, { name, ok, blockedBy, command: input?.command, file: input?.file_path, repeatedFailures: this.turnFailures.get(toolFailureKey(name, input)) ?? 0 })
     const arg = summarizeInput(name, input).trim()
     const artifactKey = `${name} ${arg}`.trim()
-    const key = toolKey(name, input)
+    const key = toolFailureKey(name, input)
     if (ok && WRITE_TOOL_NAMES.has(name)) {
       const seen = this.artifactTrace.get(artifactKey)
       if (seen) {
@@ -3051,7 +3054,7 @@ export class Agent {
           .map(block => block.text.trim())
           .join('\n')
         if (said) this.print(`\n${said}`)
-        const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: this.config?.usageInputIncludesCache })
+        const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: this.config?.usageInputIncludesCache, baseUrl: this.config?.baseUrl })
         const cost = estimateCost(usage, resolvePricing(this.config ?? {}, this.config?.model ?? '', process.env))
         const durationMs = Date.now() - requestStarted
         this.mainUsage = addUsage(this.mainUsage, usage)
@@ -3130,6 +3133,7 @@ export class Agent {
     let bashExitCode = null
     let secretRedacted = false
     const startedAt = Date.now()
+    let execStartedAt = 0
     const round = this.round
     this.print(`\n\x1b[36m· ${name}${summarizeInput(name, input)}\x1b[0m`)
     await this.logLedger('tool_call', {
@@ -3210,7 +3214,7 @@ export class Agent {
       }
 
       // 同一调用在本轮已经失败够多次：再放行只会让模型在"改个参数再试一次"里空转。
-      const key = toolKey(name, input)
+      const key = toolFailureKey(name, input)
       const failures = this.turnFailures.get(key) ?? 0
       if (failures >= MAX_SAME_TOOL_FAILURES) {
         blockedBy = 'repeated_failure'
@@ -3347,6 +3351,7 @@ export class Agent {
         } catch (error) {
           this.print(`\n\x1b[33m[tool_started 落盘失败：${error.message}]\x1b[0m`)
         }
+        execStartedAt = Date.now()
         // 联网放行只对这一次调用生效：换一份 ctx，别把 host 网络永久写到 agent 上。
         const toolCtx = networkWanted ? { ...this.ctx, sandbox: { ...this.sandbox, network: 'host' } } : this.ctx
         const output = await executeTool(name, input, toolCtx)
@@ -3437,12 +3442,10 @@ export class Agent {
         result.content = `${String(result.content ?? '')}${await onlineRepairFeedback(this.ctx.cwd, { tool: name, error: result.content })}`
       const content = result ? String(result.content ?? '') : ''
       const ok = result ? !result.is_error : false
-      if (!ok) {
-        const key = toolKey(name, input)
-        this.turnFailures.set(key, (this.turnFailures.get(key) ?? 0) + 1)
-      }
+      updateTurnFailures(this.turnFailures, { name, input, ok, blockedBy })
       this.noteToolOutcome({ name, input, ok, blockedBy, round })
       if (name === 'TodoWrite' && ok) await saveTodos(this.todosFile, this.ctx.todos ?? [])
+      const finishedAt = Date.now()
       await this.logLedger('tool_result', {
         round,
         id,
@@ -3450,7 +3453,9 @@ export class Agent {
         ok,
         blockedBy,
         bytes: Buffer.byteLength(content, 'utf8'),
-        durationMs: Date.now() - startedAt,
+        // 工具执行耗时只算跨过授权/前置检查之后的执行段；人工等待授权单独记 approvalMs，不混进工具耗时。
+        durationMs: execStartedAt > 0 ? finishedAt - execStartedAt : finishedAt - startedAt,
+        approvalMs: execStartedAt > 0 ? Math.max(0, execStartedAt - startedAt) : 0,
         preview: preview(content, 300),
         error: result?.is_error ? preview(content, 600) : null,
         ...(secretRedacted ? { secretRedacted: true } : {}),
@@ -3976,8 +3981,10 @@ export class Agent {
     const userMessage = origin
       ? { role: 'user', content: messageContent, meta: { kind: 'harness', origin: String(origin) } }
       : { role: 'user', content: messageContent }
-    this.messages.push(userMessage)
-    await this.session?.appendMessage(userMessage)
+    if (!hasUnansweredDuplicateUser(this.messages, typeof content === 'string' ? content : '')) {
+      this.messages.push(userMessage)
+      await this.session?.appendMessage(userMessage)
+    }
 
     // 跨轮熔断的提醒：上一轮已经是"相同回复 + 零工具"的第二次，这一轮先要求换招。
     if (breakerAction(this.breaker) === 'remind' && this.breaker.streak === BREAKER_REMIND_AT) {
@@ -4007,6 +4014,7 @@ export class Agent {
     // 静默判定只认"这一轮有没有对用户说过话"，与工具调用次数无关。
     let turnSaidChars = 0
     let turnWrites = 0
+    const writePaths = new Map()
     let evidenceSeq = 0
     let lastWriteSeq = 0
     let lastVerifySeq = 0
@@ -4039,6 +4047,7 @@ export class Agent {
       return snapshot
     }
     let status = 'stopped'
+    let turnError = ''
     // status 只能说明"没正常结束"，endReason 才说明为什么：正常收尾、原地打转、还是撞轮次上限。
     let endReason = 'round_cap'
     let budgetHit = null
@@ -4151,7 +4160,7 @@ export class Agent {
         this.currentReason = said
         turnSaidChars += said.length
         const toolUses = (response.content ?? []).filter(b => b.type === 'tool_use')
-        const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: this.config?.usageInputIncludesCache })
+        const usage = normalizeUsage(response.usage ?? {}, { inputIncludesCache: this.config?.usageInputIncludesCache, baseUrl: this.config?.baseUrl })
         const pricing = resolvePricing(this.config ?? {}, this.config?.model ?? '', process.env)
         const cost = estimateCost(usage, pricing)
         // 同一个数既进账本也进用量事件：回答末尾的速率靠它，不能在两处各测一次。
@@ -4275,9 +4284,10 @@ export class Agent {
           const effectiveLastVerifySeq = lastVerifySeq >= lastVerifyAttemptSeq ? lastVerifySeq : 0
           // 系统事件唤醒（cron 等）无人在旁回应提醒：跳过 nudge 那一轮，不注入 [harness]、不多请求模型，仍按未验证记账。
           const systemWake = isSystemWake(this.wakeReason)
+          const pendingWrites = pendingWriteEvidence(writePaths, existsSync)
           const gate = gateCompletion({
-            writes: turnWrites,
-            lastWriteSeq,
+            writes: pendingWrites.writes,
+            lastWriteSeq: pendingWrites.lastWriteSeq,
             lastVerifySeq: effectiveLastVerifySeq,
             nudged: gateNudged || systemWake,
           })
@@ -4358,6 +4368,10 @@ export class Agent {
               turnWrites += 1
               evidenceSeq += 1
               lastWriteSeq = evidenceSeq
+              if (call.input?.file_path) {
+                const targetPath = resolve(this.cwd, String(call.input.file_path))
+                writePaths.set(targetPath, { seq: lastWriteSeq, tracked: existsSync(targetPath) })
+              }
             }
             continue
           }
@@ -4550,6 +4564,7 @@ export class Agent {
     } catch (error) {
       status = this.signal.aborted || error?.name === 'AbortError' ? 'aborted' : 'error'
       endReason = status
+      turnError = error?.message ?? String(error)
       throw error
     } finally {
       this.turnActive = false
@@ -4570,6 +4585,7 @@ export class Agent {
       this.lastTurn = {
         status,
         endReason,
+        error: turnError || null,
         rounds,
         roundWindow,
         maxRoundWindows,
@@ -4585,6 +4601,7 @@ export class Agent {
         windowRounds,
         status,
         endReason,
+        error: turnError ? preview(turnError, 600) : null,
         maxRounds,
         maxRoundWindows,
         budget: budgetHit,
@@ -4626,24 +4643,4 @@ export class Agent {
 
   checkBreakerPause(promptText) { return this.turnGates.checkBreakerPause(promptText) }
   persistBreaker(options) { return this.turnGates.persistBreaker(options) }
-}
-
-function summarizeInput(name, input: any = {}) {
-  if (name === 'Bash') return ` ${input.command ?? ''}`.slice(0, 120)
-  if (name === 'Task') return ` ${input.description ?? ''}`.slice(0, 100)
-  if (input.file_path) return ` ${input.file_path}`
-  if (input.pattern) return ` ${input.pattern}`
-  if (name === 'Skill') return ` ${input.name ?? ''}`
-  if (name.startsWith('mcp__')) return ` ${name} ${input.name ?? ''}`.trimEnd()
-  if (name === 'EnterWorktree') return ` ${input.name ?? ''}`
-  if (name === 'TodoWrite') return ` (${input.todos?.length ?? 0} items)`
-  if (name === 'AskUserQuestion') return ` ${input.header || (input.question ?? '')}`.slice(0, 80)
-  return ''
-}
-
-// 失败计数与工件轨迹必须用同一个键，否则"记了两次失败"和"挡住第三次"会对不上。
-// 必须包含完整参数指纹：Route 等工具的参数决定失败原因，只按工具名计数会误伤"改了参数重试"。
-function toolKey(name, input = {}) {
-  const fingerprint = createHash('sha256').update(JSON.stringify(input ?? {})).digest('hex').slice(0, 12)
-  return `${name} ${summarizeInput(name, input).trim()} ${fingerprint}`.trim()
 }

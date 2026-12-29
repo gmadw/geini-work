@@ -4,13 +4,13 @@
 
 **读者**：任何在本仓库工作的编码智能体——包括 geini 自己（`src/system-prompt.ts` 的 `PROJECT_FILES = ['AGENTS.md', 'GEINI.md']` 会把本文件注入为 `# Project instructions`），以及其他按同名约定读取项目说明的宿主。
 
-**维护权**：本文件由维护者维护；智能体默认只读不写，只有维护者明确要求修改时才更新。修改文件规模清单后运行 `node scripts/arch-check.ts` 校验（`--report` 可看逐项对照），避免文档与代码漂移。
+**维护权**：本文件由维护者维护；智能体默认只读不写，只有维护者明确要求修改时才更新。修改结构守卫规则后运行 `node scripts/arch-check.ts` 校验（`--report` 可看逐项明细）。
 
 **事实来源优先级**：本文件 > `README.md`（用法与能力说明）> `docs/`（记录与报告）。`docs/` 里与本文件冲突的内容以本文件为准；`docs/SOP.md` 是外部模板，**不适用于本仓库**（见该文件顶部说明）。
 
 ## 项目定位
 
-`geini work` 是一个零运行时依赖的本地编程智能体：Node ≥ 22.18、纯 ESM、TypeScript 源码直接运行（Node 原生类型剥离），无任何 npm 运行时依赖；提供终端 TUI / REPL 与浏览器 Web / PWA 双端，并通过 `src/sdk.ts` 提供可嵌入宿主程序的稳定 SDK 门面。支持助理 Router 编排（跨工作区运行看板、有界自动监督闭环、Best-of-N 候选、SOP），以及显式开启的 cheap-first 计算策略（compute policy）与 Verify 分面验证（aspect verifiers）。
+`geini work` 是一个零运行时依赖的本地编程智能体：Node ≥ 22.18、纯 ESM、TypeScript 源码直接运行（Node 原生类型剥离），无任何 npm 运行时依赖；提供终端 TUI / REPL 与浏览器 Web / PWA 双端，并通过 `src/sdk.ts` 提供可嵌入宿主程序的稳定 SDK 门面。支持助理 Router 编排（跨工作区运行看板、有界自动监督闭环、Best-of-N 候选、SOP）、显式开启的 cheap-first 计算策略（compute policy）与 Verify 分面验证（aspect verifiers），以及面向本地小模型的 ACI 适配（schema 预校验与回灌、工具名纠错、正文工具调用兜底、compact 提示与工具线表、本地窗口预设、自纠错三臂）。
 
 ## 硬约束（可机器校验，违反即视为未完成）
 
@@ -27,7 +27,7 @@
 | 无人值守宿主默认不得使用 `acceptEdits` / `bypassPermissions`，除非按场景显式 opt-in。**哪些宿主算无人值守，以"安全底线"的宿主清单为唯一事实来源**；清单外的新宿主必须显式表态 | `test/verify.ts` 用例 `permissions: unattended hosts refuse elevated modes`、`permissions: unattended grant is explicit, per-mode and never implicit`、`permissions: every Agent host gates elevated modes or is explicitly exempt`、`permissions: grant travels host → agent → subagent`、`permissions: cron grant is per job, not per daemon`、`permissions: Task subagent inherits the parent grant but never widens it`、`permissions: acp never accepts an unattended grant`、`acp: server refuses to start with an elevated mode`、`cli: non-interactive -p refuses elevated modes from flag and config`、`cli: --allow-unattended opts in per invocation and announces itself` |
 | 新增能力必须补 `test/verify.ts` 用例 | 由评审与 `node test/verify.ts` 的 0 failed 共同保证 |
 | SDK 门面稳定：`src/sdk.ts` 是唯一对外稳定出口（`package.json` 的 `main` 与 `exports` 指向它），导出的 `Agent` / `Session` / `createRuntime` / `shutdownRuntime` / `loadConfig` / `createHostAgent` 必须是同一实现；`src/` 其余模块属于内部实现 | `test/verify.ts` 用例 `sdk: exports 映射指向真实存在入口，门面导出齐全`、`sdk: createHostAgent 一次装配可跑 mock、账本留痕无人值守、可 close` |
-| 结构守卫：`core/` 平台无关、无反向分层、无依赖环；新增文件 ≤450 行，既有超限文件允许基线 +15 行缓冲内净增、超上限才报错 | `npm run arch`（`scripts/arch-check.ts`）；`test/verify.ts` 的 `arch:` 用例 |
+| 结构守卫：`core/` 平台无关、无反向分层、无依赖环；新增文件 ≤450 行（硬限制），既有超限文件仅告警不阻断 | `npm run arch`（`scripts/arch-check.ts`）；`test/verify.ts` 的 `arch:` 用例 |
 
 可选加速与开发产物是**允许的例外**：`node_modules/` 只装 devDependencies（`typescript`、`@types/node`，供 `npm run typecheck` 与 IDE 使用，缺失不影响运行）；多平台 ripgrep 二进制（`vendor/rg/`）与 `dist/` 里的原生单文件（`scripts/build-cli.ts` 用 bun 编译，`npm run build:cli`）属于可选构建物，不写进 `dependencies`；缺失时 CLI / Web 必须回退到纯 JS 实现。这些目录都被 `.gitignore` 排除，新克隆没有它们也应能直接从源码运行。
 
@@ -39,10 +39,15 @@
 
 ## 约定（需要判断，不做机器校验）
 
-- **文件规模**：新增文件严格 ≤450 行（200 行左右为宜），未入基线的新超限文件会被直接拒绝。既有超限文件以 `scripts/arch-check.ts` 的 `OVERSIZE_BUDGET` 为基线锚点，允许基线之上不超过 `OVERSIZE_GROWTH_TOLERANCE`（20 行）的小幅净增缓冲——修缺陷/加小功能该加几行就加几行，不要为凑零增长把多条语句压成一行；净增超过缓冲时优先把成块新逻辑抽成独立模块，确实无法拆分才由维护者抬升 `OVERSIZE_BUDGET` 并在提交说明写明原因。下面清单记录的是**基线数字**（仅维护者调整 `OVERSIZE_BUDGET` 时同步；日常 ±20 行内编辑不触发漂移提示）：`web/app.ts` 4973、`src/agent.ts` 4637、`src/web-server.ts` 1727、`src/cli.ts` 1270、`web/panel.ts` 1258、`src/repl.ts` 1257、`src/tui.ts` 1239、`web/view.ts` 740、`src/tools.ts` 738、`src/web.ts` 647、`src/cron.ts` 585、`web/cron-modal.ts` 524、`src/acp.ts` 521、`web/provider.ts` 516、`mcp/_lib/sessions.mts` 485、`core/ledger.ts` 475、`src/config.ts` 464、`core/advisor.ts` 456。**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务。
+- **文件规模**：新增文件严格 ≤450 行（200 行左右为宜），未登记的新超限文件会被直接拒绝。既有超限文件登记在 `scripts/arch-check.ts` 的 `OVERSIZE_BASELINE` 中，基线只用于报告当前规模与基线的差异（仅告警，不阻断），不再限制净增行数；这份数字清单只在脚本一处维护，不在本文件复制。修缺陷/加小功能该加几行就加几行，不要为凑行数压缩代码、拼接语句或删注释；成块新增逻辑仍优先拆成独立模块。**只在任务本身涉及该文件时**顺手拆分，不为拆而拆，也不把拆分混进无关任务。
 - **计算策略（compute policy）**：`computePolicy` 默认 `false`（显式 opt-in）；开启后按 cheap-first 起步——`thinkingLevel(config)` 为 `off` 则保持 `off`，为显式档位则跟随该档位，仅 `auto` 时用 `computePolicyInitial`（默认 `low`，可选 `low / medium / high / max`）；`noteAgentComputeSignal()` 按真实失败信号（`input_error` / Edit 失败 / Bash 失败 / 其它失败 / 重复失败 / 改动文件数）累积升级档位，每轮模型请求前由 `prepareComputePolicy()` 仅在档位变化时 patch `agent.config` 并在账本记 `compute_policy` 事件，不替换 client，同一档位只应用一次（`core/compute-policy.ts`）。
 - **分面验证（aspect verifiers）**：`aspectVerifiers` 默认 `false`（显式 opt-in）；开启后 Verify 工具在证据核验之外追加三个分面：`dynamic`（经宿主权限闸门 `ctx.runTool` 依次执行 `acceptance_commands` 里最多 4 条可执行测试/lint/构建命令，跨目录、无 `runTool` 或命令被拒按 `unknown`）、`contract`（git 改动文件不得超出 check 的 `files` 声明边界，越界即 `fail`）、`critic`（用 `verifierModel`、宿主 `spawnSubAgent` 的 plan/verifier 子代理或注入的 critic 做对抗核验）；聚合规则 `fail` 优先于 `unknown`，全部 `pass` 才 `pass`（`core/aspect-verifiers.ts` + `src/aspect-verifiers.ts` + `src/verifier-client.ts`）。
-- **Best-of-N（Route 任务 `best_of`）**：取值 2–4，必须显式 `worktree: true`、禁止 `worktree_auto_merge: true`、`read_only` 任务不可用，且 `acceptance` 必须包含可执行验收命令（与完成闸门共用 `isVerificationCommand`）；候选各自独立 worktree（id 加 `__bonN` 后缀、继承 `depends_on` / `dependsOn`、清空 `continues`），只从 `ok` 且 `handoff.verification === 'verified'`、覆盖全部验收命令的候选中选 `patchBytes` 最小者（再比文件数、耗时、id）；没有候选通过时整体失败、不选择也不合并任何分支；获胜候选的 `handoff.taskId` 还原为原任务 id，其它候选不合并，后续合并必须显式执行（`core/best-of-n.ts` + `src/best-of-n.ts`）。
+- **Best-of-N（Route 任务 `best_of` / 配置 `bestOf`）**：取值 `0`/省略（关闭）或 1–4 的整数（1 为单候选对照），必须显式 `worktree: true`、禁止 `worktree_auto_merge: true`、`read_only` 任务不可用，且 `acceptance` 必须包含可执行验收命令（与完成闸门共用 `isVerificationCommand`）；候选各自独立 worktree（id 加 `__bonN` 后缀、继承 `depends_on` / `dependsOn`、清空 `continues`），只从 `ok` 且 `handoff.verification === 'verified'`、**按规范化 argv 段精确覆盖**全部验收命令（`verificationCommandSegments`，不接受子串或追加参数蒙混）的候选中选 `patchBytes` 最小者（再比文件数、耗时、id）；没有候选通过时整体失败、不选择也不合并任何分支；获胜候选的 `handoff.taskId` 还原为原任务 id，其它候选不合并，后续合并必须显式执行（`core/best-of-n.ts` + `src/best-of-n.ts`）。
+- **ACI 与小模型适配**：配置默认值/校验/本地窗口预设集中在 `core/aci-config.ts`（`promptProfile` / `toolProfile` 默认 `full`，`toolSchemaPrecheck` / `inputCoercion` / `textToolFallback` 默认 `true`，`localWindowPreset` 默认空，`selfCorrectionMode` 默认 `off`）。入参 schema 预校验在 `allowedTools` / 可用性检查之后、权限 `ask` 与执行之前，失败返回 `[input_error]` 并回灌出错字段与局部 schema；`inputCoercion` 只做无歧义类型转换（不改原入参对象、不改 `enum`）；工具名模糊纠错只给候选建议，不自动替换执行；正文工具调用兜底仅在响应无原生 `tool_use` 时把文本归一化为 `tool_use`，随后仍走允许列表、权限、沙箱与 schema 预检并记 `text_tool_fallback` 账本；`promptProfile=compact` 只改下发给模型的系统提示、`toolProfile=compact` 只改下发给模型的线表，均不修改工具注册表，预校验始终按完整 schema 校验（核心 8 工具保留完整 schema 线表，其余靠 `ToolSearch` 取回）。本地窗口预设 `4k` / `8k` / `32k` 会设置窗口、输出预留、压缩比与 compact 档，强制 `maxTokens < maxContextTokens`，且只覆盖仍为全局基线的字段；`geini config` 对本地回环/内网端点自动 `probeModel` 探测窗口（`checkTools` 可选探测工具调用能力，未知返回 `null`），`apiKey` 为空时 OpenAI 兼容 provider 不发 `Authorization` 头，`zai-agent` 不支持工具循环需给出配置警告。
+- **三臂自纠错（`selfCorrectionMode`）**：`off` / `direct`（原上下文盲重试）/ `feedback-refine`（独立结构化反馈 + 精炼）；挂在 `Agent.send` 回合末尾 `finishSelfCorrectionTurn`，**只在外部验证器判失败后重试**（`agent.selfCorrectionVerifier` 优先于 `selfCorrectionVerifyCommand`，绝不让模型自评通过），`selfCorrectionMaxRounds` 1–10 默认 2；`feedback-refine` 用独立无历史、`tools: []` 的反馈步骤（可由 `selfCorrectionFeedbackModel` 指定，解析失败回退主模型并记账本）再注入精炼指令；全程写 `self_correction` 账本，汇总挂在 `agent.lastTurn.selfCorrection`（`src/self-correction.ts`）。
+- **模型调用统一计量**：`core/usage-tracker.ts` 的共享 tracker 引用必须沿 root Agent → `ctx` → Task 子代理 / Route worker / Best-of-N 候选 / 摘要 / critic / 顾问传递；新增任何直接 `createMessage` 的角色调用（摘要、专用 critic、advisor、自纠错反馈等）必须走 `accountModelResponse()`（`src/model-call-accounting.ts`）记 usage 并写 `role_model_response` 账本，不得只 patch 根 client，也不得把角色调用记成 `model_response`（会干扰 `groupTurns` 对主回合的归并）。角色桶固定为 `main / advisor / summarizer / verifier / other`。
+- **确定性只读小工具**：`Calculator`（`core/math-expr.ts`，手写词法+递归下降，禁用 `eval` / `Function`）、`JsonQuery`（`core/json-query.ts`，支持 `input` 或 ≤2MiB 本地 JSON 文件）、`DateTime`（`core/datetime.ts`，`nowMs` 由调用方显式传入，纯函数）均为只读工具，走统一权限与并行调度，不联网、无外部依赖（`src/aci-tools.ts`）。
+- **评测脚本约定（phase3-ab / lever）**：`taskSuccess` 必须由工作区外的外部隐藏 grader 子进程退出码判定（`scripts/lever-worker-grade.ts`），不读模型自报、不用字符串包含猜答案或让 `verify.mjs` 内嵌答案；基础设施/API 失败（`sendError` / `setupValid:false`）与有效任务失败严格区分并从统计剔除，非零退出码门禁不得绕过；配对统计使用精确 McNemar、Wilson 95% CI 与全报告 Holm 校正（`core/ab-stats.ts`、`scripts/phase3-ab-pairwise.ts`），过程指标从真实账本事件计算（`core/ab-metrics.ts`）；`scripts/ab-model-server.ts` 是仅监听 `127.0.0.1` 的本地 OpenAI 兼容假模型服务（支持故障注入），`--offline` / 可控模型只证明机制与计量链路，不代表真实模型采样分布；评测报告默认写结果目录，不覆盖受版本控制的 `docs/phase3-ab.md`。
 - 空 `catch` 必须写注释说明为什么可以忽略。
 - 错误信息面向使用者，写清"发生了什么 + 怎么改"。
 - 公共函数尽量可测试：把纯逻辑与 IO 分开。
@@ -53,13 +58,16 @@
 ```
 bin/geini.ts          入口（首行无 shebang）
 core/*.ts             平台无关内核（宽度 / 渲染 / 会话 / 压缩 / provider / 协议 / 账本 / 权限 / 守卫 / 差异 / 进度 /
-                      策略 guard / policy / 沙箱 / 数据集 / 记忆 / 模型登记 / OTLP / 提问 / 分块 / 消化 reduce /
+                      策略 guard / policy / 沙箱 / 数据集 / 记忆 / 模型登记与探测 / OTLP / 提问 / 分块 / 消化 reduce /
                       完成闸门 completion-gate / 计算策略 compute-policy / Best-of-N / 分面验证 aspect-verifiers /
-                      静态诊断 / 符号导航 / 工具批次与管线 / 思维档案 / 预算 / 并行 / 工作区只读根）
+                      静态诊断 / 符号导航 / 工具批次与管线 / 思维档案 / 预算 / 并行 / 工作区只读根 /
+                      ACI 配置与预校验/纠错（aci-config / tool-schema / tool-aci / text-tool-fallback / tool-probe）/
+                      只读小工具内核（math-expr / json-query / datetime）/ 共享计量 usage-tracker /
+                      评测统计（ab-stats / ab-metrics / levers））
 core/tui/*.ts         平台无关 TUI（document / frame / rows / segments / keys / mouse / hit / select / suggest / table /
                       palette / progress / wordmark / paste / tabs / question / welcome / duration / render / mermaid …）
 core/mermaid/*.ts     Mermaid 解析与终端 / SVG 绘制（parse-* / draw-* / layout / palette）
-core/providers/*.ts   模型协议适配：anthropic（Messages）/ openai（Chat Completions）/ responses /
+core/providers/*.ts   模型协议适配：anthropic（Messages + tool_use 参数归一）/ openai（Chat Completions）/ responses /
                       dashscope / zai-agent / tool-args
 core/session/*.ts     会话事件、压缩与工具检查点、中断修复（checkpoints / events / format / repair）
 core/text/*.ts        宽度计算
@@ -71,7 +79,8 @@ core/trace-export.ts  账本事件 → OTLP/JSON trace 适配（零依赖，只�
 src/*.ts              Node 适配层，一个模块一个主题（agent / tools / mcp / acp / web-server / cron / digest / plugins /
                       assistant-* 助理编排 / supervision-* 监督闭环 / workspace-* 与 unassigned-* 工作区边界与状态 /
                       memory-* 与 user-profile-* 记忆和画像 / voice-* 语音 / clipboard-* 剪贴板读取 /
-                      best-of-n / aspect-verifiers / verifier-client / sdk 嵌入出口 …）
+                      best-of-n / aspect-verifiers / verifier-client / verify-evidence / aci-tools / self-correction /
+                      model-call-accounting / sdk 嵌入出口 …）
 src/agent/*.ts        Agent.send() 协作者（轮次准入 turn-gates / 模型请求 request-runner / 模式控制 mode-control）
 src/sdk.ts            嵌入 SDK 稳定门面（package.json 的 main / exports 指向它，默认按无人值守宿主过闸门）
 src/session-wal.ts    工具结果 sidecar WAL；主会话提交配对的 tool_result 后清理对应检查点
@@ -98,7 +107,8 @@ test/bench.ts         性能基准
 test/workload.ts      TUI / 工具工作负载
 test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP、Web、memory-eval.json、replay 等；*.mjs 夹具）
 scripts/              build-cli、arch-check、dep-health、fix-specifiers、gate、insights-report、long-task-quality、
-                      memory-eval、memory-mirror、phase3-ab*、prompt-shadow、version
+                      memory-eval、memory-mirror、prompt-shadow、version、ab-model-server、lever-*（fixtures /
+                      model-scenario / runners / worker-grade）、phase3-ab*（worker / pairwise / report）
 docs/                 架构评审、依赖体检、洞察报告、长任务质量、phase3-ab、TS 迁移计划、决策记录（decisions/）、
                       特性规格（features/）、讨论（discussions/）、预览图（preview/）
 vendor/rg/            多平台 ripgrep 二进制（可选加速，不入库）
@@ -159,7 +169,7 @@ node test/workload.ts                                        # 改到 core/tui�
 node test/long-task-p1.ts                                     # 改到会话恢复 / checkpoint / sidecar WAL / 墙钟预算
 node test/web-security.ts                                     # 改到 Web 鉴权、非 loopback 或信任边界
 node test/redteam.ts                                          # 改到安全守卫 / 沙箱 / 策略护栏
-npm run arch                                                  # 改到导入关系/新增模块/文件规模（结构、环、行数棘轮）
+npm run arch                                                  # 改到导入关系/新增模块/结构守卫（分层、环、新文件行数）
 npm run memory:eval                                           # 改到记忆排序 / BM25 / 失效标记
 node scripts/dep-health.ts --out docs/dependency-health.md   # 新增/移动模块或改依赖
 node scripts/insights-report.ts --out docs/insights.md       # 改了账本字段、度量或经验规则

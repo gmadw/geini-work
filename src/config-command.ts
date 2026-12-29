@@ -176,6 +176,8 @@ export async function runConfigWizard({ current, input = process.stdin, output =
   const contextDefault = detected.maxContextTokens ?? (sameProvider ? config.maxContextTokens : 128000)
   const maxContextTokens = Number(await askText('Context length (tokens)', String(contextDefault)))
   if (!Number.isInteger(maxContextTokens) || maxContextTokens <= 0) throw new Error('上下文长度必须是严格为正的整数')
+  // 向导不问 maxTokens：小窗口必须同步收紧输出预留与压缩阈值，否则旧配置的 64k maxTokens 会把阈值/窗口关系搞坏。
+  const smallWindow = maxContextTokens <= 32768 ? recommendLocalWindow(maxContextTokens) : null
   const thinkingDefault = detected.thinkingMode ?? (sameProvider ? config.thinkingMode : 'auto')
   const thinkingMode = await choose('Thinking mode', THINKING_MODES, thinkingDefault)
   const reasoningEffort = thinkingMode === 'on'
@@ -199,6 +201,13 @@ export async function runConfigWizard({ current, input = process.stdin, output =
     thinkingMode,
     reasoningEffort,
     thinkingBudgetTokens: Math.floor(thinkingBudgetTokens),
+    ...(smallWindow ? {
+      maxTokens: smallWindow.patch.maxTokens,
+      compactThresholdRatio: smallWindow.patch.compactThresholdRatio,
+      postTurnCompactRatio: smallWindow.patch.postTurnCompactRatio,
+      promptProfile: smallWindow.patch.promptProfile,
+      toolProfile: smallWindow.patch.toolProfile,
+    } : {}),
   }
   const confirmed = await askText('Save configuration? (Y/n)', 'y')
   if (confirmed.toLowerCase() === 'n') {
