@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [3.14.0] - 2026-12-30
+
 - 记忆跨进程事务与候选 CAS（P0-1）：新增 `src/file-lock.ts`（独占创建、心跳续期、本机死 PID 立即回收、安全破锁墓碑恢复、仅释放自身锁）与 `src/atomic-write.ts`（`EPERM`/`EBUSY`/`EACCES` 退避重试与临时文件清理）；`src/memory-io.ts` 重构为 `mutateMemoryTx` / `withMemoryLocks`（进程内多键同步 FIFO 批次占位防插队、规范化路径排序一次拿齐锁、AsyncLocalStorage `tx` 覆盖断言与防自死锁）。热冷层记忆、遗忘墓碑、证据计数与候选队列写入（`Memory` 工具 add/remove、CLI `memory add`、内置记忆钩子、历史压缩）统一进事务锁内重读与原子写回；新增纯策略 `core/insights/memory-write-policy.ts` 与命令层 `src/memory-write.ts`，CLI/钩子保留各自原墓碑规则。
 - 候选 `revision` 乐观锁：`core/insights/candidates.ts` 引入 `revision`（新建 1，合并更新与裁决 +1，不可变克隆修改）；`reviewCandidates` 新增 `expectedRevisions` / `expectedRevision` 在锁内任何副作用前原子预校验，过期抛 `STALE_CANDIDATE_REVISION` 且零文件写入，不传版本保持原幂等跳过；CLI `geini memory review` 支持 `--expect <rev>` 或 `--expect <id>:<rev>[,id2:rev2]`（`src/cli.ts` 与 `src/memory-candidates.ts`）。
 - 技能/插件目录原子覆盖与镜像止损：新增 `src/directory-swap.ts`，`installSkill` 与插件安装/更新改为同卷 `.incoming` 拷贝 → 目标锁内复查 → `dest → .prev` 与 `.incoming → dest` 两段改名与失败自动回滚（绝不先 `rm(dest)`），自动恢复孤儿 `.prev`、清理死进程 `.incoming` 且不动活进程 `.incoming`，锁文件放系统临时目录（不在技能/插件目录留锁文件），技能扫描跳过 `.` 隐藏目录；`src/memory-mirror.ts` / `scripts/memory-mirror.ts` / cron `memory-mirror` 默认改为 `keepExisting: true` 合并保留外部图谱写入，显式 `--replace`（或 `keepExisting: false`）才整份替换。
