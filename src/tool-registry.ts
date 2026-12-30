@@ -1,6 +1,8 @@
 // 工具表的两种作用域：全局表（内置工具 + 助理工具）与 runtime 级注册表（扩展 / MCP / Task …）。
 // runtime 注册表读时回退全局表、写时只落本地层，多个 runtime 并存也不会互相覆盖。
 
+import { toolMetadataFor } from '../core/tool-policy.ts'
+
 export const TOOL_BY_NAME = new Map()
 
 export function initToolRegistry(defs) {
@@ -20,7 +22,8 @@ function toolDefinition(t) {
     name: t.name,
     description: t.description,
     input_schema: t.input_schema,
-    readOnly: t.readOnly === true,
+    ...toolMetadataFor(t.name, t),
+    ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
   }
 }
 

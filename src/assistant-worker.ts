@@ -38,9 +38,9 @@ function workerEvents(agent, source, onProgress, emitEvents) {
       onProgress?.({ type: 'tool_start', tool: name, currentTool: name, toolCountDelta: 1, lastProgress: `调用工具 ${name}` })
       host.onToolStart?.(name, input, `${source}:${id ?? name}`)
     },
-    onToolEnd: (id, result) => {
+    onToolEnd: (id, result, meta) => {
       onProgress?.({ type: 'tool_end', currentTool: '' })
-      host.onToolEnd?.(`${source}:${id}`, result)
+      host.onToolEnd?.(`${source}:${id}`, result, meta)
     },
   }
 }

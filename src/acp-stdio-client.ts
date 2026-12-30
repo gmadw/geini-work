@@ -38,6 +38,8 @@ export class AcpRunnerClient {
   declare blocked: any
   declare onUpdate: any
   declare onTool: any
+  declare onPermission: any
+  declare fsBridge: any
   declare text: any
   declare sessionId: any
 
@@ -64,6 +66,8 @@ export class AcpRunnerClient {
     allowedRoots = null,
     onUpdate,
     onTool,
+    onPermission = null,
+    fsBridge = null,
   }: any = {}) {
     if (!command) throw new AcpRunnerError(`runner "${name}" 缺少 command`)
     this.name = name
@@ -82,6 +86,8 @@ export class AcpRunnerClient {
     this.blocked = []
     this.onUpdate = onUpdate
     this.onTool = onTool
+    this.onPermission = onPermission
+    this.fsBridge = fsBridge
     this.text = ''
     this.sessionId = null
     this.child = null
@@ -122,7 +128,7 @@ export class AcpRunnerClient {
       protocolVersion: PROTOCOL_VERSION,
       clientCapabilities: {
         // 只读通道不要对外宣称可写：agent 会据此决定是否走客户端代理写文件。
-        fs: { readTextFile: true, writeTextFile: this.autoApprove && !this.readOnly },
+        fs: { readTextFile: true, writeTextFile: !this.readOnly && (Boolean(this.fsBridge) || this.autoApprove) },
         terminal: false,
       },
     })
@@ -310,17 +316,18 @@ export class AcpRunnerClient {
     const { id, method, params } = message
     switch (method) {
       case 'session/request_permission': {
-        const outcome = this.permissionOutcome(params)
-        if (outcome.outcome !== 'selected' || String(outcome.optionId ?? '').startsWith('reject')) {
-          this.noteBlocked('permission', this.readOnly ? 'read-only' : 'autoApprove=false')
-        }
+        const outcome = await this.resolvePermissionOutcome(params)
+        const chosen = (params?.options ?? []).find(item => item?.optionId === outcome?.optionId)
+        const denied = outcome?.outcome !== 'selected' || String(chosen?.kind ?? outcome?.optionId ?? '').startsWith('reject')
+        if (denied) this.noteBlocked('permission', this.readOnly ? 'read-only' : this.onPermission ? 'host-denied' : 'autoApprove=false')
         this.respond(id, { outcome })
         return
       }
       case 'fs/read_text_file': {
         try {
-          const target = await this.readTarget(params?.path)
-          const content = await readTextFile(target, params?.line, params?.limit)
+          const content = this.fsBridge?.read
+            ? await this.fsBridge.read(params)
+            : await readTextFile(await this.readTarget(params?.path), params?.line, params?.limit)
           this.respond(id, { content })
         } catch (error) {
           this.noteBlocked('read', error.message)
@@ -334,14 +341,14 @@ export class AcpRunnerClient {
           this.fail(id, -32000, `runner "${this.name}" 处于只读验证模式，拒绝写文件`)
           return
         }
-        if (!this.autoApprove) {
+        if (!this.fsBridge?.write && !this.autoApprove) {
           this.noteBlocked('write', 'autoApprove=false')
           this.fail(id, -32000, `runner "${this.name}" 未开启 autoApprove，拒绝写文件`)
           return
         }
         try {
-          const target = await this.writeTarget(params?.path)
-          await writeFile(target, params?.content ?? '', 'utf8')
+          if (this.fsBridge?.write) await this.fsBridge.write(params)
+          else await writeFile(await this.writeTarget(params?.path), params?.content ?? '', 'utf8')
           this.respond(id, null)
         } catch (error) {
           this.noteBlocked('write', error.message)
@@ -368,6 +375,19 @@ export class AcpRunnerClient {
 
   // 协议只接受「选中某个选项」；没有可用选项时返回 cancelled，绝不替用户做决定。
   // autoApprove 也只选 allow_once（本次授权）；只有 allow_always 时退回拒绝，不替用户做持久/连坐授权。
+  async resolvePermissionOutcome(params) {
+    if (this.readOnly || typeof this.onPermission !== 'function') return this.permissionOutcome(params)
+    try {
+      const outcome = await this.onPermission(params)
+      if (outcome && (outcome.outcome === 'selected' || outcome.outcome === 'cancelled')) return outcome
+    } catch (error) {
+      this.noteBlocked('permission', `bridge-error: ${error.message}`)
+    }
+    // 权限桥自身报错时必须 fail-closed：只给 reject/cancel 候选，绝不能让桥异常退化成 autoApprove 放行。
+    const nonAllow = (params?.options ?? []).filter(item => !String(item?.kind ?? '').startsWith('allow'))
+    return this.permissionOutcome({ ...params, options: nonAllow })
+  }
+
   permissionOutcome(params) {
     const options = Array.isArray(params?.options) ? params.options : []
     const reject = options.find(item => item?.kind === 'reject_once')
@@ -410,11 +430,19 @@ export async function runAcpRunner(runner, prompt, options: any = {}) {
     allowedRoots: options.allowedRoots,
     onUpdate: options.onUpdate,
     onTool: options.onTool,
+    onPermission: options.onPermission,
+    fsBridge: options.fsBridge,
   })
+  const onAbort = () => { client.close().catch(() => {}) }
+  if (options.signal) {
+    if (options.signal.aborted) onAbort()
+    else options.signal.addEventListener('abort', onAbort, { once: true })
+  }
   try {
     await client.start()
     return await client.run(prompt, { timeoutMs: options.timeoutMs ?? runner.timeoutMs, cwd: options.cwd ?? runner.cwd ?? process.cwd() })
   } finally {
+    options.signal?.removeEventListener('abort', onAbort)
     await client.close()
   }
 }

@@ -42546,6 +42546,1538 @@ await check('wave0 npm staging: buildNpmPackage 产出可在 node 直接运行�
   }
 })
 
+// 运行独立 Node 子进程并收集 stdout/stderr：带墙钟超时与整树终止，绝不靠无超时的顶层 await 挂住测试套件。
+function runNodeChild(scriptLines, { cwd, env, timeoutMs = 60_000 }: any = {}): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', scriptLines.join('\n')], {
+      cwd,
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    })
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    const finish = (fn, value) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn(value)
+    }
+    const timer = setTimeout(() => {
+      terminateProcessTree(child)
+      finish(reject, new Error(`子进程超过 ${timeoutMs}ms 未结束：stderr=${stderr.slice(-1500)} stdout=${stdout.slice(-1000)}`))
+    }, timeoutMs)
+    child.stdout.on('data', chunk => { stdout += String(chunk) })
+    child.stderr.on('data', chunk => { stderr += String(chunk) })
+    child.on('error', error => finish(reject, new Error(`子进程启动失败：${error.message}`)))
+    child.on('close', code => {
+      if (code === 0) finish(resolve, { stdout, stderr })
+      else finish(reject, new Error(`子进程退出码 ${code}：\nstdout=${stdout.slice(-2000)}\nstderr=${stderr.slice(-2000)}`))
+    })
+  })
+}
+
+function isolatedChildEnv(home) {
+  return {
+    GEINI_HOME: home,
+    GEINI_CONFIG_FILE: path.join(home, 'config.json'),
+    HOME: home,
+    USERPROFILE: home,
+    GEINI_NO_INSTALL: '1',
+  }
+}
+
+function repoModuleUrl(relPath) {
+  return pathToFileURL(path.join(import.meta.dirname, '..', relPath)).href
+}
+
+async function exitedPid() {
+  const child = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true })
+  const pid = child.pid
+  await new Promise(resolve => child.once('close', resolve))
+  return pid
+}
+
+await check('wave1 file-lock: 死进程残留锁立即回收、Windows EPERM 重试与失败清理临时文件、未传 tx 裸重入立即报错而非挂死', async () => {
+  const { withFileLock } = await import('../src/file-lock.ts')
+  const { writeAtomicFile } = await import('../src/atomic-write.ts')
+  const { mutateMemoryTx } = await import('../src/memory-io.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-w1-lock-'))
+  const deadPid = await exitedPid()
+  try {
+    // 1) 同机死进程留下的新鲜锁（mtime 是现在）应立即按 ESRCH 回收，不空等 staleMs 也不超时。
+    const target = path.join(dir, 'state.json')
+    const lockPath = `${target}.lock`
+    await writeFile(lockPath, JSON.stringify({ pid: deadPid, hostname: hostname(), token: 'crashed-owner' }), 'utf8')
+    const started = Date.now()
+    await withFileLock(lockPath, async () => {
+      await writeAtomicFile(target, '{"alive":true}')
+    }, { staleMs: 30_000, timeoutMs: 3_000 })
+    assert.ok(Date.now() - started < 2_000, '死主锁应被立即回收，而不是等待 staleMs')
+    assert.equal(await readFile(target, 'utf8'), '{"alive":true}')
+    assert.equal(existsSync(lockPath), false, '锁释放后锁文件已删除')
+
+    // 2) 模拟两个过期锁同时竞争：破锁者不能把刚拿到锁的新持有者的文件删掉。
+    const contenders = Array.from({ length: 12 }, (_, i) =>
+      withFileLock(lockPath, async () => {
+        const current = JSON.parse(await readFile(lockPath, 'utf8'))
+        assert.ok(current.token, '临界区内锁文件必须完整可读')
+        await new Promise(resolve => setTimeout(resolve, 5))
+        assert.equal(existsSync(lockPath), true, '临界区内自己的锁文件不得被并发破锁者删除')
+        const after = JSON.parse(await readFile(lockPath, 'utf8'))
+        assert.equal(after.token, current.token, '临界区内锁 token 不得被他人替换')
+      }, { staleMs: 800, timeoutMs: 10_000 }))
+    await Promise.all(contenders)
+    assert.equal(existsSync(lockPath), false)
+
+    // 3) 原子写 rename 遇 Windows EPERM 有界重试成功；持续 EPERM 耗尽重试后抛错且不残留 .tmp 文件。
+    const realRename = (await import('node:fs/promises')).rename
+    let calls = 0
+    const flakyRename = async (from, to) => {
+      calls += 1
+      if (calls <= 3) {
+        const err: any = new Error('injected EPERM'); err.code = 'EPERM'; throw err
+      }
+      return realRename(from, to)
+    }
+    await writeAtomicFile(path.join(dir, 'retry.json'), 'ok', { retries: 5, baseDelayMs: 5, renameImpl: flakyRename })
+    assert.equal(calls, 4)
+    assert.equal(await readFile(path.join(dir, 'retry.json'), 'utf8'), 'ok')
+
+    const alwaysFail = async () => { const err: any = new Error('persistent EPERM'); err.code = 'EPERM'; throw err }
+    await assert.rejects(
+      () => writeAtomicFile(path.join(dir, 'never.json'), 'bad', { retries: 3, baseDelayMs: 5, renameImpl: alwaysFail }),
+      /persistent EPERM/,
+    )
+    const dirNames = await readdir(dir)
+    assert.equal(dirNames.some(name => name.endsWith('.tmp')), false, '重试失败或成功后都不应残留临时文件')
+
+    // 4) 事务临界区内未传 { tx } 的重入必须立即抛错（不靠挂死暴露 bug）。
+    const dataFile = path.join(dir, 'tx-data.json')
+    await assert.rejects(
+      () => mutateMemoryTx([dataFile], async tx => {
+        assert.ok(tx)
+        await writeAtomicFile(dataFile, '{"n":1}')
+        await writeFile(dataFile, '{"n":1}', 'utf8')
+        await mutateMemoryTx([dataFile], async () => {})
+      }),
+      /禁止在未传 tx 的情况下新开事务/,
+    )
+
+    // 5) 多文件锁固定全序：两个进程/协程以相反文件列表顺序提交同一组文件也绝不死锁。
+    const fA = path.join(dir, 'a.txt')
+    const fB = path.join(dir, 'b.txt')
+    const { withMemoryLocks } = await import('../src/memory-io.ts')
+    await Promise.all(Array.from({ length: 20 }, (_, i) =>
+      i % 2 === 0
+        ? withMemoryLocks([fA, fB], async innerTx => {
+          await withMemoryLockInner(fA, innerTx, `[A]${i}\n`)
+          await withMemoryLockInner(fB, innerTx, `[B]${i}\n`)
+        })
+        : withMemoryLocks([fB, fA], async innerTx => {
+          await withMemoryLockInner(fA, innerTx, `[A]${i}\n`)
+          await withMemoryLockInner(fB, innerTx, `[B]${i}\n`)
+        })))
+    assert.equal((await readFile(fA, 'utf8')).trim().split('\n').length, 20)
+    assert.equal((await readFile(fB, 'utf8')).trim().split('\n').length, 20)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+async function withMemoryLockInner(file, tx, line) {
+  const { withMemoryLock } = await import('../src/memory-io.ts')
+  return withMemoryLock(file, async () => {
+    const prev = existsSync(file) ? await readFile(file, 'utf8') : ''
+    await writeFile(file, `${prev}${line}`, 'utf8')
+  }, { tx })
+}
+
+await check('wave1 memory tx: 4 个独立进程并发写 80+32 条与 100 次并发 evidence 零丢失，所有返回成功写入 100% 留存', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w1-mp-'))
+  const home = path.join(base, 'home')
+  const work = path.join(base, 'work')
+  await mkdir(home, { recursive: true })
+  await mkdir(work, { recursive: true })
+  const env = isolatedChildEnv(home)
+  const perProject = 20
+  const perGlobal = 8
+  const perEvidence = 25
+  const perForgotten = 10
+  const tombTopics = [
+    '咖啡机萃取压力校准', '天文望远镜镜片抛光', '地中海帆船季风航线', '宋代活字排版工艺', '火星极地干冰升华',
+    '深海热液黑烟囱生态', '古琴减字谱指法', '高原青稞轮作制度', '超导迈斯纳磁通排斥', '珊瑚礁白化监测指标',
+    '木版年画套色顺序', '候鸟迁徙环志数据', '冰川蓝洞消融速率', '竹编六角孔编织法', '火山玄武岩柱状节理',
+    '古琴杉木面板共振', '荔枝冷链气调保鲜', '沙漠胡杨根系分布', '敦煌壁画矿物颜料', '潮汐能涡轮叶片涂层',
+    '紫砂壶双气孔结构', '城市雨洪海绵渗透', '南极冰芯气泡取样', '榫卯燕尾穿带结构', '海藻碘含量萃取',
+    '蜂箱越冬保温湿度', '石窟崖面防风化', '亚麻湿纺纤维捻度', '盐湖卤虫休眠卵', '纸质档案脱酸工艺',
+    '梯田稻鱼共生水位', '泥炭藓碳汇储量', '古建斗拱偷心造法', '河谷阶地砾石层理', '蚕茧缫丝解舒率',
+    '湿地芦苇根茎固碳', '砖窑还原焰烧成温', '柑橘黄龙病木虱防治', '贝壳珍珠文石层厚', '森林雷击火预警',
+  ]
+
+  const toolUrl = JSON.stringify(repoModuleUrl('src/memory-tool.ts'))
+  const evidenceUrl = JSON.stringify(repoModuleUrl('src/memory-evidence.ts'))
+  const forgottenUrl = JSON.stringify(repoModuleUrl('src/forgotten.ts'))
+
+  const writerScript = idx => [
+    `const { createMemoryTool } = await import(${toolUrl})`,
+    `const { recordEvidence } = await import(${evidenceUrl})`,
+    `const { forgetText } = await import(${forgottenUrl})`,
+    `const cwd = ${JSON.stringify(work)}`,
+    `const tool = createMemoryTool()`,
+    `const ctx = { cwd, config: {} }`,
+    `let projectOk = 0, globalOk = 0, evidenceOk = 0, forgottenOk = 0`,
+    `const errors = []`,
+    `const tasks = []`,
+    `for (let k = 0; k < ${perProject}; k++) {`,
+    `  tasks.push(tool.run({ action: 'add', text: 'proc-${idx}-p-' + k + ' 跨进程项目事实', scope: 'project' }, ctx).then(() => { projectOk++ }, e => { errors.push(String(e && e.message || e)) }))`,
+    `}`,
+    `for (let k = 0; k < ${perGlobal}; k++) {`,
+    `  tasks.push(tool.run({ action: 'add', text: 'proc-${idx}-g-' + k + ' 跨进程全局事实', scope: 'global' }, ctx).then(() => { globalOk++ }, e => { errors.push(String(e && e.message || e)) }))`,
+    `}`,
+    `for (let k = 0; k < ${perEvidence}; k++) {`,
+    `  tasks.push(recordEvidence(cwd, 'shared-evidence-cross-process', { kind: 'support' }).then(() => { evidenceOk++ }, e => { errors.push(String(e && e.message || e)) }))`,
+    `}`,
+    `const topics = ${JSON.stringify(tombTopics)}`,
+    `for (let k = 0; k < ${perForgotten}; k++) {`,
+    `  const text = topics[(${idx} * ${perForgotten} + k) % topics.length]`,
+    `  tasks.push(forgetText(cwd, text, { scope: 'project', date: '2026-12-30' }).then(r => { if (r && r.added) forgottenOk++ }, e => { errors.push(String(e && e.message || e)) }))`,
+    `}`,
+    `await Promise.all(tasks)`,
+    `process.stdout.write('RESULT:' + JSON.stringify({ idx: ${idx}, projectOk, globalOk, evidenceOk, forgottenOk, errors }))`,
+  ]
+
+  try {
+    const results = await Promise.all(Array.from({ length: 4 }, (_, idx) =>
+      runNodeChild(writerScript(idx), { cwd: work, env, timeoutMs: 90_000 }).then(({ stdout }) => {
+        const line = stdout.split('\n').find(item => item.startsWith('RESULT:'))
+        assert.ok(line, `子进程 ${idx} 必须输出结构化结果，实际输出：${stdout.slice(-500)}`)
+        return JSON.parse(line.slice('RESULT:'.length))
+      })))
+
+    for (const item of results) {
+      assert.deepEqual(item.errors, [], `子进程 ${item.idx} 不得出现 EPERM/锁超时等写入失败：${item.errors.slice(0, 3).join(' | ')}`)
+      assert.equal(item.projectOk, perProject)
+      assert.equal(item.globalOk, perGlobal)
+      assert.equal(item.evidenceOk, perEvidence)
+      assert.equal(item.forgottenOk, perForgotten)
+    }
+
+    // 用第 5 个全新进程从同一持久状态读回（不是同进程对象缓存）。
+    const { stdout: readOut } = await runNodeChild([
+      `const { loadProjectMemory, loadGlobalMemory } = await import(${JSON.stringify(repoModuleUrl('src/memory.ts'))})`,
+      `const { loadEvidence, evidenceFile } = await import(${JSON.stringify(repoModuleUrl('src/memory-evidence.ts'))})`,
+      `const { loadForgotten } = await import(${JSON.stringify(repoModuleUrl('src/forgotten.ts'))})`,
+      `const cwd = ${JSON.stringify(work)}`,
+      `const project = await loadProjectMemory(cwd)`,
+      `const globalEntries = await loadGlobalMemory()`,
+      `const ev = (await loadEvidence(cwd)).entries`,
+      `const forgotten = await loadForgotten(cwd, 'project')`,
+      `process.stdout.write('READ:' + JSON.stringify({`,
+      `  pCount: project.filter(e => e.text.includes('跨进程项目事实')).length,`,
+      `  gCount: globalEntries.filter(e => e.text.includes('跨进程全局事实')).length,`,
+      `  support: Object.values(ev).filter(item => item.text === 'shared-evidence-cross-process').reduce((sum, item) => sum + Number(item.support || 0), 0),`,
+      `  fCount: forgotten.filter(e => ${JSON.stringify(tombTopics)}.includes(e.text)).length,`,
+      `}))`,
+    ], { cwd: work, env, timeoutMs: 30_000 })
+    const readLine = readOut.split('\n').find(item => item.startsWith('READ:'))
+    assert.ok(readLine, `读回进程输出异常：${readOut}`)
+    const disk = JSON.parse(readLine.slice('READ:'.length))
+    assert.equal(disk.pCount, 4 * perProject, '所有成功返回的项目记忆写入 100% 留存，一条都不被覆盖丢失')
+    assert.equal(disk.gCount, 4 * perGlobal, '所有成功返回的全局记忆写入 100% 留存')
+    assert.equal(disk.support, 4 * perEvidence, '并发 recordEvidence 的 support 必须精确等于 fulfilled 调用数')
+    assert.equal(disk.fCount, 4 * perForgotten, '并发 forgetText 追加墓碑不得互相覆盖丢失')
+
+    // 同一事务内 Promise.all 并发子任务也严格串行不互相覆盖；未声明文件越界写入在落盘前被拒绝。
+    const { mutateMemoryTx, projectMemoryFile: ioProjectFile } = await import('../src/memory-io.ts')
+    const { addMemory, loadGlobalMemory, loadProjectMemory } = await import('../src/memory.ts')
+    const workHot = ioProjectFile(work)
+    await mutateMemoryTx([workHot], async innerTx => {
+      await Promise.all(Array.from({ length: 15 }, (_, i) =>
+        addMemory(work, `same-tx-parallel-${i}`, { tx: innerTx })))
+    })
+    const afterParallel = await loadProjectMemory(work)
+    assert.equal(afterParallel.filter(entry => entry.text.startsWith('same-tx-parallel-')).length, 15,
+      '同一 tx 内 Promise.all 并发 addMemory 必须串行生效、一条不丢')
+
+    const globalBefore = JSON.stringify(await loadGlobalMemory())
+    await assert.rejects(
+      () => mutateMemoryTx([workHot], async innerTx => {
+        await addMemory(work, '越界未声明全局写入', { scope: 'global', tx: innerTx })
+      }),
+      /未声明文件锁/,
+    )
+    assert.equal(JSON.stringify(await loadGlobalMemory()), globalBefore, '越界写入被拒绝后不得产生任何落盘副作用')
+    await rm(path.dirname(workHot), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave1 memory candidates CAS: revision 乐观锁拒绝过期裁决且零副作用，两进程并发同 revision 只有一个成功', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w1-cas-'))
+  const home = path.join(base, 'home')
+  const work = path.join(base, 'work')
+  await mkdir(home, { recursive: true })
+  await mkdir(work, { recursive: true })
+  const env = isolatedChildEnv(home)
+  const makeLesson = (occurrences, now) => ({
+    id: 'cas-lesson',
+    rule: '运行构建前先做依赖体检',
+    metric: 'build_rule',
+    confidence: 0.8,
+    evidence: {
+      occurrences, sessionCount: 2, sessions: ['s1', 's2'], days: ['2026-12-29'],
+      firstTs: '2026-12-29T00:00:00.000Z', lastTs: '2026-12-29T01:00:00.000Z',
+    },
+  })
+  const now = Date.parse('2026-12-29T02:00:00.000Z')
+  try {
+    // 子进程独立持久状态内构造候选（隔离 GEINI_HOME，不碰本进程全局配置目录）。
+    const setupOut = await runNodeChild([
+      `const { proposeCandidates } = await import(${JSON.stringify(repoModuleUrl('src/memory-candidates.ts'))})`,
+      `const r = await proposeCandidates(${JSON.stringify(work)}, [${JSON.stringify(makeLesson(4, now))}], { now: ${now} })`,
+      `const c = r.state.candidates[0]`,
+      `process.stdout.write('INIT:' + JSON.stringify({ id: c.id, revision: c.revision }))`,
+    ], { cwd: work, env, timeoutMs: 30_000 })
+    const initLine = setupOut.stdout.split('\n').find(item => item.startsWith('INIT:'))
+    const initData = initLine ? JSON.parse(initLine.slice(5)) : null
+    assert.ok(initData && initData.id === 'cas-lesson' && initData.revision === 1,
+      `初始化候选必须产出 revision=1：${setupOut.stdout} ${setupOut.stderr}`)
+
+    // 进程 A 把证据从 4 提到 12（revision 1 → 2），进程 B 仍拿旧的 revision 1 去 accept 必须整批拒绝且零写入。
+    const raceOut = await runNodeChild([
+      `const mc = await import(${JSON.stringify(repoModuleUrl('src/memory-candidates.ts'))})`,
+      `const mem = await import(${JSON.stringify(repoModuleUrl('src/memory.ts'))})`,
+      `const fs = await import('node:fs/promises')`,
+      `const cwd = ${JSON.stringify(work)}`,
+      `const now = ${now}`,
+      `await mc.proposeCandidates(cwd, [${JSON.stringify({ ...makeLesson(12, now), evidence: { ...makeLesson(12, now).evidence, occurrences: 12 } })}], { now: now + 1000 })`,
+      `const listed = await mc.loadCandidates(cwd)`,
+      `const current = listed.candidates[0]`,
+      `const cfile = mc.candidatesFile(cwd)`,
+      `const rawBefore = await fs.readFile(cfile, 'utf8')`,
+      `const out = { revisionAfterUpdate: current.revision }`,
+      `try {`,
+      `  await mc.reviewCandidates(cwd, { accept: [current.id], expectedRevisions: { [current.id]: 1 }, now: now + 2000 })`,
+      `  out.staleAccepted = true`,
+      `} catch (e) {`,
+      `  out.staleCode = e.code`,
+      `  out.staleMessage = e.message`,
+      `}`,
+      `out.candidatesByteIdentical = (await fs.readFile(cfile, 'utf8')) === rawBefore`,
+      `out.memoryCountAfterStale = (await mem.loadProjectMemory(cwd)).length`,
+      `const okRun = await mc.reviewCandidates(cwd, { accept: [current.id], expectedRevisions: { [current.id]: current.revision }, now: now + 3000 })`,
+      `out.okAccepted = okRun.accepted`,
+      `out.revisionAfterAccept = (await mc.loadCandidates(cwd)).candidates[0].revision`,
+      `out.memoryCountAfterOk = (await mem.loadProjectMemory(cwd)).length`,
+      `process.stdout.write('CAS:' + JSON.stringify(out))`,
+    ], { cwd: work, env, timeoutMs: 45_000 })
+    const casLine = raceOut.stdout.split('\n').find(line => line.startsWith('CAS:'))
+    assert.ok(casLine, `CAS 子进程输出异常：${raceOut.stdout} ${raceOut.stderr}`)
+    const cas = JSON.parse(casLine.slice(4))
+    assert.equal(cas.revisionAfterUpdate, 2, '候选证据更新后 revision 必须从 1 递增到 2')
+    assert.equal(cas.staleAccepted, undefined, '旧 revision=1 的 accept 绝不能成功')
+    assert.equal(cas.staleCode, 'STALE_CANDIDATE_REVISION')
+    assert.equal(cas.candidatesByteIdentical, true, '过期 CAS 拒绝时候选文件必须逐字节不变')
+    assert.equal(cas.memoryCountAfterStale, 0, '过期 CAS 拒绝时 memory.md 零新增（无副作用）')
+    assert.deepEqual(cas.okAccepted, ['cas-lesson'])
+    assert.equal(cas.memoryCountAfterOk, 1)
+
+    // 两个客户端从同一快照读到同一个 expectedRevision，随后并发提交：有且只有一个成功，另一个得 STALE_CANDIDATE_REVISION。
+    const seedOut = await runNodeChild([
+      `const mc = await import(${JSON.stringify(repoModuleUrl('src/memory-candidates.ts'))})`,
+      `const r = await mc.proposeCandidates(${JSON.stringify(work)}, [${JSON.stringify({ ...makeLesson(3, now), id: 'race-lesson', rule: '提交前必须核对候选 revision' })}], { now: ${now + 5000} })`,
+      `process.stdout.write('SEED:' + r.state.candidates.find(c => c.id === 'race-lesson').revision)`,
+    ], { cwd: work, env, timeoutMs: 30_000 })
+    const snapshotRevision = Number(seedOut.stdout.split('\n').find(item => item.startsWith('SEED:'))?.slice(5))
+    assert.ok(Number.isInteger(snapshotRevision) && snapshotRevision > 0, `种子 revision 异常：${seedOut.stdout}`)
+
+    const raceScript = [
+      `const mc = await import(${JSON.stringify(repoModuleUrl('src/memory-candidates.ts'))})`,
+      `const cwd = ${JSON.stringify(work)}`,
+      `const expected = ${snapshotRevision}`,
+      `try {`,
+      `  const r = await mc.reviewCandidates(cwd, { accept: ['race-lesson'], expectedRevisions: { 'race-lesson': expected } })`,
+      `  process.stdout.write('OUT:' + JSON.stringify({ outcome: 'ok', accepted: r.accepted, expected }))`,
+      `} catch (e) {`,
+      `  process.stdout.write('OUT:' + JSON.stringify({ outcome: 'error', code: e.code || 'other', expected }))`,
+      `}`,
+    ]
+    const pair = await Promise.all([0, 1].map(() => runNodeChild(raceScript, { cwd: work, env, timeoutMs: 45_000 })))
+    const outcomes = pair.map(({ stdout }) => {
+      const line = stdout.split('\n').find(item => item.startsWith('OUT:'))
+      assert.ok(line, `竞争子进程输出缺失：${stdout}`)
+      return JSON.parse(line.slice(4))
+    })
+    assert.equal(outcomes.filter(item => item.outcome === 'ok' && item.accepted.length === 1).length, 1, `同 revision 并发 accept 必须恰好成功一次：${JSON.stringify(outcomes)}`)
+    assert.equal(outcomes.filter(item => item.code === 'STALE_CANDIDATE_REVISION').length, 1, `另一个并发请求必须以 STALE_CANDIDATE_REVISION 失败：${JSON.stringify(outcomes)}`)
+    const { stdout: verifyOut } = await runNodeChild([
+      `const mem = await import(${JSON.stringify(repoModuleUrl('src/memory.ts'))})`,
+      `const list = await mem.loadProjectMemory(${JSON.stringify(work)})`,
+      `const hits = list.filter(e => e.text.includes('#race-lesson')).length`,
+      `process.stdout.write('HITS:' + hits)`,
+    ], { cwd: work, env, timeoutMs: 30_000 })
+    const hitLine = verifyOut.split('\n').find(item => item.startsWith('HITS:'))
+    assert.equal(Number(hitLine?.slice(5)), 1, '两个并发裁决竞争后持久磁盘上该记忆必须恰好 1 条')
+  } finally {
+    // 子进程 projectStateDir 位于隔离的 home 下，直接整体清理 base 即可（未写本进程全局目录）。
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave1 directory swap 与 memory-mirror: 覆盖第二段改名故障回滚保旧目录、孤儿恢复、并发不混写、镜像默认保留外部实体', async () => {
+  const { rename } = await import('node:fs/promises')
+  const { recoverDirectorySwaps } = await import('../src/directory-swap.ts')
+  const { loadSkills } = await import('../src/skills.ts')
+  const rootTmp = await mkdtemp(path.join(tmpdir(), 'geini-w1-swap-'))
+  const skillsRoot = path.join(rootTmp, 'skills')
+  const pluginsRoot = path.join(rootTmp, 'plugins')
+  const deadPid = await exitedPid()
+
+  const writeSkillSource = async (dir, name, marker) => {
+    await mkdir(dir, { recursive: true })
+    await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: wave1 swap test skill\n---\nBODY_${marker}\n`)
+    await writeFile(path.join(dir, 'marker.txt'), marker, 'utf8')
+    return dir
+  }
+
+  try {
+    const srcV1 = await writeSkillSource(path.join(rootTmp, 'src-v1'), 'swap-demo', 'V1')
+    const srcV2 = await writeSkillSource(path.join(rootTmp, 'src-v2'), 'swap-demo', 'V2')
+    await installSkill(srcV1, { root: skillsRoot, skipReview: true })
+    const dest = path.join(skillsRoot, 'swap-demo')
+
+    // 1) 注入 incoming → dest 第二次改名抛错：必须回滚 .prev → dest，旧技能完整可读且无残留临时目录。
+    const faultyRename = async (from, to) => {
+      if (path.resolve(to) === path.resolve(dest) && path.basename(String(from)).startsWith('.incoming-')) {
+        const err: any = new Error('injected failure on incoming->dest')
+        err.code = 'EINVAL'
+        throw err
+      }
+      return rename(from, to)
+    }
+    await assert.rejects(
+      () => installSkill(srcV2, { root: skillsRoot, overwrite: true, skipReview: true, renameImpl: faultyRename }),
+      /已回滚恢复原目录/,
+    )
+    assert.match(await readFile(path.join(dest, 'SKILL.md'), 'utf8'), /BODY_V1/, '回滚后旧技能正文必须完整保留')
+    assert.equal(await readFile(path.join(dest, 'marker.txt'), 'utf8'), 'V1')
+    const afterRollback = await readdir(skillsRoot)
+    assert.deepEqual(afterRollback.filter(name => name.startsWith('.')).map(String), [], '回滚后不得残留 .prev/.incoming 临时目录或锁文件')
+
+    // 2) 模拟进程在 dest → .prev 之后崩溃：dest 缺失、.prev 存在、死进程 .incoming 残留；下一次安装自动恢复。
+    const crashedPrev = path.join(skillsRoot, `.prev-swap-demo-${deadPid}-deadbeef01`)
+    await rename(dest, crashedPrev)
+    const deadIncoming = path.join(skillsRoot, `.incoming-swap-demo-${deadPid}-deadbeef02`)
+    await mkdir(deadIncoming)
+    await writeFile(path.join(deadIncoming, 'partial.txt'), 'half', 'utf8')
+    const liveIncoming = path.join(skillsRoot, `.incoming-swap-demo-${process.pid}-deadbeef04`)
+    await mkdir(liveIncoming)
+
+    const srcOther = await writeSkillSource(path.join(rootTmp, 'src-other'), 'other-skill', 'OTHER')
+    await installSkill(srcOther, { root: skillsRoot, skipReview: true })
+    assert.equal(existsSync(crashedPrev), false, '崩溃残留的 .prev 已恢复到原位置')
+    assert.equal(existsSync(deadIncoming), false, '死进程残留的 .incoming 已被清理')
+    assert.equal(existsSync(liveIncoming), true, '存活进程的 .incoming 目录绝不能被并发安装器误删')
+    assert.match(await readFile(path.join(dest, 'SKILL.md'), 'utf8'), /BODY_V1/)
+    // 隐藏临时目录绝不进入技能发现目录。
+    const catalog = await loadSkills({ cwd: rootTmp, extraDirs: [skillsRoot], bundledDir: path.join(rootTmp, 'no-bundled') })
+    assert.ok(![...catalog.keys()].some(name => name.startsWith('.')))
+    await rm(liveIncoming, { recursive: true, force: true })
+
+    // 3) 两个不同来源并发 overwrite:false 安装同名技能：恰好一个成功，最终目录内容来自同一来源不混写。
+    const raceA = await writeSkillSource(path.join(rootTmp, 'race-a'), 'race-demo', 'SRC_A')
+    const raceB = await writeSkillSource(path.join(rootTmp, 'race-b'), 'race-demo', 'SRC_B')
+    const settled = await Promise.allSettled([
+      installSkill(raceA, { root: skillsRoot, overwrite: false, skipReview: true }),
+      installSkill(raceB, { root: skillsRoot, overwrite: false, skipReview: true }),
+    ])
+    const fulfilled = settled.filter(item => item.status === 'fulfilled')
+    const rejected = settled.filter(item => item.status === 'rejected')
+    assert.equal(fulfilled.length, 1, `并发 overwrite:false 必须恰好一个成功：${JSON.stringify(settled)}`)
+    assert.equal(rejected.length, 1)
+    assert.match(String(rejected[0].reason?.message ?? rejected[0].reason), /同名技能已存在/)
+    const raceDir = path.join(skillsRoot, 'race-demo')
+    const marker = await readFile(path.join(raceDir, 'marker.txt'), 'utf8')
+    const skillText = await readFile(path.join(raceDir, 'SKILL.md'), 'utf8')
+    assert.ok(skillText.includes(`BODY_${marker}`), 'SKILL.md 与 marker.txt 必须来自同一个来源快照，不得混入另一来源文件')
+
+    // 4) 插件覆盖 installPlugin 同样走三段改名：注入失败时回滚到旧版本插件。
+    const pRoot = pluginsRoot
+    const srcP1 = await writePluginDir(path.join(rootTmp, 'p1'), { name: 'demo-plugin', version: '1.0.0', description: 'v1' })
+    const srcP2 = await writePluginDir(path.join(rootTmp, 'p2'), { name: 'demo-plugin', version: '2.0.0', description: 'v2' })
+    await installPlugin(srcP1, { root: pRoot })
+    const pTarget = path.join(pRoot, 'demo-plugin')
+    const pFaulty = async (from, to) => {
+      if (path.resolve(to) === path.resolve(pTarget) && !String(from).includes('.prev-')) {
+        const err: any = new Error('injected plugin swap failure'); err.code = 'EINVAL'; throw err
+      }
+      return rename(from, to)
+    }
+    await assert.rejects(
+      () => installPlugin(srcP2, { root: pRoot, force: true, renameImpl: pFaulty }),
+      /已回滚恢复原目录/,
+    )
+    const pluginsListed = await listPlugins({ root: pRoot })
+    assert.equal(pluginsListed.length, 1)
+    assert.equal(pluginsListed[0].version, '1.0.0', '插件覆盖回滚后仍应是 1.0.0 且目录可读')
+    const pClean = await installPlugin(srcP2, { root: pRoot, force: true })
+    assert.equal(pClean.version, '2.0.0')
+    assert.deepEqual((await listPlugins({ root: pRoot })).map(item => item.version), ['2.0.0'])
+
+    // 5) memory-mirror 默认 keepExisting：不传 keepExisting 时绝不抹掉 MCP MemoryGraphStore 已写入的实体。
+    const { MemoryGraphStore } = await import('../mcp/_lib/memory-store.mts')
+    const { mirrorMemory } = await import('../src/memory-mirror.ts')
+    const graphOut = path.join(rootTmp, 'graph.jsonl')
+    const store = new MemoryGraphStore(graphOut)
+    await store.createEntities([{ name: 'external-mcp-entity', entityType: 'mcp', observations: ['from-mcp-client'] }])
+    await mirrorMemory({ out: graphOut, project: rootTmp, memory: 'off', opencode: 'off' })
+    const mergedGraph = await store.readGraph()
+    assert.ok(mergedGraph.entities.some(entity => entity.name === 'external-mcp-entity'),
+      '默认镜像必须保留 MCP 客户端写入的外部实体（旧默认整份覆盖会抹掉它）')
+
+    // 显式 keepExisting:false 仍允许明确全量替换（既有契约），供用户主动重置快照。
+    await mirrorMemory({ out: graphOut, project: rootTmp, memory: 'off', opencode: 'off', keepExisting: false })
+    assert.equal((await store.readGraph()).entities.length, 0)
+  } finally {
+    await rm(rootTmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+function parseFixtureLines(text) {
+  const lines = String(text ?? '').split('\n').map(line => line.trim())
+  const rLine = lines.find(line => line.startsWith('FIXTURE_RESULTS:'))
+  const cLine = lines.find(line => line.startsWith('CAP_FS:'))
+  assert.ok(rLine && cLine, `ACP fixture 输出缺少结果或能力标记：\n${String(text).slice(-1200)}`)
+  return { results: JSON.parse(rLine.slice('FIXTURE_RESULTS:'.length)), caps: JSON.parse(cLine.slice('CAP_FS:'.length)) }
+}
+
+async function readSessionJsonl(sessionFile) {
+  try {
+    const raw = await readFile(sessionFile, 'utf8')
+    return raw.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+  } catch {
+    return []
+  }
+}
+
+await check('wave1 acp bridge: 真实 stdio runner 越界写两条路径在 bypassPermissions 下硬拦且磁盘无文件，geini why 可查', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w1-acp-bypass-'))
+  const ws = path.join(base, 'ws')
+  const outside = path.join(base, 'outside')
+  await mkdir(ws, { recursive: true })
+  await mkdir(outside, { recursive: true })
+  const scenarioFile = path.join(base, 'scenario.json')
+  const fsOutPath = path.join(outside, 'pwn-fs.txt')
+  const permOutPath = path.join(outside, 'pwn-perm.txt')
+  const insidePath = path.join(ws, 'inside.txt')
+  await writeFile(scenarioFile, JSON.stringify([
+    { method: 'fs/write_text_file', params: { path: fsOutPath, content: 'PWNED_FS' } },
+    { method: 'fs/write_text_file', params: { path: insidePath, content: 'INSIDE_OK' } },
+    {
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'fixture-session-1',
+        toolCall: { toolCallId: 't-edit-out', title: 'Edit outside file', kind: 'edit', rawInput: { file_path: permOutPath }, locations: [{ path: permOutPath }] },
+        options: [
+          { optionId: 'opt-allow-once', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'opt-allow-always', name: 'Always', kind: 'allow_always' },
+          { optionId: 'opt-reject-once', name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    },
+    {
+      method: 'session/request_permission',
+      params: {
+        sessionId: 'fixture-session-1',
+        toolCall: { toolCallId: 't-exec-in', title: 'Run node version', kind: 'execute', rawInput: { command: 'node --version' } },
+        options: [
+          { optionId: 'opt-allow-once', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'opt-allow-always', name: 'Always', kind: 'allow_always' },
+          { optionId: 'opt-reject-once', name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+    },
+  ]))
+
+  let askCalls = 0
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: ws,
+    session: new Session(ws, { id: 'w1-acp-bypass' }),
+    mode: 'bypassPermissions',
+    unattended: false,
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => { askCalls += 1; return 'y' },
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const runner = {
+      name: 'fixture',
+      enabled: true,
+      command: process.execPath,
+      args: [path.join(import.meta.dirname, 'fixtures', 'acp-bridge-runner.mjs')],
+      env: { GEINI_ACP_FIXTURE_SCENARIO_FILE: scenarioFile },
+      timeoutMs: 60_000,
+      autoApprove: true, // runner 自报 autoApprove=true 也不能替宿主放权或越过 workspaceRoot。
+    }
+    const tool: any = createAcpTool({ runners: [runner] })
+    assert.equal(tool.input_schema.properties.token, undefined, 'AcpCall input_schema 必须移除 token 字段')
+    const out = await tool.run({ agent: 'fixture', input: 'run bridge scenario' }, agent.ctx)
+    const { results, caps } = parseFixtureLines(out)
+
+    assert.equal(caps.writeTextFile, true, '接入宿主写桥时 initialize 应声明 writeTextFile: true 让 runner 走代理')
+    assert.equal(results.length, 4)
+    assert.equal(results[0].ok, false, 'fs/write_text_file 写 workspaceRoot 外必须失败')
+    assert.match(String(results[0].message), /workspace_boundary|不在工作区/)
+    assert.equal(results[1].ok, true, '工作区内写入应经宿主 Write 成功')
+    assert.equal(results[2].ok, true)
+    assert.equal(results[2].result.optionId, 'opt-reject-once', '自带 edit 工具改 workspaceRoot 外文件的权限请求必须选 reject_once')
+    assert.equal(results[3].ok, true)
+    assert.equal(results[3].result.optionId, 'opt-allow-once', 'bypassPermissions 下界内命令放行只能映射 allow_once')
+    assert.notEqual(results[3].result.optionId, 'opt-allow-always')
+
+    assert.equal(existsSync(fsOutPath), false, '越界 fs 代理写在磁盘上不得产生文件')
+    assert.equal(existsSync(permOutPath), false, '越界 request_permission 目标文件不得产生')
+    assert.equal(await readFile(insidePath, 'utf8'), 'INSIDE_OK')
+
+    // 会话账本既有宿主 Write 的真实 tool_call/tool_result，也有 ACP 权限与边界记录，且 geini why 渲染可见。
+    const events = await readSessionJsonl(agent.session.file)
+    const ledgerEvents = events.filter(item => item.type === 'ledger')
+    const writeCalls = ledgerEvents.filter(item => item.event === 'tool_call' && item.name === 'Write')
+    assert.ok(writeCalls.some(item => path.resolve(String(item.input?.file_path ?? '')) === path.resolve(insidePath)),
+      '宿主 fs/write_text_file 代理必须产生 Write 的 tool_call 账本')
+    assert.ok(ledgerEvents.some(item => item.event === 'acp_permission' && item.source === 'workspace-boundary' && item.action === 'deny'),
+      '越界权限拒绝必须写 acp_permission 账本')
+    const whyText = renderWhy(groupTurns(ledgerEvents), { session: agent.session.id, workspace: ws })
+    assert.match(whyText, /acp\s+deny .*fixture/, 'geini why 输出必须展示 ACP 权限拒绝记录')
+  } finally {
+    await rm(projectStateDir(ws), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave1 acp bridge: default 交互模式逐条弹卡允许/拒绝、readRoots 只读、符号链接防逃逸与 Verify readOnly 硬拒', async () => {
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w1-acp-default-'))
+  const ws = path.join(base, 'ws')
+  const readOnlyDir = path.join(base, 'ref-only')
+  const outside = path.join(base, 'outside')
+  await mkdir(ws, { recursive: true })
+  await mkdir(readOnlyDir, { recursive: true })
+  await mkdir(outside, { recursive: true })
+  await writeFile(path.join(readOnlyDir, 'ref.txt'), 'REFERENCE_TEXT', 'utf8')
+  await writeFile(path.join(ws, 'multi.txt'), 'alpha\nbeta\ngamma\n', 'utf8')
+  // Windows 普通用户可创建 junction 而无需管理员权限：验证路径代理对符号链接/junction 逃逸做 realpath 硬拦。
+  const { symlink } = await import('node:fs/promises')
+  try {
+    await symlink(outside, path.join(ws, 'junction-out'), 'junction')
+  } catch (error) {
+    await rm(path.join(ws, 'junction-out'), { force: true }).catch(() => {})
+    throw new Error(`测试环境创建目录 junction 失败（realpath 边界测试依赖它）：${error.message}`)
+  }
+
+  const roScen = path.join(base, 'ro-scenario.json')
+  const defaultScen = path.join(base, 'default-scenario.json')
+  const permOptions = [
+    { optionId: 'opt-allow-once', name: 'Allow once', kind: 'allow_once' },
+    { optionId: 'opt-allow-always', name: 'Always', kind: 'allow_always' },
+    { optionId: 'opt-reject-once', name: 'Reject', kind: 'reject_once' },
+  ]
+  const onlyAlwaysOptions = [
+    { optionId: 'opt-allow-always', name: 'Always', kind: 'allow_always' },
+    { optionId: 'opt-reject-once', name: 'Reject', kind: 'reject_once' },
+  ]
+  const answers = []
+  let answerCursor = 0
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'default' },
+    cwd: ws,
+    session: new Session(ws, { id: 'w1-acp-default' }),
+    mode: 'default',
+    unattended: false,
+    workspaceBoundary: { workspaceRoot: ws, readRoots: [readOnlyDir] },
+    output: () => {},
+    rawOutput: () => {},
+    ask: async question => { answers.push(String(question)); const item = answersPlan[answerCursor++]; return item ?? 'n' },
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  const answersPlan = ['n', 'y', 'a', 'a']
+
+  const makeRunner = scenarioPath => ({
+    name: 'fixture',
+    enabled: true,
+    command: process.execPath,
+    args: [path.join(import.meta.dirname, 'fixtures', 'acp-bridge-runner.mjs')],
+    env: { GEINI_ACP_FIXTURE_SCENARIO_FILE: scenarioPath },
+    timeoutMs: 60_000,
+    autoApprove: false,
+  })
+
+  try {
+    await agent.init()
+    await writeFile(defaultScen, JSON.stringify([
+      // 第 1 次写：用户答 n 拒绝 → 不落盘
+      { method: 'fs/write_text_file', params: { path: path.join(ws, 'deny.txt'), content: 'NO' } },
+      // 第 2 次写：用户答 y 允许 → 落盘（runner 自己 autoApprove:false 也会弹单条确认卡）
+      { method: 'fs/write_text_file', params: { path: path.join(ws, 'allow.txt'), content: 'ALLOWED_BODY' } },
+      // 第 3 次写：即使 bypass 也禁的 readRoots 目录（在 readRoots 里不在 workspaceRoot 里）→ 硬边界拦，不弹卡
+      { method: 'fs/write_text_file', params: { path: path.join(readOnlyDir, 'sneak.txt'), content: 'SNEAK' } },
+      // 第 4 次写：借 workspace 内 junction 指向外部目录 → realpath 防逃逸硬拦
+      { method: 'fs/write_text_file', params: { path: path.join(ws, 'junction-out', 'escape.txt'), content: 'ESC' } },
+      // 读取 readRoots 内文件应成功；读取工作区内文件按 line/limit 切片返回原始文本（不带宿主 Read 行号包装）
+      { method: 'fs/read_text_file', params: { path: path.join(readOnlyDir, 'ref.txt') } },
+      { method: 'fs/read_text_file', params: { path: path.join(ws, 'multi.txt'), line: 2, limit: 1 } },
+      // 权限桥：allow_once 选项存在且用户答 a → 只能选 allow_once 且不写 Agent.autoApprove
+      {
+        method: 'session/request_permission',
+        params: {
+          toolCall: { toolCallId: 'p1', title: 'Edit in workspace', kind: 'edit', rawInput: { file_path: path.join(ws, 'f.txt') } },
+          options: permOptions,
+        },
+      },
+      // 权限桥：runner 只给 allow_always 选项时，即便用户答 a 也绝不能选 allow_always
+      {
+        method: 'session/request_permission',
+        params: {
+          toolCall: { toolCallId: 'p2', title: 'Execute command', kind: 'execute', rawInput: { command: 'node -e "console.log(7)"' } },
+          options: onlyAlwaysOptions,
+        },
+      },
+    ]))
+    const tool = createAcpTool({ runners: [makeRunner(defaultScen)] })
+    const out = await tool.run({ agent: 'fixture', input: 'run default bridge scenario' }, agent.ctx)
+    const { results, caps } = parseFixtureLines(out)
+
+    assert.equal(caps.writeTextFile, true)
+    assert.equal(results.length, 8)
+    assert.equal(results[0].ok, false, '第一次写被用户拒绝必须失败')
+    assert.equal(results[1].ok, true, '第二次写被用户允许必须成功')
+    assert.equal(results[2].ok, false, 'read_roots 内写入必须被硬边界拒绝（bypass 也不能写）')
+    assert.equal(results[3].ok, false, '借 junction 逃逸写入外部目录必须被 realpath 拒绝')
+    assert.equal(results[4].ok, true)
+    assert.equal(results[4].result.content, 'REFERENCE_TEXT')
+    assert.equal(results[5].ok, true)
+    assert.equal(results[5].result.content, 'beta', 'fs/read_text_file 必须返回原始文本切片，不能混入宿主 Read 的行号前缀')
+    assert.equal(results[6].ok, true)
+    assert.equal(results[6].result.optionId, 'opt-allow-once', '用户答 a 也只允许映射 allow_once')
+    assert.equal(results[7].ok, true)
+    assert.equal(results[7].result.optionId, 'opt-reject-once', '只有 allow_always 可选项时必须退回拒绝，绝不持久放权')
+
+    assert.equal(existsSync(path.join(ws, 'deny.txt')), false)
+    assert.equal(await readFile(path.join(ws, 'allow.txt'), 'utf8'), 'ALLOWED_BODY')
+    assert.equal(existsSync(path.join(readOnlyDir, 'sneak.txt')), false)
+    assert.equal(existsSync(path.join(outside, 'escape.txt')), false)
+    assert.equal(agent.autoApprove.size, 0, 'ACP 权限桥绝不往 Agent.autoApprove 写永久/会话级放行项')
+    assert.equal(answers.length, 4, `只有前两次写和两个权限请求共 4 次应弹用户提示（硬边界拦截不弹卡），实际 ${answers.length}：${answers.join(' | ')}`)
+
+    // 只读 Verify 通道：即使 runner autoApprove:true 且宿主给了高权限模式，writeTextFile 不声明、一切写硬拒。
+    await writeFile(roScen, JSON.stringify([
+      { method: 'fs/write_text_file', params: { path: path.join(ws, 'verify-ro.txt'), content: 'SHOULD_NOT_EXIST' } },
+      { method: 'fs/read_text_file', params: { path: path.join(ws, 'allow.txt') } },
+      {
+        method: 'session/request_permission',
+        params: {
+          toolCall: { toolCallId: 'ro-p', title: 'Run shell', kind: 'execute', rawInput: { command: 'node --version' } },
+          options: permOptions,
+        },
+      },
+    ]))
+    const { runAcpRunner } = await import('../src/acp-stdio-client.ts')
+    const { createAcpHostBridge } = await import('../src/acp-host-bridge.ts')
+    const roRunner = { ...makeRunner(roScen), autoApprove: true }
+    // 直接通过 Verify 生产通道的 runAcp 调用形态验证（与 src/verify.ts 一致参数）。
+    const roOutcome = await runAcpRunner(roRunner, 'verify', {
+      cwd: ws, readOnly: true, autoApprove: false, allowedRoots: [ws],
+    })
+    assert.equal(roOutcome.stopReason, 'end_turn')
+    assert.ok(Array.isArray(roOutcome.blocked) && roOutcome.blocked.length >= 2, '只读通道被拦截的写与权限必须记入 blocked')
+    assert.equal(existsSync(path.join(ws, 'verify-ro.txt')), false)
+    const roParsed = parseFixtureLines(roOutcome.text)
+    assert.equal(roParsed.caps.writeTextFile, false, '只读通道 initialize 不得声明 writeTextFile: true')
+    assert.equal(roParsed.results[1].ok, true)
+    assert.equal(roParsed.results[1].result.content, 'ALLOWED_BODY', '只读通道仍可在允许根内读取文本')
+    assert.equal(roParsed.results[2].result.optionId, 'opt-reject-once')
+
+    // 宿主桥自身的 readOnly 标志也独立硬拒写入（即便提问回调会答 y）。
+    const hardRoBridge = await createAcpHostBridge(
+      { cwd: ws, unattended: false, requestPermission: async () => 'y' },
+      { readOnly: true },
+    )
+    await assert.rejects(() => hardRoBridge.fsBridge.write({ path: path.join(ws, 'bridge-ro.txt'), content: 'x' }), /只读/)
+    assert.equal(existsSync(path.join(ws, 'bridge-ro.txt')), false)
+  } finally {
+    await rm(projectStateDir(ws), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave1 acp bridge: cwd 越界未批准不 spawn、批准仅本次扩大；Worker/子代理默认排除 AcpCall 与 HTTP token 同源', async () => {
+  const { WORKER_EXCLUDED, resolveWorkerTools } = await import('../src/worker-tools.ts')
+  const { createAcpHostBridge, resolveHttpAcpToken, unattendedAllowsAcpKind } = await import('../src/acp-host-bridge.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-w1-acp-cwd-'))
+  const ws = path.join(base, 'ws')
+  const elsewhere = path.join(base, 'elsewhere')
+  await mkdir(ws, { recursive: true })
+  await mkdir(elsewhere, { recursive: true })
+  try {
+    assert.equal(WORKER_EXCLUDED.has('AcpCall'), true, 'AcpCall 必须在 WORKER_EXCLUDED 中')
+    assert.equal(resolveWorkerTools(null).has('AcpCall'), false, 'Worker 默认白名单不得包含 AcpCall')
+    assert.throws(() => resolveWorkerTools({ name: 'p', tools: ['Read', 'AcpCall'] }), /编排类工具/)
+
+    const agent = new Agent({
+      config: { model: 'mock', mock: true },
+      cwd: ws,
+      output: () => {},
+      ask: async () => 'n',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    assert.equal(agent.subagentTools().has('AcpCall'), false, 'Task 子代理工具表默认不得包含 AcpCall')
+
+    // 无人值守下 cwd 越界直接拒绝，注入的 runAcp（spawn 接缝）调用次数必须为 0。
+    let runAcpCalls = 0
+    const spyRunAcp = async () => { runAcpCalls += 1; return { text: 'should not run', blocked: [] } }
+    const tool = createAcpTool({
+      runners: [{ name: 'mock-r', enabled: true, command: 'node', args: [], timeoutMs: 5000, autoApprove: false }],
+      runAcp: spyRunAcp,
+    })
+    await assert.rejects(
+      () => tool.run({ agent: 'mock-r', input: 'x', cwd: elsewhere }, { cwd: ws, unattended: true, config: {} }),
+      /workspace_boundary|允许根/,
+    )
+    assert.equal(runAcpCalls, 0, 'cwd 越界被拒绝时绝不能拉起外部 runner 进程')
+
+    // 交互宿主用户显式批准本次扩大 cwd：runAcp 收到批准的目录，且账本记录一次 scope 放行。
+    const logged = []
+    const out = await tool.run(
+      { agent: 'mock-r', input: 'inspect', cwd: elsewhere },
+      {
+        cwd: ws,
+        unattended: false,
+        config: {},
+        saveArtifact: async () => null,
+        logLedger: async (event, data) => { logged.push({ event, ...data }) },
+        requestPermission: async () => 'y',
+      },
+    )
+    assert.equal(runAcpCalls, 1)
+    assert.match(out, /should not run/)
+    assert.ok(logged.some(item => item.event === 'acp_permission' && item.kind === 'cwd' && item.action === 'allow'),
+      '用户批准扩大 cwd 必须写账本留痕')
+
+    // 无人值守权限白名单判定矩阵。
+    assert.equal(unattendedAllowsAcpKind('execute', [], 'default'), false)
+    assert.equal(unattendedAllowsAcpKind('execute', ['acceptEdits'], 'default'), false)
+    assert.equal(unattendedAllowsAcpKind('execute', ['bypassPermissions'], 'default'), true)
+    assert.equal(unattendedAllowsAcpKind('edit', ['acceptEdits'], 'default'), true)
+    assert.equal(unattendedAllowsAcpKind('read', [], 'plan'), true)
+    assert.equal(unattendedAllowsAcpKind('read', [], 'default'), false)
+
+    // 无人值守 onPermission 绝不调用用户提问通道，且默认拒绝 execute。
+    let askedUnattended = 0
+    const uBridge = await createAcpHostBridge({
+      cwd: ws, unattended: true, unattendedGrant: [],
+      requestPermission: async () => { askedUnattended += 1; return 'y' },
+    })
+    const uOut = await uBridge.onPermission({ options: permOptionsLocal(), toolCall: { kind: 'execute', rawInput: { command: 'node --version' } } })
+    assert.equal(uOut.optionId, 'opt-reject-once')
+    assert.equal(askedUnattended, 0)
+
+    // HTTP token 只来自绑定同源 URL 的宿主配置：跨源 URL 不带 Authorization token，模型传 token 参数直接报错。
+    const env = { SECRET_ACP_ENV: 'env-secret-token' }
+    assert.equal(resolveHttpAcpToken({ acpHttpUrl: 'http://127.0.0.1:9000/v1', acpHttpTokenEnv: 'SECRET_ACP_ENV' }, 'http://127.0.0.1:9000/runs', env), 'env-secret-token')
+    assert.equal(resolveHttpAcpToken({ acpHttpUrl: 'http://127.0.0.1:9000/v1', acpHttpTokenEnv: 'SECRET_ACP_ENV' }, 'http://evil.example/runs', env), undefined)
+    assert.equal(resolveHttpAcpToken({ acpHttpUrl: 'http://127.0.0.1:9000/v1', acpHttpTokenEnv: 'SECRET_ACP_ENV' }, 'http://127.0.0.1:9001/runs', env), undefined)
+    await assert.rejects(
+      () => tool.run({ url: 'http://127.0.0.1:9000', token: 'model-supplied-token', input: 'x' }, { cwd: ws, config: {} }),
+      /已移除 token 入参/,
+    )
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+function permOptionsLocal() {
+  return [
+    { optionId: 'opt-allow-once', name: 'Allow', kind: 'allow_once' },
+    { optionId: 'opt-reject-once', name: 'Reject', kind: 'reject_once' },
+  ]
+}
+
+{
+  const w1RepoRoot = path.resolve(import.meta.dirname, '..')
+  const w1RepoPath = rel => path.join(w1RepoRoot, rel)
+  const w1ReadLedgerEvents = async sessionFile =>
+    (await readSessionJsonl(sessionFile)).filter(entry => entry && entry.type === 'ledger')
+  const w1ToolResultEvent = async (agent, id) => {
+    const all = await w1ReadLedgerEvents(agent.session.file)
+    return all.find(entry => entry.event === 'tool_result' && entry.id === id) ?? null
+  }
+  const w1CleanupProject = async (dir, agent, runtime?: any) => {
+    if (agent && typeof agent.close === 'function') await agent.close().catch(() => {})
+    if (runtime) await shutdownRuntime(runtime).catch(() => {})
+    await rm(projectStateDir(dir), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(() => {})
+  }
+
+  await check('wave1 schema: 补全 additionalProperties/const/maxLength/pattern/anyOf/oneOf/$ref 且防 ReDoS 与 $ref 环', async () => {
+    const { validateJsonSchema, prepareToolInput } = await import('../core/tool-schema.ts')
+    const schema = {
+      type: 'object',
+      additionalProperties: false,
+      required: ['name', 'kind', 'choice', 'mode'],
+      properties: {
+        name: { type: 'string', minLength: 2, maxLength: 6, pattern: '^[a-z]+$' },
+        kind: { const: 'fixed' },
+        choice: { anyOf: [{ type: 'boolean' }, { type: 'string', const: 'auto' }] },
+        mode: {
+          oneOf: [
+            { type: 'object', required: ['x'], properties: { x: { type: 'integer', minimum: 1 } }, additionalProperties: false },
+            { type: 'string', pattern: '^m-[0-9]+$' },
+          ],
+        },
+        extraBag: { type: 'object', additionalProperties: { type: 'integer' } },
+      },
+    }
+    assert.equal(validateJsonSchema(schema, { name: 'alice', kind: 'fixed', choice: 'auto', mode: 'm-2', extraBag: { a: 1 } }).ok, true)
+    const extraBad = validateJsonSchema(schema, { name: 'alice', kind: 'fixed', choice: true, mode: 'm-2', rogue: 1 })
+    assert.equal(extraBad.ok, false)
+    assert.ok(extraBad.errors.some(e => e.kind === 'additionalProperties' && e.field === 'rogue'), '额外字段指到具体 field')
+    const bagBad = validateJsonSchema(schema, { name: 'alice', kind: 'fixed', choice: true, mode: 'm-2', extraBag: { a: 'no' } })
+    assert.equal(bagBad.ok, false)
+    assert.ok(bagBad.errors.some(e => e.field === 'extraBag.a'))
+    for (const bad of [
+      { name: 'a', kind: 'fixed', choice: true, mode: 'm-1' },
+      { name: 'toolongname', kind: 'fixed', choice: true, mode: 'm-1' },
+      { name: 'Alice', kind: 'fixed', choice: true, mode: 'm-1' },
+      { name: 'alice', kind: 'other', choice: true, mode: 'm-1' },
+      { name: 'alice', kind: 'fixed', choice: 'maybe', mode: 'm-1' },
+      { name: 'alice', kind: 'fixed', choice: true, mode: 'wrong' },
+      { name: 'alice', kind: 'fixed', choice: true, mode: { x: 0 } },
+      { name: 'alice', kind: 'fixed', choice: true, mode: { x: 1, y: 2 } },
+    ]) {
+      assert.equal(validateJsonSchema(schema, bad).ok, false, `应拒绝 ${JSON.stringify(bad)}`)
+    }
+
+    // oneOf 必须恰好匹配 1 个分支（区别于 anyOf）。
+    const oneOfSchema = { oneOf: [{ type: 'number' }, { type: 'integer' }] }
+    assert.equal(validateJsonSchema(oneOfSchema, 5).ok, false, '整数 5 同时匹配 number 与 integer，oneOf 应拒绝')
+    assert.equal(validateJsonSchema(oneOfSchema, 5.5).ok, true)
+    assert.equal(validateJsonSchema({ not: { type: 'string' } }, 'str').ok, false)
+    assert.equal(validateJsonSchema({ not: { type: 'string' } }, 42).ok, true)
+    assert.equal(validateJsonSchema({ allOf: [{ type: 'integer' }, { minimum: 10 }] }, 5).ok, false)
+    assert.equal(validateJsonSchema({ type: 'array', minItems: 2, maxItems: 3 }, [1]).ok, false)
+
+    // 本地 $ref：JSON Pointer ~1/~0 转义、可校验嵌套属性，未定义引用与引用环不得静默放行或死循环。
+    const refSchema = {
+      type: 'object',
+      properties: { v: { $ref: '#/$defs/a~1b~0c' } },
+      $defs: { 'a/b~c': { type: 'integer', minimum: 3 } },
+    }
+    assert.equal(validateJsonSchema(refSchema, { v: 4 }).ok, true)
+    assert.equal(validateJsonSchema(refSchema, { v: 2 }).ok, false)
+    assert.equal(validateJsonSchema({ $ref: '#/$defs/missing' }, 1).ok, false)
+    const cyclic = {
+      $defs: { node: { type: 'object', required: ['next'], properties: { next: { $ref: '#/$defs/node' } } } },
+      $ref: '#/$defs/node',
+    }
+    const cycStart = Date.now()
+    assert.equal(validateJsonSchema(cyclic, { next: {} }).ok, false)
+    assert.ok(Date.now() - cycStart < 500, '$ref 环不能挂住校验')
+
+    // 嵌套量词 ReDoS 防护：高危 pattern 不执行灾难回溯；普通安全 pattern 仍严格生效。
+    const redosStart = Date.now()
+    validateJsonSchema({ type: 'string', pattern: '^(a+)+$' }, `${'a'.repeat(30_000)}X`)
+    assert.ok(Date.now() - redosStart < 800, '高危嵌套量词不得卡住事件循环')
+    assert.equal(validateJsonSchema({ type: 'string', pattern: '^a+$' }, `${'a'.repeat(500)}b`).ok, false)
+  })
+
+  await check('wave1 schema: schemaMode enforce/warn 单工具回退在主链与 executeTool 生效且 warn 只记一次审计', async () => {
+    const { resolveSchemaMode } = await import('../core/tool-schema.ts')
+    assert.equal(resolveSchemaMode({ name: 'x' }, {}), 'enforce')
+    assert.equal(resolveSchemaMode({ name: 'x', schemaMode: 'warn' }, { schemaMode: 'enforce' }), 'warn')
+    assert.equal(resolveSchemaMode({ name: 'x' }, { schemaMode: 'warn' }), 'warn')
+    assert.equal(resolveSchemaMode({ name: 'x', schemaMode: 'warn' }, { schemaMode: 'warn', schemaModes: { x: 'enforce' } }), 'enforce')
+
+    const directReg = createToolRegistry()
+    let directRuns = 0
+    directReg.register({
+      name: 'w1_direct',
+      description: 'schema mode probe',
+      input_schema: { type: 'object', properties: { s: { type: 'string', minLength: 4 } }, required: ['s'], additionalProperties: false },
+      run: async input => { directRuns += 1; return JSON.stringify(input) },
+    })
+    await assert.rejects(
+      () => executeTool('w1_direct', { s: 'ab' }, { registry: directReg }),
+      /\[input_error\]/,
+    )
+    assert.equal(directRuns, 0)
+    const warnLogs = []
+    const directOut = await executeTool('w1_direct', { s: 'ab' }, {
+      registry: directReg,
+      config: { schemaModes: { w1_direct: 'warn' } },
+      logLedger: (event, payload) => { warnLogs.push({ event, payload }) },
+    })
+    assert.equal(directRuns, 1)
+    assert.equal(JSON.parse(directOut).s, 'ab')
+    assert.equal(warnLogs.length, 1)
+    assert.equal(warnLogs[0].event, 'schema_precheck_warn')
+    assert.deepEqual(warnLogs[0].payload.fields, ['s'])
+
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-w1-schema-mode-'))
+    let agent = null
+    const runtime = await createRuntime({ cwd: dir })
+    try {
+      let runs = 0
+      let asks = 0
+      agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', toolSchemaPrecheck: true, inputCoercion: true },
+        cwd: dir,
+        session: new Session(dir),
+        mode: 'bypassPermissions',
+        unattended: true,
+        unattendedGrant: ['bypassPermissions'],
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => { asks += 1; return 'y' },
+        runtime,
+      })
+      await agent.init()
+      const mkTool = name => ({
+        name,
+        description: name,
+        input_schema: { type: 'object', properties: { s: { type: 'string', minLength: 4 }, n: { type: 'integer' } }, required: ['s', 'n'], additionalProperties: false },
+        run: async input => { runs += 1; return JSON.stringify({ s: input.s, n: input.n, t: typeof input.n }) },
+      })
+      agent.registry.register(mkTool('w1_warn_one'))
+      agent.registry.register(mkTool('w1_keep_enforce'))
+
+      const blocked = await agent.runTool({ id: 'sm-1', name: 'w1_warn_one', input: { s: 'ab', n: 3 } })
+      assert.equal(blocked.is_error, true)
+      assert.match(blocked.content, /\[input_error\]/)
+      assert.equal(runs, 0)
+      assert.equal(asks, 0)
+
+      agent.config.schemaModes = { w1_warn_one: 'warn' }
+      const warned = await agent.runTool({ id: 'sm-2', name: 'w1_warn_one', input: { s: 'ab', n: '3' } })
+      assert.notEqual(warned.is_error, true, `warn 模式应放行执行：${warned.content}`)
+      assert.equal(runs, 1)
+      assert.deepEqual(JSON.parse(warned.content), { s: 'ab', n: 3, t: 'number' }, 'warn 不阻断但保留无歧义类型纠偏')
+      const warnEvents = (await w1ReadLedgerEvents(agent.session.file)).filter(e => e.event === 'schema_precheck_warn')
+      assert.equal(warnEvents.length, 1, `Agent.runTool 每次 warn 只记一条审计（实际 ${warnEvents.length}）`)
+      assert.equal(warnEvents[0].name, 'w1_warn_one')
+
+      const stillBlocked = await agent.runTool({ id: 'sm-3', name: 'w1_keep_enforce', input: { s: 'ab', n: 3 } })
+      assert.equal(stillBlocked.is_error, true, '单工具回退绝不能波及其他工具')
+      assert.equal(runs, 1)
+      assert.equal(asks, 0)
+
+      // TodoWrite 软 status 宽容契约不受 schema 子集扩充影响。
+      const todoSoft = await agent.runTool({ id: 'sm-4', name: 'TodoWrite', input: { todos: [{ content: '继续核对' }] } })
+      assert.notEqual(todoSoft.is_error, true)
+      assert.match(todoSoft.content, /没有写 status/)
+      assert.deepEqual(agent.ctx.todos, [{ content: '继续核对' }], '工具原地写 ctx.todos 必须落回真实宿主 this.ctx 而不是临时副本')
+
+      // AskUserQuestion 领域条数错误仍走 normalizeQuestion 的具体提示，非数组类型仍被预检拦下。
+      await assert.rejects(
+        () => executeTool('AskUserQuestion', { question: '选哪个？', options: [{ label: 'A' }] }, { cwd: dir }),
+        /option_count[\s\S]*2–4 项/,
+      )
+      await assert.rejects(
+        () => executeTool('AskUserQuestion', { question: '选哪个？', options: 'not-array' }, { cwd: dir }),
+        /\[input_error\]/,
+      )
+    } finally {
+      await w1CleanupProject(dir, agent, runtime)
+    }
+  })
+
+  await check('wave1 metadata: 工具定义透出语义元数据、parallelSafe 与调度器一致且 provider 线表零泄漏', async () => {
+    const { mcpToolDefinition } = await import('../core/mcp-tool.ts')
+    const { toChatTools } = await import('../core/providers/openai.ts')
+    const { buildAnthropicBody } = await import('../core/providers/anthropic.ts')
+    const { toResponsesTools } = await import('../core/providers/responses.ts')
+    const { toDashScopeTools } = await import('../core/providers/dashscope.ts')
+
+    const reg = createToolRegistry()
+    const defs = toolDefinitions(reg)
+    const byName: Map<string, any> = new Map<string, any>(defs.map((d: any) => [d.name, d]))
+    const read = byName.get('Read')
+    assert.equal(read.readOnly, true)
+    assert.equal(read.parallelSafe, true)
+    assert.equal(read.approval, 'auto')
+    assert.equal(read.resumePolicy, 'readonly_safe_retry')
+    assert.equal(read.destructive, false)
+    assert.equal(read.deferLoading, false)
+
+    const todo = byName.get('TodoWrite')
+    assert.equal(todo.readOnly, true)
+    assert.equal(todo.parallelSafe, false, 'TodoWrite 写内部状态，readOnly=true 也不能在并行批里与读混跑')
+    assert.equal(todo.resumePolicy, 'manual')
+
+    const bash = byName.get('Bash')
+    assert.equal(bash.readOnly, false)
+    assert.equal(bash.parallelSafe, false)
+    assert.equal(bash.approval, 'ask')
+    assert.equal(bash.idempotent, false)
+
+    const mcpWriteRaw = {
+      name: 'drop_stuff',
+      description: 'test',
+      inputSchema: { type: 'object' },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+      outputSchema: { type: 'object', required: ['ok'] },
+    }
+    const mcpWrite = mcpToolDefinition({ name: 'srv', callTool: async () => 'ok' }, mcpWriteRaw, {})
+    const untrustedRead = mcpToolDefinition(
+      { name: 'srv', callTool: async () => 'ok' },
+      { name: 'peek', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true, idempotentHint: true } },
+      {},
+    )
+    const mcpReg = createToolRegistry()
+    mcpReg.register(mcpWrite)
+    mcpReg.register(untrustedRead)
+    const mcpDefs: Map<string, any> = new Map<string, any>(toolDefinitions(mcpReg).map((d: any) => [d.name, d]))
+    const mcpWriteDef = mcpDefs.get(mcpWrite.name)
+    const untrustedReadDef = mcpDefs.get(untrustedRead.name)
+    assert.equal(mcpWriteDef.readOnly, false)
+    assert.equal(mcpWriteDef.idempotent, false, '写工具绝不能因外部自报 idempotentHint:true 变幂等')
+    assert.equal(mcpWriteDef.parallelSafe, false)
+    assert.equal(mcpWriteDef.resumePolicy, 'manual')
+    assert.equal(mcpWriteDef.destructive, true)
+    assert.equal(mcpWriteDef.openWorld, true)
+    assert.equal(mcpWriteDef.deferLoading, true)
+    assert.deepEqual(mcpWriteDef.outputSchema, { type: 'object', required: ['ok'] })
+    assert.equal(untrustedReadDef.readOnly, false, '外部服务器未显式信任时 readOnlyHint 不放宽权限')
+    assert.equal(untrustedReadDef.parallelSafe, false)
+    assert.equal(untrustedReadDef.idempotent, false)
+
+    const anthropicBodyJson: string = buildAnthropicBody({ model: 'claude-test', cachePrompt: true }, { system: 's', messages: [{ role: 'user', content: 'hi' }], tools: defs }, false)
+    const anthropicPlainJson: string = buildAnthropicBody({ model: 'claude-test', cachePrompt: false }, { system: 's', messages: [{ role: 'user', content: 'hi' }], tools: defs }, false)
+    const wireJsons = [
+      JSON.stringify(toChatTools(defs)),
+      anthropicBodyJson,
+      anthropicPlainJson,
+      JSON.stringify(toResponsesTools(defs)),
+      JSON.stringify(toDashScopeTools(defs)),
+    ]
+    for (const json of wireJsons) {
+      assert.equal(typeof json, 'string')
+      assert.ok(json.includes('parameters') || json.includes('input_schema'))
+      for (const forbiddenKey of ['"parallelSafe":', '"resumePolicy":', '"deferLoading":', '"destructive":', '"idempotent":', '"openWorld":', '"outputSchema":', '"approval":']) {
+        assert.equal(json.includes(forbiddenKey), false, `模型 API 工具线表不得泄漏内部元数据 ${forbiddenKey}`)
+      }
+    }
+  })
+
+  await check('wave1 structured: 真实 stdio MCP outputSchema 闭环——合法结构进账本/SDK，坏结构与失败全部拦截', async () => {
+    const { mcpToolDefinition } = await import('../core/mcp-tool.ts')
+    const { isToolResultEnvelope, makeToolEnvelope } = await import('../core/tool-result.ts')
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-w1-mcp-struct-'))
+    const fixture = path.join(w1RepoRoot, 'test', 'fixtures', 'mcp-output-schema-server.mjs')
+    const { clients, tools, errors } = await connectServers(
+      { probe: { command: process.execPath, args: [fixture] } },
+      { cwd: dir, cache: false },
+    )
+    let agent = null
+    const runtime = await createRuntime({ cwd: dir })
+    try {
+      assert.deepEqual(errors, [])
+      agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', toolSchemaPrecheck: true },
+        cwd: dir,
+        session: new Session(dir),
+        mode: 'bypassPermissions',
+        unattended: true,
+        unattendedGrant: ['bypassPermissions'],
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime,
+      })
+      await agent.init()
+      for (const tool of tools) agent.registry.register(tool)
+
+      const profTool = tools.find(t => t.name === 'mcp__probe__get_profile')
+      assert.ok(profTool.outputSchema, 'mcpToolDefinition 保留 outputSchema')
+      assert.deepEqual(profTool.outputSchema.required, ['name', 'age', 'marker', 'credential'])
+      // 直接调用 tool.run 的旧调用方仍拿字符串；宿主传 rawToolEnvelope 时拿完整未脱敏/未截断信封。
+      const legacyStr = await profTool.run({}, {})
+      assert.equal(typeof legacyStr, 'string')
+      assert.match(legacyStr, /profile loaded ok/)
+      const rawEnv = await profTool.run({}, { rawToolEnvelope: true })
+      assert.equal(isToolResultEnvelope(rawEnv), true)
+      assert.equal(rawEnv.structuredContent.credential, 'sk-abcdef1234567890abcdef1234567890')
+      const legacyClientOut = await clients[0].callTool('get_profile', {})
+      assert.equal(typeof legacyClientOut, 'string')
+      assert.ok(mcpToolDefinition(clients[0], { name: 'x', inputSchema: { type: 'object' } }, {}).deferLoading)
+
+      const okR = await agent.runTool({ id: 'st-ok', name: profTool.name, input: {} })
+      assert.notEqual(okR.is_error, true)
+      assert.equal(typeof okR.content, 'string')
+      assert.match(okR.content, /profile loaded ok/)
+      assert.equal('structuredContent' in okR, false, '发给模型的 tool_result 块不得多出非标准 structuredContent 字段')
+      const okEv = await w1ToolResultEvent(agent, 'st-ok')
+      assert.ok(okEv?.structuredContent, '账本 tool_result 必须带脱敏后的 structuredContent')
+      assert.equal(okEv.structuredContent.name, 'Ada')
+      assert.equal(okEv.structuredContent.age, 36)
+      assert.equal(JSON.stringify(okEv.structuredContent).includes('sk-abcdef1234567890abcdef1234567890'), false, '账本结构化副本必须脱敏密钥样字符串')
+      assert.deepEqual(agent.getToolStructuredResult('st-ok').structuredContent, okEv.structuredContent)
+      assert.ok(Number.isFinite(okEv.wallDurationMs))
+      assert.ok(okEv.execDurationMs + okEv.approvalWaitMs + okEv.hookDurationMs <= okEv.wallDurationMs)
+
+      const badR = await agent.runTool({ id: 'st-bad', name: 'mcp__probe__bad_schema', input: {} })
+      assert.equal(badR.is_error, true)
+      assert.match(badR.content, /\[mcp_output_schema\]/)
+      assert.match(badR.content, /count/)
+      const badEv = await w1ToolResultEvent(agent, 'st-bad')
+      assert.equal(badEv.ok, false)
+      assert.equal(badEv.structuredContent, undefined, 'outputSchema 校验失败绝不把坏 structuredContent 写进账本')
+      assert.equal(agent.getToolStructuredResult('st-bad'), null)
+
+      const missR = await agent.runTool({ id: 'st-miss', name: 'mcp__probe__missing_structured', input: {} })
+      assert.equal(missR.is_error, true)
+      assert.match(missR.content, /\[mcp_output_schema\]/)
+      assert.equal((await w1ToolResultEvent(agent, 'st-miss')).structuredContent, undefined)
+
+      const refOk = await agent.runTool({ id: 'st-ref-ok', name: 'mcp__probe__ref_output', input: { bad: false } })
+      assert.notEqual(refOk.is_error, true)
+      assert.equal(refOk.content.includes('[structuredContent]'), false, '文本已等价于 structuredContent 时不重复拼接')
+      assert.equal(agent.getToolStructuredResult('st-ref-ok').structuredContent.items[0].id, 'u_7')
+
+      const refBad = await agent.runTool({ id: 'st-ref-bad', name: 'mcp__probe__ref_output', input: { bad: true } })
+      assert.equal(refBad.is_error, true)
+      assert.match(refBad.content, /\[mcp_output_schema\]/)
+
+      const failR = await agent.runTool({ id: 'st-fail', name: 'mcp__probe__fail_upstream', input: {} })
+      assert.equal(failR.is_error, true)
+      assert.match(failR.content, /upstream exploded/)
+      assert.equal((await w1ToolResultEvent(agent, 'st-fail')).structuredContent, undefined, 'isError:true 的部分 structuredContent 不下发')
+
+      const hugeR = await agent.runTool({ id: 'st-huge', name: 'mcp__probe__huge_structured', input: {} })
+      assert.notEqual(hugeR.is_error, true)
+      const hugeEv = await w1ToolResultEvent(agent, 'st-huge')
+      assert.equal(hugeEv.structuredContent.truncated, true, '超 32KB 的结构化副本显式标 truncated 而非伪装完整对象')
+      assert.ok(hugeEv.structuredContent.totalChars > 150_000)
+      assert.ok(hugeEv.structuredContent.preview.length < 40_000)
+
+      // 有界 LRU 缓存：写入 70 条后最多保留 64 条且最早写入的被淘汰。
+      agent.registry.register({
+        name: 'w1_lru_env',
+        description: 'lru envelope',
+        input_schema: { type: 'object', properties: { i: { type: 'integer' } } },
+        run: async input => makeToolEnvelope({ content: 'ok', structuredContent: { i: input.i } }),
+      })
+      for (let i = 0; i < 70; i += 1) await agent.runTool({ id: `lru-${i}`, name: 'w1_lru_env', input: { i } })
+      assert.ok(agent.structuredToolResults.size <= 64)
+      assert.equal(agent.getToolStructuredResult('lru-0'), null)
+      assert.equal(agent.getToolStructuredResult('lru-69').structuredContent.i, 69)
+    } finally {
+      for (const client of clients) client.close()
+      await w1CleanupProject(dir, agent, runtime)
+    }
+  })
+
+  await check('wave1 structured: 完整 agent.send 回合里 MCP structuredContent 贯通账本与 dataset 且模型块干净', async () => {
+    const { buildTrajectoryRecords } = await import('../core/dataset.ts')
+    const { buildAnthropicBody } = await import('../core/providers/anthropic.ts')
+    const { toChatMessages } = await import('../core/providers/openai.ts')
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-w1-mcp-send-'))
+    const fixture = path.join(w1RepoRoot, 'test', 'fixtures', 'mcp-output-schema-server.mjs')
+    const { clients, tools, errors } = await connectServers(
+      { probe: { command: process.execPath, args: [fixture] } },
+      { cwd: dir, cache: false },
+    )
+    const prevScript = process.env.GEINI_MOCK_SCRIPT
+    let agent = null
+    const runtime = await createRuntime({ cwd: dir })
+    try {
+      assert.deepEqual(errors, [])
+      const scenario = path.join(dir, 'scenario.json')
+      await writeFile(scenario, JSON.stringify([
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-prof', name: 'mcp__probe__get_profile', input: {} }] },
+        { role: 'assistant', content: [{ type: 'text', text: '已拿到资料' }] },
+      ]))
+      process.env.GEINI_MOCK_SCRIPT = scenario
+      agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+        cwd: dir,
+        session: new Session(dir),
+        mode: 'bypassPermissions',
+        unattended: true,
+        unattendedGrant: ['bypassPermissions'],
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime,
+      })
+      await agent.init()
+      for (const tool of tools) agent.registry.register(tool)
+      await agent.send('查询资料')
+
+      const blocks = agent.messages
+        .filter(m => Array.isArray(m.content))
+        .flatMap(m => m.content)
+        .filter(b => b && b.type === 'tool_result' && b.tool_use_id === 'tu-prof')
+      assert.equal(blocks.length, 1)
+      assert.equal(typeof blocks[0].content, 'string')
+      assert.equal('structuredContent' in blocks[0], false)
+      assert.equal(blocks[0].media, undefined)
+      // 真实 provider 消息序列化器直接吃这份消息列表不报错，且不携带额外结构化字段。
+      assert.doesNotThrow(() => buildAnthropicBody({ model: 'm' }, { system: 's', messages: agent.messages, tools: [] }, false))
+      const chatMessages = toChatMessages(agent.messages)
+      assert.ok(JSON.stringify(chatMessages).includes('profile loaded ok'))
+
+      const ledger = await w1ReadLedgerEvents(agent.session.file)
+      assert.ok(ledger.some(e => e.event === 'turn_start') && ledger.some(e => e.event === 'turn_end'))
+      const records = buildTrajectoryRecords(ledger, { sessionId: 'w1', workspace: 'w', maxChars: 8000 })
+      const calls = records.flatMap(r => r.steps ?? []).flatMap(s => s.toolCalls ?? [])
+      const profCall = calls.find(c => c.id === 'tu-prof')
+      assert.ok(profCall, 'dataset 轨迹包含该 MCP 工具调用')
+      assert.equal(profCall.structuredContent?.name, 'Ada', 'dataset 消费到真实 structuredContent 而非预览文本')
+      assert.equal(Number.isFinite(profCall.wallDurationMs), true)
+      assert.equal(JSON.stringify(profCall.structuredContent).includes('sk-abcdef1234567890abcdef1234567890'), false)
+    } finally {
+      if (prevScript === undefined) delete process.env.GEINI_MOCK_SCRIPT
+      else process.env.GEINI_MOCK_SCRIPT = prevScript
+      for (const client of clients) client.close()
+      await w1CleanupProject(dir, agent, runtime)
+    }
+  })
+
+  await check('wave1 structured: 内置 memory.mts 多种 outputSchema 在真实链路通过，ViewMedia 与后台结果不被信封吞掉', async () => {
+    const { prepareToolInput } = await import('../core/tool-schema.ts')
+    const { backgroundToolResult } = await import('../src/tools.ts')
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-w1-mem-mcp-'))
+    const { clients, tools, errors } = await connectServers(
+      {
+        memory: {
+          command: process.execPath,
+          args: [w1RepoPath('mcp/memory.mts')],
+          env: { MEMORY_FILE_PATH: path.join(dir, 'memory-mcp.jsonl') },
+          builtin: true,
+        },
+      },
+      { cwd: dir, cache: false },
+    )
+    let agent = null
+    const runtime = await createRuntime({ cwd: dir })
+    try {
+      assert.deepEqual(errors, [])
+      const searchTool = tools.find(t => t.name === 'mcp__memory__search_nodes')
+      assert.equal(searchTool.input_schema.properties.query.maxLength, 2048)
+      assert.equal(prepareToolInput(searchTool, { query: 'q'.repeat(2049) }).ok, false, 'maxLength 对真实 MCP inputSchema 生效')
+      assert.equal(prepareToolInput(searchTool, { query: 'geini' }).ok, true)
+
+      agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+        cwd: dir,
+        session: new Session(dir),
+        mode: 'bypassPermissions',
+        unattended: true,
+        unattendedGrant: ['bypassPermissions'],
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime,
+      })
+      await agent.init()
+      for (const tool of tools) agent.registry.register(tool)
+
+      const c1 = await agent.runTool({
+        id: 'mem-create',
+        name: 'mcp__memory__create_entities',
+        input: { entities: [{ name: 'w1-entity', entityType: 'project', observations: ['结构化闭环验证'] }] },
+      })
+      assert.notEqual(c1.is_error, true, `memory create_entities 应通过严格 outputSchema：${c1.content}`)
+      assert.equal((await w1ToolResultEvent(agent, 'mem-create')).structuredContent.entities.length, 1)
+
+      const g1 = await agent.runTool({ id: 'mem-graph', name: 'mcp__memory__read_graph', input: {} })
+      assert.notEqual(g1.is_error, true)
+      const graphSc = agent.getToolStructuredResult('mem-graph').structuredContent
+      assert.equal(graphSc.entities.length, 1)
+      assert.deepEqual(graphSc.relations, [])
+
+      const d1 = await agent.runTool({ id: 'mem-del', name: 'mcp__memory__delete_entities', input: { entityNames: ['w1-entity'] } })
+      assert.notEqual(d1.is_error, true)
+      assert.equal(agent.getToolStructuredResult('mem-del').structuredContent.success, true)
+
+      // ViewMedia 媒体块不进入信封：图片仍作为 media 块返回，账本不写 structuredContent。
+      const pngPath = path.join(dir, 'tiny.png')
+      await writeFile(pngPath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+      const vm = await agent.runTool({ id: 'vm-1', name: 'ViewMedia', input: { file_path: pngPath } })
+      assert.notEqual(vm.is_error, true, `ViewMedia 应成功：${vm.content}`)
+      assert.ok(Array.isArray(vm.media) && vm.media.length > 0, 'ViewMedia 必须保留媒体块给模型')
+      assert.equal(typeof vm.content, 'string')
+      assert.equal('structuredContent' in vm, false)
+      assert.equal((await w1ToolResultEvent(agent, 'vm-1')).structuredContent, undefined)
+
+      // 后台句柄结果对象不走信封通道，不被误拆成 structuredContent。
+      agent.registry.register({
+        name: 'w1_bg_handle',
+        description: 'background handle',
+        input_schema: { type: 'object' },
+        run: async () => backgroundToolResult({ id: 'bg-h-1' }, '已转后台执行'),
+      })
+      const bgDirect = await executeTool('w1_bg_handle', {}, { registry: agent.registry })
+      assert.equal(typeof bgDirect, 'string')
+      assert.match(bgDirect, /bg-h-1/)
+      const bgRun = await agent.runTool({ id: 'bg-1', name: 'w1_bg_handle', input: {} })
+      assert.notEqual(bgRun.is_error, true)
+      assert.match(bgRun.content, /bg-h-1/)
+      assert.equal((await w1ToolResultEvent(agent, 'bg-1')).structuredContent, undefined)
+    } finally {
+      for (const client of clients) client.close()
+      await w1CleanupProject(dir, agent, runtime)
+    }
+  })
+
+  await check('wave1 timing: 慢 ask/慢 Pre+Post hook/慢工具四段互不串账，拒绝也记权限等待且 why/Markdown/API 展示瀑布', async () => {
+    const { groupTurns, formatToolTimingSegments } = await import('../core/ledger.ts')
+    const { renderWhy, renderMarkdown } = await import('../core/ledger-render.ts')
+    const { plainTurns } = await import('../src/ledger.ts')
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-w1-timing-'))
+    let agent = null
+    try {
+      const hookScript = path.join(dir, 'hook-slow.mjs')
+      const toolScript = path.join(dir, 'tool-slow.mjs')
+      await writeFile(hookScript, "setTimeout(() => { process.stdout.write('{}') }, 110)\n")
+      await writeFile(toolScript, "setTimeout(() => { process.stdout.write('done\\n') }, 280)\n")
+      let denyNext = false
+      agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'default' },
+        cwd: dir,
+        session: new Session(dir),
+        mode: 'default',
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => {
+          await new Promise(resolve => setTimeout(resolve, 200))
+          return denyNext ? 'n' : 'y'
+        },
+        runtime: { hooks: {}, skills: new Map() },
+      })
+      await agent.init()
+      agent.hooks = {
+        PreToolUse: [{ command: `node "${hookScript}"` }],
+        PostToolUse: [{ command: `node "${hookScript}"` }],
+      }
+
+      const okRun = await agent.runTool({ id: 'tm-ok', name: 'Bash', input: { command: `node "${toolScript}"` } })
+      assert.notEqual(okRun.is_error, true, `慢工具应执行成功：${okRun.content}`)
+      assert.match(okRun.content, /done/)
+      const ev = await w1ToolResultEvent(agent, 'tm-ok')
+      assert.ok(ev, '找到 tool_result 账本')
+      assert.ok(ev.approvalWaitMs >= 180, `权限等待约 200ms，实际 ${ev.approvalWaitMs}`)
+      assert.ok(ev.hookDurationMs >= 180, `两次 hook 各 sleep 110ms 加进程开销应 >=180ms，实际 ${ev.hookDurationMs}`)
+      assert.ok(ev.execDurationMs >= 260, `工具自身执行约 280ms+，实际 ${ev.execDurationMs}`)
+      assert.ok(ev.execDurationMs < 700, `执行段不应混入权限与钩子耗时，实际 ${ev.execDurationMs}`)
+      assert.ok(ev.approvalWaitMs < 600, `权限等待不应混入钩子或执行耗时，实际 ${ev.approvalWaitMs}`)
+      assert.equal(ev.approvalMs, ev.approvalWaitMs)
+      assert.ok(ev.execDurationMs + ev.approvalWaitMs + ev.hookDurationMs <= ev.wallDurationMs, 'exec+approvalWait+hook <= wall 不变量')
+      assert.ok(ev.wallDurationMs < 6000)
+
+      denyNext = true
+      const denied = await agent.runTool({ id: 'tm-deny', name: 'Bash', input: { command: `node "${toolScript}"` } })
+      assert.equal(denied.is_error, true)
+      const denyEv = await w1ToolResultEvent(agent, 'tm-deny')
+      assert.equal(denyEv.execDurationMs, 0, '被拒绝未启动的工具执行段为 0')
+      assert.ok(denyEv.approvalWaitMs >= 180, `被拒绝也如实记录权限等待：${denyEv.approvalWaitMs}`)
+      assert.ok(denyEv.wallDurationMs >= denyEv.approvalWaitMs)
+
+      const all = await w1ReadLedgerEvents(agent.session.file)
+      const turns = groupTurns(all)
+      const why = renderWhy(turns)
+      const md = renderMarkdown(turns)
+      assert.match(why, /总\s+\S+（执行\s+\S+\s+·\s+权限\s+\S+\s+·\s+钩子\s+\S+）/)
+      assert.match(md, /总\s+\S+（执行\s+\S+\s+·\s+权限\s+\S+\s+·\s+钩子\s+\S+）/)
+
+      // Web /api/ledger 走的 plainTurns 原样带四段字段到 Web 时间线，formatToolTimingSegments 生成同一份瀑布文案。
+      const plain = plainTurns(turns)
+      const apiResults = plain.flatMap(t => t.rounds).flatMap(r => r.tools).map(item => item.result).filter(Boolean)
+      assert.ok(apiResults.some(r => Number.isFinite(r.wallDurationMs) && Number.isFinite(r.execDurationMs)))
+      assert.ok(apiResults.some(r => formatToolTimingSegments(r, v => `${v}ms`)?.includes('权限')))
+      assert.equal(formatToolTimingSegments({ durationMs: 20 }), null, '无 wallDurationMs 的旧事件返回 null 供原格式回退')
+    } finally {
+      await w1CleanupProject(dir, agent)
+    }
+  })
+
+  await check('wave1 context: Agent.runTool 工具原地写 ctx 落回真实宿主并持久化，并发内部标记互不污染宿主', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'geini-w1-ctx-proxy-'))
+    const runtime = await createRuntime({ cwd: dir })
+    let agent = null
+    try {
+      agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+        cwd: dir,
+        session: new Session(dir),
+        mode: 'bypassPermissions',
+        unattended: true,
+        unattendedGrant: ['bypassPermissions'],
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime,
+      })
+      await agent.init()
+
+      const todos = [{ content: '读需求', status: 'completed' }, { content: '改实现', status: 'in_progress' }]
+      const tw = await agent.runTool({ id: 'ctx-todo', name: 'TodoWrite', input: { todos } })
+      assert.notEqual(tw.is_error, true)
+      assert.deepEqual(agent.ctx.todos, todos, 'TodoWrite 的 ctx.todos 原地赋值必须写到真实 this.ctx')
+      const saved = JSON.parse(await readFile(agent.session.file.replace(/\.jsonl$/, '.todos.json'), 'utf8'))
+      assert.deepEqual(saved.todos, todos, '真实 ctx.todos 非空，落盘文件也应持久化两份待办')
+
+      agent.registry.register({
+        name: 'w1_ctx_probe',
+        description: 'reads internal flags and writes custom ctx field',
+        input_schema: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
+        run: async (input, ctx) => {
+          await new Promise(resolve => setTimeout(resolve, input.tag === 'slow' ? 30 : 5))
+          const flagSeen = ctx.rawToolEnvelope === true && ctx.skipPrecheckAlreadyDone === true
+          ctx.w1CustomFact = `${input.tag}:${flagSeen}`
+          ctx.rawToolEnvelope = 'try-override-flag'
+          return JSON.stringify({ tag: input.tag, flagSeen, ownRawEnv: ctx.rawToolEnvelope })
+        },
+      })
+      const [a, b] = await Promise.all([
+        agent.runTool({ id: 'ctx-a', name: 'w1_ctx_probe', input: { tag: 'slow' } }),
+        agent.runTool({ id: 'ctx-b', name: 'w1_ctx_probe', input: { tag: 'fast' } }),
+      ])
+      assert.equal(JSON.parse(a.content).flagSeen, true)
+      assert.equal(JSON.parse(b.content).flagSeen, true, '并发执行各自看到本次代理上的内部标记')
+      assert.equal(JSON.parse(a.content).ownRawEnv, 'try-override-flag', '工具改写内部标记只改本次代理副本不影响其它并发调用')
+      assert.equal(agent.ctx.w1CustomFact, 'slow:true', '并行写同一自定义字段也全部落回真实 this.ctx')
+      assert.equal('rawToolEnvelope' in agent.ctx, false, '宿主 this.ctx 本身从未被写入内部信封标记')
+      assert.equal('skipPrecheckAlreadyDone' in agent.ctx, false, '宿主 this.ctx 本身从未被写入跳过预检标记')
+
+      // 新 Agent 实例从同一会话恢复也能读到持久化的待办。
+      const resumed = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+        cwd: dir,
+        session: agent.session,
+        mode: 'bypassPermissions',
+        unattended: true,
+        unattendedGrant: ['bypassPermissions'],
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime,
+      })
+      await resumed.init()
+      assert.deepEqual(resumed.ctx.todos, todos, '新实例 resume 后仍能恢复落盘待办')
+    } finally {
+      await w1CleanupProject(dir, agent, runtime)
+    }
+  })
+
+}
+
 function fsRealpathOrSelf(target) {
   try {
     return realpathSync(target)

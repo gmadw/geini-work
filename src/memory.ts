@@ -13,6 +13,7 @@ import {
   tagsOf,
 } from '../core/memory.ts'
 import {
+  coldMemoryFileFor,
   globalColdMemoryFile,
   globalMemoryFile,
   memoryFileFor,
@@ -20,6 +21,7 @@ import {
   projectMemoryFile,
   readMemoryText,
   withMemoryLock,
+  withMemoryLocks,
   writeMemoryFile,
 } from './memory-io.ts'
 
@@ -82,12 +84,13 @@ export async function loadMemory(cwd, { now = Date.now() }: any = {}) {
 }
 
 // 兼容旧调用方：只写项目记忆，避免误改全局。
-export async function saveMemory(cwd, entries) {
-  await writeMemoryFile(projectMemoryFile(cwd), serializeMemory(entries))
+export async function saveMemory(cwd, entries, { tx }: any = {}) {
+  const file = projectMemoryFile(cwd)
+  await withMemoryLock(file, () => writeMemoryFile(file, serializeMemory(entries), { tx }), { tx })
   return entries
 }
 
-export async function addMemory(cwd, text, { date = today(), scope = 'project' }: any = {}) {
+export async function addMemory(cwd, text, { date = today(), scope = 'project', tx }: any = {}) {
   const content = String(text ?? '').trim()
   if (!content) throw new Error('memory text is required')
   if (/[\r\n]/.test(content)) throw new Error('memory text must be a single line')
@@ -105,12 +108,12 @@ export async function addMemory(cwd, text, { date = today(), scope = 'project' }
       lines.splice(position, 0, line)
       next = lines.join('\n')
     }
-    await writeMemoryFile(file, next)
+    await writeMemoryFile(file, next, { tx })
     return parseMemory(next)
-  })
+  }, { tx })
 }
 
-export async function removeMemory(cwd, index, { scope = 'project' }: any = {}) {
+export async function removeMemory(cwd, index, { scope = 'project', tx }: any = {}) {
   const file = memoryFileFor(cwd, scope)
   return withMemoryLock(file, async () => {
     const raw = (await readMemoryText(file)) ?? ''
@@ -121,9 +124,9 @@ export async function removeMemory(cwd, index, { scope = 'project' }: any = {}) 
     }
     const [{ lineIndex, ...removed }] = entries.splice(position - 1, 1)
     lines.splice(lineIndex, 1)
-    await writeMemoryFile(file, lines.join('\n'))
+    await writeMemoryFile(file, lines.join('\n'), { tx })
     return removed
-  })
+  }, { tx })
 }
 
 function countReasons(drop) {
@@ -138,12 +141,15 @@ function backupStamp() {
 }
 
 // 压缩是 read-modify-write：必须和 addMemory/invalidateMemory 抢同一把热层锁，否则并发写入会被旧快照覆盖。
-async function compactScope(cwd, { scope, now, maxEntries, retentionDays }) {
+// 热层与冷层放在同一批有序锁内一次拿齐（冷层归档也复用同一 tx），避免先拿热锁再动态拿冷锁造成锁顺序倒置。
+async function compactScope(cwd, { scope, now, maxEntries, retentionDays, tx }: any) {
   const file = memoryFileFor(cwd, scope)
-  return withMemoryLock(file, () => compactScopeLocked(cwd, scope, file, { now, maxEntries, retentionDays }))
+  const coldFile = coldMemoryFileFor(cwd, scope)
+  return withMemoryLocks([file, coldFile], innerTx =>
+    compactScopeLocked(cwd, scope, file, { now, maxEntries, retentionDays, tx: innerTx }), { tx })
 }
 
-async function compactScopeLocked(cwd, scope, file, { now, maxEntries, retentionDays }) {
+async function compactScopeLocked(cwd, scope, file, { now, maxEntries, retentionDays, tx }) {
   const raw = await readMemoryText(file)
   if (raw === null) {
     return { scope, before: 0, after: 0, dropped: {}, archived: 0, backup: null, changed: false }
@@ -194,7 +200,7 @@ async function compactScopeLocked(cwd, scope, file, { now, maxEntries, retention
   }
 
   try {
-    await writeMemoryFile(file, serializeMemoryEntries(plan.keep, { fallbackDate: today() }))
+    await writeMemoryFile(file, serializeMemoryEntries(plan.keep, { fallbackDate: today() }), { tx })
   } catch (error) {
     return {
       scope,
@@ -209,7 +215,7 @@ async function compactScopeLocked(cwd, scope, file, { now, maxEntries, retention
   }
 
   // 热层已经瘦下来了，冷层写失败不能回滚：只报告，让用户知道有条目没进冷层。
-  const cold = await archiveCold(cwd, scope, plan.archive)
+  const cold = await archiveCold(cwd, scope, plan.archive, { tx })
 
   return {
     scope,
@@ -225,31 +231,31 @@ async function compactScopeLocked(cwd, scope, file, { now, maxEntries, retention
 }
 
 // 过期与超上限的条目追加进冷层：与已有冷条目去重合并，超限时保留日期最新的。
-async function archiveCold(cwd, scope, archive) {
+async function archiveCold(cwd, scope, archive, { tx }: any = {}) {
   if (!archive || archive.length === 0) return { archived: 0, file: null, error: null }
   const file = normalizeScope(scope) === 'global' ? globalColdMemoryFile() : projectColdMemoryFile(cwd)
   try {
     return await withMemoryLock(file, async () => {
       const existing = parseMemoryText((await readMemoryText(file)) ?? '').entries
       const merged = mergeColdEntries(existing, archive)
-      await writeMemoryFile(file, serializeMemoryEntries(merged.entries, { fallbackDate: today() }))
+      await writeMemoryFile(file, serializeMemoryEntries(merged.entries, { fallbackDate: today() }), { tx })
       return { archived: archive.length, file, error: null }
-    })
+    }, { tx })
   } catch (error) {
     return { archived: 0, file, error: `写入冷层失败（${file}）：${error.message}` }
   }
 }
 
-export async function compactMemory(cwd, { scope = 'project', now, maxEntries, retentionDays }: any = {}) {
+export async function compactMemory(cwd, { scope = 'project', now, maxEntries, retentionDays, tx }: any = {}) {
   const requested = String(scope ?? 'project').trim().toLowerCase()
   if (requested === 'all') {
     const results = []
     for (const name of MEMORY_SCOPES) {
-      results.push(await compactScope(cwd, { scope: name, now, maxEntries, retentionDays }))
+      results.push(await compactScope(cwd, { scope: name, now, maxEntries, retentionDays, tx }))
     }
     return { scope: 'all', results, changed: results.some(item => item.changed) }
   }
-  return compactScope(cwd, { scope: normalizeScope(requested), now, maxEntries, retentionDays })
+  return compactScope(cwd, { scope: normalizeScope(requested), now, maxEntries, retentionDays, tx })
 }
 
 export function searchMemory(entries, keyword) {

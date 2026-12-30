@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { sseMessages } from './sse.ts'
 import { APP_VERSION } from './version.ts'
-import { formatMcpToolResult, normalizeRequestOptions } from '../core/mcp-tool.ts'
+import { buildMcpResultEnvelope, normalizeRequestOptions } from '../core/mcp-tool.ts'
 import { abortReasonError, cancellationReasonText, listAllTools, readJsonRpcFromSse, validRpcResponse } from './mcp-client-shared.ts'
 
 const PROTOCOL_VERSION = '2025-06-18'
@@ -205,13 +205,17 @@ export class McpHttpClient extends EventEmitter {
     return this.tools
   }
 
+  async callToolEnvelope(toolName, args, options = {}, { outputSchema }: any = {}): Promise<any> {
+    const result: any = await this.request('tools/call', { name: toolName, arguments: args ?? {} }, options)
+    return buildMcpResultEnvelope(result, { outputSchema })
+  }
+
   async callTool(toolName, args, options = {}) {
-    const result = await this.request('tools/call', { name: toolName, arguments: args ?? {} }, options)
-    const text = formatMcpToolResult(result)
-    if (result?.isError) {
-      throw new Error(text === '(empty result)' ? 'MCP tool returned an error' : text)
+    const env = await this.callToolEnvelope(toolName, args, options)
+    if (env.isError) {
+      throw new Error(env.content === '(empty result)' ? 'MCP tool returned an error' : env.content)
     }
-    return text
+    return env.content
   }
 
   close() {

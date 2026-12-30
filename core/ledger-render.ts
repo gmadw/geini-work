@@ -3,7 +3,7 @@
 // 纯字符串拼装，不读文件、不碰 node:*。
 
 import { patchFromToolCall } from './diff.ts'
-import { messageText, preview, sessionTotals, cacheHitRate, formatCacheHit, inputTotalOf } from './ledger.ts'
+import { messageText, preview, sessionTotals, cacheHitRate, formatCacheHit, inputTotalOf, formatToolTimingSegments } from './ledger.ts'
 
 const RULE = '─'.repeat(58)
 
@@ -101,6 +101,13 @@ function compactionLines(turn, full) {
 function guardLines(turn) {
   const lines = []
   for (const event of turn.guards ?? []) {
+    if (event.event === 'acp_permission') {
+      lines.push(
+        `acp    ${event.action} · ${event.runner ?? '?'} [${event.kind ?? '?'}] ${event.command ?? ''}`.trimEnd()
+          + `  ← 来源 ${event.source ?? '?'} · 摘要 ${short(event.reason ?? '', 100)}`,
+      )
+      continue
+    }
     const target = event.command ? `  ${event.command}` : ''
     lines.push(`guard  ${event.action} · ${event.name ?? '?'}${target}  ← ${short(event.reason, 160)}`)
   }
@@ -147,7 +154,7 @@ export function renderWhy(turns = [], { session = '', workspace = '', full = fal
           lines.push('    （没有结果：任务在工具返回前中断）')
           continue
         }
-        const meta = `${result.ok === false ? 'error' : 'ok'} · ${formatCount(result.bytes ?? 0)} B · ${formatDuration(result.durationMs ?? 0)}`
+        const meta = `${result.ok === false ? 'error' : 'ok'} · ${formatCount(result.bytes ?? 0)} B · ${formatToolTimingSegments(result, formatDuration) ?? formatDuration(result.durationMs ?? 0)}`
         lines.push(`    ${meta}`)
         const body = result.error || result.preview
         if (body) lines.push(`    ${preview(body, full ? 800 : 160)}`)
@@ -242,9 +249,9 @@ export function renderMarkdown(turns = [], { session = '', workspace = '', model
           lines.push('> 没有结果：任务在工具返回前中断。', '')
           continue
         }
-        const timing = result.approvalMs > 1000
+        const timing = formatToolTimingSegments(result, formatDuration) ?? (result.approvalMs > 1000
           ? `执行 ${formatDuration(result.durationMs ?? 0)}（授权/前置等待 ${formatDuration(result.approvalMs)}）`
-          : formatDuration(result.durationMs ?? 0)
+          : formatDuration(result.durationMs ?? 0))
         lines.push(
           `结果：${result.ok === false ? '**失败**' : '成功'} · ${formatCount(result.bytes ?? 0)} 字节 · ${timing}`,
           '',

@@ -2,11 +2,12 @@
 // 期望计数的落盘：<projectStateDir>/memory-evidence.json。
 // 只在写入侧累加，读取侧（Memory list / review）用它显示"这条已经被确认过几次"。
 
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { projectStateDir } from './config.ts'
 import { bumpEvidence, emptyEvidence, parseEvidence, serializeEvidence } from '../core/insights/memory-evidence.ts'
+import { withMemoryLock } from './memory-io.ts'
+import { writeAtomicFile } from './atomic-write.ts'
 
 const FILE = 'memory-evidence.json'
 
@@ -25,16 +26,15 @@ export async function loadEvidence(cwd) {
 }
 
 async function saveEvidence(cwd, state) {
-  const file = evidenceFile(cwd)
-  const temp = path.join(path.dirname(file), `.evidence-${process.pid}-${randomUUID()}.tmp`)
-  await mkdir(path.dirname(file), { recursive: true })
-  await writeFile(temp, serializeEvidence(state), 'utf8')
-  await rename(temp, file)
+  await writeAtomicFile(evidenceFile(cwd), serializeEvidence(state))
 }
 
-export async function recordEvidence(cwd, text, { kind = 'support', now = Date.now() }: any = {}) {
-  const current = await loadEvidence(cwd)
-  const { state, entry } = bumpEvidence(current, text, { now, kind })
-  if (entry) await saveEvidence(cwd, state)
-  return entry
+// 计数累加必须在跨进程锁内重读最新状态再写回：锁外读旧快照再累加会让并发确认的 support 数静默丢失。
+export async function recordEvidence(cwd, text, { kind = 'support', now = Date.now(), tx }: any = {}) {
+  return withMemoryLock(evidenceFile(cwd), async () => {
+    const current = await loadEvidence(cwd)
+    const { state, entry } = bumpEvidence(current, text, { now, kind })
+    if (entry) await saveEvidence(cwd, state)
+    return entry
+  }, { tx })
 }

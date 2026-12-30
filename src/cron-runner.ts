@@ -112,6 +112,8 @@ export async function runBuiltinJob(job, { cwd, output = text => process.stdout.
       project: cwd,
       memory: job.memory ?? 'all',
       opencode: job.opencode ?? 'auto',
+      // 定时任务默认保留已有图谱，绝不把 MCP memory 或其它宿主刚写入的实体整份抹掉。
+      keepExisting: job.keepExisting !== false,
     })
     output(
       `[cron ${job.id}] 记忆镜像：${result.entities} entity / ${result.relations} relation → ${result.out}`,

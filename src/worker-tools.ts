@@ -17,6 +17,8 @@ export const WORKER_EXCLUDED = new Set([
   'AskUserQuestion',
   'Task',
   'TaskManage',
+  // 外部智能体派发属于编排行为且自带权限桥/worktree 约束；Worker 与子代理默认不外派，归 Router/宿主持有。
+  'AcpCall',
 ])
 
 const EXCLUDED_KEYS = new Set([...WORKER_EXCLUDED].map(name => name.toLowerCase()))

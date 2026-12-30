@@ -8,6 +8,7 @@ import { copyFolder } from './folder-import.ts'
 import { extractZip } from './plugin-zip.ts'
 import { readSkillMeta } from './skills.ts'
 import { SkillReviewBlocked, reviewSkillDir } from './skill-review.ts'
+import { installDirectoryAtomic, recoverDirectorySwaps } from './directory-swap.ts'
 
 const SKILL_FILE = 'SKILL.md'
 const MCP_NAME = /^[a-z0-9][a-z0-9-]*$/
@@ -122,6 +123,8 @@ export async function installSkill(source, {
   unzip = extractZip,
   userDir = geiniPath('skills'),
   skipReview = false,
+  renameImpl = rename,
+  lockOptions,
 }: any = {}) {
   const resolved = await resolveSource(source, { cwd, unzip })
   const sourceDir = resolved.dir
@@ -144,17 +147,21 @@ export async function installSkill(source, {
     const existed = await exists(dest)
     if (existed && !overwrite) throw new Error(`同名技能已存在：${dest}\n勾选「覆盖同名」再添加，或先在列表里删掉旧的。`)
 
-    // 先落到 .incoming-*：解压/拷贝失败时旧技能还在，不会被删到一半。
-    const incoming = path.join(destRoot, `.incoming-${process.pid}-${Date.now().toString(36)}`)
+    // 三段改名原子覆盖（dest → .prev、incoming → dest、失败回滚）+ 跨进程目标锁内复查 overwrite，
+    // 绝不先 rm(dest)：进程在任一步骤崩溃，旧技能目录要么原位未动、要么完整留在 .prev 可被恢复。
     await mkdir(destRoot, { recursive: true })
-    try {
-      await copyFolder({ source: sourceDir, dest: incoming })
-      if (existed) await rm(dest, { recursive: true, force: true })
-      await rename(incoming, dest)
-    } catch (error) {
-      await rm(incoming, { recursive: true, force: true }).catch(() => {})
-      throw error
-    }
+    await recoverDirectorySwaps(destRoot, { lockOptions }).catch(() => {
+      // 其它目标上的残留备份清理失败不影响本次安装；本目标的 .prev 会在拿本目标锁后再次恢复。
+    })
+    await installDirectoryAtomic({
+      sourceDir,
+      dest,
+      overwrite,
+      overwriteError: new Error(`同名技能已存在：${dest}\n勾选「覆盖同名」再添加，或先在列表里删掉旧的。`),
+      copyImpl: copyFolder,
+      renameImpl,
+      lockOptions,
+    })
 
     return {
       name,

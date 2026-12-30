@@ -189,6 +189,13 @@ export function buildTrajectoryRecords(events, options: any = {}): any[] {
       call.blockedBy = event.blockedBy ?? null
       call.durationMs = Number.isFinite(Number(event.durationMs)) ? Number(event.durationMs) : null
       call.resultPreview = cleanText(event.preview ?? event.error ?? '', current.opts, current.stats)
+      // 条件附带结构化结果与四段耗时：旧事件未携带时保持原有对象键集合不变。
+      if (event.structuredContent !== undefined) {
+        call.structuredContent = sanitizeDatasetValue(event.structuredContent, current.opts, 0, current.stats)
+      }
+      for (const field of ['wallDurationMs', 'execDurationMs', 'approvalWaitMs', 'hookDurationMs']) {
+        if (Number.isFinite(Number(event[field]))) call[field] = Number(event[field])
+      }
       if (event.id) current.pending.delete(event.id)
       continue
     }

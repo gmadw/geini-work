@@ -5,22 +5,13 @@
 import { extractMemoryDirective, normalizeScope } from '../core/memory.ts'
 import { guardToolUse } from '../core/guard.ts'
 import { validateMemoryText } from '../core/insights/guards.ts'
-import { normalizeMemoryKey } from '../core/insights/memory-rank.ts'
-import {
-  addMemory,
-  compactMemory,
-  loadGlobalMemory,
-  loadProjectMemory,
-} from './memory.ts'
+import { compactMemory } from './memory.ts'
+import { commitMemoryAdd } from './memory-write.ts'
 
 const SCOPES = ['project', 'global']
 
 function scopeLabel(scope) {
   return scope === 'global' ? '全局' : '项目'
-}
-
-function readScope(cwd, scope) {
-  return scope === 'global' ? loadGlobalMemory() : loadProjectMemory(cwd)
 }
 
 async function onUserPromptSubmit(payload, { cwd, config }) {
@@ -32,29 +23,26 @@ async function onUserPromptSubmit(payload, { cwd, config }) {
   if (!check.ok) return { context: '', skipped: { reason: check.reason } }
 
   const scope = normalizeScope(directive.scope)
-  const key = normalizeMemoryKey(check.text)
-  const target = await readScope(cwd, scope)
-  const duplicate = target.findIndex(entry => normalizeMemoryKey(entry.text) === key)
-  if (duplicate !== -1) {
-    return {
-      context: `[内置记忆钩子] 已有等价记忆（${scopeLabel(scope)} #${duplicate + 1}），未重复写入`,
+  // 钩子沿用原有跨作用域判重规则（不查墓碑），放进同一事务防并发钩子重复写或丢写。
+  const result = await commitMemoryAdd(cwd, check.text, {
+    scope,
+    checkForgotten: false,
+    onDuplicate: 'skip',
+    onForgotten: 'skip',
+    recordEvidenceOnAdd: false,
+    recordEvidenceOnDuplicate: false,
+  })
+  if (!result.written) {
+    if (result.reason === 'duplicate') {
+      return {
+        context: `[内置记忆钩子] 已有等价记忆（${scopeLabel(result.duplicateScope)} #${result.index}），未重复写入`,
+      }
     }
+    return { context: '', skipped: { reason: 'forgotten' } }
   }
-
-  const otherScope = scope === 'global' ? 'project' : 'global'
-  const other = await readScope(cwd, otherScope)
-  const crossDuplicate = other.findIndex(entry => normalizeMemoryKey(entry.text) === key)
-  if (crossDuplicate !== -1) {
-    return {
-      context: `[内置记忆钩子] 已有等价记忆（${scopeLabel(otherScope)} #${crossDuplicate + 1}），未重复写入`,
-    }
-  }
-
-  await addMemory(cwd, check.text, { scope })
-  const index = target.length + 1
   return {
-    context: `[内置记忆钩子] 已写入${scopeLabel(scope)}记忆 #${index}：${check.text}`,
-    write: { scope, index, chars: check.text.length },
+    context: `[内置记忆钩子] 已写入${scopeLabel(result.scope)}记忆 #${result.index}：${result.text}`,
+    write: { scope: result.scope, index: result.index, chars: result.text.length },
   }
 }
 

@@ -66,3 +66,44 @@ export function isArtifactWriteTool(name) {
 export function isParallelReadTool(name, toolDef = null) {
   return toolPolicyFor(name, toolDef).parallelRead
 }
+
+const DESTRUCTIVE_BUILTIN_NAMES = new Set(['PortKill', 'VersionRollback'])
+const APPROVAL_MODES = new Set(['auto', 'ask', 'never'])
+const RESUME_POLICIES = new Set(['reuse', 'manual', 'readonly_safe_retry'])
+
+// 工具语义元数据归一化：供注册表定义、权限提示与外部消费方查询，不下发到模型 API 线表。
+// 外部 MCP 自报的 hint 只用于加强提示或收紧判定，绝不凭 hint 放宽只读、幂等或恢复语义。
+export function toolMetadataFor(name, toolDef: any = null) {
+  const key = String(name ?? toolDef?.name ?? '')
+  const isMcp = key.startsWith('mcp__')
+  const policy = toolPolicyFor(key, toolDef)
+  const ann = toolDef?.annotations && typeof toolDef.annotations === 'object' ? toolDef.annotations : {}
+  const readOnly = toolDef?.readOnly === true
+  const parallelSafe = policy.parallelRead === true
+  const timeoutRaw = Number(toolDef?.timeoutMs)
+
+  const destructive = typeof toolDef?.destructive === 'boolean'
+    ? toolDef.destructive
+    : isMcp
+      ? ann.destructiveHint === true // 自报 false 只作参考，不据此把写工具标成“非破坏可忽略”
+      : DESTRUCTIVE_BUILTIN_NAMES.has(key)
+
+  const idempotent = typeof toolDef?.idempotent === 'boolean'
+    ? toolDef.idempotent
+    : readOnly && (!isMcp || ann.idempotentHint !== false) // 写工具绝不因自报 idempotentHint:true 变成幂等
+
+  return {
+    readOnly,
+    destructive,
+    idempotent,
+    openWorld: typeof toolDef?.openWorld === 'boolean' ? toolDef.openWorld : Boolean(policy.externalContent || ann.openWorldHint === true),
+    approval: APPROVAL_MODES.has(toolDef?.approval) ? toolDef.approval : readOnly ? 'auto' : 'ask',
+    timeoutMs: Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : null,
+    parallelSafe, // 与实际批调度器 isParallelReadTool 完全一致（例如 TodoWrite readOnly 但 parallelSafe=false）
+    // 声明性分类元数据：会话恢复仍遵循“未完成不自动重放”底线，本字段不触发隐式副作用重放。
+    resumePolicy: RESUME_POLICIES.has(toolDef?.resumePolicy)
+      ? toolDef.resumePolicy
+      : readOnly && parallelSafe ? 'readonly_safe_retry' : 'manual',
+    deferLoading: toolDef?.deferLoading === true || isMcp,
+  }
+}

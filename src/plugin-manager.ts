@@ -3,6 +3,7 @@ import path from 'node:path'
 import { geiniPath } from './config.ts'
 import { copyFolder } from './folder-import.ts'
 import { parsePluginManifest } from './plugins.ts'
+import { commitDirectorySwap, recoverDirectorySwaps } from './directory-swap.ts'
 import {
   derivePluginName,
   exists,
@@ -106,18 +107,14 @@ async function stagePlugin(source, stage, { cwd, root, fetchImpl }) {
   }
 }
 
-async function swapInto(stagedDir, target) {
-  const existed = await exists(target)
-  const backup = `${target}.old-${process.pid}-${Date.now().toString(36)}`
-  if (existed) await rename(target, backup)
-  try {
-    await rename(stagedDir, target)
-  } catch (error) {
-    if (existed) await rename(backup, target).catch(() => {})
-    throw new Error(`写入插件目录失败：${error.message}`)
-  }
-  // 备份删不掉不影响安装结果，留着也只是多占一块磁盘。
-  if (existed) await removeEntry(backup).catch(() => {})
+async function swapInto(stagedDir, target, { overwrite = true, lockOptions, renameImpl }: any = {}) {
+  return commitDirectorySwap({
+    incoming: stagedDir,
+    dest: target,
+    overwrite,
+    overwriteError: new Error(`目标插件目录已存在：${target}\n如需覆盖请加 --force（或用 geini plugin update）。`),
+    ...(renameImpl ? { renameImpl } : {}),
+  }, { lockOptions })
 }
 
 function buildPlan(staged, target, previous) {
@@ -142,6 +139,8 @@ export async function installPlugin(source, {
   onPlan,
   approve,
   dryRun = false,
+  renameImpl,
+  lockOptions,
 }: any = {}) {
   return withStage(root, async stage => {
     const staged = await stagePlugin(source, stage, { cwd, root, fetchImpl })
@@ -163,7 +162,10 @@ export async function installPlugin(source, {
       installedAt: new Date().toISOString(),
       version: staged.version,
     })
-    await swapInto(staged.pluginRoot, target)
+    await recoverDirectorySwaps(root).catch(() => {
+      // 其它插件的残留备份清理失败不阻断当前安装；本目标在 swap 锁内还会再做一次定向恢复。
+    })
+    await swapInto(staged.pluginRoot, target, { overwrite: force, renameImpl, lockOptions })
     return plan
   })
 }
@@ -175,6 +177,8 @@ export async function updatePlugin(name, {
   onPlan,
   approve,
   dryRun = false,
+  renameImpl,
+  lockOptions,
 }: any = {}) {
   if (!isPluginName(name)) throw new Error(`插件名不合法：${name}`)
   const target = path.join(root, name)
@@ -202,7 +206,7 @@ export async function updatePlugin(name, {
       installedAt: new Date().toISOString(),
       version: staged.version,
     })
-    await swapInto(staged.pluginRoot, target)
+    await swapInto(staged.pluginRoot, target, { overwrite: true, renameImpl, lockOptions })
     return plan
   })
 }

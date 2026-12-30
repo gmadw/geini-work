@@ -6,6 +6,7 @@ import { sseMessages } from './sse.ts'
 import { assertModeForHost } from './permissions.ts'
 import { findRunner } from './acp-runners.ts'
 import { runAcpRunner } from './acp-stdio-client.ts'
+import { createAcpHostBridge, resolveHttpAcpToken } from './acp-host-bridge.ts'
 
 const MAX_BODY_BYTES = 1_000_000
 const MAX_CONCURRENT_RUNS = 4
@@ -485,33 +486,51 @@ export function createAcpTool({ runners = [], runAcp = runAcpRunner }: any = {})
     name: 'AcpCall',
     description:
       'Call another ACP agent and get its answer back. The remote agent runs independently with its own context and tools. ' +
+      'Local runner permission prompts and fs read/write requests go through geini host permission checks and workspace boundaries (writes confined to workspaceRoot); runner cwd stays inside allowed roots. ' +
       'Long answers are saved to the session artifact directory; the tool returns the path and a short excerpt instead of the full text. ' +
       runnerLine,
     input_schema: {
       type: 'object',
       properties: {
         agent: { type: 'string', description: 'Name of a configured local ACP runner (stdio)' },
-        url: { type: 'string', description: 'Base URL of an HTTP ACP agent, e.g. http://127.0.0.1:8765' },
+        url: { type: 'string', description: 'Base URL of an HTTP ACP agent, e.g. http://127.0.0.1:8765 (auth token comes from host config acpHttpUrl/acpHttpToken, never tool args)' },
         input: { type: 'string', description: 'Prompt sent to the remote agent' },
-        token: { type: 'string', description: 'Optional bearer token (HTTP only)' },
-        cwd: { type: 'string', description: 'Working directory for the local runner session' },
+        cwd: { type: 'string', description: 'Working directory for the local runner session (defaults to session cwd; must stay inside allowed roots unless user approves expansion)' },
         timeout: { type: 'number', description: 'Timeout in milliseconds (default 300000 for HTTP, 600000 for runners)' },
       },
       required: ['input'],
     },
-    run: async (input, ctx = {}) => {
+    run: async (input, ctx: any = {}) => {
+      if (input?.token !== undefined) {
+        throw new Error('AcpCall 已移除 token 入参（避免凭证随模型工具参数写进会话日志）；请在宿主配置文件中设置 acpHttpUrl 与 acpHttpToken/acpHttpTokenEnv（仅对同源 URL 发送）。')
+      }
       if (input.agent) {
         const runner = findRunner(runners, input.agent)
+        // 在拉起外部进程之前完成 cwd 边界校验（越界且未获本次用户批准时不会 spawn runner），并构造宿主权限/文件桥。
+        const bridge = await createAcpHostBridge(ctx, {
+          runnerName: runner.name,
+          cwd: ctx?.cwd || input.cwd || runner.cwd || process.cwd(),
+          requestedCwd: input.cwd ?? runner.cwd ?? undefined,
+          readOnly: ctx?.workspaceBoundary?.readOnly === true,
+        })
         const result = await runAcp(runner, input.input, {
-          cwd: input.cwd,
+          cwd: bridge.sessionCwd,
           timeoutMs: input.timeout,
+          allowedRoots: bridge.allowedRoots,
+          readOnly: bridge.readOnly,
+          onPermission: bridge.onPermission,
+          fsBridge: bridge.fsBridge,
+          signal: ctx?.signal,
+        }).catch(error => {
+          if (ctx?.signal?.aborted) throw new Error(`AcpCall 已中断：${error.message}`)
+          throw error
         })
         return formatAcpAnswer(runner.name, result.text, ctx)
       }
       if (!input.url) throw new Error('AcpCall 需要 agent（本机 runner）或 url（HTTP agent）之一')
       const client = new AcpClient({
         url: input.url,
-        token: input.token,
+        token: resolveHttpAcpToken(ctx?.config, input.url),
         timeout: input.timeout ?? 300_000,
       })
       const result = await client.run(input.input)

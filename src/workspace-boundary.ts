@@ -62,7 +62,7 @@ function safeReal(target) {
 
 // resolveInside 对尚不存在的新建文件退化为字面比较；向上找最近存在的祖先目录补做 realpath，
 // 防止借 workspace 内的符号链接子目录把新文件写到 workspaceRoot 外。
-async function assertWritableTarget(root, full) {
+export async function assertWritableTarget(root, full) {
   await resolveInside(root, full)
   const realRoot = safeReal(root) ?? path.resolve(root)
   let cursor = full

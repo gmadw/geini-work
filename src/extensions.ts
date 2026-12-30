@@ -135,7 +135,8 @@ export class ExtensionRegistry {
         continue
       }
       for (const entry of entries) {
-        if (!entry.isDirectory() || next.has(entry.name)) continue
+        // 跳过点开头的隐藏目录：安装覆盖中的 .incoming-*/.prev-* 目录不能被误识别成可启用技能。
+        if (!entry.isDirectory() || entry.name.startsWith('.') || next.has(entry.name)) continue
         const file = path.join(dir, entry.name, SKILL_FILE)
         try {
           await access(file)

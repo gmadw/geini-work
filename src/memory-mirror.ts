@@ -3,7 +3,7 @@
 // CLI 在 scripts/memory-mirror.ts；内置 cron 任务 memory-mirror 也调用这里。
 
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { geiniPath, sessionsDir } from './config.ts'
@@ -92,17 +92,8 @@ async function readGraph(file) {
 }
 
 async function writeAtomic(file, content) {
-  await mkdir(path.dirname(file), { recursive: true })
-  const temp = `${file}.${process.pid}.${Date.now()}.tmp`
-  try {
-    await writeFile(temp, content, 'utf8')
-    await rename(temp, file)
-  } catch (error) {
-    await unlink(temp).catch(() => {
-      // 清理临时文件失败不能掩盖真正导致写入失败的原始错误。
-    })
-    throw error
-  }
+  const { writeAtomicFile } = await import('./atomic-write.ts')
+  await writeAtomicFile(file, content)
 }
 
 async function resolveSessionFile(wanted, { project, baseDir }) {
@@ -127,7 +118,9 @@ export async function mirrorMemory({
   sessions = false,
   maxObs = 40,
   maxSessions = 10,
-  keepExisting = false,
+  // 默认保留已有图谱（keepExisting）：memory.md 镜像与 MCP memory 工具并发写同一 JSONL 时，
+  // 只有显式传 keepExisting:false（CLI --replace）才做全量替换，防止定时镜像抹掉 MCP 客户端刚写入的实体。
+  keepExisting = true,
   lockOptions,
 }: any = {}) {
   const scope = String(memory || 'all').toLowerCase()
@@ -193,6 +186,7 @@ export async function mirrorMemory({
   // --keep-existing 必须在锁内重新读最新图谱再合并，否则先读旧快照再整份写回会抹掉锁等待期间提交的写入。
   const graph = await withFileLock(`${outPath}.lock`, async () => {
     if (!keepExisting) {
+      notes.unshift('显式替换（keepExisting=false）：整份覆盖目标图谱')
       await writeAtomic(outPath, serializeGraphState(incoming))
       return incoming
     }

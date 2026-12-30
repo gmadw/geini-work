@@ -15,7 +15,8 @@ import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from '.
 import { WEB_TOOLS } from './web-tools.ts'
 import { DB_TOOLS } from './db-tools.ts'
 import { DATA_TOOLS } from './data-tools.ts'
-import { prepareToolInput } from '../core/tool-schema.ts'
+import { prepareToolInput, resolveSchemaMode } from '../core/tool-schema.ts'
+import { isToolResultEnvelope } from '../core/tool-result.ts'
 import { formatUnknownToolError, indexToolForm } from '../core/tool-aci.ts'
 import { ACI_TOOLS } from './aci-tools.ts'
 import { createMemoryTool } from './memory-tool.ts'
@@ -715,9 +716,30 @@ export async function executeTool(name, input, ctx) {
     const all = (ctx?.registry?.list?.() ?? TOOLS).map(entry => entry.name)
     throw new Error(formatUnknownToolError(name, all))
   }
-  const prepared = prepareToolInput(tool, input ?? {}, { coerce: ctx?.config?.inputCoercion !== false })
-  if (ctx?.config?.toolSchemaPrecheck !== false && !prepared.ok) throw new Error(prepared.message)
-  const result = await tool.run(prepared.input, ctx)
+  let effectiveInput = input ?? {}
+  if (ctx?.skipPrecheckAlreadyDone !== true) {
+    const prepared = prepareToolInput(tool, effectiveInput, { coerce: ctx?.config?.inputCoercion !== false })
+    if (ctx?.config?.toolSchemaPrecheck !== false && !prepared.ok) {
+      if (resolveSchemaMode(tool, ctx?.config) === 'warn') {
+        // warn 回退：不阻断执行，但必须留审计账本，不能悄悄吞掉 schema 与实现的偏差。
+        try {
+          await ctx?.logLedger?.('schema_precheck_warn', {
+            name: tool.name,
+            mode: 'warn',
+            totalErrors: prepared.totalErrors,
+            fields: prepared.errors.map(err => err.field),
+          })
+        } catch { /* 审计落盘失败不阻断工具本身 */ }
+      } else {
+        throw new Error(prepared.message)
+      }
+    }
+    effectiveInput = prepared.input
+  }
+  const result = await tool.run(effectiveInput, ctx)
   if (isMediaToolResult(result)) return result
+  if (isToolResultEnvelope(result)) {
+    return ctx?.rawToolEnvelope === true ? result : result.content
+  }
   return typeof result === 'string' ? result : JSON.stringify(result)
 }

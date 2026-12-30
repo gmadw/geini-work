@@ -24,7 +24,7 @@ export function parseMirrorArgs(argv) {
     sessions: false,
     maxObs: 40,
     maxSessions: 10,
-    keepExisting: false,
+    keepExisting: true,
     help: false,
   }
   for (let i = 0; i < argv.length; i += 1) {
@@ -45,6 +45,7 @@ export function parseMirrorArgs(argv) {
       case '--max-obs': options.maxObs = Number(next()); break
       case '--max-sessions': options.maxSessions = Number(next()); break
       case '--keep-existing': options.keepExisting = true; break
+      case '--replace': options.keepExisting = false; break
       case '--help': case '-h': options.help = true; break
       default: throw new Error(`未知参数 ${arg}（用 --help 查看用法）`)
     }
@@ -69,7 +70,8 @@ const helpText = () => `用法：
 限制：
   --max-obs <n>                  每个 entity 最多保留多少条 observation，默认 40
   --max-sessions <n>             --sessions 时最多导出几个会话，默认 10
-  --keep-existing                保留 --out 里已有的 entity / relation（与 MCP memory 共用文件锁，在锁内读最新图谱合并）
+  --keep-existing                （默认行为）在共享文件锁内读取最新图谱后合并写入，不抹掉 MCP memory 等并发写入的实体
+  --replace                      显式整份替换目标文件内容（仅覆盖来源快照，会移除未包含在本次来源里的已有实体）
 
 定时任务：
   geini cron add --schedule "daily 03:00" --kind memory-mirror [--out <path>]

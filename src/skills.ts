@@ -199,7 +199,8 @@ export async function loadSkills({ cwd, extraDirs = [], agentsHome = AGENTS_HOME
       continue
     }
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue
+      // 忽略 .incoming-*/.prev-* 等覆盖过程的隐藏临时目录，避免安装中途把半成品目录暴露为技能。
+      if (!entry.isDirectory() || entry.name.startsWith('.')) continue
       const file = path.join(dir, entry.name, 'SKILL.md')
       let data
       try {

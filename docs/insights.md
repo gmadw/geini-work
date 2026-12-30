@@ -1,6 +1,6 @@
 # Insights（自动生成）
 
-> 由 `node scripts/insights-report.ts` 生成于 2026-12-30T11:12:43.711Z。
+> 由 `node scripts/insights-report.ts` 生成于 2026-12-30T12:09:06.648Z。
 > 只含计数、工具名、命令动词、相对路径与归一化错误签名；不含 prompt、助手原文、绝对路径与凭据。
 
 ## 样本
@@ -75,5 +75,8 @@
 | `support_check` | `round, action, retry, depth, checked, supported, coverage, unsupported(≤8), sufficient` | 完成闸门通过后的支撑核验 |
 | `digest_followup` | `requested, mapped, skipped` | Digest 按 unresolved.needs 补读未映射分块 |
 | `working_memory_probe` | `provider, model, toolCalling, windowTier, tier, supportVerifier, actionSet, cached` | auto 模式本地端点工具能力探测 |
+| `acp_permission` | `action, name, runner, kind, source, digest, reason, command` | ACP 权限桥每次裁决（read-only / builtin-guard / workspace-boundary / 交互授权 / 无人值守白名单 / user-cwd-scope） |
+| `schema_precheck_warn` | `name, mode, totalErrors, fields（Agent 主链另带 round）` | `schemaMode: "warn"` 预检未通过但放行工具执行时（每次调用只记一条） |
+| `tool_result`（分段与结构化旁路字段） | `wallDurationMs, execDurationMs, approvalWaitMs, hookDurationMs`（兼容字段 `durationMs`、`approvalMs`；可选 `structuredContent`） | 工具结果记录：四段互不重叠耗时供 why/Markdown/Web 瀑布展示；`structuredContent` 仅成功且脱敏时附带 |
 
 复现：`node scripts/insights-report.ts --out docs/insights.md`

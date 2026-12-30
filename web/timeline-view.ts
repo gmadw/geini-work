@@ -1,5 +1,5 @@
 
-import { inputTotalOf } from '../core/ledger.ts'
+import { formatToolTimingSegments, inputTotalOf } from '../core/ledger.ts'
 import { translateWebText } from './i18n.ts'
 import { CURRENCY_SIGNS, DEFAULT_CURRENCY } from './format.ts'
 
@@ -117,7 +117,7 @@ function toolBlock(item) {
     el(
       'span',
       'tool-meta',
-      result ? `${ok ? 'ok' : '失败'} · ${bytes(result.bytes)} · ${duration(result.durationMs)}` : '没有结果（任务中断）',
+      result ? `${ok ? 'ok' : '失败'} · ${bytes(result.bytes)} · ${formatToolTimingSegments(result, duration) ?? duration(result.durationMs)}` : '没有结果（任务中断）',
     ),
   )
   details.append(summary)

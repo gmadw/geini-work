@@ -56,6 +56,27 @@ export function createQuestionTool() {
       },
       required: ['question', 'options'],
     },
+    // 预检只守硬类型与根必填：选项条数（2–4 项）、label 非空/长度、恰好一个推荐、去重等领域规则交给
+    // normalizeQuestion 返回带“怎么改”的领域错误（如 option_count 提示 2–4 项），不被通用 minItems 文案短路。
+    inputPrecheckSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string' },
+        header: { type: 'string' },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              description: { type: 'string' },
+              recommended: { type: 'boolean' },
+            },
+          },
+        },
+      },
+      required: ['question', 'options'],
+    },
     async run(input, ctx) {
       const check: any = normalizeQuestion(input ?? {})
       if (!check.ok) throw new Error(`提问被拒绝（${check.reason}）：${check.hint}`)

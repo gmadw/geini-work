@@ -25,7 +25,7 @@ function historyLine(entry, index) {
 }
 
 export async function runMemoryCommand(opts, write: any = chunk => process.stdout.write(chunk)) {
-  const { addMemory, compactMemory, loadGlobalMemory, loadProjectMemory, memoryHistory, removeMemory, searchMemory } = await import('./memory.ts')
+  const { compactMemory, loadGlobalMemory, loadProjectMemory, memoryHistory, searchMemory } = await import('./memory.ts')
   const cwd = opts.cwd ? opts.cwd : process.cwd()
   const action = opts._[1] ?? 'list'
   const globalOnly = opts.global === true
@@ -79,21 +79,29 @@ export async function runMemoryCommand(opts, write: any = chunk => process.stdou
   if (action === 'add') {
     const text = opts._.slice(2).join(' ') || opts.prompt
     if (!text) throw new Error('memory add needs text')
-    const { validateMemoryText } = await import('../core/insights/guards.ts')
-    const check = validateMemoryText(text)
-    if (!check.ok) throw new Error(`记忆写入被拒绝（${check.reason}）：${check.hint}`)
+    const { commitMemoryAdd } = await import('./memory-write.ts')
     const scope = globalOnly ? 'global' : 'project'
-    const before = await loadScope(scope, true)
-    await addMemory(cwd, check.text, { scope })
-    write(`Added ${scope} memory #${before.length + 1}\n`)
+    // CLI 沿用原有语义（只校验文本格式并追加，不查墓碑/不写 evidence），但落盘放进跨进程事务防丢写。
+    const result = await commitMemoryAdd(cwd, text, {
+      scope,
+      checkForgotten: false,
+      checkDuplicate: false,
+      recordEvidenceOnAdd: false,
+    })
+    write(`Added ${result.scope} memory #${result.index}\n`)
     return 0
   }
 
   if (action === 'remove') {
     const index = opts._[2]
     if (!index) throw new Error('memory remove needs an index')
-    // 用户显式删除按原始文件行号算（--history 里看到的序号要对得上），物理删行并写遗忘墓碑。
-    const removed = await removeMemory(cwd, index, { scope: globalOnly ? 'global' : 'project' })
+    // 用户显式删除按原始文件行号算（--history 里看到的序号要对得上），锁内校验序号再删行。
+    const { commitMemoryRemove } = await import('./memory-write.ts')
+    const { removed } = await commitMemoryRemove(cwd, index, {
+      scope: globalOnly ? 'global' : 'project',
+      writeTombstone: false,
+      friendlyIndexError: false,
+    })
     write(`Removed: ${removed.text}\n`)
     return 0
   }

@@ -8,6 +8,16 @@ export const LEDGER_VERSION = 1
 // v1 内只做加法：下面这些字段是后补的，老会话里没有，读取方必须容忍缺失而不是报错。
 export const LEDGER_FEATURES = ['endReason', 'blockedBy', 'lessons', 'memoryRanked']
 
+// 工具耗时四段瀑布：只在事件带 wallDurationMs 时返回文本，旧账本返回 null 由调用方回退原单值格式。
+export function formatToolTimingSegments(result, fmt = (v: number) => `${Math.round(Number(v) || 0)}ms`) {
+  if (!result || !Number.isFinite(Number(result.wallDurationMs))) return null
+  const wall = Math.max(0, Number(result.wallDurationMs) || 0)
+  const exec = Math.max(0, Number(result.execDurationMs) || 0)
+  const wait = Math.max(0, Number(result.approvalWaitMs) || 0)
+  const hook = Math.max(0, Number(result.hookDurationMs) || 0)
+  return `总 ${fmt(wall)}（执行 ${fmt(exec)} · 权限 ${fmt(wait)} · 钩子 ${fmt(hook)}）`
+}
+
 const round6 = value => Math.round(value * 1e6) / 1e6
 
 export function preview(text, max = 160) {
@@ -437,8 +447,8 @@ export function groupTurns(entries = []) {
       current.compactions.push(entry)
     } else if (entry.event === 'subagent_end') {
       current.subagents.push(entry)
-    } else if (entry.event === 'guard_verdict') {
-      // 守卫命中：动作、原因、命令都要能回放。单独成桶，别混进 subagents/compactions。
+    } else if (entry.event === 'guard_verdict' || entry.event === 'acp_permission') {
+      // 守卫命中与外部 ACP runner 权限决定：动作、原因、命令摘要都要能在 geini why 回放。
       current.guards.push(entry)
     } else if (entry.event === 'turn_end') {
       current.end = entry

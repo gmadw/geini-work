@@ -1,5 +1,6 @@
 
 import { getLanguage } from '/core/i18n.ts'
+import { formatToolTimingSegments } from '/core/ledger.ts'
 import { initWebI18n, translateWebText } from './i18n.ts'
 import { bytes, chip, count, duration, el, money, renderTurns, short, usageText } from './timeline-view.ts'
 
@@ -126,7 +127,7 @@ function frameRows(turn) {
       if (item.result) {
         push(
           'tool_result',
-          `${item.call?.name} ${item.result.ok === false ? 'error' : 'ok'} · ${bytes(item.result.bytes)} · ${duration(item.result.durationMs)}`,
+          `${item.call?.name} ${item.result.ok === false ? 'error' : 'ok'} · ${bytes(item.result.bytes)} · ${formatToolTimingSegments(item.result, duration) ?? duration(item.result.durationMs)}`,
           item.result,
           item.result.ok === false ? 'err' : '',
         )

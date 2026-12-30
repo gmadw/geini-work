@@ -14,7 +14,6 @@ function normalizeCandidate(raw) {
   const evidence = raw.evidence && typeof raw.evidence === 'object' ? raw.evidence : {}
   return {
     id: raw.id,
-    // memory 镜像候选不是蒸馏出来的经验：它代表一条已经在热层的记忆，冲突时用来被人裁决掉。
     kind: raw.kind === 'memory' ? 'memory' : 'lesson',
     rule: typeof raw.rule === 'string' ? raw.rule : '',
     metric: typeof raw.metric === 'string' ? raw.metric : '',
@@ -28,6 +27,8 @@ function normalizeCandidate(raw) {
     },
     confidence: Number(raw.confidence) || 0,
     status: raw.status === 'accepted' || raw.status === 'rejected' ? raw.status : 'pending',
+    // 乐观锁版本号：新建为 1，内容/状态每次真实变化 +1；旧文件无该字段按 1 处理。
+    revision: Number.isInteger(Number(raw.revision)) && Number(raw.revision) > 0 ? Number(raw.revision) : 1,
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : '',
     decidedAt: typeof raw.decidedAt === 'string' ? raw.decidedAt : null,
     note: typeof raw.note === 'string' ? raw.note : '',
@@ -119,6 +120,7 @@ export function enqueueMemoryMirrors(state, entries, { now = 0 }: any = {}) {
       evidence: { occurrences: 0, sessionCount: 0, sessions: [], days: [], firstTs: '', lastTs: '' },
       confidence: 0,
       status: 'pending',
+      revision: 1,
       createdAt: stamp,
       decidedAt: null,
       note: '',
@@ -150,7 +152,8 @@ export function mergeCandidates(state, lessons, { now = 0 }: any = {}) {
   const next = {
     version: CANDIDATES_VERSION,
     updatedAt: state?.updatedAt ?? '',
-    candidates: [...(state?.candidates ?? [])],
+    // 不可变更新：不原地改旧状态里的候选对象，保证旧快照的 revision 不会随新状态变化而漂移。
+    candidates: (state?.candidates ?? []).map(item => ({ ...item, evidence: { ...item.evidence } })),
     rejected: [...(state?.rejected ?? [])],
   }
   const stamp = now > 0 ? new Date(now).toISOString() : ''
@@ -163,7 +166,8 @@ export function mergeCandidates(state, lessons, { now = 0 }: any = {}) {
       suppressed += 1
       continue
     }
-    const existing = next.candidates.find(item => item.id === lesson.id)
+    const index = next.candidates.findIndex(item => item.id === lesson.id)
+    const existing = index >= 0 ? next.candidates[index] : null
     const evidence = {
       occurrences: lesson.evidence.occurrences,
       sessionCount: lesson.evidence.sessionCount,
@@ -181,6 +185,7 @@ export function mergeCandidates(state, lessons, { now = 0 }: any = {}) {
         evidence,
         confidence: lesson.confidence,
         status: 'pending',
+        revision: 1,
         createdAt: stamp,
         decidedAt: null,
         note: '',
@@ -193,10 +198,14 @@ export function mergeCandidates(state, lessons, { now = 0 }: any = {}) {
     if (existing.rule === lesson.rule && existing.confidence === lesson.confidence && sameEvidence(existing.evidence, evidence)) {
       continue
     }
-    existing.rule = lesson.rule
-    existing.metric = lesson.metric
-    existing.evidence = evidence
-    existing.confidence = lesson.confidence
+    next.candidates[index] = {
+      ...existing,
+      rule: lesson.rule,
+      metric: lesson.metric,
+      evidence,
+      confidence: lesson.confidence,
+      revision: (Number.isInteger(existing.revision) ? existing.revision : 1) + 1,
+    }
     updated += 1
   }
 
@@ -208,15 +217,17 @@ export function decideCandidate(state, id, decision, { now = 0, note = '' }: any
   const next = {
     version: CANDIDATES_VERSION,
     updatedAt: state?.updatedAt ?? '',
-    candidates: [...(state?.candidates ?? [])],
+    candidates: (state?.candidates ?? []).map(item => ({ ...item, evidence: { ...item.evidence } })),
     rejected: [...(state?.rejected ?? [])],
   }
-  const candidate = next.candidates.find(item => item.id === id)
-  if (!candidate) {
+  const index = next.candidates.findIndex(item => item.id === id)
+  if (index < 0) {
     throw new Error(`候选 "${id}" 不存在：先运行 geini memory review 看当前待审清单`)
   }
+  const candidate = next.candidates[index]
   const stamp = now > 0 ? new Date(now).toISOString() : ''
   next.updatedAt = stamp
+  candidate.revision = (Number.isInteger(candidate.revision) ? candidate.revision : 1) + 1
 
   if (decision === 'accept') {
     candidate.status = 'accepted'

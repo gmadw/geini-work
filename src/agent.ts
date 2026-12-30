@@ -1,5 +1,7 @@
 // AI生成
-import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.ts'; import { prepareToolInput } from '../core/tool-schema.ts'; import { buildMissingToolMessage } from '../core/tool-aci.ts'; import { finishSelfCorrectionTurn } from './self-correction.ts'
+import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.ts'; import { prepareToolInput, resolveSchemaMode } from '../core/tool-schema.ts'; import { buildMissingToolMessage } from '../core/tool-aci.ts'; import { finishSelfCorrectionTurn } from './self-correction.ts'
+import { isToolResultEnvelope, sanitizeStructuredContent } from '../core/tool-result.ts'
+import { withToolContextFlags } from './tool-context-proxy.ts'
 import { authorize, PermissionError, assertModeForHost, parseUnattendedGrant } from './permissions.ts'
 import { buildSystemPromptParts, buildStableSystemParts, buildRuntimeContextParts } from './system-prompt.ts'
 import { createClient, isContextOverflowError } from './llm.ts'
@@ -126,7 +128,7 @@ const DEFAULT_SUBAGENT_MAX_PARALLEL = 4
 // 子代理运行记录（状态视图）上限：运行中的不丢，已结束的按时间淘汰。
 const MAX_SUBAGENT_RUNS = 50
 // 子代理不能再派发/管理子代理，也不能借验证/消化工具绕开不可递归约束。
-const SUBAGENT_EXCLUDED_TOOLS = new Set(['Task', 'TaskManage', 'Verify', 'Digest', 'Goal'])
+const SUBAGENT_EXCLUDED_TOOLS = new Set(['Task', 'TaskManage', 'Verify', 'Digest', 'Goal', 'AcpCall'])
 // 连续的无副作用只读工具可以并行：并行读多个文件/搜索不该串行等。
 const MAX_PARALLEL_READ_TOOLS = 4
 // 子代理的系统提示补丁：它只知道自己的任务，不知道主对话，也不该向用户提问。
@@ -315,6 +317,7 @@ export class Agent {
   declare runtimeParts: any
   declare contextMessage: any
   declare autoApprove: any
+  declare structuredToolResults: Map<string, any>
   declare aborted: any
   declare turn: any
   declare turnActive: any
@@ -443,8 +446,15 @@ export class Agent {
       else signal.addEventListener('abort', () => this.controller.abort(), { once: true })
     }
     this.contextRefresh = Promise.resolve()
+    const self = this
     this.ctx = {
       cwd, subDirs: canonicalSubDirs(cwd, subDirs ?? []), subDirsAuto: subDirs === null,
+      // 供 ACP 桥等宿主协作能力实时读取会话工作区边界、权限模式与无人值守授权，不取构造时的过期快照。
+      get mode() { return self.mode },
+      get workspaceBoundary() { return self.workspaceBoundary },
+      get unattended() { return self.unattended },
+      get unattendedGrant() { return self.unattendedGrant },
+      requestPermission: opts => this.requestPermission(opts),
       // MCP 等支持取消的工具拿它响应 agent.abort()；传给子代理时由其自身 signal 接管。
       signal: this.signal,
       // 工具执行时要知道"这次运行有没有沙箱、要不要包进去"；两者是同一份事实。
@@ -497,6 +507,8 @@ export class Agent {
     this.runtimeParts = []
     this.contextMessage = null
     this.autoApprove = new Set()
+    // 有界 LRU：保存最近 64 次工具的完整结构化结果，供 SDK / Route / 宿主按 tool_use id 读取，不占模型上下文。
+    this.structuredToolResults = new Map()
     this.aborted = false
     this.turn = 0
     // 插话只在真正跑着一轮时有效：轮次之间由宿主负责排队，避免静默塞进下一轮。
@@ -1515,14 +1527,14 @@ export class Agent {
     return true
   }
 
-  async requestPermission({ toolName, input, question }) {
+  async requestPermission({ toolName, input, question, allowAlways = true }: any) {
     const key = toolName
-    if (this.autoApprove.has(key)) return 'y'
+    if (allowAlways && this.autoApprove.has(key)) return 'y'
     if (this.signal.aborted) return 'n'
     const answer = await new Promise((resolve, reject) => {
       const onAbort = () => resolve('n')
       this.signal.addEventListener('abort', onAbort, { once: true })
-      Promise.resolve(this.ask(question)).then(
+      Promise.resolve(typeof this.ask === 'function' ? this.ask(question) : 'n').then(
         value => {
           this.signal.removeEventListener('abort', onAbort)
           resolve(value)
@@ -1533,10 +1545,16 @@ export class Agent {
         },
       )
     })
-    if (String(answer).trim().toLowerCase().startsWith('a')) {
+    if (allowAlways && String(answer).trim().toLowerCase().startsWith('a')) {
       this.autoApprove.add(key)
     }
     return answer
+  }
+
+  // 读取某次工具调用的结构化旁路结果（已在写入时完成凭据脱敏与 32KB 封顶）。
+  getToolStructuredResult(toolUseId) {
+    const hit = this.structuredToolResults?.get?.(toolUseId)
+    return hit ? { ...hit } : null
   }
 
   // 向用户提问统一收口：中断、无宿主、每轮上限都在这里判定，宿主只负责把面板画出来。
@@ -3166,8 +3184,23 @@ export class Agent {
     let bashExitCode = null
     let compressibleResult = true
     let secretRedacted = false
+    let hasStructuredContent = false
+    let structuredContent: any
+    let precheckDoneInAgent = false
     const startedAt = Date.now()
     let execStartedAt = 0
+    let execFinishedAt = 0
+    let approvalWaitMs = 0
+    let hookDurationMs = 0
+    // 四段计时互不重叠：ask 只包权限提问、hook 只包钩子（钩子/守卫内部不会回调 requestPermission）。
+    const timeAsk = async (fn: () => Promise<any>) => {
+      const start = Date.now()
+      try { return await fn() } finally { approvalWaitMs += Date.now() - start }
+    }
+    const timeHook = async (fn: () => Promise<any>) => {
+      const start = Date.now()
+      try { return await fn() } finally { hookDurationMs += Date.now() - start }
+    }
     const round = this.round
     this.print(`\n\x1b[36m· ${name}${summarizeInput(name, input)}\x1b[0m`)
     await this.logLedger('tool_call', {
@@ -3206,12 +3239,24 @@ export class Agent {
           result = { type: 'tool_result', tool_use_id: id, content: `Error: ${this.missingToolMessage(name)}`, is_error: true }
           return result
         }
-        const prepared = prepareToolInput(this.toolByName(name), input ?? {}, { coerce: this.config.inputCoercion !== false })
+        const preTool = this.toolByName(name)
+        const prepared = prepareToolInput(preTool, input ?? {}, { coerce: this.config.inputCoercion !== false })
         input = prepared.input
+        precheckDoneInAgent = true
         if (this.config.toolSchemaPrecheck !== false && !prepared.ok) {
-          blockedBy = 'input_error'
-          result = { type: 'tool_result', tool_use_id: id, content: prepared.message, is_error: true }
-          return result
+          if (resolveSchemaMode(preTool, this.config) === 'warn') {
+            await this.logLedger('schema_precheck_warn', {
+              round: this.round,
+              name,
+              mode: 'warn',
+              totalErrors: prepared.totalErrors,
+              fields: prepared.errors.map(err => err.field),
+            })
+          } else {
+            blockedBy = 'input_error'
+            result = { type: 'tool_result', tool_use_id: id, content: prepared.message, is_error: true }
+            return result
+          }
         }
       }
       if (this.resumeCheckPending && this.toolByName(name)?.readOnly !== true) {
@@ -3274,11 +3319,11 @@ export class Agent {
       // 内置安全守卫先于外部钩子，且不受权限模式影响：危险命令没有"放行开关"。
       // deny 是终态——这里直接结束调用；下面 authorize 仍然收到同一条守卫结论，
       // 即使将来有人把这段提前返回挪走，"deny 不被高权限模式覆盖"也不会失效。
-      const guard: any = await runBuiltinHooks(
+      const guard: any = await timeHook(() => runBuiltinHooks(
         'PreToolUse',
         { event: 'PreToolUse', tool_name: name, tool_input: input ?? {}, cwd: this.cwd },
         { cwd: this.cwd, config: this.config },
-      )
+      ))
       this.throwIfAborted()
       // 守卫命中要能事后查：只记在 tool_result 文本里，`geini why` 看不出"是谁拦的、命中了哪条规则"。
       // 这里只记判定，不记人的回答——拒绝/放行的结果已经落在 tool_result 与 turn_end 里。
@@ -3298,13 +3343,13 @@ export class Agent {
         return result
       }
 
-      const pre: any = await this.fireHooks('PreToolUse', {
+      const pre: any = await timeHook(() => this.fireHooks('PreToolUse', {
         event: 'PreToolUse',
         tool_name: name,
         tool_input: input ?? {},
         cwd: this.cwd,
         session_id: this.session?.id,
-      })
+      }))
       this.throwIfAborted()
       if (pre.blocked) {
         blockedBy = 'hook'
@@ -3330,11 +3375,11 @@ export class Agent {
       const askReason = preDecision.reason
       let hookApproved = false
       if (needsAsk) {
-        const answer = await this.requestPermission({
+        const answer = await timeAsk(() => this.requestPermission({
           toolName: name,
           input,
           question: `${askReason} [y/N/a=always]`,
-        })
+        }))
         this.throwIfAborted()
         const normalized = String(answer ?? '').trim().toLowerCase()
         if (!['y', 'yes', 'a', 'always'].includes(normalized)) {
@@ -3360,7 +3405,7 @@ export class Agent {
           mode: this.mode,
           registry: this.registry,
           guard: guard.blocked ? { action: 'deny', reason: guard.reason } : undefined,
-          ask: args => (hookApproved ? Promise.resolve('y') : this.requestPermission(args)),
+          ask: args => (hookApproved ? Promise.resolve('y') : timeAsk(() => this.requestPermission(args))),
         })
         this.throwIfAborted()
         if (verdict !== true && (verdict as any)?.remember !== true) {
@@ -3389,17 +3434,35 @@ export class Agent {
           this.print(`\n\x1b[33m[tool_started 落盘失败：${error.message}]\x1b[0m`)
         }
         execStartedAt = Date.now()
-        // 联网放行只对这一次调用生效：换一份 ctx，别把 host 网络永久写到 agent 上（docker 与本地沙箱同步放开这一条）。
-        const toolCtx = networkWanted
-          ? { ...this.ctx, sandbox: { ...this.ctx.sandbox, network: 'host' }, execution: { ...this.ctx.execution, network: 'host' } }
-          : this.ctx
-        const output = await executeTool(name, input, toolCtx)
+        let output: any
+        try {
+          // 联网放行只对这一次调用生效：换一份 ctx，别把 host 网络永久写到 agent 上（docker 与本地沙箱同步放开这一条）。
+          // rawToolEnvelope 仅影响本次内部返回载体；skipPrecheckAlreadyDone 避免重复预检与重复 warn 审计。
+          const baseToolCtx = networkWanted
+            ? { ...this.ctx, sandbox: { ...this.ctx.sandbox, network: 'host' }, execution: { ...this.ctx.execution, network: 'host' } }
+            : this.ctx
+          // 不能用 {...this.ctx} 副本：TodoWrite 等工具原地写 ctx.todos 必须落回真实宿主上下文。
+          // 代理只覆盖本次执行的内部标记，其它读取与全部写入都直达真实 this.ctx。
+          output = await executeTool(name, input, withToolContextFlags(baseToolCtx, {
+            rawToolEnvelope: true,
+            skipPrecheckAlreadyDone: precheckDoneInAgent,
+          }))
+        } finally {
+          execFinishedAt = Date.now()
+        }
         if (name === 'Bash' && typeof output === 'string') bashExitCode = lastExitCode(output)
         await this.contextRefresh
         // Extensions 工具可能在本轮中间开启技能/MCP：下一轮工具调用前必须同步状态提示。
         await this.syncSystem()
         this.throwIfAborted()
-        result = { type: 'tool_result', tool_use_id: id, content: output }
+        if (isToolResultEnvelope(output)) {
+          structuredContent = output.structuredContent
+          hasStructuredContent = structuredContent !== undefined
+          result = { type: 'tool_result', tool_use_id: id, content: output.content }
+          if (output.isError === true) result.is_error = true
+        } else {
+          result = { type: 'tool_result', tool_use_id: id, content: output }
+        }
         if (isMediaToolResult(output)) {
           compressibleResult = false
           result.content = output.text
@@ -3414,7 +3477,7 @@ export class Agent {
           compressibleResult = false
           // 进程/子代理已经在后台跑着：登记在工具执行时已完成，本轮只拿到一行"别轮询"的说明。
           result.content = output.text
-        } else {
+        } else if (typeof result.content === 'string') {
           const archived = this.workingMemoryRuntime?.enabled ? null : await this.archiveToolResult(name, result.content)
           if (archived) result.content = archived
         }
@@ -3441,14 +3504,14 @@ export class Agent {
       }
 
       if (!this.signal.aborted) {
-        const post: any = await this.fireHooks('PostToolUse', {
+        const post: any = await timeHook(() => this.fireHooks('PostToolUse', {
           event: 'PostToolUse',
           tool_name: name,
           tool_input: input ?? {},
           tool_output: String(result.content ?? '').slice(0, 4000),
           tool_is_error: Boolean(result.is_error),
           cwd: this.cwd,
-        })
+        }))
         // post-execute 决定"结果长什么样"：钩子可以替换内容或阻断。改动落在 result 上，
         // 账本记的就是模型看到的那一份，不会出现"日志与事实两份"。
         result = applyPostDecision(result, {
@@ -3491,6 +3554,16 @@ export class Agent {
       this.noteToolOutcome({ name, input, ok, blockedBy, round })
       if (name === 'TodoWrite' && ok) await saveTodos(this.todosFile, this.ctx.todos ?? [])
       const finishedAt = Date.now()
+      const pureExecMs = execStartedAt > 0 ? Math.max(0, (execFinishedAt || finishedAt) - execStartedAt) : 0
+      const ledgerStructured = hasStructuredContent && ok
+        ? sanitizeStructuredContent(structuredContent, this.toolSecretValues)
+        : undefined
+      if (ledgerStructured !== undefined && id) {
+        this.structuredToolResults.set(id, { name, structuredContent: ledgerStructured })
+        while (this.structuredToolResults.size > 64) {
+          this.structuredToolResults.delete(this.structuredToolResults.keys().next().value)
+        }
+      }
       await this.logLedger('tool_result', {
         round,
         id,
@@ -3498,9 +3571,14 @@ export class Agent {
         ok,
         blockedBy,
         bytes: Buffer.byteLength(content, 'utf8'),
-        // 工具执行耗时只算跨过授权/前置检查之后的执行段；人工等待授权单独记 approvalMs，不混进工具耗时。
+        // durationMs/approvalMs 保持向后兼容；细分字段拆出纯执行、权限等待、钩子与整段墙钟。
         durationMs: execStartedAt > 0 ? finishedAt - execStartedAt : finishedAt - startedAt,
-        approvalMs: execStartedAt > 0 ? Math.max(0, execStartedAt - startedAt) : 0,
+        approvalMs: approvalWaitMs,
+        wallDurationMs: Math.max(0, finishedAt - startedAt),
+        execDurationMs: pureExecMs,
+        approvalWaitMs: Math.max(0, approvalWaitMs),
+        hookDurationMs: Math.max(0, hookDurationMs),
+        ...(ledgerStructured !== undefined ? { structuredContent: ledgerStructured } : {}),
         preview: preview(content, 300),
         error: result?.is_error ? preview(content, 600) : null,
         ...(secretRedacted ? { secretRedacted: true } : {}),
@@ -3508,7 +3586,7 @@ export class Agent {
       if (this.workingMemoryRuntime?.enabled) {
         await this.workingMemoryRuntime.onToolResult({ name, input, ok, content, round, exitCode: bashExitCode })
       }
-      this.events?.onToolEnd?.(id, result)
+      this.events?.onToolEnd?.(id, result, ledgerStructured !== undefined ? { structuredContent: ledgerStructured } : undefined)
     }
   }
 

@@ -213,6 +213,9 @@ export function renderInsightsMarkdown(report, { lessons = [], effects = [], can
         ['`support_check`', '`round, action, retry, depth, checked, supported, coverage, unsupported(≤8), sufficient`', '完成闸门通过后的支撑核验'],
         ['`digest_followup`', '`requested, mapped, skipped`', 'Digest 按 unresolved.needs 补读未映射分块'],
         ['`working_memory_probe`', '`provider, model, toolCalling, windowTier, tier, supportVerifier, actionSet, cached`', 'auto 模式本地端点工具能力探测'],
+        ['`acp_permission`', '`action, name, runner, kind, source, digest, reason, command`', 'ACP 权限桥每次裁决（read-only / builtin-guard / workspace-boundary / 交互授权 / 无人值守白名单 / user-cwd-scope）'],
+        ['`schema_precheck_warn`', '`name, mode, totalErrors, fields（Agent 主链另带 round）`', '`schemaMode: "warn"` 预检未通过但放行工具执行时（每次调用只记一条）'],
+        ['`tool_result`（分段与结构化旁路字段）', '`wallDurationMs, execDurationMs, approvalWaitMs, hookDurationMs`（兼容字段 `durationMs`、`approvalMs`；可选 `structuredContent`）', '工具结果记录：四段互不重叠耗时供 why/Markdown/Web 瀑布展示；`structuredContent` 仅成功且脱敏时附带'],
       ],
     ),
     '复现：`node scripts/insights-report.ts --out docs/insights.md`',
@@ -234,5 +237,6 @@ export function renderCandidateList(state) {
     lines.push(`     证据：${item.evidence.occurrences} 次 / ${item.evidence.sessionCount} 会话 · 置信 ${item.confidence}`)
   })
   lines.push('接受：geini memory review --accept <id>   拒绝：geini memory review --reject <id>')
+  lines.push('乐观锁（可选，防并发改判）：geini memory review --accept <id> --expect <id>:<revision>（revision 见 --json 输出的 candidates[].revision）')
   return `${lines.join('\n')}\n`
 }

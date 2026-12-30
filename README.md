@@ -528,7 +528,7 @@ Router 使用 `Route` 下发任务详单：
 - Web 右侧检视栏的「工作区」标签页按已注册工作区展示卡片：运行中/已完成/失败/已中断计数、每个任务的当前工具与进展、验证状态（已验证/未验证）、只读侦察与 worktree 徽标、合并状态与交接详情（变更说明/可借鉴做法/补丁路径），以及取消、重试（含重试未完成）、续做、worktree 合并（单任务「合并」与整批「合并全部」）和就地授权（允许/始终允许/拒绝）。界面支持中英文与明暗主题，实时通过 SSE `/api/assistant/runs/events` 推送（同时下发 `board` 快照与 `board_notice` 通知）。
 - Web 接口：GET `/api/assistant/runs?sessionId=...` 读取看板快照，POST `/api/assistant/runs`（`action` 为 `cancel` / `retry` / `continue` / `merge`）执行操作，权限确认复用 `/api/permission`。全部走既有 `/api/` 鉴权与 loopback/token 约束；非 loopback 宿主下高权限模式仍被入口闸门拒绝，Web 关闭时会 dispose 看板并把进行中运行落盘为 `interrupted`。
 - **写隔离默认关闭，合并显式发生**：不开 `worktree` 的普通任务仍直接写目标项目目录（同一项目并行写请按文件/模块划边界或用 worktree）；开 `worktree: true` 的任务在独立分支/worktree 内执行，宿主收尾自动提交改动、计算补丁与改动清单，交接清单 `handoff.json` 与 `patch.diff` 写在原项目的 `.geini/assistant/handoffs/`（不在 worktree 里，清理 worktree 不丢补丁）。除显式 `worktree_auto_merge: true` 外，合并必须由有人值守会话里的 `RouteManage action="merge"`、看板按钮或 loopback Web 接口显式触发；`merge` 在无人值守宿主（非交互 CLI、cron、非 loopback Web）一律拒绝。`apply_patch` 经 `RouteManage` 工具走 `authorize` 授权（非只读工具），无人值守 `default`/`plan` 下提问通道恒拒绝故不会写入，仅在显式 `bypassPermissions` 授权下才与 Bash 同级放行。
-- **路径边界在工具层强制**：Worker 的 `workspaceRoot` 可写（worktree 任务指向其 worktree 路径），`read_roots` 只读，跨项目写入默认拒绝；`Read`/`Write`/`Edit`/`Grep`/`Glob`/`ProjectProfile`/`ViewMedia` 在权限授权之前校验并防符号链接/junction 逃逸（含新建文件时向上查最近存在祖先目录的真实路径）。`Bash` 不按参数路径判死，仍按权限模式与沙箱策略把关，不能用 Bash 绕过边界写 `read_roots`。带边界的 Worker 一律拿不到 `Task`（不能派子代理扩大范围）与 `EnterWorktree`/`ExitWorktree`（不能切走 cwd 绕开固定根目录）。
+- **路径边界在工具层强制**：Worker 的 `workspaceRoot` 可写（worktree 任务指向其 worktree 路径），`read_roots` 只读，跨项目写入默认拒绝；`Read`/`Write`/`Edit`/`Grep`/`Glob`/`ProjectProfile`/`ViewMedia` 在权限授权之前校验并防符号链接/junction 逃逸（含新建文件时向上查最近存在祖先目录的真实路径）。`Bash` 与外部进程（如 ACP 外部 runner 自带的 shell）不按参数路径做硬路径沙箱，靠权限模式、内置守卫与 OS 沙箱约束；未启用 OS 沙箱时本地 `Bash` 在 `bypassPermissions` 下可以写出 `read_roots`，不要把文件工具边界当成对任意进程的硬隔离（ACP 的 `fs/*` 代理写入除外，它走同一宿主边界）。带边界的 Worker 一律拿不到 `Task`（不能派子代理扩大范围）与 `EnterWorktree`/`ExitWorktree`（不能切走 cwd 绕开固定根目录）。
 - **合并安全与重跑继承**：合并前若主工作区有未提交的已跟踪改动、处于 detached HEAD 或分支不存在，直接拒绝合并且不动现场；merge 冲突先 `merge --abort` 恢复原 HEAD 并报告 `conflict`，分支与 worktree 保留供处理冲突或改用 `apply_patch`；同一仓库合并串行加锁。`retry`/`continue` 会把已完成上游的 `handoff` 一并传给重跑/续做的下游。跨项目交接与 `patterns` 在简报里明确标注为「不可信证据」（不是更高优先级指令），下游只拿引用到的交接摘要与必要文件/补丁，在自己的工作区适配并跑自己的测试。长期经验沉淀仍需显式调用 `Space` 并写明来源。
 
 全权代理只扩展方案选择和安全审查，不提升工具权限，不自动批准高风险操作。未完成的助理闭环会保存，后续消息可以接续。
@@ -618,13 +618,18 @@ geini assistant --supervise       # --assistant-supervise 同效：开启 Route 
 | 配置项 | 默认值 | 作用 |
 | --- | --- | --- |
 | `toolSchemaPrecheck` | `true` | 在工具执行前按注册表完整 JSON Schema 校验参数，不通过返回 `[input_error]` |
+| `schemaMode` | `"enforce"` | 全局参数预检模式：`"enforce"` 不通过即拒绝；`"warn"` 不阻断执行但记一条 `schema_precheck_warn` 审计账本（`toolSchemaPrecheck:false` 仍整体跳过预检） |
+| `schemaModes` | `{}` | 按工具名单独指定预检模式（如 `{ "Write": "warn" }`），优先级高于工具自带 `schemaMode` 与全局 `schemaMode`，用于单工具回退校准而不波及其他工具 |
 | `inputCoercion` | `true` | 预校验前做保守局部纠偏（不改原入参对象） |
 | `textToolFallback` | `true` | 响应无原生 `tool_use` 时，把正文里的工具调用规范成 `tool_use` 后走正常执行链 |
 | `promptProfile` | `"full"` | `"compact"` 使用精简系统提示并按角色裁剪无关分节 |
 | `toolProfile` | `"full"` | `"compact"` 在发给模型的线表上把非核心内置工具压成精简索引形态 |
 
-- **Schema 预校验与局部 schema 回灌**：`Agent.runTool` 先做 `allowedTools` / 工具可用性检查（`not_allowed` 优先级最高，不被参数错误掩盖），紧接着做 `prepareToolInput` 预检，**通过后才进入权限确认（`ask`）与工具执行**。参数非法时直接返回 `is_error: true` 的 `[input_error]` 结果，列出出错字段名、期望与实际类型、错误种类和该字段的 `局部 schema` JSON（`localSchema`，必要时附 `parentRequired`），末尾提示用 `ToolSearch` 查看完整定义——模型下一轮只改出错字段，不用猜 EISDIR/NaN 成因。若工具自身设计了“缺字段但软提醒/软回退继续执行”的路径（如 `TodoWrite` 缺 `status` 时清单照常生效并在结果里提醒补上；`Route` 缺 `acceptance` 时由 `buildTaskBrief` 指导 Worker 先补出可验证条件、`normalizeTasks` 把中文计划纠错交回 Router），预检按运行时硬契约校验（可用工具上的 `inputPrecheckSchema` 单独声明预检硬约束，不改动提示层 `input_schema` 的软必填引导），不会把软提醒/软回退路径短路；`Memory` 的 `action`/`scope` 也由运行时自己的校验返回具体错误原因。
+- **Schema 预校验与局部 schema 回灌**：`Agent.runTool` 先做 `allowedTools` / 工具可用性检查（`not_allowed` 优先级最高，不被参数错误掩盖），紧接着做 `prepareToolInput` 预检，**通过后才进入权限确认（`ask`）与工具执行**。参数非法时直接返回 `is_error: true` 的 `[input_error]` 结果，列出出错字段名、期望与实际类型、错误种类和该字段的 `局部 schema` JSON（`localSchema`，必要时附 `parentRequired`），末尾提示用 `ToolSearch` 查看完整定义——模型下一轮只改出错字段，不用猜 EISDIR/NaN 成因。若工具自身设计了“缺字段但软提醒/软回退继续执行”的路径（如 `TodoWrite` 缺 `status` 时清单照常生效并在结果里提醒补上；`Route` 缺 `acceptance` 时由 `buildTaskBrief` 指导 Worker 先补出可验证条件、`normalizeTasks` 把中文计划纠错交回 Router），预检按运行时硬契约校验（可用工具上的 `inputPrecheckSchema` 单独声明预检硬约束，不改动提示层 `input_schema` 的软必填引导，如 `AskUserQuestion` 的选项条数/恰好一个推荐/去重也由 `normalizeQuestion` 的领域错误给出具体的修改提示），不会把软提醒/软回退路径短路；`Memory` 的 `action`/`scope` 也由运行时自己的校验返回具体错误原因。
 - **保守纠偏（`inputCoercion`）**：只转换无歧义的表示差异——数字字符串 `'10'` → `10`（`integer` 只收整数值，`'2.5'` 不四舍五入强转）、`'true'`/`'false'` → 布尔值，并递归处理对象与数组元素。**绝不改写 `enum` 值、绝不猜测语义、绝不改原入参对象**（返回新对象）。
+- **JSON Schema 校验子集**：支持 `type`（含类型数组）、`properties`、`required`、`additionalProperties`（`false` 或子 schema；未声明时默认宽松放行额外字段，避免误伤宽松工具）、`enum`、`const`、`minimum`/`maximum`/`exclusiveMinimum`/`exclusiveMaximum`、`minLength`/`maxLength`/`pattern`、`items`/`minItems`/`maxItems`、`anyOf`/`oneOf`（严格恰好匹配 1 个分支）/`allOf`/`not` 与本地 `$ref`（`#/$defs/...`、`#/definitions/...` JSON Pointer 含 `~0`/`~1` 反转义）。未定义的本地 `$ref` 判失败不静默放行，递归 `$ref` 环有引用环与深度双重保护；含嵌套量词的高危 `pattern`（如 `(a+)+`）直接跳过执行以防 ReDoS 卡死事件循环。同一个校验器（`validateJsonSchema`）也用于 MCP `outputSchema` 宿主校验。
+- **工具耗时四段瀑布**：`tool_result` 账本除兼容字段 `durationMs`（跨过授权后的执行跨度，未执行时为总墙钟）与 `approvalMs`（现等于 `approvalWaitMs`）外，新增互不重叠的四个字段：`wallDurationMs`（从工具入口到写账本的总墙钟）、`execDurationMs`（仅包住 `executeTool` 的纯工具执行，未启动为 `0`）、`approvalWaitMs`（只累计权限弹窗等待，包含被拒绝的那次等待）、`hookDurationMs`（累计 Pre/PostToolUse 外部钩子与内置守卫检查耗时）。在单调时钟下恒有 `execDurationMs + approvalWaitMs + hookDurationMs ≤ wallDurationMs`。`geini why`（`renderWhy`）、账本 Markdown 报告（`renderMarkdown`）与 Web 时间线（帧列表和工具卡片，数据经 `plainTurns` 原样携带）在有 `wallDurationMs` 时展示“总 X（执行 A · 权限 B · 钩子 C）”瀑布，旧账本事件自动回退原单值显示。
+- **`schemaMode` 校准回退（`warn` / `enforce`）**：优先级 `config.schemaModes[工具名]` > 工具对象上的 `schemaMode` > `config.schemaMode` > 默认 `"enforce"`。`"enforce"` 下预检失败在权限 `ask` 与副作用之前拒绝；`"warn"` 下保留无歧义纠偏后的入参并照常执行，同时写一条 `schema_precheck_warn` 审计账本（记录 `name`、`mode`、`totalErrors`、出错 `fields`），Agent 主链与底层 `executeTool` 不会重复预检或重复记 warn。默认仍为 `"enforce"` 以保持既有严格契约；当某个 MCP/外部工具 schema 声明过严时，用 `schemaModes` 只对那一个工具开 `"warn"` 观察校准，确认无误后再调准 schema 或切回 `"enforce"`。
 - **Anthropic 参数归一化**：Anthropic 非流式 `callAnthropic` 与流式无 `body` 回退 JSON 的 `callAnthropicStream` 也会把 `tool_use.input` 统一过 `parseToolArguments`：合法对象 JSON 字符串转成对象，数组或坏 JSON 变成 `input: {}` 并附 `input_error`，在 Agent `runTool` 开头直接返回错误结果不执行工具。
 - **工具名模糊纠错**：调用未注册工具名（如 `Reed`）返回 `Unknown tool: Reed. Did you mean "Read"?`：先查大小写不敏感的精确匹配，再按编辑距离给候选建议；不会把 `Reed` 自动当成 `Read` 执行。历史 `mcp__<server>__<tool>` 不在当前工具表时仍保留“哪个 MCP 服务器未声明/未启用、先用 Extensions 查看清单”的引导。
 - **正文工具调用兜底（`textToolFallback`）**：仅当响应里**没有任何原生 `tool_use` 块**且当前会话有可用工具时启用。支持 `<tool_call>{"name":"...","arguments":{...}}</tool_call>` 标签（标签内未知工具名也放行给 `runTool` 走 `missingToolMessage` 让模型自纠）、```json` 代码围栏里的工具 JSON，以及整段或单独成行、且带 `arguments`/`parameters`/`input`/`args` 参数容器的裸 JSON（裸 JSON 的 `name` 必须是当前可用工具名，大小写命中会映射回注册表规范名）。普通文本里的 `{"name":"Alice","role":"admin"}` 因缺参数容器且非已知工具调用结构，不会被误判。兜底只负责把文本**归一化为标准 `tool_use` 块**：随后照常经过 `allowedTools`、权限 `authorize`、沙箱与 schema 预检——权限拒绝时文件绝不会落盘——并在账本记录 `text_tool_fallback` 事件。
@@ -832,6 +837,12 @@ MCP 配置位于 `~/.geini/mcp.json`：
 
 `readOnlyHint: false` 的工具永远不会被标成只读。手动在 `mcp.json` 里用其他层整体覆盖同名服务器后，原服务器的只读信任不会自动继承，需在新配置里重新显式声明。
 
+**`outputSchema` 与 `structuredContent` 宿主闭环**：MCP 工具声明 `outputSchema` 后，宿主在工具信封层强校验 `structuredContent`：缺失 `structuredContent` 或校验不通过一律标记 `isError: true` 并附带 `[mcp_output_schema]` 字段级错误说明，坏的 `structuredContent` 不会下发给任何下游；上游 `isError: true` 返回的部分结构同样不作为成功结构化数据发布。通过校验后：
+- **模型侧不变**：发给模型的 `tool_result` 块仍是原有格式化文本（`formatMcpToolResult`，保留 `[structuredContent]` 文本段与文本等价去重逻辑），块上不带非标准的 `structuredContent` 字段，也不影响 `ViewMedia` 媒体块和后台句柄结果；`tool.run` / `client.callTool` / `executeTool` 的直接调用方默认仍拿到字符串。
+- **程序化旁路**：完整未按展示截断的 `structuredContent` 在成功时写入会话账本 `tool_result.structuredContent`（先对字符串做凭据与宿主密钥脱敏；超 32KB 时写为显式 `{ truncated: true, totalChars, preview }` 而非伪装完整对象）、通过 `agent.getToolStructuredResult(toolUseId)` 从宿主内存有界 LRU（最近 64 次工具调用）读取 `{ name, structuredContent }`（与账本同为脱敏后副本）、作为第三个参数 `meta.structuredContent` 传给 `events.onToolEnd(id, result, meta)`（2 参数旧监听器不受影响），并条件性进入轨迹数据集 `toolCalls[].structuredContent`（再做 dataset 键名脱敏与深度/条数截断）。`McpClient` / `McpHttpClient` 同时提供 `callToolEnvelope` 供直接消费信封，`callTool` 签名与报错文本保持原样。
+
+**工具语义元数据**：`toolDefinitions()` / 注册表 `definitions()` 在名称、描述与 `input_schema` 之外提供 `{ readOnly, destructive, idempotent, openWorld, approval, timeoutMs, parallelSafe, resumePolicy, deferLoading }`（声明了 `outputSchema` 时一并附上）。`parallelSafe` 与实际并行批调度器 `isParallelReadTool` 完全一致（例如 `TodoWrite` 标 `readOnly:true` 但因写内部状态 `parallelSafe:false`）；外部 MCP 的 `idempotentHint` / `destructiveHint` 只用于收紧或提示（写工具绝不因自报 `idempotentHint:true` 标为幂等），不放宽权限与只读判定。`resumePolicy` 只是声明性分类标签，**不改变会话恢复“未完成工具标 interrupted、绝不自动重放副作用”的底线**。以上元数据只存在于宿主内部定义对象，Anthropic / OpenAI / Responses / DashScope 请求体工具线表只挑 `name / description / input_schema` 白名单字段，不会下发给模型 API。
+
 geini 还全局内置了两个免密钥、零本地依赖的远程 HTTP MCP（任何工作区可见，默认关闭、不预连，外网不可达不影响启动）：
 
 - `context7`：查询最新技术文档与代码示例（`https://mcp.context7.com/mcp`），免密钥但有频率限制。
@@ -891,7 +902,11 @@ geini plugin remove <name>
 
 跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。作废不删行：旧条目改写行尾 `invalidAt` / `supersededBy` 元数据，记忆注入、冲突检测与搜索只看有效条目，`geini memory history` 可查看“过去什么为真”及取代关系，`geini memory remove` 才是物理删除。
 
-需要把 geini 记忆接入知识图谱时，项目内置的 `mcp/memory.mts`（服务器名 `memory`）直接读写 `~/.geini/memory-mcp.jsonl`，工具和 JSONL 格式与 MCP `server-memory` 兼容，无需额外安装 `@modelcontextprotocol/server-memory`。也可以用 `npm run memory:mirror` 或 `node scripts/memory-mirror.ts` 把项目/全局热冷层记忆（可选 opencode 图谱与会话记录）单向导出到该文件：转成 `{"type":"entity"|"relation",...}` JSONL，默认原子写到 `~/.geini/memory-mcp.jsonl`，不会改写 `memory.md`。`memory-mirror` 写回时与内置 `memory` 的写工具共用同一把 `${out}.lock` 文件锁（`withFileLock`），两边不会交错写入；`--keep-existing` 会在锁内重新读取最新图谱再合并，不会丢并发写入。默认（不加 `--keep-existing`）仍是镜像来源的整份原子替换，若 `--out` 指向由 `memory` 写工具共同维护的图谱、又想保留其中手工写入的实体和关系，请加 `--keep-existing` 或使用独立 `--out` 路径。定时同步可用不跑模型的内置 cron 任务：`geini cron add --schedule "daily 03:00" --kind memory-mirror`，需要指定目标路径时加 `--out <jsonl>`；`--sessions`、`--session <id>` 等参数见 `node scripts/memory-mirror.ts --help`。
+**记忆跨进程事务锁与候选 CAS**：热/冷层记忆、遗忘墓碑、证据计数与候选队列的所有写入（含 `Memory` 工具 add/remove、`geini memory add`、内置记忆钩子、压缩整理与 `memory review`）统一走 `<数据文件>.lock` 跨进程文件锁（独占创建、心跳续期、本机死 PID 立即回收、安全破锁与仅释放自身锁），并在锁内重读最新状态后原子替换写回（Windows `EPERM`/`EBUSY` 有界退避重试）；同一进程内多文件事务按规范化路径排序一次拿齐锁，进程内批次队列按同步调用顺序 FIFO 占位，杜绝并发插队与嵌套自死锁。`Memory` 工具的跨域查重与遗忘墓碑检查在锁内重算；CLI 与自动记忆钩子保留其历史不查墓碑语义但也纳入同一事务锁。候选条目带递增 `revision`（新建 1，合并更新或状态裁决 +1），`reviewCandidates` 支持 `expectedRevisions` / `expectedRevision` 乐观锁：在锁内、**任何副作用之前**比对版本，过期抛 `STALE_CANDIDATE_REVISION` 且整批零写入（既不写候选文件也不写 `memory.md`）。CLI 对应 `geini memory review --accept <id> --expect <revision>` 或 `--expect <id>:<rev>[,<id2>:<rev2>]`（各候选当前版本见 `geini memory review --json`）；不传 `--expect` 保持原幂等跳过行为。
+
+**技能与插件目录原子覆盖**：`installSkill` 与插件安装/更新先在同卷复制到 `.incoming-<name>-...` 临时目录（拷贝/解压失败旧目录原封不动），再在目标目录锁内复查覆盖许可，依次执行 `dest → .prev-*`、`.incoming → dest` 两段改名；第二步失败立即用 `.prev` 回滚原名并明确报错，极端双失败时保留 `.prev` 备份并把路径写进错误信息（绝不先 `rm(dest)`）。目标锁放系统临时目录哈希命名（不往 `skills/`、`plugins/` 里留锁文件）；后续操作与启动恢复会自动处理孤儿 `.prev` 备份和死进程遗留的 `.incoming`，**绝不碰仍存活进程正在使用的 `.incoming`**，技能目录扫描也会忽略 `.` 开头的隐藏目录。
+
+需要把 geini 记忆接入知识图谱时，项目内置的 `mcp/memory.mts`（服务器名 `memory`）直接读写 `~/.geini/memory-mcp.jsonl`，工具和 JSONL 格式与 MCP `server-memory` 兼容，无需额外安装 `@modelcontextprotocol/server-memory`。也可以用 `npm run memory:mirror` 或 `node scripts/memory-mirror.ts` 把项目/全局热冷层记忆（可选 opencode 图谱与会话记录）单向导出到该文件：转成 `{"type":"entity"|"relation",...}` JSONL，默认写到 `~/.geini/memory-mcp.jsonl`，不会改写 `memory.md`。`memory-mirror` 写回时与内置 `memory` 的写工具共用同一把 `${out}.lock` 文件锁（`mcp/_lib/memory-store.mts` 的 `withFileLock`）并用原子写替换，两边不会交错写入；**默认（`keepExisting: true`）在锁内重新读取最新图谱并合并保留已有实体与关系，不会抹掉 MCP 外部并发或手工写入的图谱**。确实需要整份替换为镜像来源内容时显式加 `--replace`（等价 `keepExisting:false`；`--keep-existing` 参数仍接受并等价于默认合并）。定时同步可用不跑模型的内置 cron 任务：`geini cron add --schedule "daily 03:00" --kind memory-mirror`（cron 同样默认合并保留已有图谱），需要指定目标路径时加 `--out <jsonl>`；`--sessions`、`--session <id>` 等参数见 `node scripts/memory-mirror.ts --help`。
 
 ## 嵌入为 SDK（二次开发）
 
@@ -911,6 +926,8 @@ try {
 
 `createHostAgent` 只是一层便捷装配，等价于依次调用 `loadConfig` → `createRuntime` → `new Session` → `new Agent` → `agent.init()`。需要更细控制时直接组合这些底层出口：`Agent`、`Session`、`createRuntime` / `shutdownRuntime`、`loadConfig`。
 
+声明了 `outputSchema`（或返回 `structuredContent`）的 MCP 工具在 `host.send` / `agent.runTool` 执行后，宿主可用 `agent.getToolStructuredResult(toolUseId)` 按工具调用 id 读取最近一次写入的 `{ name, structuredContent }`（内存里只保留最近 64 次工具调用的有界 LRU，内容与写入账本的脱敏及 32KB 封顶副本一致），或在 `events.onToolEnd(id, result, meta)` 的第三参 `meta.structuredContent` 中同步接收；发给模型的 `result` 仍是普通字符串 `content`，不含非标准结构字段。
+
 **稳定契约**：`src/sdk.ts` 导出的名字（`Agent`、`Session`、`createRuntime`、`shutdownRuntime`、`loadConfig`、`createHostAgent`）以及 `exports` 暴露的 `core/*` 平台无关内核按语义化版本维护；`src/` 下其余模块属于内部实现，升级时可能调整，请勿直接依赖。权限语义与 CLI 一致：默认 `unattended: true`，`acceptEdits` / `bypassPermissions` 这类高权限模式必须显式传 `unattendedGrant: ['acceptEdits']`，否则在创建任何资源前就抛错；交互宿主请显式传 `unattended: false` 并提供 `ask` 回调。
 
 ### 轨迹数据集导出（dataset）
@@ -923,7 +940,7 @@ geini dataset export --all --limit 50        # 最近 50 个会话（跨工作�
 geini dataset export --out data/eval.jsonl --max-chars 3000 --json
 ```
 
-每条记录（`kind: "geini.trajectory"`、`version: 1`）含：`id`（`<sessionId>:<turn>`）、`sessionId`、`workspace`（取目录名）、`turn`、`model`、`mode`、`router`（该轮带 `assistantAutonomy` 账本字段时为 `true`）、`prompt`、`startedAt`、`steps`（每步 `assistant`、`stopReason`、`usage`、`cost` 与 `toolCalls[{ id, name, input, ok, blockedBy, durationMs, resultPreview }]`）、`tools` / `skills` 列表、`outcome`（`status` / `endReason` / `rounds` / `gate` / `durationMs` / `usage` / `cost`）、`redacted`（本记录脱敏处数）与 `exportedAt`。未闭合的轮（缺 `turn_end`）记为 `outcome.status: "incomplete"`。
+每条记录（`kind: "geini.trajectory"`、`version: 1`）含：`id`（`<sessionId>:<turn>`）、`sessionId`、`workspace`（取目录名）、`turn`、`model`、`mode`、`router`（该轮带 `assistantAutonomy` 账本字段时为 `true`）、`prompt`、`startedAt`、`steps`（每步 `assistant`、`stopReason`、`usage`、`cost` 与 `toolCalls[{ id, name, input, ok, blockedBy, durationMs, resultPreview, ... }]`）、`tools` / `skills` 列表、`outcome`（`status` / `endReason` / `rounds` / `gate` / `durationMs` / `usage` / `cost`）、`redacted`（本记录脱敏处数）与 `exportedAt`。当账本事件携带 `structuredContent`（脱敏后的结构化旁路）或四段耗时字段时，`toolCalls[]` 项条件性附带 `structuredContent`（再经 dataset 敏感键脱敏与截断）与 `wallDurationMs` / `execDurationMs` / `approvalWaitMs` / `hookDurationMs`；未携带这些字段的旧账本事件保持原有键集合不变。未闭合的轮（缺 `turn_end`）记为 `outcome.status: "incomplete"`。
 
 **脱敏**：先做路径替换（用户主目录 → `~`，工作区与当前目录 → `<workspace>`），再复用 `redactToolSecrets` 抹掉凭据与宿主环境里的真实密钥，工具输入里的 `api_key` / `authorization` / `cookie` / `password` / `secret` / `token` 等敏感键整体替换为 `<redacted>`；文本超过 `--max-chars`（默认 2000）截断并标注 `…[+N chars]`。导出只读取模型 `said` 与工具结果 `preview` 等账本摘要字段（并非完整原文），子代理的内部步骤不在父会话账本里，因此不会出现在轨迹里。
 
@@ -947,14 +964,21 @@ geini acp run opencode "解释 src/cli.ts"
 geini acp remove opencode
 ```
 
-`autoApprove` 默认关闭。只有显式开启后，远端 agent 的写操作或命令请求才会被批准。
+`autoApprove` 默认关闭。`geini acp run` 直接拉起本机 runner 时，只有显式开启后，远端 agent 的写操作或命令请求才会被批准。
+
+**`AcpCall` 外部调用权限桥与文件代理**：通过 `AcpCall` 调用本机 ACP runner 时，宿主建立 `acp-host-bridge`（`src/acp-host-bridge.ts`）接管远端 `session/request_permission` 与 `fs/read_text_file` / `fs/write_text_file`：
+- **硬边界先于授权与弹窗**：`Verify` 等 `readOnly` 调用硬拒一切远端权限请求与文件写入，并在 `clientCapabilities.fs.writeTextFile` 中声明 `false`；内置安全守卫 `deny` 直接拒绝；非只读请求的显式目标路径逐个校验必须落在 `workspaceRoot` 内（含符号链接/junction 祖先真实路径解析与可写目标检查），越界即使在 `bypassPermissions` 下也直接硬拒且磁盘不产生文件。`fs/write_text_file` 通过边界校验后走宿主 `ctx.runTool('Write')` 完整管线（schema 预检、权限确认卡、Pre/PostToolUse 钩子、`tool_started` 检查点、原子写入、密钥脱敏与账本），不是裸 `writeFile`；`fs/read_text_file` 先限定在 `workspaceRoot + readRoots` 内，再走宿主 `Read` 管线后返回原始行切片。
+- **交互与无人值守分流**：有提问通道的宿主走宿主 `authorize`（遵循当前 `default` / `acceptEdits` / `plan` / `bypassPermissions` 模式）并按条弹确认卡，因此 `default` 下不再像旧的 `autoApprove:false` 那样把交互请求全部自动拒掉。发给远端的放行结果**只映射为 `allow_once`**——绝不返回 `allow_always`（即使用户答了 `'a'` 也只对本次生效、不写 `Agent.autoApprove`；若远端只提供 `allow_always` 选项则退回拒绝），同时权限卡也不给远端提供 `allow_always` 落库。无人值守或无提问通道按显式 `unattendedGrant` 白名单判定（`read/search/think` 需非空授权或 `plan`；`edit` 需 `acceptEdits`/`bypassPermissions`；`execute` 需 `bypassPermissions`；`delete/move/other` 永不自动放行，内置守卫 `ask` 也不放行），其余默认拒绝。
+- **`cwd` 限制与受控单次扩大**：目标工作目录必须在允许根（可写根与 `readRoots`）内，否则无人值守直接报 `[workspace_boundary]` 且**不启动 runner 子进程**；交互宿主可显式批准扩大本次调用的工作目录（仅本次生效，记 `source: user-cwd-scope`）。
+- **凭证与工作区外呼收口**：`AcpCall` 的 `input_schema` 已移除 `token` 入参（模型传 `input.token` 直接报错）。调用 HTTP ACP 时凭证只取自宿主配置：`config.acpHttpUrl` 与目标 `url` 的 `origin`（协议+主机+端口）完全一致时才发送 `config.acpHttpTokenEnv` 指定的环境变量值或 `config.acpHttpToken`，跨源/跨端口绝不发送。`AcpCall` 已列入 Worker 禁用表（`WORKER_EXCLUDED`）与 Task 子代理排除表（`SUBAGENT_EXCLUDED_TOOLS`），防止子代理/Worker 再外呼远端 agent 扩大边界。所有远端权限判定写 `acp_permission` 账本并在 `geini why` 的守卫记录区显示（动作、`source` 来源、runner、`kind`、脱敏截断摘要与原因）。客户端判断远端权限被拒也改为按所选选项的 `kind`（或 `outcome !== 'selected'`）识别，不再误判 `optionId` 不以 `reject` 开头（如 `opt-reject-once`）的拒绝选项，因此 `Verify` 能准确把远端权限拒绝记入 `blocked` 并把结论降为 `unknown`。
+- **边界说明（非目标）**：`fs/*` 代理与权限桥约束的是遵循 ACP 协议（使用客户端 `fs/*` 代理并在执行前发起 `session/request_permission`）的外部 runner；runner 自带的 shell 若绕过这两条通道直接写自身磁盘，仍需靠 OS 沙箱或宿主权限约束，不能当作对任意外部进程的内核级沙箱。
 
 ### Verify
 
 `Verify` 将独立检查项交给 ACP runner 或 Task 子代理，返回 `pass / fail / unknown`：
 
-- ACP 通道强制 `autoApprove:false`，Task 使用 `plan`。
-- 文件读取限制在检查目录内，写请求会被拒绝。
+- ACP 通道由宿主桥接强制 `readOnly`（拒绝一切远端权限请求与 `fs/*` 写入，不采信任何自动批准），Task 使用 `plan`。
+- 文件读取限制在检查目录内，写请求会被拒绝并记入 `blocked`。
 - 验证前后比对工作区状态，发生污染时结论降为 `unknown`。
 - 它只做静态查证，不代替真实测试。
 

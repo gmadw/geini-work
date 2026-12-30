@@ -1,5 +1,8 @@
 // MCP 工具结果与请求参数处理的纯函数（平台无关，不依赖 Node 模块）。
 
+import { validateJsonSchema } from './tool-schema.ts'
+import { makeToolEnvelope } from './tool-result.ts'
+
 const DEFAULT_MCP_STRUCTURED_CHARS = 120_000
 
 export function normalizeRequestOptions(options, defaultTimeout = 30_000) {
@@ -79,15 +82,59 @@ export function mcpTrustsReadOnlyHint(config: any = {}): boolean {
   return config?.trustReadOnlyHint === true || config?.builtin === true
 }
 
+// 规范化一次 MCP tools/call 响应为内部信封：
+// - content 仍是给模型看的格式化文本（保留 [structuredContent] 段与原有去重规则）；
+// - structuredContent 保留服务端原始完整对象（不受展示文本 120k 截断影响）供程序化消费；
+// - 声明 outputSchema 时宿主强校验：缺 structuredContent 或结构不符一律标 isError，且不把坏结构下发给下游。
+export function buildMcpResultEnvelope(result, { outputSchema, maxStructuredChars }: any = {}) {
+  const text = formatMcpToolResult(result, maxStructuredChars === undefined ? {} : { maxStructuredChars })
+  const serverError = result?.isError === true
+  const structured = result?.structuredContent
+  const hasOutputSchema = outputSchema !== undefined && outputSchema !== null && typeof outputSchema === 'object'
+
+  if (hasOutputSchema) {
+    if (structured === undefined) {
+      return makeToolEnvelope({
+        content: `${text}\n\n[mcp_output_schema] 工具声明了 outputSchema，但返回中缺少 structuredContent，已标记失败。`,
+        isError: true,
+      })
+    }
+    const checked = validateJsonSchema(outputSchema, structured, { maxErrors: 12 })
+    if (!checked.ok) {
+      return makeToolEnvelope({
+        content: `${text}\n\n[mcp_output_schema] structuredContent 未通过 outputSchema 校验（不作为成功结构化数据下发）：\n${checked.message}`,
+        isError: true,
+      })
+    }
+    return makeToolEnvelope({ content: text, structuredContent: structured, isError: serverError })
+  }
+  return makeToolEnvelope({ content: text, structuredContent: serverError ? undefined : structured, isError: serverError })
+}
+
 export function mcpToolDefinition(client, tool, config: any = {}) {
   const timeout = mcpCallTimeoutMs(config)
+  const outputSchema = tool.outputSchema
   return {
     name: `mcp__${client.name}__${tool.name}`,
     description: `[MCP ${client.name}] ${tool.description ?? ''}`.trim(),
     input_schema: tool.inputSchema ?? { type: 'object', properties: {} },
     readOnly: mcpTrustsReadOnlyHint(config) && tool.annotations?.readOnlyHint === true,
+    // 仅用于提示/收紧的注解与结构化契约元数据；权限放宽永远只看 readOnly 的受信判定。
+    annotations: tool.annotations ?? undefined,
+    title: tool.title ?? undefined,
+    outputSchema: outputSchema ?? undefined,
+    timeoutMs: timeout,
+    deferLoading: true,
     mcpServer: client.name,
-    run: (input, ctx) =>
-      client.callTool(tool.name, input, timeout === undefined ? { signal: ctx?.signal } : { timeout, signal: ctx?.signal }),
+    run: async (input, ctx) => {
+      const reqOpts = timeout === undefined ? { signal: ctx?.signal } : { timeout, signal: ctx?.signal }
+      if (typeof client.callToolEnvelope === 'function') {
+        const env = await client.callToolEnvelope(tool.name, input, reqOpts, { outputSchema })
+        if (env.isError) throw new Error(env.content || 'MCP tool returned an error')
+        // 宿主 Agent.runTool 传 rawToolEnvelope 时拿到完整信封，其它直接调用方仍拿字符串保持兼容。
+        return ctx?.rawToolEnvelope === true ? env : env.content
+      }
+      return client.callTool(tool.name, input, reqOpts)
+    },
   }
 }

@@ -15,6 +15,7 @@ export async function invalidateMemory(cwd, index, {
   supersededBy = '',
   invalidAt = '',
   now = Date.now(),
+  tx,
 }: any = {}) {
   const file = memoryFileFor(cwd, scope)
   return withMemoryLock(file, async () => {
@@ -30,9 +31,9 @@ export async function invalidateMemory(cwd, index, {
       supersededBy,
     })
     lines.splice(target.lineIndex, 1, renderMemoryEntryLine(updated))
-    await writeMemoryFile(file, lines.join('\n'))
+    await writeMemoryFile(file, lines.join('\n'), { tx })
     return updated
-  })
+  }, { tx })
 }
 
 // 过去为真：读原始记忆文件里的失效条目，不再过滤。

@@ -209,7 +209,7 @@ export function parseArgs(argv) {
     '--token-budget', '--cost-budget', '--time-budget-ms',
     '--port', '--host', '--acp-token', '--token', '--thinking', '--reasoning-effort', '--thinking-budget',
     '--turn', '--out', '--format', '--from', '--timeout',
-    '--days', '--sessions', '--accept', '--reject', '--reopen', '--note',
+    '--days', '--sessions', '--accept', '--reject', '--reopen', '--note', '--expect',
     '--kind', '--session',
     '--stage', '--limit', '--max-chars',
     '--question', '--chunk-tokens', '--parallel', '--max-chunks', '--only', '--ranges',
