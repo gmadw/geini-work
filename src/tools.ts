@@ -14,6 +14,7 @@ import { bashPreflight, resolveExecution } from './execution.ts'
 import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from './process-utils.ts'
 import { WEB_TOOLS } from './web-tools.ts'
 import { DB_TOOLS } from './db-tools.ts'
+import { DATA_TOOLS } from './data-tools.ts'
 import { prepareToolInput } from '../core/tool-schema.ts'
 import { formatUnknownToolError, indexToolForm } from '../core/tool-aci.ts'
 import { ACI_TOOLS } from './aci-tools.ts'
@@ -695,6 +696,7 @@ export const TOOLS = [
   ...ACI_TOOLS,
   ...WEB_TOOLS,
   ...DB_TOOLS,
+  ...DATA_TOOLS,
 ]
 
 // 全局表只服务旧导入与内置/助理工具；runtime 的工具注册表见 tool-registry.ts。

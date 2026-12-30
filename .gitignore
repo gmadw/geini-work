@@ -15,6 +15,7 @@
 .merkle-snapshot.json
 .backup/
 .qoder/
+.qoder-input-files/
 .workspace
 AGENT.md
 BACKLOG.md

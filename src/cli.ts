@@ -139,6 +139,8 @@ Options:
   --base-url <url>         API base URL (with or without /v1)
   --api-key <key>          API key (prefer ANTHROPIC_API_KEY / OPENAI_API_KEY)
   --max-context <n>        compact above this token budget
+  --working-memory <mode>  working memory protocol: off | auto | small | standard | large
+                           (default off; auto picks the tier from the context window)
   --thinking <mode>        auto | off | on
   --reasoning-effort <n>  low | medium | high
   --thinking-budget <n>   Anthropic thinking token budget
@@ -214,6 +216,7 @@ export function parseArgs(argv) {
     '--allow-unattended', '--goal', '--goal-turns', '--goal-tokens', '--max-continues',
     '--advisor', '--notes', '--prerelease-id',
     '--max-tokens', '--local-preset', '--local-window-preset', '--prompt-profile', '--tool-profile', '--self-correction',
+    '--working-memory',
   ])
 
   for (let i = 0; i < argv.length; i++) {
@@ -267,6 +270,7 @@ export function parseArgs(argv) {
       else if (arg === '--prompt-profile') opts.promptProfile = value
       else if (arg === '--tool-profile') opts.toolProfile = value
       else if (arg === '--self-correction') opts.selfCorrectionMode = value
+      else if (arg === '--working-memory') opts.workingMemoryMode = value
       else if (arg === '--thinking') opts.thinkingMode = value
       else if (arg === '--reasoning-effort') opts.reasoningEffort = value
       else if (arg === '--thinking-budget') opts.thinkingBudgetTokens = Number(value)
@@ -403,6 +407,7 @@ function buildConfigFrom(opts) {
     ...(opts.promptProfile !== undefined ? { promptProfile: opts.promptProfile } : {}),
     ...(opts.toolProfile !== undefined ? { toolProfile: opts.toolProfile } : {}),
     ...(opts.selfCorrectionMode !== undefined ? { selfCorrectionMode: opts.selfCorrectionMode } : {}),
+    ...(opts.workingMemoryMode !== undefined ? { workingMemoryMode: opts.workingMemoryMode } : {}),
     ...(opts.maxTokens !== undefined ? { maxTokens: opts.maxTokens } : {}),
     thinkingMode: opts.thinkingMode,
     reasoningEffort: opts.reasoningEffort,

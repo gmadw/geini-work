@@ -44,6 +44,7 @@
 - **分面验证（aspect verifiers）**：`aspectVerifiers` 默认 `false`（显式 opt-in）；开启后 Verify 工具在证据核验之外追加三个分面：`dynamic`（经宿主权限闸门 `ctx.runTool` 依次执行 `acceptance_commands` 里最多 4 条可执行测试/lint/构建命令，跨目录、无 `runTool` 或命令被拒按 `unknown`）、`contract`（git 改动文件不得超出 check 的 `files` 声明边界，越界即 `fail`）、`critic`（用 `verifierModel`、宿主 `spawnSubAgent` 的 plan/verifier 子代理或注入的 critic 做对抗核验）；聚合规则 `fail` 优先于 `unknown`，全部 `pass` 才 `pass`（`core/aspect-verifiers.ts` + `src/aspect-verifiers.ts` + `src/verifier-client.ts`）。
 - **Best-of-N（Route 任务 `best_of` / 配置 `bestOf`）**：取值 `0`/省略（关闭）或 1–4 的整数（1 为单候选对照），必须显式 `worktree: true`、禁止 `worktree_auto_merge: true`、`read_only` 任务不可用，且 `acceptance` 必须包含可执行验收命令（与完成闸门共用 `isVerificationCommand`）；候选各自独立 worktree（id 加 `__bonN` 后缀、继承 `depends_on` / `dependsOn`、清空 `continues`），只从 `ok` 且 `handoff.verification === 'verified'`、**按规范化 argv 段精确覆盖**全部验收命令（`verificationCommandSegments`，不接受子串或追加参数蒙混）的候选中选 `patchBytes` 最小者（再比文件数、耗时、id）；没有候选通过时整体失败、不选择也不合并任何分支；获胜候选的 `handoff.taskId` 还原为原任务 id，其它候选不合并，后续合并必须显式执行（`core/best-of-n.ts` + `src/best-of-n.ts`）。
 - **ACI 与小模型适配**：配置默认值/校验/本地窗口预设集中在 `core/aci-config.ts`（`promptProfile` / `toolProfile` 默认 `full`，`toolSchemaPrecheck` / `inputCoercion` / `textToolFallback` 默认 `true`，`localWindowPreset` 默认空，`selfCorrectionMode` 默认 `off`）。入参 schema 预校验在 `allowedTools` / 可用性检查之后、权限 `ask` 与执行之前，失败返回 `[input_error]` 并回灌出错字段与局部 schema；`inputCoercion` 只做无歧义类型转换（不改原入参对象、不改 `enum`）；工具名模糊纠错只给候选建议，不自动替换执行；正文工具调用兜底仅在响应无原生 `tool_use` 时把文本归一化为 `tool_use`，随后仍走允许列表、权限、沙箱与 schema 预检并记 `text_tool_fallback` 账本；`promptProfile=compact` 只改下发给模型的系统提示、`toolProfile=compact` 只改下发给模型的线表，均不修改工具注册表，预校验始终按完整 schema 校验（核心 8 工具保留完整 schema 线表，其余靠 `ToolSearch` 取回）。本地窗口预设 `4k` / `8k` / `32k` 会设置窗口、输出预留、压缩比与 compact 档，强制 `maxTokens < maxContextTokens`，且只覆盖仍为全局基线的字段；`geini config` 对本地回环/内网端点自动 `probeModel` 探测窗口（`checkTools` 可选探测工具调用能力，未知返回 `null`），`apiKey` 为空时 OpenAI 兼容 provider 不发 `Authorization` 头，`zai-agent` 不支持工具循环需给出配置警告。
+- **工作记忆协议（`workingMemoryMode`，F005）**：取值 `off`（默认）/ `auto` / `small` / `standard` / `large`，校验在 `core/aci-config.ts`（缺省填 `off`，非法值当场报错），能力档旋钮与解析在 `core/working-memory.ts`（冻结的 `WORKING_MEMORY_TIERS` 三档表 + `resolveWorkingMemory`；`auto` 按 `maxContextTokens` 选档：≤8k `small`、≤64k `standard`、其余 `large`，窗口缺失/0/非有限按 `large`）。显式档位直接生效、不做静默降档，只用 `cappedByWindow` 如实标注"比窗口自动选档更宽"；窗口 ≤8k（或 `localWindowPreset` 为 `4k`/`8k`）且为 `off` 时 `providerCapabilityWarnings` 给一条不阻断的提醒。命令行用 `--working-memory <mode>` 或 `geini config --working-memory <mode>`。**当前只落地配置面与档位表**（另有 `questionDepth` / `supportRetryBudget` / `workingMemoryPromptBlock` 纯函数与 `working-memory:` 用例）：压缩网关、状态卡、DataMap/TableQuery、支撑验证器等宿主接线按 `docs/features/F005-working-memory-large-data.md` 分阶段推进；`off` 下所有既有行为必须逐字节不变。
 - **三臂自纠错（`selfCorrectionMode`）**：`off` / `direct`（原上下文盲重试）/ `feedback-refine`（独立结构化反馈 + 精炼）；挂在 `Agent.send` 回合末尾 `finishSelfCorrectionTurn`，**只在外部验证器判失败后重试**（`agent.selfCorrectionVerifier` 优先于 `selfCorrectionVerifyCommand`，绝不让模型自评通过），`selfCorrectionMaxRounds` 1–10 默认 2；`feedback-refine` 用独立无历史、`tools: []` 的反馈步骤（可由 `selfCorrectionFeedbackModel` 指定，解析失败回退主模型并记账本）再注入精炼指令；全程写 `self_correction` 账本，汇总挂在 `agent.lastTurn.selfCorrection`（`src/self-correction.ts`）。
 - **模型调用统一计量**：`core/usage-tracker.ts` 的共享 tracker 引用必须沿 root Agent → `ctx` → Task 子代理 / Route worker / Best-of-N 候选 / 摘要 / critic / 顾问传递；新增任何直接 `createMessage` 的角色调用（摘要、专用 critic、advisor、自纠错反馈等）必须走 `accountModelResponse()`（`src/model-call-accounting.ts`）记 usage 并写 `role_model_response` 账本，不得只 patch 根 client，也不得把角色调用记成 `model_response`（会干扰 `groupTurns` 对主回合的归并）。角色桶固定为 `main / advisor / summarizer / verifier / other`。
 - **确定性只读小工具**：`Calculator`（`core/math-expr.ts`，手写词法+递归下降，禁用 `eval` / `Function`）、`JsonQuery`（`core/json-query.ts`，支持 `input` 或 ≤2MiB 本地 JSON 文件）、`DateTime`（`core/datetime.ts`，`nowMs` 由调用方显式传入，纯函数）均为只读工具，走统一权限与并行调度，不联网、无外部依赖（`src/aci-tools.ts`）。
@@ -57,13 +58,15 @@
 
 ```
 bin/geini.ts          入口（首行无 shebang）
+bin/geini-cli.mjs     npm 可执行入口（package.json 的 bin.geini）：加载任何 .ts 之前先拦 Node < 22.18、
+                      跑共享启动预检，再在当前进程直接调 src/cli.ts 的 main()；必须保持纯 JS/MJS
 core/*.ts             平台无关内核（宽度 / 渲染 / 会话 / 压缩 / provider / 协议 / 账本 / 权限 / 守卫 / 差异 / 进度 /
                       策略 guard / policy / 沙箱 / 数据集 / 记忆 / 模型登记与探测 / OTLP / 提问 / 分块 / 消化 reduce /
                       完成闸门 completion-gate / 计算策略 compute-policy / Best-of-N / 分面验证 aspect-verifiers /
                       静态诊断 / 符号导航 / 工具批次与管线 / 思维档案 / 预算 / 并行 / 工作区只读根 /
                       ACI 配置与预校验/纠错（aci-config / tool-schema / tool-aci / text-tool-fallback / tool-probe）/
                       只读小工具内核（math-expr / json-query / datetime）/ 共享计量 usage-tracker /
-                      评测统计（ab-stats / ab-metrics / levers））
+                      工作记忆能力档 working-memory / 评测统计（ab-stats / ab-metrics / levers））
 core/tui/*.ts         平台无关 TUI（document / frame / rows / segments / keys / mouse / hit / select / suggest / table /
                       palette / progress / wordmark / paste / tabs / question / welcome / duration / render / mermaid …）
 core/mermaid/*.ts     Mermaid 解析与终端 / SVG 绘制（parse-* / draw-* / layout / palette）
@@ -106,7 +109,8 @@ test/shadow/cases.json  prompt-shadow 影子评测用例（gate 断言全部 pas
 test/bench.ts         性能基准
 test/workload.ts      TUI / 工具工作负载
 test/fixtures/        本地 fixture（SSE、OpenAI、Responses、MCP HTTP、Web、memory-eval.json、replay 等；*.mjs 夹具）
-scripts/              build-cli、arch-check、dep-health、fix-specifiers、gate、insights-report、long-task-quality、
+scripts/              build-cli、build-npm-package、guard-raw-npm-pack、package-smoke、arch-check、dep-health、
+                      fix-specifiers、gate、insights-report、long-task-quality、
                       memory-eval、memory-mirror、prompt-shadow、version、ab-model-server、lever-*（fixtures /
                       model-scenario / runners / worker-grade）、phase3-ab*（worker / pairwise / report）
 docs/                 架构评审、依赖体检、洞察报告、长任务质量、phase3-ab、TS 迁移计划、决策记录（decisions/）、
@@ -119,7 +123,7 @@ CHANGELOG.md          版本记录（Keep a Changelog 写法；版本号唯一�
 根启动器              geini（POSIX）、geini.cmd / geini-web.cmd / start.cmd（Windows）、start.ts
 ```
 
-例外：`test/fixtures/*.mjs`（测试夹具）与 `skills/skill-creator/scripts/lint-skill.js` 保持 JS / MJS，不在 TS 迁移范围内。
+例外：`bin/geini-cli.mjs`（npm 入口，必须在加载任何 `.ts` 之前以纯 JS 运行）、`test/fixtures/*.mjs`（测试夹具）与 `skills/skill-creator/scripts/lint-skill.js` 保持 JS / MJS，不在 TS 迁移范围内。
 
 ### 不要当成项目代码的目录
 

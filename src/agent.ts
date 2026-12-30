@@ -19,6 +19,8 @@ import { planToolBatches } from '../core/tool-batch.ts'
 import { isParallelReadTool, LEGACY_PARALLEL_READ_NAMES, PARALLEL_READ_SCHEDULE_BLOCK } from '../core/tool-policy.ts'
 import { recallHintFor, isRecallHintLine } from './recall-hints.ts'
 import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.ts'
+import { createWorkingMemoryRuntime } from './agent/working-memory.ts'
+import { workingMemoryPromptBlock } from '../core/working-memory.ts'
 import { createOtelExporter, resolveOtelOptions } from './otel-exporter.ts'
 import { workspaceBoundaryError } from './workspace-boundary.ts'
 import { canonicalSubDirs, workspaceRootBlocks, applyAgentSubDirs, loadWorkspaceSubDirs } from './workspace-roots.ts'
@@ -359,6 +361,8 @@ export class Agent {
   declare contextPromptApplied: any
   declare lessonInjection: any
   declare subagentMeta: any
+  declare workingMemoryRuntime: any
+  declare turnEvidence: any
 
   constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, execution = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null, subDirs = null, usageTracker = null }: any) {
     this.config = config
@@ -475,6 +479,7 @@ export class Agent {
       startBackground: payload => this.startBackgroundJob(payload),
       waitForBackground: payload => this.waitForBackground(payload),
       askChoice: question => this.requestChoice(question),
+      noteFact: fact => this.workingMemoryRuntime?.noteFact(fact),
     }
     // 工具结果脱敏用的宿主密钥字面量；每次取结果前 refreshToolSecrets() 重新采集，识别运行期新写入的环境变量。
     this.toolSecretValues = collectEnvSecretValues(process.env)
@@ -498,6 +503,7 @@ export class Agent {
     this.round = 0
     this.currentReason = ''
     this.turnUsage = null
+    this.workingMemoryRuntime = createWorkingMemoryRuntime(this, { artifactsDir: this.artifactsDir })
     // 这一轮有没有给过“该更新清单了”的提醒（每轮最多一次）。
     this.todoNudged = false
     this.turnCost = null
@@ -708,6 +714,9 @@ export class Agent {
     if (this.advisorEnabled && this.role !== 'router') {
       extraBlocks.push({ name: 'Advisor', content: advisorGuidance(this.config.advisorMaxCallsPerTurn) })
     }
+    if (this.workingMemoryRuntime?.enabled && this.role !== 'router') {
+      extraBlocks.push({ name: 'Working memory protocol', content: workingMemoryPromptBlock(this.workingMemoryRuntime.knobs) })
+    }
     const promptRole = this.promptRole ?? (this.role === 'router' ? 'router' : this.role === 'worker' ? 'worker' : 'coder')
     const options = {
       skillsBlock: skillsIndex(this.runtime.skills),
@@ -736,6 +745,7 @@ export class Agent {
   // 请求消息序列：上下文消息只在 system 之后、会话历史之前出现一次。
   // 它不进入 this.messages，因此不会随轮次累积，也不会被压缩逻辑处理。
   requestMessages() {
+    if (this.workingMemoryRuntime?.enabled) return this.workingMemoryRuntime.requestMessages(this.messages)
     return this.contextMessage ? [this.contextMessage, ...this.messages] : this.messages
   }
 
@@ -1046,6 +1056,7 @@ export class Agent {
     } catch (error) {
       await this.logLedger('trace_restore_degraded', { error: preview(error?.message ?? String(error), 600) })
     }
+    await this.workingMemoryRuntime?.onRestored?.()
   }
 
   // 从账本恢复一条子代理运行记录：状态只读展示与决策用，不再驱动真实子代理。
@@ -1100,7 +1111,9 @@ export class Agent {
       this.goal = firstUserText(messages)
       this.goalRestatedAt = this.round
     }
-    this.traceRestore = this.restoreExecutionTraces()
+    this.traceRestore = this.restoreExecutionTraces().then(async () => {
+      await this.workingMemoryRuntime?.onRestored?.()
+    })
     return this
   }
 
@@ -1118,6 +1131,8 @@ export class Agent {
     this.todosFile = todoFile(this.session.file)
     this.artifactsDir = this.session.artifactsDir
     this.ctx.artifactsDir = this.artifactsDir
+    this.ctx.retrievalGateways = new Map()
+    this.workingMemoryRuntime = createWorkingMemoryRuntime(this, { artifactsDir: this.artifactsDir })
     this.ctx.todos = []
     this.messages = []
     this.goal = ''
@@ -1178,6 +1193,7 @@ export class Agent {
     await this.refreshContext()
     const restored = await loadTodos(this.todosFile)
     this.ctx.todos = restored ?? []
+    await this.workingMemoryRuntime?.init()
     return { from: previous, session: this.session, cwd: this.cwd }
   }
 
@@ -1197,6 +1213,7 @@ export class Agent {
     }
     if (this.ctx.subDirsAuto) this.ctx.subDirs = await loadWorkspaceSubDirs(this.cwd)
     this.system = await this.buildSystem()
+    await this.workingMemoryRuntime?.init()
     this.throwIfAborted()
     // 待办从会话目录恢复：压缩与 resume 都不该让"还剩什么没做"消失。
     const restored = await loadTodos(this.todosFile)
@@ -2728,6 +2745,7 @@ export class Agent {
 
   async maybeCompact({ force = false, tools = null }: any = {}) {
     this.throwIfAborted()
+    if (this.workingMemoryRuntime?.enabled) return this.workingMemoryRuntime.maybeCompact({ force, tools })
     // 压缩阈值不等于窗口上限：吃满才压会让压缩调用自己都装不下历史，长会话质量也早就塌了。
     const window = this.config.maxContextTokens ?? 100_000
     const ratio = Number(this.config.compactThresholdRatio) > 0 ? Number(this.config.compactThresholdRatio) : 0.5
@@ -3136,6 +3154,7 @@ export class Agent {
     // 失败归因：账本只记"失败了"没法沉淀经验，这里记清是被谁挡住的。
     let blockedBy = null
     let bashExitCode = null
+    let compressibleResult = true
     let secretRedacted = false
     const startedAt = Date.now()
     let execStartedAt = 0
@@ -3372,6 +3391,7 @@ export class Agent {
         this.throwIfAborted()
         result = { type: 'tool_result', tool_use_id: id, content: output }
         if (isMediaToolResult(output)) {
+          compressibleResult = false
           result.content = output.text
           // 和 send(..., { media }) 用同一种块：prepareMediaPayload 会在发请求前转成 base64 媒体块。
           result.media = output.media.map(item => ({
@@ -3381,10 +3401,11 @@ export class Agent {
             mediaType: item.mediaType,
           }))
         } else if (isBackgroundToolResult(output)) {
+          compressibleResult = false
           // 进程/子代理已经在后台跑着：登记在工具执行时已完成，本轮只拿到一行"别轮询"的说明。
           result.content = output.text
         } else {
-          const archived = await this.archiveToolResult(name, result.content)
+          const archived = this.workingMemoryRuntime?.enabled ? null : await this.archiveToolResult(name, result.content)
           if (archived) result.content = archived
         }
       } catch (error) {
@@ -3436,6 +3457,10 @@ export class Agent {
           if (postGuarded?.hits.length) await this.logLedger('policy_verdict', { stage: 'external', tool: name, action: postGuarded.action, hits: postGuarded.hits })
         }
       }
+      // OutputFetch 自身已按页预算切好片段，再过通用网关会把一页拦腰截断；媒体/后台结果也不压。
+      if (this.workingMemoryRuntime?.enabled && compressibleResult && name !== 'OutputFetch' && result && typeof result.content === 'string' && !result.media) {
+        result.content = await this.workingMemoryRuntime.compressToolResult(result.content, { name, round })
+      }
       return result
     } catch (error) {
       blockedBy = this.signal.aborted || error?.name === 'AbortError' ? 'aborted' : 'error'
@@ -3470,6 +3495,9 @@ export class Agent {
         error: result?.is_error ? preview(content, 600) : null,
         ...(secretRedacted ? { secretRedacted: true } : {}),
       })
+      if (this.workingMemoryRuntime?.enabled) {
+        await this.workingMemoryRuntime.onToolResult({ name, input, ok, content, round, exitCode: bashExitCode })
+      }
       this.events?.onToolEnd?.(id, result)
     }
   }
@@ -3934,7 +3962,9 @@ export class Agent {
       assistantAutonomy: this.role === 'router' ? this.config.assistantAutonomy === true : undefined,
       advisorEnabled: this.advisorEnabled && this.role !== 'router',
       advisorModel: this.advisorEnabled && this.role !== 'router' ? this.config.advisorModel : null,
+      ...(this.workingMemoryRuntime?.enabled ? { workingMemory: { mode: this.workingMemoryRuntime.mode, tier: this.workingMemoryRuntime.tier, stateCardTokens: this.workingMemoryRuntime.knobs.stateCardTokens, toolOutputTokens: this.workingMemoryRuntime.knobs.toolOutputTokens } } : {}),
     })
+    if (this.workingMemoryRuntime?.enabled) await this.workingMemoryRuntime.onTurnStart(promptText)
     if (pendingMemoryWrite) {
       await this.logLedger('memory_auto_write', {
         scope: pendingMemoryWrite.scope,
@@ -4530,6 +4560,7 @@ export class Agent {
         // 批次边界：排队的后台回注在这里按序追加，不打断 tool_use / tool_result 的相邻配对。
         this.awaitingToolResults = false
         await this.flushBackgroundNotes()
+        if (this.workingMemoryRuntime?.enabled) await this.workingMemoryRuntime.onRoundEnd({ round: rounds })
 
         if (hardStop) {
           completed = true

@@ -4,6 +4,8 @@ export const PROMPT_PROFILES = ['full', 'compact']
 export const TOOL_PROFILES = ['full', 'compact']
 export const SELF_CORRECTION_MODES = ['off', 'direct', 'feedback-refine']
 export const LOCAL_WINDOW_PRESET_NAMES = ['4k', '8k', '32k']
+// 工作记忆协议（F005）：默认 off —— 不开启时旧行为逐字节不变；auto 按窗口自动选档。
+export const WORKING_MEMORY_MODES = ['off', 'auto', 'small', 'standard', 'large']
 
 export const ACI_DEFAULTS = {
   promptProfile: 'full',
@@ -12,6 +14,7 @@ export const ACI_DEFAULTS = {
   toolSchemaPrecheck: true,
   textToolFallback: true,
   localWindowPreset: '',
+  workingMemoryMode: 'off',
   selfCorrectionMode: 'off',
   selfCorrectionMaxRounds: 2,
   selfCorrectionVerifyCommand: '',
@@ -124,6 +127,15 @@ export function providerCapabilityWarnings(config: any = {}) {
       `selfCorrectionMode="${config.selfCorrectionMode}" 已开启，但未配置 selfCorrectionVerifyCommand 且宿主未注入验证函数时不会触发外部验证重试（selfCorrection 只依据外部验证器结果，不做模型自评式伪验证）。`,
     )
   }
+  // 小窗口 + 工作记忆关闭：历史与工具输出会很快挤爆上下文。opt-in 开关不自动打开，只提醒。
+  const workingMemoryOff = !config.workingMemoryMode || config.workingMemoryMode === 'off'
+  const presetName = typeof config.localWindowPreset === 'string' ? config.localWindowPreset.trim().toLowerCase() : ''
+  const smallWindow = (Number.isFinite(windowTokens) && windowTokens > 0 && windowTokens <= 8192) || presetName === '4k' || presetName === '8k'
+  if (workingMemoryOff && smallWindow) {
+    warnings.push(
+      '当前窗口 ≤8k 且 workingMemoryMode="off"：小窗口下历史和工具输出会很快挤爆上下文，建议设为 "auto"（数据不进上下文 + 状态卡 + 工具输出预算）。',
+    )
+  }
   return warnings
 }
 
@@ -151,6 +163,16 @@ export function validateAciConfig(config) {
     if (Number.isFinite(windowTokens) && Number.isFinite(maxTokens) && maxTokens >= windowTokens) {
       throw new Error(`localWindowPreset="${presetName}" 下 maxTokens=${maxTokens} 必须小于 maxContextTokens=${windowTokens}（输出预留会吃光整个上下文窗口）；请调小 maxTokens 或换更大预设`)
     }
+  }
+
+  if (config.workingMemoryMode === undefined || config.workingMemoryMode === null || config.workingMemoryMode === '') {
+    config.workingMemoryMode = 'off'
+  }
+  if (!WORKING_MEMORY_MODES.includes(config.workingMemoryMode)) {
+    throw new Error(
+      'workingMemoryMode 必须是 "off"（关闭）、"auto"（按窗口自动选档）或 "small" / "standard" / "large" 之一，收到：' +
+      JSON.stringify(config.workingMemoryMode),
+    )
   }
 
   if (config.selfCorrectionMode === undefined || config.selfCorrectionMode === '') config.selfCorrectionMode = 'off'

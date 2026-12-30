@@ -233,6 +233,7 @@ function configPatchFrom(opts, current) {
   if (opts.promptProfile !== undefined) patch.promptProfile = opts.promptProfile
   if (opts.toolProfile !== undefined) patch.toolProfile = opts.toolProfile
   if (opts.selfCorrectionMode !== undefined) patch.selfCorrectionMode = opts.selfCorrectionMode
+  if (opts.workingMemoryMode !== undefined) patch.workingMemoryMode = opts.workingMemoryMode
   if (patch.provider && patch.baseUrl === undefined) patch.baseUrl = DEFAULT_BASE_URLS[patch.provider]
   return patch
 }

@@ -18,6 +18,18 @@ import * as sdk from '../src/sdk.ts'
 import { advisorIdentity } from '../core/advisor.ts'
 import { formatMcpToolResult, mcpToolDefinition, mcpCallTimeoutMs } from '../core/mcp-tool.ts'
 import { BUILTIN_MCP_SERVERS } from '../core/mcp-builtin.ts'
+import { WORKING_MEMORY_MODES, providerCapabilityWarnings } from '../core/aci-config.ts'
+import {
+  WORKING_MEMORY_PROMPT_LINES,
+  WORKING_MEMORY_SMALL_EXTRA_LINE,
+  WORKING_MEMORY_TIERS,
+  WORKING_MEMORY_TIER_NAMES,
+  questionDepth,
+  resolveWorkingMemory,
+  supportRetryBudget,
+  workingMemoryPromptBlock,
+  workingMemoryTierForWindow,
+} from '../core/working-memory.ts'
 import { mentionsMcp } from '../src/extension-mentions.ts'
 
 const ADVISOR_TEST_KEY = {
@@ -42615,6 +42627,1002 @@ await check('wave0 skill: skill-creator matches geini tools/paths and lint-skill
     assert.match(`${badLint.stdout}\n${badLint.stderr}`, /task_query|task_output|外部|宿主|foreign/i)
   } finally {
     await rm(badDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('working-memory: 配置校验与默认关闭', async () => {
+  assert.deepEqual(WORKING_MEMORY_MODES, ['off', 'auto', 'small', 'standard', 'large'])
+  assert.equal((await loadConfig({})).workingMemoryMode, 'off', '默认必须关闭：off 时旧行为逐字节不变')
+  assert.equal((await loadConfig({ workingMemoryMode: 'auto' })).workingMemoryMode, 'auto', 'loadConfig 必须回读同一个值')
+  assert.equal((await loadConfig({ workingMemoryMode: 'small' })).workingMemoryMode, 'small')
+  await assert.rejects(() => loadConfig({ workingMemoryMode: 'tiny' }), /workingMemoryMode/)
+  await assert.rejects(() => loadConfig({ workingMemoryMode: true }), /workingMemoryMode/)
+
+  // auto 按窗口选档：≤8k small，≤64k standard，其余 large。
+  const windowCases: Array<[number, string]> = [
+    [4096, 'small'], [8192, 'small'], [32768, 'standard'], [65536, 'standard'], [128000, 'large'], [1024000, 'large'],
+  ]
+  for (const [windowTokens, tier] of windowCases) {
+    const resolved = resolveWorkingMemory({ workingMemoryMode: 'auto', maxContextTokens: windowTokens })
+    assert.equal(resolved.enabled, true)
+    assert.equal(resolved.mode, 'auto')
+    assert.equal(resolved.tier, tier, `auto + maxContextTokens=${windowTokens} 应落在 ${tier} 档`)
+    assert.equal(resolved.knobs, WORKING_MEMORY_TIERS[tier], 'knobs 必须是档位表里的同一个对象')
+    assert.equal(resolved.cappedByWindow, false, 'auto 本身跟随窗口，不存在被窗口压小的情况')
+  }
+  for (const windowTokens of [undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(workingMemoryTierForWindow(windowTokens), 'large', `窗口未知（${String(windowTokens)}）按最保守的 large 处理`)
+    assert.equal(resolveWorkingMemory({ workingMemoryMode: 'auto', maxContextTokens: windowTokens }).tier, 'large')
+  }
+
+  // off / 空 / 非法值一律不启用：运行期兜底不能抛错打断会话。
+  for (const mode of ['off', '', undefined, null, 'ON', 1]) {
+    const resolved = resolveWorkingMemory({ workingMemoryMode: mode, maxContextTokens: 4096 })
+    assert.equal(resolved.enabled, false, `mode=${JSON.stringify(mode)} 不应启用工作记忆`)
+    assert.equal(resolved.tier, null)
+    assert.equal(resolved.knobs, null)
+    assert.equal(resolved.cappedByWindow, false)
+  }
+
+  // 显式档位直接生效，不做静默降档；cappedByWindow 只如实标注它比窗口自动选档更宽。
+  const explicitWide = resolveWorkingMemory({ workingMemoryMode: 'large', maxContextTokens: 4096 })
+  assert.equal(explicitWide.tier, 'large')
+  assert.equal(explicitWide.knobs, WORKING_MEMORY_TIERS.large)
+  assert.equal(explicitWide.cappedByWindow, true)
+  assert.equal(resolveWorkingMemory({ workingMemoryMode: 'small', maxContextTokens: 1024000 }).cappedByWindow, false)
+
+  // 小窗口 + off 只提醒不阻断；条件同时满足也只提醒一次。
+  const offSmall = providerCapabilityWarnings({ workingMemoryMode: 'off', maxContextTokens: 8192 })
+  assert.equal(offSmall.filter(item => item.includes('workingMemoryMode')).length, 1)
+  assert.ok(offSmall.some(item => item.includes('workingMemoryMode="off"') && item.includes('"auto"')))
+  assert.equal(
+    providerCapabilityWarnings({ workingMemoryMode: 'off', maxContextTokens: 8192, localWindowPreset: '8k' })
+      .filter(item => item.includes('workingMemoryMode')).length,
+    1,
+    '窗口与预设同时命中时不能重复提醒',
+  )
+  assert.equal(providerCapabilityWarnings({ workingMemoryMode: 'off', localWindowPreset: '4k' }).some(item => item.includes('workingMemoryMode')), true)
+  assert.equal(providerCapabilityWarnings({ workingMemoryMode: 'auto', maxContextTokens: 8192 }).some(item => item.includes('workingMemoryMode')), false)
+  assert.equal(providerCapabilityWarnings({ workingMemoryMode: 'off', maxContextTokens: 128000 }).some(item => item.includes('workingMemoryMode')), false)
+})
+
+await check('working-memory: 档位旋钮与问题难度/重试预算', async () => {
+  assert.deepEqual(WORKING_MEMORY_TIER_NAMES, ['small', 'standard', 'large'])
+  assert.deepEqual(WORKING_MEMORY_TIERS.small, {
+    toolOutputTokens: 500,
+    roundEvidenceTokens: 1200,
+    stateCardTokens: 400,
+    historyRounds: 0,
+    dataMapTokens: 220,
+    queryRowLimit: 10,
+    actionSet: 'core',
+    supportVerifier: 'strict',
+    maxSupportRetries: 2,
+  })
+  assert.deepEqual(WORKING_MEMORY_TIERS.standard, {
+    toolOutputTokens: 1500,
+    roundEvidenceTokens: 4000,
+    stateCardTokens: 800,
+    historyRounds: 1,
+    dataMapTokens: 450,
+    queryRowLimit: 25,
+    actionSet: 'core',
+    supportVerifier: 'standard',
+    maxSupportRetries: 2,
+  })
+  assert.deepEqual(WORKING_MEMORY_TIERS.large, {
+    toolOutputTokens: 4000,
+    roundEvidenceTokens: 12000,
+    stateCardTokens: 1400,
+    historyRounds: 2,
+    dataMapTokens: 900,
+    queryRowLimit: 50,
+    actionSet: 'full',
+    supportVerifier: 'off',
+    maxSupportRetries: 1,
+  })
+  // 档位表是全局契约：任何一处就地改字段都会污染后续所有会话的预算。
+  assert.throws(() => { (WORKING_MEMORY_TIERS.small as any).toolOutputTokens = 1 })
+  assert.equal(WORKING_MEMORY_TIERS.small.toolOutputTokens, 500)
+
+  // 提示块：固定文案逐行存在；只有 small 档追加"一次 1–2 个工具调用"。
+  assert.equal(workingMemoryPromptBlock(null), '', '未启用（knobs 为 null）时不注入任何提示')
+  const smallBlock = workingMemoryPromptBlock(WORKING_MEMORY_TIERS.small)
+  const largeBlock = workingMemoryPromptBlock(WORKING_MEMORY_TIERS.large)
+  assert.ok(smallBlock.startsWith('## 工作记忆协议'))
+  for (const line of WORKING_MEMORY_PROMPT_LINES) {
+    assert.ok(smallBlock.includes(line), `提示块缺少固定文案：${line}`)
+    assert.ok(largeBlock.includes(line), `提示块缺少固定文案：${line}`)
+  }
+  assert.ok(smallBlock.includes(WORKING_MEMORY_SMALL_EXTRA_LINE))
+  assert.equal(largeBlock.includes(WORKING_MEMORY_SMALL_EXTRA_LINE), false)
+
+  // 问题难度：只按确定性特征判定，不调模型。
+  assert.equal(questionDepth('读一下 README 的开头'), 'simple')
+  assert.equal(questionDepth(''), 'simple')
+  assert.equal(questionDepth('统计每个 status 的金额总和'), 'hard', '命中 hard 词')
+  assert.equal(questionDepth('先看 A？再看 B？最后看 C？'), 'hard', '非空段 ≥ 3')
+  assert.equal(questionDepth('x'.repeat(480)), 'hard', '≥120 token')
+  assert.equal(questionDepth('这个函数怎么实现的？它有没有性能问题'), 'normal', '两段且无 hard 词')
+
+  // 重试预算：hard 用满档位上限，simple/normal 只给一次。
+  for (const tier of WORKING_MEMORY_TIER_NAMES) {
+    const knobs = WORKING_MEMORY_TIERS[tier]
+    assert.equal(supportRetryBudget('统计每个 status 的金额总和', knobs), knobs.maxSupportRetries, `${tier} 档 hard 应给满上限`)
+    assert.equal(supportRetryBudget('读一下 README 的开头', knobs), Math.min(1, knobs.maxSupportRetries))
+    assert.equal(supportRetryBudget('这个函数怎么实现的？它有没有性能问题', knobs), Math.min(1, knobs.maxSupportRetries))
+  }
+  assert.equal(supportRetryBudget('统计每个 status 的金额总和', null), 0, '未启用时不消耗重试预算')
+})
+
+await check('working-memory: 压缩网关按名称选策略且不超预算', async () => {
+  const { compressToolOutput, outputHandleFooter } = await import('../core/retrieval-gateway.ts')
+  const budgetTokens = 500
+  const budgetOf = out => estimateTokens(out.text)
+
+  // Read：按连续行号切头段并给出续读 offset，不混拼被跳过的中段行号。
+  const readText = Array.from({ length: 300 }, (_, i) => `${i + 1}\tconst value${i} = ${'x'.repeat(60)}`).join('\n') + '\n[... 100 more lines; use offset=301 ...]'
+  const readOut = compressToolOutput({ name: 'Read', text: readText, budgetTokens })
+  assert.equal(readOut.strategy, 'read')
+  assert.ok(readOut.truncated && budgetOf(readOut) <= budgetTokens + 40, `Read 压缩超预算：${budgetOf(readOut)}`)
+  assert.match(readOut.text, /Read\(offset=\d+, limit=/)
+  assert.ok(!readOut.text.includes('\n250\t'), '不能把未连续的中段行拼进头部预览')
+
+  // Grep：长行截到 200 字符以内并附剩余条数尾注。
+  const grepText = Array.from({ length: 120 }, (_, i) => `src/file${i}.ts:${i + 1}: ${'match '.repeat(60)}`).join('\n')
+  const grepOut = compressToolOutput({ name: 'Grep', text: grepText, budgetTokens })
+  assert.equal(grepOut.strategy, 'search')
+  assert.ok(budgetOf(grepOut) <= budgetTokens + 40, `Grep 压缩超预算：${budgetOf(grepOut)}`)
+  assert.match(grepOut.text, /还有 \d+ 条未显示/)
+  for (const line of grepOut.text.split('\n')) assert.ok(line.length <= 201, '检索单行不能超过 200 字符上限')
+
+  // Bash：去重错误行优先保留并排在正文前，最后一行退出码绝不丢。
+  const bashText = [
+    ...Array.from({ length: 40 }, (_, i) => `normal log line ${i} ${'noise '.repeat(40)}`),
+    'Error: first failure happened',
+    'Error: first failure happened',
+    'Exception: second failure',
+    ...Array.from({ length: 40 }, (_, i) => `tail log ${i} ${'more '.repeat(40)}`),
+    '[exit code: 7]',
+  ].join('\n')
+  const bashOut = compressToolOutput({ name: 'Bash', text: bashText, budgetTokens })
+  assert.equal(bashOut.strategy, 'log')
+  assert.ok(budgetOf(bashOut) <= budgetTokens + 40, `Bash 压缩超预算：${budgetOf(bashOut)}`)
+  assert.ok(bashOut.text.trim().endsWith('[exit code: 7]'), 'Bash 退出码行必须保留在末尾')
+  const errPos = bashOut.text.indexOf('--- 错误/异常行')
+  assert.ok(errPos >= 0 && errPos < bashOut.text.indexOf('normal log line'), '错误行摘要必须排在正文之前')
+  assert.equal(bashOut.text.split('Error: first failure happened').length - 1, 1, '重复错误行必须去重')
+
+  // TableQuery / DataMap：markdown 表头与分隔行必须一起保留。
+  const tableText = ['| id | name |', '| --- | --- |', ...Array.from({ length: 200 }, (_, i) => `| ${i} | ${'name-'.repeat(20)}${i} |`)].join('\n')
+  const tableOut = compressToolOutput({ name: 'TableQuery', text: tableText, budgetTokens })
+  assert.equal(tableOut.strategy, 'table')
+  assert.ok(budgetOf(tableOut) <= budgetTokens + 40)
+  assert.ok(tableOut.text.startsWith('| id | name |\n| --- | --- |'))
+  assert.match(tableOut.text, /还有 \d+ 行未显示/)
+
+  // 普通长文本：走 generic 头 2/3 尾 1/3。
+  const plainText = Array.from({ length: 500 }, (_, i) => `row-${i}-${(i * 7919).toString(36)}-abcdefgh`).join(' ')
+  const genericOut = compressToolOutput({ name: 'WebFetch', text: plainText, budgetTokens })
+  assert.equal(genericOut.strategy, 'generic')
+  assert.ok(budgetOf(genericOut) <= budgetTokens + 40)
+
+  // 外部不可信边界：剥壳压缩后再包回，首尾标记完整。
+  const externalOut = compressToolOutput({
+    name: 'WebFetch',
+    text: `${EXTERNAL_CONTENT_BEGIN}\n${plainText}\n${EXTERNAL_CONTENT_END}`,
+    budgetTokens,
+  })
+  assert.ok(externalOut.text.startsWith(EXTERNAL_CONTENT_BEGIN) && externalOut.text.endsWith(EXTERNAL_CONTENT_END), '外部内容边界标记不能被截掉')
+  assert.ok(budgetOf(externalOut) <= budgetTokens + 40)
+
+  // passthrough：预算内一字不改（连尾随空格和 ANSI 都不动）。
+  const shortText = '  原始短输出 \n第二行\t保持原样  '
+  const passOut = compressToolOutput({ name: 'Bash', text: shortText, budgetTokens })
+  assert.equal(passOut.strategy, 'passthrough')
+  assert.equal(passOut.truncated, false)
+  assert.equal(passOut.text, shortText)
+
+  assert.equal(
+    outputHandleFooter('o7', 12345, 500),
+    '[... 输出共 12345 字符，已压缩到 ~500 tokens；全文句柄 o7：OutputFetch(handle="o7", offset=0) 分页读 ...]',
+  )
+})
+
+await check('working-memory: 重复行折叠与 0 命中固定提示', async () => {
+  const {
+    collapseRepeatedLines,
+    compressToolOutput,
+    emptyResultHint,
+    EMPTY_RESULT_HINT,
+  } = await import('../core/retrieval-gateway.ts')
+  const { createRetrievalGateway } = await import('../src/retrieval-gateway.ts')
+
+  const collapsed = collapseRepeatedLines('alpha\nalpha\nalpha\nbeta\ngamma\nbeta\n')
+  assert.equal(collapsed.removed, 3, '连续重复 2 行 + 非连续重复 1 行共去掉 3 行')
+  assert.ok(collapsed.text.includes('上一行重复 2 次'))
+  assert.ok(!collapseRepeatedLines('1\tdup\n1\tdup\n').removed, '带行号前缀的 Read 结果不做行折叠')
+
+  // 通过 generic/dedupe 策略把重复日志压进预算，账本策略标记为 dedupe。
+  const repeated = Array.from({ length: 40 }, () => `warn: identical warning line ${'padding '.repeat(30)}`).join('\n')
+  const dedupOut = compressToolOutput({ name: 'TaskOutput', text: repeated, budgetTokens: 500 })
+  assert.equal(dedupOut.strategy, 'dedupe')
+  assert.ok(dedupOut.text.length < repeated.length)
+
+  assert.equal(emptyResultHint('Grep'), EMPTY_RESULT_HINT)
+  assert.equal(emptyResultHint('Glob'), EMPTY_RESULT_HINT)
+  assert.equal(emptyResultHint('Bash'), '', '非检索工具不附加 0 命中话术')
+  for (const step of ['①', '②', '③', '④', 'DataMap']) {
+    assert.ok(EMPTY_RESULT_HINT.includes(step), `0 命中提示缺少固定步骤 ${step}`)
+  }
+
+  // 核心纯函数不动原文，0 命中提示只在网关层追加一次（模型实际看到的那一份）。
+  const zeroHit = 'No matches for /nonexistent/ under /repo'
+  assert.equal(compressToolOutput({ name: 'Grep', text: zeroHit, budgetTokens: 500 }).text, zeroHit)
+  const gateway = createRetrievalGateway({ artifactsDir: null, knobs: WORKING_MEMORY_TIERS.small })
+  const first = await gateway.compress({ name: 'Grep', text: zeroHit, round: 1 })
+  assert.equal(first.truncated, false)
+  assert.ok(first.text.startsWith(zeroHit) && first.text.includes(EMPTY_RESULT_HINT), 'Grep 0 命中必须附固定四步提示')
+  const second = await gateway.compress({ name: 'Glob', text: 'No files matched *.zzz under /repo', round: 1 })
+  assert.ok(second.text.includes(EMPTY_RESULT_HINT))
+  const nonEmpty = await gateway.compress({ name: 'Grep', text: 'src/a.ts:1:hit', round: 1 })
+  assert.equal(nonEmpty.text.includes(EMPTY_RESULT_HINT), false, '有命中时不能误加 0 命中提示')
+})
+
+await check('working-memory: 输出句柄落盘与 OutputFetch 分页', async () => {
+  const { createRetrievalGateway } = await import('../src/retrieval-gateway.ts')
+  const { toolPolicyFor } = await import('../core/tool-policy.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-handle-'))
+  try {
+    const gateway = createRetrievalGateway({ artifactsDir: dir, knobs: WORKING_MEMORY_TIERS.small })
+    const fullText = Array.from({ length: 400 }, (_, i) => `L${String(i).padStart(4, '0')}: ${'payload-'.repeat(6)}${i}`).join('\n')
+    const out = await gateway.compress({ name: 'Grep', text: fullText, round: 1 })
+    assert.equal(out.handle, 'o1')
+    assert.equal(out.truncated, true)
+    assert.ok(out.text.includes('OutputFetch(handle="o1", offset=0)'), '压缩结果末尾必须给出 OutputFetch 用法')
+
+    // 完整脱敏后正文落盘 outputs/o1.txt，索引记录 chars/tool。
+    const onDisk = await readFile(path.join(dir, 'outputs', 'o1.txt'), 'utf8')
+    assert.equal(onDisk, fullText, '句柄文件必须保存完整正文')
+    const indexJson = JSON.parse(await readFile(path.join(dir, 'outputs', 'index.json'), 'utf8'))
+    assert.equal(indexJson.items.o1.chars, fullText.length)
+    assert.equal(indexJson.items.o1.tool, 'Grep')
+
+    // 新实例（无内存缓存）直接从磁盘分页读完，拼回与原文逐字一致。
+    const readerGateway = createRetrievalGateway({ artifactsDir: dir, knobs: WORKING_MEMORY_TIERS.small })
+    let offset = 0
+    let rebuilt = ''
+    let pages = 0
+    while (true) {
+      const page = await readerGateway.readHandle('o1', { offset, limit: 1200 })
+      pages += 1
+      rebuilt += page.text.replace(/\n\n\[\.\.\. 还有 \d+ 字符未读：OutputFetch\(handle="o1", offset=\d+\) \.\.\.\]$/, '')
+      assert.equal(page.totalChars, fullText.length)
+      if (page.nextOffset === null) break
+      offset = page.nextOffset
+    }
+    assert.ok(pages > 3, `400 行文本按 1200 字符分页应分多页，实际 ${pages} 页`)
+    assert.equal(rebuilt, fullText, '分页拼回的正文必须与压缩前全文完全一致')
+
+    // OutputFetch 工具本体：走统一工具表、readOnly、记 gateway_output_fetch 账本。
+    const tool = TOOL_BY_NAME.get('OutputFetch')
+    assert.ok(tool && tool.readOnly === true, 'OutputFetch 必须注册为只读工具')
+    assert.deepEqual(tool.input_schema.required, ['handle'])
+    const policy = toolPolicyFor('OutputFetch')
+    assert.equal(policy.parallelRead, true)
+    assert.equal(policy.selfPaged, true)
+    const ledgerEvents = []
+    const toolPage = await executeTool('OutputFetch', { handle: 'o1', offset: 0, limit: 1500 }, {
+      artifactsDir: dir,
+      config: { workingMemoryMode: 'small' },
+      logLedger: async (event, data) => { ledgerEvents.push({ event, ...data }) },
+    })
+    assert.ok(toolPage.includes('L0000:') && toolPage.includes('还有'), 'OutputFetch 首页应返回开头片段与续读提示')
+    assert.deepEqual(ledgerEvents, [{ event: 'gateway_output_fetch', handle: 'o1', offset: 0, chars: 1500, totalChars: fullText.length }])
+
+    await assert.rejects(
+      () => gateway.readHandle('o999', { offset: 0 }),
+      /输出句柄 o999 不存在或已失效（会话产物目录里没有它）；重新执行原工具调用，或用 Read 直接读原文件/,
+    )
+    await assert.rejects(() => gateway.readHandle('../index', {}), /输出句柄 .* 不存在或已失效/)
+    await assert.rejects(() => gateway.readHandle('o1.txt', {}), /不存在或已失效/)
+
+    // 无 artifactsDir：只原地压缩，不产句柄，提示中不提 OutputFetch。
+    const memoryOnly = createRetrievalGateway({ artifactsDir: null, knobs: WORKING_MEMORY_TIERS.small })
+    const noDirOut = await memoryOnly.compress({ name: 'Grep', text: fullText, round: 1 })
+    assert.equal(noDirOut.handle, null)
+    assert.equal(noDirOut.truncated, true)
+    assert.ok(noDirOut.text.includes('[... 已压缩到 ~500 tokens ...]'))
+    assert.ok(!noDirOut.text.includes('OutputFetch'))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('working-memory: 开启后工具结果被压缩并记网关账本（mock Agent）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-agent-'))
+  try {
+    await writeFile(
+      path.join(dir, 'emit-wm-big.mjs'),
+      "process.stdout.write('normal payload line abcdefghij 0123456789\\n'.repeat(2400)); console.error('Error: sample failure marker\\n'); process.stdout.write('WM_TAIL_SENTINEL\\n');\n",
+    )
+    const runScenario = async ({ workingMemoryMode, id, role = 'coder' }) => {
+      const session = new Session(dir, { id })
+      await session.ready
+      const agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', workingMemoryMode },
+        cwd: dir,
+        session,
+        role,
+        mode: 'bypassPermissions',
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime: { hooks: {}, skills: new Map() },
+      })
+      await agent.init()
+      agent.client.setScenario([
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'wm-bash-1', name: 'Bash', input: { command: 'node emit-wm-big.mjs' } }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+      ])
+      await agent.send('跑一下脚本')
+      const toolResult = agent.messages
+        .flatMap(message => (Array.isArray(message.content) ? message.content : []))
+        .find(block => block && block.type === 'tool_result' && block.tool_use_id === 'wm-bash-1')
+      const events = (await readSessionFile(session.file)).filter(event => event.type === 'ledger')
+      return { agent, toolResult, events }
+    }
+
+    const on = await runScenario({ workingMemoryMode: 'small', id: 'wm-on-session' })
+    assert.ok(on.toolResult, 'mock 回合必须回填 tool_result')
+    assert.equal(on.agent.workingMemoryRuntime.enabled, true)
+    assert.equal(on.agent.workingMemoryRuntime.tier, 'small')
+    assert.ok(estimateTokens(on.toolResult.content) <= 500 + 80, `small 档单次工具结果应接近 500 tokens，实际 ${estimateTokens(on.toolResult.content)}`)
+    assert.ok(on.toolResult.content.includes('OutputFetch(handle="o1"'), '开启 WM 后压缩结果应带句柄与 OutputFetch 提示')
+    assert.ok(on.toolResult.content.includes('[exit code: 0]'), 'Bash 压缩结果保留退出码')
+    assert.equal(on.agent.turnEvidence.length, 1, '模型看到的压缩结果必须进入本轮证据')
+
+    const compressEvents = on.events.filter(event => event.event === 'gateway_compress')
+    assert.equal(compressEvents.length, 1)
+    assert.equal(compressEvents[0].handle, 'o1')
+    assert.equal(compressEvents[0].tool, 'Bash')
+    assert.equal(compressEvents[0].strategy, 'log')
+    assert.ok(compressEvents[0].beforeTokens > compressEvents[0].afterTokens)
+    assert.equal(compressEvents[0].budgetHit, false)
+    const turnStart = on.events.find(event => event.event === 'turn_start')
+    assert.deepEqual(turnStart.workingMemory, { mode: 'small', tier: 'small', stateCardTokens: 400, toolOutputTokens: 500 })
+    assert.ok(on.events.some(event => event.event === 'tool_result' && event.name === 'Bash' && event.bytes < 4000), '工具账本记录压缩后的实际字节数')
+
+    // 句柄全文落盘在脱敏之后、且未走旧 archiveToolResult 双份归档。
+    const handleFile = path.join(on.agent.artifactsDir, 'outputs', 'o1.txt')
+    const handleText = await readFile(handleFile, 'utf8')
+    assert.ok(handleText.includes('WM_TAIL_SENTINEL'), '句柄保存的应是未截断全文')
+    assert.ok(!handleText.includes('OutputFetch(handle='), '句柄正文不能再嵌套自己的压缩尾注')
+
+    // ctx.noteFact 与关窗清理：Router 角色即便配了 workingMemoryMode 也不挂 WM 运行时。
+    const factsBeforeNote = on.agent.workingMemoryRuntime.facts.length
+    on.agent.ctx.noteFact({ kind: 'data_map', text: '示例事实' })
+    assert.equal(on.agent.workingMemoryRuntime.facts.length, factsBeforeNote + 1)
+    assert.ok(on.agent.workingMemoryRuntime.facts.some(f => f.kind === 'data_map' && f.text === '示例事实'))
+    const router = new Agent({
+      config: { model: 'mock', mock: true, workingMemoryMode: 'small' },
+      cwd: dir,
+      session: null,
+      role: 'router',
+      mode: 'bypassPermissions',
+      output: () => {},
+      ask: async () => 'y',
+    })
+    assert.equal(router.workingMemoryRuntime, null, 'Router 是编排器，不启用 WM 网关')
+
+    // 关闭态：同一场景输出与旧路径一致（30k 头尾预览 + 旧归档路径），无网关账本、无 turnEvidence。
+    const off = await runScenario({ workingMemoryMode: 'off', id: 'wm-off-session' })
+    assert.equal(off.agent.workingMemoryRuntime, null)
+    assert.ok(off.toolResult.content.length > 20_000, `off 档应保持约 30k 旧预览，实际 ${off.toolResult.content.length}`)
+    assert.ok(off.toolResult.content.includes('middle omitted'))
+    assert.ok(!off.toolResult.content.includes('OutputFetch(handle='))
+    assert.equal(off.events.filter(event => event.event === 'gateway_compress').length, 0)
+    assert.equal(off.events.find(event => event.event === 'turn_start').workingMemory, undefined)
+    assert.equal(off.agent.turnEvidence, undefined)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('working-memory: roundEvidenceTokens 累计收紧', async () => {
+  const { createRetrievalGateway } = await import('../src/retrieval-gateway.ts')
+  const ledger = []
+  const gateway = createRetrievalGateway({
+    artifactsDir: null,
+    knobs: WORKING_MEMORY_TIERS.small,
+    logLedger: async (event, data) => { ledger.push({ event, ...data }) },
+  })
+  const knobs = WORKING_MEMORY_TIERS.small // toolOutputTokens 500 / roundEvidenceTokens 1200
+  const makeBig = seed => `${seed}-` + Array.from({ length: 500 }, (_, i) => `${seed}${i}x${(i * 31 % 17).toString(36)}`).join(' ')
+
+  const r1 = await gateway.compress({ name: 'WebFetch', text: makeBig('a'), round: 1 })
+  const r2 = await gateway.compress({ name: 'WebFetch', text: makeBig('b'), round: 1 })
+  assert.equal(r1.budgetTokens, 500)
+  assert.equal(r2.budgetTokens, 500)
+  assert.equal(r1.budgetHit, false)
+  assert.equal(r2.budgetHit, false)
+
+  const r3 = await gateway.compress({ name: 'WebFetch', text: makeBig('c'), round: 1 })
+  const spentAfterTwo = r1.afterTokens + r2.afterTokens
+  assert.ok(spentAfterTwo > 700, `前两次输出累计应超过 700 tokens 以触发收紧，实际 ${spentAfterTwo}`)
+  assert.equal(r3.budgetHit, true, '累计超过 roundEvidenceTokens - toolOutputTokens 后必须标记 budgetHit')
+  assert.equal(r3.budgetTokens, Math.max(120, knobs.roundEvidenceTokens - spentAfterTwo))
+  assert.ok(r3.budgetTokens < knobs.toolOutputTokens, '第三次单次预算必须小于正常档位上限')
+
+  // 再连续压几次逼近 minBudgetTokens=120 下限，绝不跌穿下限。
+  const r4 = await gateway.compress({ name: 'WebFetch', text: makeBig('d'), round: 1 })
+  const r5 = await gateway.compress({ name: 'WebFetch', text: makeBig('e'), round: 1 })
+  assert.equal(r4.budgetTokens, 120)
+  assert.equal(r5.budgetTokens, 120)
+  assert.ok(r5.budgetHit)
+  const compressLedger = ledger.filter(item => item.event === 'gateway_compress')
+  assert.ok(compressLedger.some(item => item.budgetHit === true), '预算收紧必须写 gateway_compress 且 budgetHit=true')
+
+  // 换到下一轮（或显式 resetRound）后预算恢复满额。
+  const nextRound = await gateway.compress({ name: 'WebFetch', text: makeBig('f'), round: 2 })
+  assert.equal(nextRound.budgetTokens, 500)
+  assert.equal(nextRound.budgetHit, false)
+  gateway.resetRound(2)
+  const resetOut = await gateway.compress({ name: 'WebFetch', text: makeBig('g'), round: 2 })
+  assert.equal(resetOut.budgetTokens, 500)
+})
+
+await check('state-card: reducer 确定性、去重与裁剪', async () => {
+  const {
+    STATE_CARD_DEFAULTS,
+    STATE_CARD_PREFIX,
+    applyStateCardEvent,
+    buildStateCardView,
+    createStateCardState,
+    isStateCardMessage,
+    renderStateCard,
+    stateCardMessage,
+    trimStateCardView,
+  } = await import('../core/state-card.ts')
+
+  const s0 = createStateCardState()
+  const s1 = applyStateCardEvent(s0, { type: 'goal', text: '初始目标：核对全年报表' })
+  const s2 = applyStateCardEvent(s1, { type: 'goal', text: '后来改口的目标不应覆盖' })
+  assert.equal(s0.goal, '', 'reducer 不得修改入参 state')
+  assert.equal(s1.goal, '初始目标：核对全年报表')
+  assert.equal(s2.goal, '初始目标：核对全年报表', 'goal 只写首次非空值，永不覆盖')
+
+  const s3 = applyStateCardEvent(s2, { type: 'user_intent', text: '第一条最新要求' })
+  const s4 = applyStateCardEvent(s3, { type: 'user_intent', text: '长'.repeat(600) })
+  assert.equal(s3.userIntent, '第一条最新要求')
+  assert.ok(s4.userIntent !== '第一条最新要求' && s4.userIntent.endsWith('…'))
+  assert.ok(s4.userIntent.length <= STATE_CARD_DEFAULTS.intentTokens * 4, 'user_intent 必须按 intentTokens*4 字符裁剪')
+
+  let sf = createStateCardState()
+  sf = applyStateCardEvent(sf, { type: 'fact', kind: 'command', text: '命令 ls → exit 0', round: 1 })
+  sf = applyStateCardEvent(sf, { type: 'fact', kind: 'command', text: '命令 pwd → exit 0', round: 1 })
+  sf = applyStateCardEvent(sf, { type: 'fact', kind: 'command', text: '命令 ls → exit 0', round: 3 })
+  assert.equal(sf.facts.length, 2, '同类同 text 的 fact 必须去重而不是重复追加')
+  assert.equal(sf.facts[0].text, '命令 pwd → exit 0')
+  assert.equal(sf.facts[1].text, '命令 ls → exit 0')
+  assert.equal(sf.facts[1].round, 3, '去重后的事实移动到末尾并更新轮次')
+  for (let i = 0; i < 35; i++) {
+    sf = applyStateCardEvent(sf, { type: 'fact', kind: 'data_map', text: `事实-${i}`, round: i })
+  }
+  assert.equal(sf.facts.length, 30, 'state.facts 数组最多保留 30 条')
+  assert.equal(sf.facts[29].text, '事实-34')
+  assert.equal(sf.facts[0].text, '事实-5', '超出 30 条时丢弃最旧事实')
+  sf = applyStateCardEvent(sf, { type: 'round', round: 12 })
+  assert.equal(sf.round, 12)
+
+  // buildStateCardView 的桶上限与 open/next 组装规则。
+  let bucketState = createStateCardState()
+  for (let i = 0; i < 6; i++) {
+    bucketState = applyStateCardEvent(bucketState, { type: 'fact', kind: 'command', text: `命令 c${i} → exit 0`, round: i + 1 })
+    bucketState = applyStateCardEvent(bucketState, { type: 'fact', kind: 'data_map', text: `数据地图结论 ${i}`, round: i + 1 })
+  }
+  const bucketView = buildStateCardView({
+    state: bucketState,
+    artifacts: [
+      { tool: 'Edit', target: 'old.ts', count: 1, firstRound: 1, lastRound: 1 },
+      ...Array.from({ length: 10 }, (_, i) => ({ tool: 'Write', target: `f${i}.ts`, count: 2, firstRound: i, lastRound: i + 2 })),
+    ],
+    failures: Array.from({ length: 6 }, (_, i) => ({ tool: 'Bash', arg: `cmd${i}`, count: 2, firstRound: i, lastRound: i + 1 })),
+    todos: [
+      { content: '待办甲', status: 'pending' },
+      { content: '已完成项', status: 'completed' },
+      { content: '正在做的事', status: 'in_progress' },
+    ],
+  })
+  const cmdFacts = bucketView.facts.filter(line => line.startsWith('命令 '))
+  const dataFacts = bucketView.facts.filter(line => line.startsWith('数据地图结论'))
+  const fileFacts = bucketView.facts.filter(line => line.startsWith('文件 '))
+  assert.equal(cmdFacts.length, STATE_CARD_DEFAULTS.maxFactCommands)
+  assert.equal(dataFacts.length, STATE_CARD_DEFAULTS.maxFactData)
+  assert.equal(fileFacts.length, 8, '文件事实只取末尾 8 条')
+  assert.ok(!bucketView.facts.some(line => line.includes('old.ts') || line.includes('f0.ts') || line.includes('f1.ts')), '最旧的三个文件事实不应进入末尾 8 条视图')
+  assert.equal(bucketView.open.length, STATE_CARD_DEFAULTS.maxOpen)
+  assert.equal(bucketView.open.filter(line => line.startsWith('失败/被拦：')).length, 4)
+  assert.equal(bucketView.open.filter(line => line.startsWith('待办未完成：')).length, 2)
+  assert.ok(!bucketView.open.some(line => line.includes('已完成项')))
+  assert.ok(bucketView.next[0].startsWith('[进行中] 正在做的事'), 'in_progress 待办优先排在 next 最前')
+  assert.ok(bucketView.next[1].startsWith('[待办] 待办甲'))
+
+  // 裁剪优先级逐阶段验证：先删最旧 facts（保留 1 条）→ next 减到 2 → open 减到 3 → 截 goal。
+  const V = {
+    goal: '目'.repeat(140),
+    userIntent: '意'.repeat(80),
+    facts: ['f1-最旧事实', 'f2-中间事实', 'f3-最新事实'],
+    open: ['o1', 'o2', 'o3', 'o4', 'o5'],
+    next: ['n1', 'n2', 'n3', 'n4'],
+  }
+  const unboundedTokens = view => estimateTokens(renderStateCard(view, { maxTokens: 100000 }))
+  const fullTokens = unboundedTokens(V)
+  const budget1 = unboundedTokens({ ...V, facts: V.facts.slice(1) })
+  assert.ok(budget1 < fullTokens)
+  const trim1 = trimStateCardView(V, { maxTokens: budget1 })
+  assert.deepEqual(trim1.facts, ['f2-中间事实', 'f3-最新事实'])
+  assert.deepEqual(trim1.next, V.next, 'facts 裁剪已足够时不应先动 next')
+  assert.deepEqual(trim1.open, V.open)
+  assert.equal(trim1.goal, V.goal)
+
+  const stage2 = { ...V, facts: ['f3-最新事实'], next: V.next.slice(0, 2) }
+  const budget2 = unboundedTokens(stage2)
+  assert.ok(budget2 < budget1)
+  const trim2 = trimStateCardView(V, { maxTokens: budget2 })
+  assert.deepEqual(trim2.facts, ['f3-最新事实'], 'facts 阶段最多只保留 1 条')
+  assert.deepEqual(trim2.next, ['n1', 'n2'], '第二阶段 next 减到 2 条')
+  assert.deepEqual(trim2.open, V.open, 'next 减到 2 已够预算时不动 open')
+  assert.equal(trim2.goal, V.goal)
+
+  const stage3 = { ...stage2, open: V.open.slice(0, 3) }
+  const budget3 = unboundedTokens(stage3) - 8
+  assert.ok(unboundedTokens(stage3) > budget3)
+  const trim3 = trimStateCardView(V, { maxTokens: budget3 })
+  assert.deepEqual(trim3.facts, ['f3-最新事实'])
+  assert.deepEqual(trim3.open, V.open.slice(0, 3))
+  assert.ok(trim3.goal.length < V.goal.length && trim3.goal.endsWith('…'), '前三阶段都不够时才截 goal')
+  assert.ok(estimateTokens(renderStateCard(V, { maxTokens: budget3 })) <= budget3)
+  assert.equal(V.facts.length, 3, 'trim 不得修改传入视图')
+
+  const emptyView = { goal: '', userIntent: '', facts: [], open: [], next: [] }
+  const emptyCard = renderStateCard(emptyView, { maxTokens: 400 })
+  for (const heading of ['## 任务规格', '## 已确认事实', '## 未解决问题', '## 下一步']) {
+    assert.ok(emptyCard.includes(heading), `状态卡缺少分区标题 ${heading}`)
+  }
+  assert.ok(emptyCard.includes('- 目标：无') && emptyCard.includes('- 最新要求：无'))
+  assert.equal((emptyCard.match(/^- 无$/gm) || []).length, 3, '三个列表分区为空时必须各写一行 - 无')
+  assert.ok(emptyCard.startsWith(STATE_CARD_PREFIX))
+  assert.ok(emptyCard.endsWith('需要旧信息：Recall（会话原文）或重新读取；推断必须标注为未验证。'))
+  assert.ok(estimateTokens(renderStateCard({ ...V, facts: Array.from({ length: 30 }, (_, i) => `长事实${i}-${'详'.repeat(80)}`) }, { maxTokens: 120 })) <= 120)
+
+  const cardMsg = stateCardMessage(emptyCard)
+  assert.equal(cardMsg.role, 'user')
+  assert.equal(cardMsg.meta.kind, 'state_card')
+  assert.ok(cardMsg.content.startsWith(`${STATE_CARD_PREFIX}\n`))
+  assert.equal(isStateCardMessage(cardMsg), true)
+  assert.equal(isStateCardMessage({ role: 'user', content: `${STATE_CARD_PREFIX} 自定义` }), true)
+  assert.equal(isStateCardMessage({ role: 'user', content: '普通问题' }), false)
+})
+
+await check('state-card: 请求投影只留状态卡 + 最近工具轮且配对合法', async () => {
+  const { STATE_CARD_PREFIX, buildWorkingRequestMessages, selectWorkingTail } = await import('../core/state-card.ts')
+  const { SUMMARY_PREFIX } = await import('../core/compact.ts')
+
+  const hasTu = m => m?.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b?.type === 'tool_use')
+  const hasTr = m => m?.role === 'user' && Array.isArray(m.content) && m.content.some(b => b?.type === 'tool_result')
+  const assertPaired = (slice, label) => {
+    assert.ok(slice.length > 0, `${label}：切片不应为空`)
+    assert.ok(!hasTr(slice[0]), `${label}：切片绝不能以 tool_result 开头`)
+    assert.ok(hasTu(slice[0]) || typeof slice[0].content === 'string', `${label}：首条应为 tool_use assistant 或真实用户消息`)
+    const tuIds = new Set()
+    const trIds = new Set()
+    for (const m of slice) {
+      if (hasTu(m)) for (const b of m.content) if (b?.type === 'tool_use') tuIds.add(b.id)
+      if (hasTr(m)) for (const b of m.content) if (b?.type === 'tool_result') trIds.add(b.tool_use_id)
+    }
+    for (const id of tuIds) assert.ok(trIds.has(id), `${label}：tool_use ${id} 缺少同切片内配对的 tool_result`)
+    for (const id of trIds) assert.ok(tuIds.has(id), `${label}：tool_result ${id} 缺少同切片内配对的 tool_use`)
+  }
+
+  const user1 = { role: 'user', content: '第一个问题：检查 A 和 B' }
+  const asstA = { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-A', name: 'Read', input: { file_path: 'a.ts' } }] }
+  const resA = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-A', content: 'A 的结果' }] }
+  const asstB = { role: 'assistant', content: [{ type: 'tool_use', id: 'tu-B', name: 'Read', input: { file_path: 'b.ts' } }] }
+  const resB = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu-B', content: 'B 的结果' }] }
+
+  const msgs = [user1, asstA, resA, asstB, resB]
+  const snapBefore = JSON.stringify(msgs)
+  const keep0 = buildWorkingRequestMessages(msgs, { stateCardText: '卡内容', keepRounds: 0 })
+  assert.equal(keep0.length, 3)
+  assert.equal(keep0[0].meta.kind, 'state_card')
+  assert.ok(keep0[0].content.startsWith(STATE_CARD_PREFIX))
+  assert.deepEqual(keep0.slice(1), [asstB, resB], 'keepRounds=0 只保留最后一个工具轮组')
+  assertPaired(keep0.slice(1), 'keepRounds=0')
+
+  const keep1 = buildWorkingRequestMessages(msgs, { stateCardText: '卡内容', keepRounds: 1 })
+  assert.equal(keep1.length, 5)
+  assert.deepEqual(keep1.slice(1), [asstA, resA, asstB, resB], 'keepRounds=1 含 A 组与 B 组')
+  assertPaired(keep1.slice(1), 'keepRounds=1')
+
+  const firstTurn = buildWorkingRequestMessages([user1], { stateCardText: '卡内容', keepRounds: 0 })
+  assert.equal(firstTurn.length, 2)
+  assert.deepEqual(firstTurn.slice(1), [user1], '首请求 [user1] 投影为 [state_card, user1]')
+
+  // 宿主注入、旧摘要、anchor 都不被当成“新提问”；切进 group 内部也保证配对完整。
+  const harness = { role: 'user', content: '[harness] 宿主自动提醒继续检查' }
+  const anchor = { role: 'user', content: '[working state anchor] 已折叠', meta: { kind: 'state_anchor' } }
+  const summary = { role: 'user', content: `${SUMMARY_PREFIX} 旧摘要`, meta: { kind: 'summary' } }
+  const metaNote = { role: 'user', content: '元数据注入', meta: { kind: 'reminder' } }
+  const trailingText = { role: 'assistant', content: [{ type: 'text', text: '中间说明文本' }] }
+
+  const tailHarness = selectWorkingTail([user1, asstA, resA, harness, asstB, resB], { keepRounds: 0 })
+  assert.deepEqual(tailHarness, [asstB, resB], '[harness] 注入不能触发保留历史分支，仍取最近一个组')
+  assertPaired(tailHarness, 'harness 注入')
+
+  for (const noise of [anchor, summary, metaNote, harness]) {
+    const mixed = [noise, user1, asstA, resA, noise, asstB, resB, trailingText]
+    for (const keepRounds of [0, 1, 2, 5]) {
+      const tail = selectWorkingTail(mixed, { keepRounds })
+      assertPaired(tail, `注入混合 keepRounds=${keepRounds}`)
+    }
+  }
+  assert.deepEqual(selectWorkingTail([anchor, asstB, resB], { keepRounds: 0 }), [asstB, resB], 'state_anchor 不是真实用户提问')
+
+  // lastUser 之后只有 assistant 文本时保留 lastUser 原文；无任何真实用户消息时也不以 tool_result 开头。
+  const onlyText = selectWorkingTail([user1, asstA, resA, { role: 'user', content: '真正的新问题' }, trailingText], { keepRounds: 0 })
+  assert.equal(onlyText[0].content, '真正的新问题')
+  assertPaired(onlyText, 'lastUser 后仅 assistant 文本')
+
+  const noUserWithGroup = selectWorkingTail([harness, asstA, resA, asstB, resB], { keepRounds: 0 })
+  assertPaired(noUserWithGroup, '无真实用户消息有组')
+  const orphanOnly = selectWorkingTail([resA, resB], { keepRounds: 0 })
+  assert.deepEqual(orphanOnly, [], '全是孤儿 tool_result 时宁可返回空也不发出以 tool_result 开头的切片')
+  assert.equal(JSON.stringify(msgs), snapBefore, 'selectWorkingTail 不得修改原始消息数组')
+})
+
+await check('state-card: WM 请求只发状态卡 + 本轮结果（mock Agent）', async () => {
+  const { WORKING_MEMORY_PROMPT_LINES } = await import('../core/working-memory.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-proj-'))
+  try {
+    await writeFile(
+      path.join(dir, 'emit-part.mjs'),
+      "process.stdout.write('PART_' + process.argv[2] + ' ' + 'payload-char-'.repeat(1200) + '\\n');\n",
+    )
+    const promptText = '先执行两段脚本再给出最终汇报'
+    const scenario = [
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'proj-bash-1', name: 'Bash', input: { command: 'node emit-part.mjs alpha' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'proj-bash-2', name: 'Bash', input: { command: 'node emit-part.mjs beta' } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '两段脚本均已执行完成，最终汇报。' }] },
+    ]
+
+    const runCase = async (workingMemoryMode, id) => {
+      const session = new Session(dir, { id })
+      await session.ready
+      const agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', workingMemoryMode, maxContextTokens: 200_000 },
+        cwd: dir,
+        session,
+        role: 'coder',
+        mode: 'bypassPermissions',
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime: { hooks: {}, skills: new Map() },
+      })
+      await agent.init()
+      agent.client.setScenario(scenario.map(item => ({ role: item.role, content: structuredClone(item.content) })))
+      const outgoing = []
+      const origStream = agent.client.createMessageStream.bind(agent.client)
+      agent.client.createMessageStream = async payload => {
+        outgoing.push({
+          messages: payload.messages.map(m => ({ role: m.role, content: structuredClone(m.content), meta: m.meta ? { ...m.meta } : undefined })),
+          system: payload.system,
+        })
+        return origStream(payload)
+      }
+      await agent.send(promptText)
+      const events = (await readSessionFile(session.file)).filter(e => e.type === 'ledger')
+      return { agent, outgoing, events }
+    }
+
+    const wm = await runCase('small', 'wm-proj-on')
+    const off = await runCase('off', 'wm-proj-off')
+    assert.equal(wm.outgoing.length, 3, '两次工具调用加一次最终文本共应发起 3 次模型请求')
+    assert.equal(off.outgoing.length, 3)
+
+    // 第二次模型请求（第 1 个工具轮后）：messages[0] 是状态卡，历史里只有 1 个工具轮组。
+    const req2 = wm.outgoing[1].messages
+    assert.equal(typeof req2[0].content, 'string')
+    assert.ok(req2[0].content.startsWith('[working state]'), `WM 第二次请求 messages[0] 应以 [working state] 开头，实际：${String(req2[0].content).slice(0, 60)}`)
+    const countToolUseGroups = list => list.filter(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some(b => b?.type === 'tool_use')).length
+    const countToolResults = list => list.reduce((n, m) => n + (Array.isArray(m.content) ? m.content.filter(b => b?.type === 'tool_result').length : 0), 0)
+    assert.equal(countToolUseGroups(req2), 1, 'small 档第二次请求历史工具组数量应为 1')
+    assert.equal(countToolResults(req2), 1)
+    assert.ok(!req2.some(m => typeof m.content === 'string' && m.content.includes('payload-char-')), '第一次请求的原始大输出不应以原文形态残留')
+
+    // 第三次模型请求（第 2 个工具轮后）：small 档 historyRounds=0 仍只保留最近 1 个工具轮组，
+    // 但本地 this.messages 完整保留全部 2 个工具轮组（投影不改写 append-only 历史）。
+    const req3 = wm.outgoing[2].messages
+    assert.ok(String(req3[0].content).startsWith('[working state]'))
+    assert.equal(countToolUseGroups(req3), 1, 'small 档第三次请求投影只保留最近 1 个工具轮组')
+    assert.equal(countToolResults(req3), 1)
+    assert.equal(countToolUseGroups(wm.agent.messages), 2, '本地完整历史仍保留两个 tool_use 轮次')
+    assert.equal(countToolResults(wm.agent.messages), 2)
+
+    const wmModelReqs = wm.events.filter(e => e.event === 'model_request')
+    const offModelReqs = off.events.filter(e => e.event === 'model_request')
+    assert.equal(wmModelReqs.length, 3)
+    assert.equal(offModelReqs.length, 3)
+    assert.ok(
+      wmModelReqs[1].messageTokens < offModelReqs[1].messageTokens * 0.35,
+      `第二次 model_request messageTokens：WM=${wmModelReqs[1].messageTokens} 应明显小于 off=${offModelReqs[1].messageTokens}`,
+    )
+    assert.ok(
+      wmModelReqs[2].messageTokens < offModelReqs[2].messageTokens * 0.3,
+      `第三次 model_request messageTokens：WM=${wmModelReqs[2].messageTokens} 应明显小于全历史 off=${offModelReqs[2].messageTokens}`,
+    )
+
+    // 对照 Agent：off 关闭 WM 时第二次请求带全量未压缩工具输出，messages[0] 不是状态卡。
+    assert.ok(!String(off.outgoing[1].messages[0].content).startsWith('[working state]'))
+    assert.ok(countToolUseGroups(off.outgoing[2].messages) === 2, 'off 对照第三次请求发出全部历史工具组')
+    assert.ok(wm.agent.system.includes(WORKING_MEMORY_PROMPT_LINES[0]), 'WM 开启时系统提示注入工作记忆协议块')
+    assert.ok(!off.agent.system.includes(WORKING_MEMORY_PROMPT_LINES[0]), 'WM 关闭时系统提示不注入工作记忆协议块')
+
+    // 状态卡事实与账本更新同步落盘：goal 首写、命令事实进卡、state_card_update 账本存在。
+    const runtime = wm.agent.workingMemoryRuntime
+    assert.equal(runtime.state.goal, promptText)
+    const commandFacts = runtime.facts.filter(f => f.kind === 'command')
+    assert.equal(commandFacts.length, 2)
+    assert.ok(runtime.renderCard().includes('emit-part.mjs alpha') && runtime.renderCard().includes('emit-part.mjs beta'))
+    const updates = wm.events.filter(e => e.event === 'state_card_update')
+    assert.ok(updates.some(e => e.reason === 'user_input'))
+    assert.ok(updates.some(e => e.reason === 'round'))
+    assert.equal(off.events.filter(e => e.event === 'state_card_update').length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('state-card: 状态卡压缩不调摘要模型且账本与 Recall 句柄齐全', async () => {
+  const { compactCheckpointProblem } = await import('../core/session/checkpoints.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-compact-'))
+  try {
+    const session = new Session(dir, { id: 'wm-state-compact-1' })
+    await session.ready
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', workingMemoryMode: 'small', maxContextTokens: 20_000 },
+      cwd: dir,
+      session,
+      role: 'coder',
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+
+    const marker = 'UNIQUE_FOLDED_SENTINEL_9876'
+    const seeded: any[] = [{ role: 'user', content: `目标里藏着一个关键标记 ${marker} 请务必记住。${'背景信息。'.repeat(120)}` }]
+    for (let i = 0; i < 4; i++) {
+      seeded.push({ role: 'assistant', content: [{ type: 'tool_use', id: `fold-tu-${i}`, name: 'Read', input: { file_path: `file-${i}.ts` } }] })
+      seeded.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: `fold-tu-${i}`, content: `文件 ${i} 内容 ` + 'abcdefgh '.repeat(400) }] })
+    }
+    for (const m of seeded) {
+      agent.messages.push(m)
+      await session.appendMessage(m)
+    }
+    agent.goal = seeded[0].content
+    await agent.workingMemoryRuntime.onTurnStart(seeded[0].content)
+    await agent.workingMemoryRuntime.onToolResult({
+      name: 'Bash',
+      input: { command: 'node scripts/check-report.ts' },
+      ok: true,
+      content: 'ok\n[exit code: 0]',
+      round: 1,
+    })
+
+    // 统计任何模型调用与摘要调用：状态卡压缩一个都不允许发生。
+    let modelCalls = 0
+    let summaryCalls = 0
+    const origCreate = agent.client.createMessage.bind(agent.client)
+    const origStream = agent.client.createMessageStream.bind(agent.client)
+    agent.client.createMessage = async (...args) => { modelCalls += 1; return origCreate(...args) }
+    agent.client.createMessageStream = async (...args) => { modelCalls += 1; return origStream(...args) }
+    if (typeof agent.summarizeOlder === 'function') {
+      const origSumm = agent.summarizeOlder.bind(agent)
+      agent.summarizeOlder = (...args) => { summaryCalls += 1; return origSumm(...args) }
+    }
+
+    const beforeLocal = messagesTokens(agent.messages)
+    const res = await agent.maybeCompact({ force: true })
+    assert.equal(res.compacted, true)
+    assert.equal(res.mode, 'state-card')
+    assert.ok(res.removed > 0 && res.evicted.length === res.removed)
+    assert.ok(res.after < beforeLocal, `状态卡压缩后本地消息应变小：${res.before} → ${res.after}`)
+    assert.equal(modelCalls, 0, '状态卡压缩不得发起任何模型请求')
+    assert.equal(summaryCalls, 0, '状态卡压缩不得调用摘要生成函数')
+    assert.equal(agent.messages[0].meta?.kind, 'state_anchor')
+    assert.ok(String(agent.messages[0].content).startsWith('[working state anchor]'))
+    assert.equal(agent.lastInputTotal, 0)
+    assert.equal(agent.prefillInputTotal, messagesTokens(agent.messages))
+    assert.ok(res.evicted[0].content && String(res.evicted[0].content).includes(marker), '返回结果 evicted[0] 必须是被折叠原消息')
+    assert.ok(agent.requestMessages()[0].content.startsWith('[working state]'))
+    assert.ok(agent.requestMessages()[0].content.includes('check-report.ts'), '压缩后请求状态卡仍带已积累的命令事实')
+
+    const sessionEvents = await readSessionFile(session.file)
+    const ledgerEvents = sessionEvents.filter(e => e.type === 'ledger')
+    const compactionLedger = ledgerEvents.find(e => e.event === 'compaction' && e.mode === 'state-card')
+    assert.ok(compactionLedger, '会话 JSONL 必须写入 mode=state-card 的 compaction 账本')
+    assert.equal(compactionLedger.summarized, 0)
+    assert.equal(compactionLedger.removed, res.removed)
+    assert.equal(compactionLedger.evicted.length, res.removed)
+    assert.ok(compactionLedger.evicted[0].content)
+    assert.ok(compactionLedger.stateCardTokens > 0)
+    assert.ok(compactionLedger.checkpoint && compactionLedger.checkpoint.prefillInputTotal === agent.prefillInputTotal)
+    assert.equal(ledgerEvents.filter(e => e.event === 'compaction' && e.mode !== 'state-card').length, 0, '不得混入摘要压缩事件')
+    assert.equal(ledgerEvents.filter(e => e.event === 'role_model_response').length, 0, '压缩不能产生任何模型响应账本')
+
+    const compactEvents = sessionEvents.filter(e => e.type === 'compact' && e.mode === 'state-card')
+    assert.equal(compactEvents.length, 1)
+    assert.equal(compactCheckpointProblem(compactEvents[0]), null, '状态卡 compact 事件必须通过会话检查点校验')
+
+    // Recall :e0 句柄与关键词 evicted 搜索都能取回被折叠原文。
+    const rawLines = (await readFile(session.file, 'utf8')).split('\n')
+    const compactLineIdx = rawLines.findIndex(line => {
+      if (!line.includes('"compaction"')) return false
+      try {
+        const parsed = JSON.parse(line)
+        return parsed?.type === 'ledger' && parsed.event === 'compaction' && parsed.mode === 'state-card'
+      } catch {
+        // 非 JSON 行（如末尾空行）跳过即可。
+        return false
+      }
+    })
+    assert.ok(compactLineIdx >= 0, '会话文件中应能找到压缩账本所在行')
+    const sessionId = path.basename(session.file, '.jsonl')
+    const handle = `${sessionId}:L${compactLineIdx + 1}:e0`
+    const recallTool = TOOL_BY_NAME.get('Recall')
+    const byHandle = await recallTool.run({ handle }, { cwd: dir })
+    assert.ok(!byHandle.includes('[handle error]'), `Recall 句柄读取失败：${byHandle}`)
+    assert.ok(byHandle.includes(marker), `Recall :e0 句柄必须取回被折叠消息原文，实际返回：${byHandle.slice(0, 300)}`)
+
+    const bySearch = await recallTool.run({ query: marker, scope: 'evicted' }, { cwd: dir })
+    assert.ok(bySearch.includes(marker) || bySearch.includes(`:${compactLineIdx + 1}:e`), `Recall evicted 搜索应命中被折叠标记：${bySearch.slice(0, 300)}`)
+
+    // 会话恢复：resume 以最新 compact 快照为权威消息集，并恢复压缩后 prefill 基线。
+    const resumed = await Session.resumeMessages(dir, sessionId)
+    assert.equal(resumed.length, agent.messages.length)
+    assert.equal(resumed[0].meta?.kind, 'state_anchor')
+    assert.equal((resumed as any).checkpoint?.prefillInputTotal, agent.prefillInputTotal)
+    assert.ok(!resumed.some(m => typeof m.content === 'string' && m.content.includes(marker)), 'resume 不会把已折叠的旧消息偷偷塞回模型上下文')
+
+    // 真实 usage 兜底触发条件（未 force）同样走状态卡压缩而不走摘要。
+    agent.messages.push({ role: 'user', content: `新的提问 AFTER_SECOND_COMPACT ${'补充'.repeat(50)}` })
+    agent.lastInputTotal = Math.floor(20_000 * 0.75)
+    const res2 = await agent.maybeCompact({ force: false })
+    assert.equal(res2.compacted, true)
+    assert.equal(res2.mode, 'state-card')
+    assert.equal(modelCalls, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('state-card: 持久化与恢复', async () => {
+  const {
+    applyStateCardEvent,
+    createStateCardState,
+  } = await import('../core/state-card.ts')
+  const { WORKING_MEMORY_PROMPT_LINES } = await import('../core/working-memory.ts')
+  const { loadStateCardState, saveStateCardState } = await import('../src/state-card.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-persist-'))
+  try {
+    const nestedFile = path.join(dir, 'nested', 'artifacts', 'state-card.json')
+    let st = createStateCardState()
+    st = applyStateCardEvent(st, { type: 'goal', text: '持久化目标：整理全年销售报表' })
+    st = applyStateCardEvent(st, { type: 'user_intent', text: '最新要求：先核对华东区' })
+    st = applyStateCardEvent(st, { type: 'fact', kind: 'data_map', text: 'rows=1200 已扫描完毕', round: 2 })
+    st = applyStateCardEvent(st, { type: 'fact', kind: 'command', text: '命令 node analyze.mjs → exit 0', round: 3 })
+    st = applyStateCardEvent(st, { type: 'round', round: 3 })
+
+    await saveStateCardState(nestedFile, st)
+    const loaded = await loadStateCardState(nestedFile)
+    assert.deepEqual(loaded, st, 'save → load 往返结果与写入状态完全一致')
+    assert.notEqual(loaded, st)
+
+    const missing = await loadStateCardState(path.join(dir, 'does-not-exist.json'))
+    assert.deepEqual(missing, createStateCardState(), '文件缺失时返回全新空状态卡')
+
+    const warnings = []
+    await writeFile(nestedFile, '{ "goal": "半截损坏 json ', 'utf8')
+    const corrupt = await loadStateCardState(nestedFile, { onWarn: msg => warnings.push(msg) })
+    assert.deepEqual(corrupt, createStateCardState(), '坏 JSON 必须回退空状态卡而不抛错')
+    assert.equal(warnings.length, 1, '坏 JSON 忽略时给调用方一条提示回调')
+    await writeFile(nestedFile, '[1, 2, 3]', 'utf8')
+    assert.deepEqual(await loadStateCardState(nestedFile), createStateCardState(), '非对象 JSON 同样回退空状态卡')
+
+    // Agent init() 加载已持久化状态卡：requestMessages()[0] 与 renderCard 都含先前 facts。
+    const session = new Session(dir, { id: 'wm-persist-restore-1' })
+    await session.ready
+    const savedPath = path.join(session.artifactsDir, 'state-card.json')
+    let preState = createStateCardState()
+    preState = applyStateCardEvent(preState, { type: 'goal', text: '跨会话恢复的目标：核对年报' })
+    preState = applyStateCardEvent(preState, { type: 'fact', kind: 'data_map', text: '先前已确认的事实：华东总额=12800', round: 2 })
+    preState = applyStateCardEvent(preState, { type: 'fact', kind: 'digest', text: 'Digest q3.csv 完成（12 条结论）', round: 2 })
+    await saveStateCardState(savedPath, preState)
+
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', workingMemoryMode: 'small' },
+      cwd: dir,
+      session,
+      role: 'coder',
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    assert.equal(agent.workingMemoryRuntime.enabled, true)
+    assert.ok(agent.workingMemoryRuntime.renderCard().includes('先前已确认的事实：华东总额=12800'))
+    assert.ok(agent.workingMemoryRuntime.renderCard().includes('Digest q3.csv 完成（12 条结论）'))
+    const req1 = agent.requestMessages()
+    assert.ok(String(req1[0].content).startsWith('[working state]'))
+    assert.ok(req1[0].content.includes('先前已确认的事实：华东总额=12800'), 'init 加载后 requestMessages()[0] 含先前持久化 facts')
+    const req2 = agent.requestMessages()
+    assert.deepEqual(req1.map(m => m.content), req2.map(m => m.content), '状态未变时 requestMessages 结果可重复')
+    assert.ok(agent.system.includes(WORKING_MEMORY_PROMPT_LINES[0]))
+
+    // noteFact 立即持久化：新 load 直接读到磁盘新事实。
+    await agent.workingMemoryRuntime.noteFact({ kind: 'data_map', text: '运行中新补的事实：华北总额=9600' })
+    const afterNote = await loadStateCardState(savedPath)
+    assert.ok(afterNote.facts.some(f => f.text === '运行中新补的事实：华北总额=9600'))
+    assert.equal(afterNote.goal, '跨会话恢复的目标：核对年报')
+
+    // 无状态卡文件但会话已恢复 goal：restoreMessages → traceRestore 结束后兜底写入 goal 与最新 userIntent。
+    const session2 = new Session(dir, { id: 'wm-persist-goal-fallback' })
+    await session2.ready
+    const agent2 = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', workingMemoryMode: 'small' },
+      cwd: dir,
+      session: session2,
+      role: 'coder',
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent2.init()
+    assert.equal(agent2.workingMemoryRuntime.renderCard().includes('从会话恢复兜底的目标'), false)
+    agent2.restoreMessages([
+      { role: 'user', content: '从会话恢复兜底的目标：整理 Q4 预算表' },
+      { role: 'assistant', content: [{ type: 'text', text: '好的' }] },
+      { role: 'user', content: '最新补充要求：只看华北区' },
+    ])
+    await agent2.traceRestore
+    assert.ok(agent2.workingMemoryRuntime.renderCard().includes('从会话恢复兜底的目标：整理 Q4 预算表'))
+    assert.ok(agent2.workingMemoryRuntime.renderCard().includes('最新补充要求：只看华北区'))
+    assert.equal(agent2.workingMemoryRuntime.state.goal, '从会话恢复兜底的目标：整理 Q4 预算表')
+    const persistedFallback = await loadStateCardState(path.join(session2.artifactsDir, 'state-card.json'))
+    assert.equal(persistedFallback.goal, '从会话恢复兜底的目标：整理 Q4 预算表', '恢复兜底写入的 goal 同步持久化到状态卡文件')
+
+    // off 关闭态：不建 runtime、不改 requestMessages、不往系统提示塞 WM 协议块。
+    const offAgent = new Agent({
+      config: { model: 'mock', mock: true, workingMemoryMode: 'off' },
+      cwd: dir,
+      session: null,
+      role: 'coder',
+      output: () => {},
+    })
+    assert.equal(offAgent.workingMemoryRuntime, null)
+    offAgent.messages = [{ role: 'user', content: 'hello' }]
+    assert.ok(offAgent.requestMessages().some(m => m.content === 'hello'))
+    assert.ok(offAgent.requestMessages().every(m => m.meta?.kind !== 'state_card'))
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
   }
 })
 
