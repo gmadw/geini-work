@@ -1,5 +1,5 @@
 
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { loadConfig, sessionsDir } from './config.ts'
 import { Session } from './session.ts'
@@ -7,6 +7,7 @@ import { groupTurns, sessionTotals } from '../core/ledger.ts'
 import { renderMarkdown, renderPatch, renderReplay, renderWhy } from '../core/ledger-render.ts'
 import { buildTraceExport } from '../core/trace-export.ts'
 import { reconcileUsageForReport } from '../core/usage-heal.ts'
+import { readTranscriptText } from './session-segments.ts'
 
 async function exists(file) {
   try {
@@ -18,7 +19,7 @@ async function exists(file) {
 }
 
 export async function readSessionFile(file) {
-  const raw = await readFile(file, 'utf8')
+  const raw = await readTranscriptText(file)
   return raw
     .split('\n')
     .filter(Boolean)
@@ -35,7 +36,7 @@ export async function readSessionFile(file) {
 // 跨会话聚合只需要账本事件：先用子串预筛省掉大部分 JSON.parse，再丢掉压缩记录里的消息正文
 // （那是单次读取里最大的内存占用，聚合完全用不到）。
 export async function readLedgerEvents(file) {
-  const raw = await readFile(file, 'utf8')
+  const raw = await readTranscriptText(file)
   const events = []
   for (const line of raw.split('\n')) {
     if (!line || !line.includes('"ledger"')) continue

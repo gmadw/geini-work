@@ -217,6 +217,8 @@ export function parseArgs(argv) {
     '--advisor', '--notes', '--prerelease-id',
     '--max-tokens', '--local-preset', '--local-window-preset', '--prompt-profile', '--tool-profile', '--self-correction',
     '--working-memory',
+    '--at', '--axis', '--split', '--suite', '--models', '--reps', '--eval-id', '--timeout-ms',
+    '--rollback', '--to',
   ])
 
   for (let i = 0; i < argv.length; i++) {
@@ -251,6 +253,8 @@ export function parseArgs(argv) {
     else if (arg === '--global') opts.global = true
     else if (arg === '--no-cache') opts.noCache = true
     else if (arg === '--manifest') opts.manifest = true
+    else if (arg === '--resolve-artifacts') opts.resolveArtifacts = true
+    else if (arg === '--eval') opts.eval = true
     else if (takesValue.has(arg)) {
       const value = argv[++i]
       if (value === undefined) throw new Error(`${arg} needs a value`)
@@ -271,6 +275,8 @@ export function parseArgs(argv) {
       else if (arg === '--tool-profile') opts.toolProfile = value
       else if (arg === '--self-correction') opts.selfCorrectionMode = value
       else if (arg === '--working-memory') opts.workingMemoryMode = value
+      else if (arg === '--at') opts.at = value
+      else if (arg === '--axis') opts.axis = value
       else if (arg === '--thinking') opts.thinkingMode = value
       else if (arg === '--reasoning-effort') opts.reasoningEffort = value
       else if (arg === '--thinking-budget') opts.thinkingBudgetTokens = Number(value)
@@ -287,6 +293,14 @@ export function parseArgs(argv) {
       else if (arg === '--turn') opts.turn = value
       else if (arg === '--out') opts.out = value
       else if (arg === '--format') opts.format = value
+      else if (arg === '--split') opts.split = value
+      else if (arg === '--suite') opts.suite = value
+      else if (arg === '--models') opts.models = value
+      else if (arg === '--reps') opts.reps = Number(value)
+      else if (arg === '--eval-id') opts.evalId = value
+      else if (arg === '--timeout-ms') opts.timeoutMs = Number(value)
+      else if (arg === '--rollback') opts.rollback = value
+      else if (arg === '--to') opts.to = value
       else if (arg === '--days') opts.days = value
       else if (arg === '--sessions') opts.sessions = value
       else if (arg === '--accept') opts.accept = value
@@ -1138,6 +1152,8 @@ export async function main(argv) {
   if (sub === 'policy') return (await import('./policy-command.ts')).runPolicyCommand(opts)
 
   if (sub === 'dataset') return (await import('./dataset-command.ts')).runDatasetCommand(opts)
+
+  if (sub === 'eval') return (await import('./eval-command.ts')).runEvalCommand(opts)
 
   if (sub === 'insights') {
     const { runInsightsCommand } = await import('./insights.ts')

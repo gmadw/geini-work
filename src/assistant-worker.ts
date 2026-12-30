@@ -16,6 +16,8 @@ import { createSubagentTrace } from './subagent-trace.ts'
 import { acquireWorkerRuntime } from './assistant-worker-runtime.ts'
 import { stripHandoffBlock, workerScopeBlock } from '../core/assistant/handoff.ts'
 import { buildWorkerBriefExtras, captureWorkerHandoff, filterWorkerToolsForScope, prepareWorkerExecution } from './assistant-handoff-store.ts'
+import { resolveWorkerRuntime, isAcpRuntime } from '../core/assistant/runtime.ts'
+import { runAcpRouteWorker } from './assistant-acp-worker.ts'
 
 function rawAssistantText(agent) {
   return agent.messages
@@ -95,6 +97,37 @@ export async function spawnWorker(state, task, {
   const memory = providedMemory ?? (await loadMemory(project.path).catch(() => []))
   const taskMemory = taskMemoryBlock(memory, task, { now: Date.now(), mode: router.config?.memoryRankingMode === 'legacy' ? 'legacy' : 'bm25' })
   const scope = await prepareWorkerExecution({ project, task, runId })
+  // Worker 运行时：默认内置 Agent；`acp:<runner>` 把任务交给外部 ACP runner，同样先准备好 worktree 与交接范围。
+  const runtimeChoice = resolveWorkerRuntime(task, profile)
+  if (!runtimeChoice.ok) throw new Error(runtimeChoice.error)
+  if (isAcpRuntime(runtimeChoice.runtime)) {
+    const quietReadOnly = state.unassigned === true && task.readOnly === true
+    return runAcpRouteWorker(state, task, {
+      router,
+      project,
+      profile,
+      runtime: runtimeChoice.runtime,
+      scope,
+      abortSignal,
+      outputSink,
+      source,
+      askGate,
+      runId,
+      emitEvents,
+      onProgress,
+      timeoutMs: Number(requestedTimeout) || Number(state.workerTimeoutMs) || 0,
+      attempt,
+      recordId,
+      continueFrom,
+      results,
+      todos,
+      space,
+      memory: taskMemory,
+      handoffs,
+      quietReadOnly,
+      model: wantedModel,
+    })
+  }
   // 执行 Agent 的运行时按执行目录隔离（worktree 任务用 worktree 路径）：本项目的 MCP / 扩展只进该本地注册表，结束后统一关闭。
   const handle = await acquireWorkerRuntime(router, scope.execProject, { createRuntimeFn: state.createWorkerRuntime })
   const { runtime, mcpWarnings } = handle

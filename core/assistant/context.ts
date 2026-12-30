@@ -101,10 +101,13 @@ export function taskMemoryBlock(entries, task, { budgetChars = 2000, now = 0, ma
 
 // Router 自己看的进度摘要：只保留结论与状态，不带执行细节，控制 Router 的 token 成本。
 // 验证状态必须出现在第一行：否则"改完没验证"与"改完已验证"在 Router 眼里长得一样。
-export function summarizeResult(task, { ok = true, text = '', durationMs = 0, error = '', verification = null, resumed = false }: any = {}) {
+export function summarizeResult(task, { ok = true, text = '', durationMs = 0, error = '', verification = null, resumed = false, runtime = '', usageKnown = null, cost = null }: any = {}) {
   const mark = verification === 'verified' ? ' · 已验证' : verification === 'unverified' ? ' · 未验证' : ''
   const carried = resumed ? ' · 续用上次对话' : ''
-  const head = `[${task.id}] ${task.project || '(当前项目)'}/${task.agent || 'worker'} · ${ok ? '完成' : '失败'}${mark}${carried} · ${durationMs}ms`
+  // 外部 runner 自带上报用量才显示费用：没上报（订阅制常见）明确写"未知（订阅）"，绝不画成 0。
+  const usage = usageKnown === false ? ' · 费用未知（订阅）' : typeof cost === 'number' && Number.isFinite(cost) ? ` · $${cost.toFixed(4)}` : ''
+  const runtimeNote = runtime ? ` · ${runtime}` : ''
+  const head = `[${task.id}] ${task.project || '(当前项目)'}/${task.agent || 'worker'}${runtimeNote} · ${ok ? '完成' : '失败'}${mark}${carried}${usage} · ${durationMs}ms`
   const body = ok ? clip(text, 1200) : clip(error || text, 600)
   return body ? `${head}\n${body}` : head
 }

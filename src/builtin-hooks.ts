@@ -23,9 +23,11 @@ async function onUserPromptSubmit(payload, { cwd, config }) {
   if (!check.ok) return { context: '', skipped: { reason: check.reason } }
 
   const scope = normalizeScope(directive.scope)
-  // 钩子沿用原有跨作用域判重规则（不查墓碑），放进同一事务防并发钩子重复写或丢写。
+  // 用户刚刚显式说了“记住”：来源是 user_direct（trusted-user），冲突时允许按领域策略直接取代旧条。
   const result = await commitMemoryAdd(cwd, check.text, {
     scope,
+    source: 'user_direct',
+    sourceRef: 'builtin-hook:user-prompt',
     checkForgotten: false,
     onDuplicate: 'skip',
     onForgotten: 'skip',
@@ -38,11 +40,16 @@ async function onUserPromptSubmit(payload, { cwd, config }) {
         context: `[内置记忆钩子] 已有等价记忆（${scopeLabel(result.duplicateScope)} #${result.index}），未重复写入`,
       }
     }
+    if (result.reason === 'conflict') {
+      const pairs = (result.conflicts ?? []).map(item => `[${item.scope}] ${item.text}`).join('；')
+      return { context: `[内置记忆钩子] 与现有记忆冲突未写入：${pairs}（已加入候选队列待裁决）`, skipped: { reason: 'conflict' } }
+    }
     return { context: '', skipped: { reason: 'forgotten' } }
   }
+  const superseded = result.superseded?.length ? `；已取代旧记忆：${result.superseded.join('；')}` : ''
   return {
-    context: `[内置记忆钩子] 已写入${scopeLabel(result.scope)}记忆 #${result.index}：${result.text}`,
-    write: { scope: result.scope, index: result.index, chars: result.text.length },
+    context: `[内置记忆钩子] 已写入${scopeLabel(result.scope)}记忆 #${result.index}：${result.text}${superseded}`,
+    write: { scope: result.scope, index: result.index, chars: result.text.length, ...(result.superseded?.length ? { superseded: result.superseded } : {}) },
   }
 }
 

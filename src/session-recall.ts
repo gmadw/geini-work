@@ -2,13 +2,15 @@
 // compaction 时 evicted[].content 完整写进了会话文件（core/ledger.ts 的 evictionRecord），
 // 只是不再占用上下文。会话文件只追加：1 起始行号 L 与驱逐序号在追加过程中不会漂移，
 // 因此 `<session>:L<行号>`（live）与 `<session>:L<行号>:e<驱逐项index>`（evicted）是可跨轮复用的稳定句柄。
+// 长会话通过旁车字节索引按偏移读取目标行，关键词扫描按块流式读取并在预算耗尽时如实返回 partial。
 
-import { readdir, readFile, stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { sessionsDir } from './config.ts'
+import { DEFAULT_SCAN_BYTES, sealThresholdBytes } from './session-segments.ts'
+import { readSessionLine, scanTranscriptLines } from './session-recall-index.ts'
 
 const MAX_FILES = 40
-const MAX_FILE_BYTES = 8 * 1024 * 1024
 const MAX_SNIPPET = 400
 const MAX_HANDLE_FULL_CHARS = 20_000
 const MAX_HANDLES_PER_CALL = 6
@@ -74,34 +76,22 @@ export function parseRecallHandle(rawHandle) {
   }
 }
 
-async function readSessionLines(cwd, sessionId, cache = null) {
+// 按稳定句柄取单行 JSON 取全文：旁车字节索引只读目标偏移附近的小区间，封存段走 manifest 解压目标段。
+// 支持 offset（字符偏移）分页，不依赖再次命中关键词。
+export async function readRecallHandle(cwd, handle, { maxChars = MAX_HANDLE_FULL_CHARS, offset = 0, cache = null }: any = {}) {
+  const { sessionId, lineNumber, evIndex } = parseRecallHandle(handle)
   const dir = sessionsDir(cwd)
   const file = path.join(dir, `${sessionId}.jsonl`)
   if (path.dirname(path.resolve(file)) !== path.resolve(dir)) throw new Error(`非法会话句柄：${sessionId}`)
-  // 同一次调用里多个句柄指向同一会话文件时只读盘一次，避免“批量取 6 条读 6 遍整份 JSONL”。
-  if (cache?.has(sessionId)) return cache.get(sessionId)
-  let raw
-  try {
-    const info = await stat(file)
-    if (info.size > MAX_FILE_BYTES) throw new Error(`会话文件超过 ${MAX_FILE_BYTES} 字节上限，请缩小范围`)
-    raw = await readFile(file, 'utf8')
-  } catch (error) {
+  const found = await readSessionLine(file, lineNumber, { cache }).catch(error => {
     throw new Error(`读不到句柄对应的会话文件 ${sessionId}.jsonl：${error.message}`)
+  })
+  if (!found || !found.line) {
+    throw new Error(`handle "${handle}" 的第 ${lineNumber} 行不存在${found?.lineCount ? `（当前共 ${found.lineCount} 行有效内容）` : ''}`)
   }
-  const lines = raw.split('\n')
-  cache?.set(sessionId, lines)
-  return lines
-}
-
-// 按稳定句柄 O(1) 定位单行 JSON 取全文；支持 offset（字符偏移）分页，不依赖再次命中关键词。
-export async function readRecallHandle(cwd, handle, { maxChars = MAX_HANDLE_FULL_CHARS, offset = 0, cache = null }: any = {}) {
-  const { sessionId, lineNumber, evIndex } = parseRecallHandle(handle)
-  const lines = await readSessionLines(cwd, sessionId, cache)
-  const line = lines[lineNumber - 1]
-  if (!line) throw new Error(`handle "${handle}" 的第 ${lineNumber} 行不存在（当前共 ${lines.filter(Boolean).length} 行有效内容）`)
   let event
   try {
-    event = JSON.parse(line)
+    event = JSON.parse(found.line)
   } catch {
     throw new Error(`handle "${handle}" 对应的第 ${lineNumber} 行已损坏，无法解析`)
   }
@@ -161,101 +151,116 @@ export function recallFooter(truncated, hasHits) {
   return [truncated ? '… more hits; narrow the query or raise limit' : '', RECALL_HANDLE_TIP].filter(Boolean).join('\n')
 }
 
+async function listSessionFilesByMtime(dir, wanted) {
+  let names
+  try {
+    names = (await readdir(dir)).filter(name => name.endsWith('.jsonl'))
+  } catch {
+    return []
+  }
+  if (wanted) names = names.filter(name => name.startsWith(wanted) || name === `${wanted}.jsonl`)
+  const entries = []
+  for (const name of names) {
+    try {
+      const info = await stat(path.join(dir, name))
+      entries.push({ name, mtimeMs: info.mtimeMs })
+    } catch {
+      // 并发删除/归档的会话跳过，不让整次检索失败。
+    }
+  }
+  entries.sort((left, right) => right.mtimeMs - left.mtimeMs || right.name.localeCompare(left.name))
+  return entries.slice(0, MAX_FILES).map(item => item.name)
+}
+
 // scope=evicted 只找被压缩驱逐的消息（默认）；scope=all 连当前仍在上下文里的消息一起找。
+// 流式扫描（块读 + 残行拼接）不再跳过 >8MiB 的大文件；超出 maxBytes 扫描预算时返回 partial 而不是伪装无匹配。
 export async function recallSessionText(
   cwd,
-  { query, session = '', limit = 8, scope = 'evicted', regex = false, snippet = MAX_SNIPPET }: any = {},
+  { query, session = '', limit = 8, scope = 'evicted', regex = false, snippet = MAX_SNIPPET, maxBytes = DEFAULT_SCAN_BYTES }: any = {},
 ) {
   const matches = buildMatcher(query, regex)
   const dir = sessionsDir(cwd)
-  let names
-  try {
-    names = (await readdir(dir)).filter(name => name.endsWith('.jsonl')).sort().reverse()
-  } catch {
-    return { hits: [], scanned: 0, skipped: 0, evicted: 0, truncated: false }
-  }
   const wanted = String(session ?? '').trim()
-  if (wanted) names = names.filter(name => name.startsWith(wanted) || name === `${wanted}.jsonl`)
-
+  const names = await listSessionFilesByMtime(dir, wanted)
+  const budget = Number(maxBytes) > 0 ? Math.floor(Number(maxBytes)) : DEFAULT_SCAN_BYTES
+  const scanState = { scannedBytes: 0, partial: false, scannedSegments: 0 }
   const hits = []
   let scanned = 0
   let skipped = 0
   let evicted = 0
-  for (const name of names.slice(0, MAX_FILES)) {
-    const file = path.join(dir, name)
-    let raw
+  const handleLine = (id, scopeName) => (lineNumber, line) => {
+    if (!line) return
+    const isCompaction = line.includes('"compaction"')
+    if (!isCompaction && (scopeName !== 'all' || !line.includes('"message"'))) return
+    let event
     try {
-      const info = await stat(file)
-      if (info.size > MAX_FILE_BYTES) {
-        skipped += 1
-        continue
-      }
-      raw = await readFile(file, 'utf8')
+      event = JSON.parse(line)
     } catch {
-      // 归档或并发删除导致读不到：跳过这一份，不让整次回取失败。
-      skipped += 1
-      continue
+      // 坏行是历史遗留，跳过即可。
+      return
     }
-    scanned += 1
-    const id = name.slice(0, -'.jsonl'.length)
-    const lines = raw.split('\n')
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-      const line = lines[lineIndex]
-      if (!line) continue
-      // 绝大多数行不是压缩事件，先用字符串判断挡掉，避免整份 JSON.parse。
-      const isCompaction = line.includes('"compaction"')
-      if (!isCompaction && (scope !== 'all' || !line.includes('"message"'))) continue
-      let event
-      try {
-        event = JSON.parse(line)
-      } catch {
-        // 坏行是历史遗留，跳过即可。
-        continue
-      }
-      const lineNumber = lineIndex + 1
-      if (event?.type === 'ledger' && event.event === 'compaction' && Array.isArray(event.evicted)) {
-        for (let evPos = 0; evPos < event.evicted.length; evPos += 1) {
-          const item = event.evicted[evPos]
-          evicted += 1
-          const text = messageText(item?.content)
-          if (!text || !matches(text)) continue
-          const itemIndex = item.index ?? evPos
-          hits.push({
-            handle: `${id}:L${lineNumber}:e${itemIndex}`,
-            line: lineNumber,
-            session: id,
-            ts: event.ts ?? '',
-            origin: 'evicted',
-            index: item.index,
-            role: item.role,
-            kind: item.kind,
-            tokens: item.tokens,
-            snippet: snippetAround(text, query, regex, snippet),
-          })
-        }
-        continue
-      }
-      if (scope === 'all' && event?.type === 'message') {
-        const text = messageText(event.message)
+    if (event?.type === 'ledger' && event.event === 'compaction' && Array.isArray(event.evicted)) {
+      for (let evPos = 0; evPos < event.evicted.length; evPos += 1) {
+        const item = event.evicted[evPos]
+        evicted += 1
+        const text = messageText(item?.content)
         if (!text || !matches(text)) continue
+        const itemIndex = item.index ?? evPos
         hits.push({
-          handle: `${id}:L${lineNumber}`,
+          handle: `${id}:L${lineNumber}:e${itemIndex}`,
           line: lineNumber,
           session: id,
           ts: event.ts ?? '',
-          origin: 'live',
-          index: -1,
-          role: event.message?.role ?? 'unknown',
-          kind: 'message',
-          tokens: Math.ceil(text.length / 4),
+          origin: 'evicted',
+          index: item.index,
+          role: item.role,
+          kind: item.kind,
+          tokens: item.tokens,
           snippet: snippetAround(text, query, regex, snippet),
         })
       }
+      return
+    }
+    if (scopeName === 'all' && event?.type === 'message') {
+      const text = messageText(event.message)
+      if (!text || !matches(text)) return
+      hits.push({
+        handle: `${id}:L${lineNumber}`,
+        line: lineNumber,
+        session: id,
+        ts: event.ts ?? '',
+        origin: 'live',
+        index: -1,
+        role: event.message?.role ?? 'unknown',
+        kind: 'message',
+        tokens: Math.ceil(text.length / 4),
+        snippet: snippetAround(text, query, regex, snippet),
+      })
     }
   }
-
+  for (const name of names) {
+    if (scanState.partial) break
+    const id = name.slice(0, -'.jsonl'.length)
+    scanned += 1
+    try {
+      await scanTranscriptLines(path.join(dir, name), handleLine(id, scope), { budgetBytes: budget, state: scanState })
+    } catch {
+      scanned -= 1
+      skipped += 1
+    }
+  }
   const truncated = hits.length > limit
-  return { hits: hits.slice(0, limit), scanned, skipped, evicted, truncated }
+  return {
+    hits: hits.slice(0, limit),
+    scanned,
+    skipped,
+    evicted,
+    truncated,
+    partial: scanState.partial,
+    scannedBytes: scanState.scannedBytes,
+    scannedSegments: scanState.scannedSegments,
+    budgetBytes: budget,
+  }
 }
 
 function positiveInt(value, fallback) {
@@ -268,7 +273,7 @@ export function createRecallTool() {
     name: 'Recall',
     readOnly: true,
     description:
-      'Search earlier session transcripts in this workspace, or fetch full original text by a stable handle. Messages evicted by context compaction remain verbatim in session files. Two ways to call: (1) query = substring (or regex with regex: true) -> returns up to 8 snippets, each tagged with a stable handle like session:L42:e3; scope "evicted" (default) or "all". (2) handle = one handle or comma-separated handles (max 6) from an earlier result -> returns full message text directly; use offset (or handle@offset per item) to page very long messages. Prefer fetching by handle once a hit looks relevant instead of guessing more keywords.',
+      `Search earlier session transcripts in this workspace, or fetch full original text by a stable handle. Messages evicted by context compaction remain verbatim in session files; long sessions are sealed into compressed segments transparently and handles are read via a byte-offset sidecar index without loading the whole file. Two ways to call: (1) query = substring (or regex with regex: true) -> returns up to 8 snippets, each tagged with a stable handle like session:L42:e3; scope "evicted" (default) or "all". Keyword scan is streaming and budgeted (default ${Math.round(DEFAULT_SCAN_BYTES / (1024 * 1024))} MiB / configurable max_bytes); when the budget runs out the result says partial=true with scannedBytes and a hint to narrow session/query instead of pretending there is no match. (2) handle = one handle or comma-separated handles (max 6) from an earlier result -> returns full message text directly; use offset (or handle@offset per item) to page very long messages. Prefer fetching by handle once a hit looks relevant instead of guessing more keywords (sealed sessions over ${Math.round(sealThresholdBytes() / (1024 * 1024))} MiB are compacted automatically).`,
     input_schema: {
       type: 'object',
       properties: {
@@ -279,6 +284,7 @@ export function createRecallTool() {
         scope: { type: 'string', enum: ['evicted', 'all'], description: 'evicted (default) or all (search mode only)' },
         limit: { type: 'number', description: 'max hits, default 8, max 50' },
         regex: { type: 'boolean', description: 'treat query as a regular expression' },
+        max_bytes: { type: 'number', description: 'streaming scan budget in bytes (default 64 MiB); when exceeded returns partial=true' },
       },
       required: [],
     },
@@ -310,12 +316,22 @@ export function createRecallTool() {
         limit,
         scope,
         regex: input?.regex === true,
+        maxBytes: input?.max_bytes,
       })
-      const head = `scanned ${result.scanned} session file(s)${result.skipped ? `, skipped ${result.skipped}` : ''}, ${result.evicted} evicted message(s) in scope`
-      if (result.hits.length === 0) return `${head}\n(no match for "${input?.query}")`
+      const partial = result.partial
+        ? `, partial scan (budget ${result.budgetBytes} bytes, scanned ${result.scannedBytes} bytes / ${result.scannedSegments} sealed segment(s))`
+        : ''
+      const head = `scanned ${result.scanned} session file(s)${result.skipped ? `, skipped ${result.skipped}` : ''}, ${result.evicted} evicted message(s) in scope${partial}`
+      if (result.hits.length === 0) {
+        const hint = result.partial
+          ? `\n(no match in the scanned prefix; scan stopped at the budget, so this is NOT proof the text is absent — narrow with session/scope/regex or raise max_bytes)`
+          : ''
+        return `${head}\n(no match for "${input?.query}")${hint}`
+      }
       const lines = result.hits.map((hit, index) => formatRecallHit(hit, index))
       const footer = recallFooter(result.truncated, true)
-      return [head, '', ...lines, footer].filter(Boolean).join('\n')
+      const partialHint = result.partial ? '\n… scan budget reached; results may be incomplete — narrow session or raise max_bytes' : ''
+      return [head, '', ...lines, footer, partialHint].filter(Boolean).join('\n')
     },
   }
 }

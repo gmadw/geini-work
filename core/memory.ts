@@ -24,6 +24,30 @@ const META_SUFFIX = /\s*<!--\s*geini-meta\s+(\{[\s\S]*?\})\s*-->\s*$/
 
 // 元数据以行尾 HTML 注释追加：旧版 parseMemory 仍能把整行当文本读走，新版本解析出字段后
 // 在展示与词法分析里只看到干净的正文。字段非法时按"没有元数据"处理，不能吞掉记忆正文。
+// 扩展字段（validFrom / recordedAt / expiredAt / source / sourceRef / trust / supersedes）与未知字段都原样保留，
+// 防止新版写入的元数据在旧解析器/压缩重写一圈后丢失。
+const META_STRING_FIELDS = ['invalidAt', 'supersededBy', 'validFrom', 'recordedAt', 'expiredAt', 'source', 'sourceRef', 'trust']
+const META_STRING_ALIASES = {
+  invalid_at: 'invalidAt',
+  superseded_by: 'supersededBy',
+  valid_from: 'validFrom',
+  recorded_at: 'recordedAt',
+  expired_at: 'expiredAt',
+  source_ref: 'sourceRef',
+}
+const META_KNOWN_RAW_KEYS = new Set([
+  'importance', 'invalidAt', 'invalid_at', 'supersededBy', 'superseded_by',
+  'validFrom', 'valid_from', 'recordedAt', 'recorded_at', 'expiredAt', 'expired_at',
+  'source', 'sourceRef', 'source_ref', 'trust', 'supersedes',
+])
+
+function normalizeSupersedes(value) {
+  if (typeof value === 'string' && value.trim()) return [value.trim()]
+  if (!Array.isArray(value)) return null
+  const list = value.map(item => String(item ?? '').trim()).filter(Boolean).slice(0, 20)
+  return list.length ? list : null
+}
+
 function parseMetaSuffix(body) {
   const match = body.match(META_SUFFIX)
   if (!match) return { text: body, meta: null }
@@ -37,10 +61,18 @@ function parseMetaSuffix(body) {
   const meta: any = {}
   const importance = Number(raw.importance)
   if (Number.isFinite(importance) && importance >= 1 && importance <= 5) meta.importance = importance
-  const invalidAt = raw.invalidAt ?? raw.invalid_at
-  if (typeof invalidAt === 'string' && invalidAt.trim()) meta.invalidAt = invalidAt.trim()
-  const supersededBy = raw.supersededBy ?? raw.superseded_by
-  if (typeof supersededBy === 'string' && supersededBy.trim()) meta.supersededBy = supersededBy.trim()
+  for (const field of META_STRING_FIELDS) {
+    const alias = Object.keys(META_STRING_ALIASES).find(key => META_STRING_ALIASES[key] === field)
+    const value = raw[field] ?? (alias ? raw[alias] : undefined)
+    if (typeof value === 'string' && value.trim()) meta[field] = value.trim()
+  }
+  const supersedes = normalizeSupersedes(raw.supersedes)
+  if (supersedes) meta.supersedes = supersedes
+  const extra = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (!META_KNOWN_RAW_KEYS.has(key)) extra[key] = value
+  }
+  if (Object.keys(extra).length) meta.metaExtra = extra
   if (Object.keys(meta).length === 0) return { text: body, meta: null }
   const text = body.slice(0, match.index).trimEnd()
   return { text, meta }
@@ -48,12 +80,29 @@ function parseMetaSuffix(body) {
 
 function metaSuffix(entry) {
   const importance = Number(entry?.importance)
-  const invalidAt = entry?.invalidAt ?? entry?.invalid_at
-  const supersededBy = entry?.supersededBy ?? entry?.superseded_by
   const meta: any = {}
   if (Number.isFinite(importance) && importance >= 1 && importance <= 5) meta.importance = importance
-  if (typeof invalidAt === 'string' && invalidAt.trim()) meta.invalidAt = invalidAt.trim()
-  if (typeof supersededBy === 'string' && supersededBy.trim()) meta.supersededBy = supersededBy.trim()
+  for (const field of META_STRING_FIELDS) {
+    const alias = Object.keys(META_STRING_ALIASES).find(key => META_STRING_ALIASES[key] === field)
+    const value = entry?.[field] ?? (alias ? entry?.[alias] : undefined)
+    if (typeof value === 'string' && value.trim()) meta[field] = value.trim()
+  }
+  const supersedes = normalizeSupersedes(entry?.supersedes)
+  if (supersedes) meta.supersedes = supersedes
+  // 调用方把未知元数据直接放在 entry 顶层时也原样写入（内部字段不落盘）。
+  const INTERNAL_ENTRY_KEYS = new Set(['date', 'text', 'tags', 'scope', 'lineIndex', 'refs', 'metaExtra'])
+  if (entry && typeof entry === 'object') {
+    for (const [key, value] of Object.entries(entry)) {
+      if (META_KNOWN_RAW_KEYS.has(key) || INTERNAL_ENTRY_KEYS.has(key)) continue
+      if (value === undefined) continue
+      meta[key] = value
+    }
+  }
+  if (entry?.metaExtra && typeof entry.metaExtra === 'object' && !Array.isArray(entry.metaExtra)) {
+    for (const [key, value] of Object.entries(entry.metaExtra)) {
+      if (!META_KNOWN_RAW_KEYS.has(key)) meta[key] = value
+    }
+  }
   if (Object.keys(meta).length === 0) return ''
   const json = JSON.stringify(meta).replace(/-->/g, '--\\u003e')
   return ` <!-- geini-meta ${json} -->`
@@ -93,12 +142,15 @@ export function invalidatedEntries(entries) {
 }
 
 // 写侧血缘：裁决作废不删行，只给原条目补上失效元数据（invalidAt 必写，supersededBy 有取代者时才写）。
-export function invalidateMemoryEntry(entry, { supersededBy = '', invalidAt = '' }: any = {}) {
+// expiredAt（系统发生作废的时刻）只在显式传入时写入，旧单时间调用保持逐字节兼容。
+export function invalidateMemoryEntry(entry, { supersededBy = '', invalidAt = '', expiredAt = '' }: any = {}) {
   const next: any = { ...entry }
   const stamp = String(invalidAt ?? '').trim()
   const by = String(supersededBy ?? '').trim()
+  const expired = String(expiredAt ?? '').trim()
   if (stamp) next.invalidAt = stamp
   if (by) next.supersededBy = by
+  if (expired) next.expiredAt = expired
   return next
 }
 
@@ -236,13 +288,15 @@ export function mergeColdEntries(existing = [], incoming = [], { maxEntries = 10
       seen.add(key)
     }
     const next: any = { date: entry?.date ?? '', text, tags: entry?.tags ?? tagsOf(text) }
-    if (Number.isFinite(Number(entry?.importance)) && Number(entry.importance) >= 1 && Number(entry.importance) <= 5) {
-      next.importance = Number(entry.importance)
+    for (const field of ['importance', ...META_STRING_FIELDS]) {
+      const value = entry?.[field]
+      if (field === 'importance') {
+        if (Number.isFinite(Number(value)) && Number(value) >= 1 && Number(value) <= 5) next.importance = Number(value)
+      } else if (typeof value === 'string' && value.trim()) next[field] = value.trim()
     }
-    const invalidAt = entry?.invalidAt ?? entry?.invalid_at
-    if (typeof invalidAt === 'string' && invalidAt.trim()) next.invalidAt = invalidAt.trim()
-    const supersededBy = entry?.supersededBy ?? entry?.superseded_by
-    if (typeof supersededBy === 'string' && supersededBy.trim()) next.supersededBy = supersededBy.trim()
+    const supersedes = normalizeSupersedes(entry?.supersedes)
+    if (supersedes) next.supersedes = supersedes
+    if (entry?.metaExtra && typeof entry.metaExtra === 'object' && !Array.isArray(entry.metaExtra)) next.metaExtra = { ...entry.metaExtra }
     merged.push(next)
   }
   if (merged.length <= maxEntries) return { entries: merged, dropped: 0 }
@@ -281,6 +335,31 @@ function stripScopePrefix(text) {
     .replace(/^(?:全局|所有项目|所有工作区|跨项目)\s*[:：,，]?\s*/u, '')
     .replace(/^global\b\s*[:：,，]?\s*/i, '')
     .trim()
+}
+
+// 双时间轴查询（纯函数）：business 按 validFrom..invalidAt（事实业务有效区间），
+// system 按 recordedAt..expiredAt（系统何时记下、何时标作废）。缺省字段视为不设边界。
+export function memoryEntriesAt(entries, { at, axis = 'business', now = Date.now() }: any = {}) {
+  const atMs = Date.parse(String(at ?? ''))
+  if (!Number.isFinite(atMs)) throw new Error(`--at 需要合法的 ISO 时间（收到 "${at ?? ''}"）`)
+  const wantSystem = axis === 'system' || axis === 'recorded'
+  return (entries ?? []).filter(entry => {
+    if (wantSystem) {
+      const recorded = Date.parse(String(entry.recordedAt ?? entry.recorded_at ?? ''))
+      const expired = Date.parse(String(entry.expiredAt ?? entry.expired_at ?? ''))
+      if (Number.isFinite(recorded) && atMs < recorded) return false
+      if (Number.isFinite(expired) && atMs >= expired) return false
+      const fallbackDate = Date.parse(`${entry.date}T00:00:00.000Z`)
+      if (!Number.isFinite(recorded) && Number.isFinite(fallbackDate) && atMs < fallbackDate) return false
+      return true
+    }
+    const validFrom = Date.parse(String(entry.validFrom ?? entry.valid_from ?? ''))
+    const invalidAt = Date.parse(String(entry.invalidAt ?? entry.invalid_at ?? ''))
+    if (Number.isFinite(validFrom) && atMs < validFrom) return false
+    if (Number.isFinite(invalidAt) && atMs >= invalidAt) return false
+    void now
+    return true
+  })
 }
 
 export function extractMemoryDirective(prompt) {

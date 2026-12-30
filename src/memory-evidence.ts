@@ -30,10 +30,10 @@ async function saveEvidence(cwd, state) {
 }
 
 // 计数累加必须在跨进程锁内重读最新状态再写回：锁外读旧快照再累加会让并发确认的 support 数静默丢失。
-export async function recordEvidence(cwd, text, { kind = 'support', now = Date.now(), tx }: any = {}) {
+export async function recordEvidence(cwd, text, { kind = 'support', now = Date.now(), tx, ref = '' }: any = {}) {
   return withMemoryLock(evidenceFile(cwd), async () => {
     const current = await loadEvidence(cwd)
-    const { state, entry } = bumpEvidence(current, text, { now, kind })
+    const { state, entry } = bumpEvidence(current, text, { now, kind, ref })
     if (entry) await saveEvidence(cwd, state)
     return entry
   }, { tx })

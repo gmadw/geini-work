@@ -1,6 +1,8 @@
 // 助理路由表：项目与子 Agent 画像的归一化、合并与解析。
 // 纯函数，不读文件、不取环境；宿主把配置读进来之后一律走这里。
 
+import { parseWorkerRuntime } from './runtime.ts'
+
 const NAME_SAFE = /[^A-Za-z0-9._-]+/g
 
 export function normalizeName(value, fallback) {
@@ -34,6 +36,7 @@ export function normalizeAgent(raw, index = 0) {
   const tools = Array.isArray(raw.tools)
     ? raw.tools.map(tool => String(tool ?? '').trim()).filter(Boolean)
     : []
+  const runtime = parseWorkerRuntime(raw.runtime)
   return {
     name: normalizeName(raw.name, `agent-${index + 1}`),
     description: String(raw.description ?? '').trim(),
@@ -41,6 +44,9 @@ export function normalizeAgent(raw, index = 0) {
     prompt: String(raw.prompt ?? '').trim(),
     // 画像可以指定模型登记名：任务级 model 优先，其次是画像的 model，最后用父会话模型。
     model: String(raw.model ?? '').trim(),
+    // 画像的 Worker 运行时：默认内置 geini Agent；也可写 "acp:<runner>" 或 { "acp": "<runner>" }。
+    runtime: runtime.ok ? runtime.runtime : '',
+    runtimeError: runtime.ok ? '' : runtime.error,
   }
 }
 

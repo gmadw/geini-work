@@ -2,6 +2,8 @@
 // 多工作区运行看板的纯状态模型：状态判定、序列化、重启中断标记与展示摘要。
 // 不碰文件、时钟或进程：RunBoard 与持久化层负责持有时间戳并调用这里的不变量。
 import { normalizeHandoff, specExtras, taskViewExtras } from './handoff.ts'
+import { normalizeAcpMeta, normalizeUsage } from './run-meta.ts'
+export { normalizeAcpMeta, normalizeUsage } from './run-meta.ts'
 
 export const RUN_STATUSES = Object.freeze(['queued', 'running', 'gate_pending', 'completed', 'failed', 'cancelled', 'interrupted'])
 
@@ -64,6 +66,7 @@ function normalizeSpec(raw: any = {}) {
     fallbackModel: text(raw.fallbackModel),
     timeoutMs: Math.max(0, Number(raw.timeoutMs) || 0),
     bestOf: Math.max(0, Math.floor(Number(raw.bestOf) || 0)),
+    runtime: text(raw.runtime),
     ...specExtras(raw),
   }
 }
@@ -148,6 +151,12 @@ export function normalizeStoredTask(raw: any = {}) {
     artifact: text(raw.artifact),
     resumed: raw.resumed === true,
     handoff: normalizeHandoff(raw.handoff),
+    // 外部 ACP runner 的运行证据与用量：usageKnown=false 表示 runner 未上报（订阅制常见），费用未知而不是 0。
+    runtime: text(raw.runtime || spec.runtime, 120),
+    usageKnown: raw.usageKnown === true ? true : raw.usageKnown === false ? false : null,
+    usage: normalizeUsage(raw.usage),
+    cost: typeof raw.cost === 'number' && Number.isFinite(raw.cost) ? raw.cost : null,
+    acp: normalizeAcpMeta(raw.acp),
     // SOP 阶段字段：闸门、when 条件、输入/结果哈希、审批票据与阶段备注（普通 Route 任务为空值）。
     gate: gateSource === 'verify' || gateSource === 'approve' ? gateSource : null,
     gateResult: raw.gateResult === undefined || raw.gateResult === null ? null : text(raw.gateResult, 40),
@@ -260,6 +269,11 @@ export function taskView(task, run) {
     openTodos: [...(task.openTodos ?? [])],
     artifact: task.artifact || '',
     resumed: task.resumed === true,
+    ...(task.spec?.runtime || task.runtime ? { runtime: task.spec?.runtime || task.runtime } : {}),
+    ...(task.usageKnown === true || task.usageKnown === false ? { usageKnown: task.usageKnown } : {}),
+    ...(task.usage ? { usage: task.usage } : {}),
+    ...(task.cost !== null && task.cost !== undefined ? { cost: task.cost } : {}),
+    ...(task.acp ? { acp: task.acp } : {}),
     ...(task.gate ? { gate: task.gate, gateResult: task.gateResult ?? null } : {}),
     ...(task.note ? { note: task.note } : {}),
     ...(task.reused === true ? { reused: true } : {}),

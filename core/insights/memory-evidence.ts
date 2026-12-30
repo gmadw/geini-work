@@ -6,9 +6,18 @@
 import { normalizeMemoryKey } from './memory-rank.ts'
 
 export const EVIDENCE_VERSION = 1
+export const EVIDENCE_REF_LIMIT = 20
 
 export function emptyEvidence() {
   return { version: EVIDENCE_VERSION, entries: {} }
+}
+
+function normalizeRefs(raw) {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(item => item && typeof item === 'object' && (item.kind === 'support' || item.kind === 'oppose'))
+    .map(item => ({ kind: item.kind, at: String(item.at ?? ''), ref: String(item.ref ?? '').slice(0, 300) }))
+    .slice(-EVIDENCE_REF_LIMIT)
 }
 
 function normalizeEntry(raw) {
@@ -20,6 +29,8 @@ function normalizeEntry(raw) {
     text: String(raw?.text ?? ''),
     firstSeen: String(raw?.firstSeen ?? ''),
     lastSeen: String(raw?.lastSeen ?? ''),
+    // 环形保留最近 N 条来源句柄：'为什么这条被支持/反对' 可追溯，计数仍保持紧凑。
+    refs: normalizeRefs(raw?.refs),
   }
 }
 
@@ -45,12 +56,14 @@ function stamp(now) {
   return now > 0 ? new Date(now).toISOString() : ''
 }
 
-export function bumpEvidence(state, text, { now = 0, kind = 'support' }: any = {}) {
+export function bumpEvidence(state, text, { now = 0, kind = 'support', ref = '' }: any = {}) {
   const key = normalizeMemoryKey(text)
   if (!key) return { state: state ?? emptyEvidence(), entry: null }
   const next = { version: EVIDENCE_VERSION, entries: { ...(state?.entries ?? {}) } }
   const current = next.entries[key] ? normalizeEntry(next.entries[key]) : normalizeEntry({ text })
   const when = stamp(now)
+  const refNote = String(ref ?? '').trim().slice(0, 300)
+  const refs = [...current.refs, { kind: kind === 'oppose' ? 'oppose' : 'support', at: when, ref: refNote }].slice(-EVIDENCE_REF_LIMIT)
   const entry = {
     ...current,
     text: String(text ?? current.text),
@@ -58,6 +71,7 @@ export function bumpEvidence(state, text, { now = 0, kind = 'support' }: any = {
     oppose: kind === 'oppose' ? current.oppose + 1 : current.oppose,
     firstSeen: current.firstSeen || when,
     lastSeen: when || current.lastSeen,
+    refs,
   }
   next.entries[key] = entry
   return { state: next, entry }

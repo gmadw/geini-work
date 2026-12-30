@@ -3,6 +3,7 @@
 import { mapWithLimit } from '../parallel.ts'
 import { specExtras } from './handoff.ts'
 import { bestOfTaskError } from '../best-of-n.ts'
+import { parseWorkerRuntime } from './runtime.ts'
 
 export { mapWithLimit }
 
@@ -50,6 +51,8 @@ export function normalizeTask(raw, index, { defaultProject = '', defaultAgent = 
       ? Math.floor(Number(raw.timeout_ms ?? raw.timeoutMs))
       : 0,
     bestOf: Number(raw.best_of ?? raw.bestOf ?? 0),
+    // Worker 运行时：空表示继承画像/默认 geini；'acp:<runner>' 走外部 ACP runner（校验在 normalizeTasks）。
+    runtime: '',
     // SOP 阶段扩展字段：普通 Route 任务不用；gate 决定阶段完成后的验证/审批闸门，when 是确定性条件分流。
     gate: raw.gate === 'verify' || raw.gate === 'approve' ? raw.gate : null,
     when: raw.when && typeof raw.when === 'object' && !Array.isArray(raw.when) ? raw.when : null,
@@ -82,6 +85,12 @@ export function normalizeTasks(input, options = {}) {
     }
     const bestOfError = bestOfTaskError(task)
     if (bestOfError) errors.push(`任务 "${task.id}"：${bestOfError}`)
+    const runtimeRaw = raw?.runtime ?? raw?.workerRuntime
+    if (runtimeRaw !== undefined && runtimeRaw !== null && runtimeRaw !== '') {
+      const parsedRuntime = parseWorkerRuntime(runtimeRaw)
+      if (!parsedRuntime.ok) errors.push(`任务 "${task.id}"：${parsedRuntime.error}`)
+      else task.runtime = parsedRuntime.runtime
+    }
     if (tasks.some(existing => existing.id === task.id)) {
       errors.push(`任务 id "${task.id}" 重复：id 用来表达依赖，必须唯一`)
       return

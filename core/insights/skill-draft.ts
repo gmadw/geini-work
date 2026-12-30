@@ -1,5 +1,6 @@
 // 技能草稿的纯模板：把一次"复杂且验证通过"的会话轨迹压成 SKILL.md 草稿，不调用任何模型。
 // 它只复述"这次做了什么、跑过什么验证"，不保证适用于别的上下文——所以永远是草稿，必须人工改写与 accept。
+import { sha256Hex } from '../sha256.ts'
 
 function fnv(text) {
   let hash = 2166136261
@@ -94,6 +95,7 @@ export function draftSkillFromTurn(input: any = {}) {
     title,
     description,
     body,
+    proposedSha256: sha256Hex(body),
     evidence: {
       occurrences: 1,
       sessions: input.sessionId ? [String(input.sessionId)] : [],
@@ -108,15 +110,106 @@ export function draftSkillFromTurn(input: any = {}) {
   }
 }
 
-// 已安装技能在多次使用后失败偏多：在原文后追加一段"复盘提示"，等人工 accept 才覆盖（并备份旧版）。
+function stripMarkdownSection(text, headingPattern) {
+  const lines = String(text ?? '').split('\n')
+  const out = []
+  let skipping = false
+  for (const line of lines) {
+    if (headingPattern.test(line)) {
+      skipping = true
+      continue
+    }
+    if (skipping && /^##\s+/.test(line)) skipping = false
+    if (!skipping) out.push(line)
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\s+$/, '')
+}
+
+// 已安装技能多次使用后失败偏多：生成参数化技能补丁（替换旧步骤，不往末尾追加提示）。
+// 仍保留旧「复盘提示」小节与原文前言以满足既有审核格式；baseSha256/proposedSha256 供版本库做乐观锁。
 export function draftSkillImprovement({ name, body, usage }: any = {}) {
+  const skillName = String(name ?? '')
+  const original = String(body ?? '')
   const uses = Number(usage?.uses) || 0
   const failed = Number(usage?.failed) || 0
   const stalled = Number(usage?.stalled) || 0
   const error = Number(usage?.error) || 0
   const unverified = Number(usage?.unverified) || 0
-  const signatures = Array.isArray(usage?.errorSigs) ? usage.errorSigs.slice(0, 3) : []
-  const lines = [
+  const signatures = Array.isArray(usage?.errorSigs) ? usage.errorSigs.slice(0, 5) : []
+  const sessions = Array.isArray(usage?.sessions) ? usage.sessions.filter(Boolean).slice(0, 5) : []
+  const turns = Array.isArray(usage?.turns) ? usage.turns.filter(Boolean).slice(0, 10) : []
+  const selfCheckCommands = (Array.isArray(usage?.selfCheckCommands) ? usage.selfCheckCommands : [])
+    .map(item => oneLine(item, 140)).filter(Boolean).slice(0, 5)
+  const episodes = Array.isArray(usage?.episodes) && usage.episodes.length
+    ? usage.episodes.slice(0, 8).map(item => typeof item === 'string' ? { ref: item } : {
+        session: item?.session ?? null,
+        turn: item?.turn ?? null,
+        outcome: item?.outcome ?? null,
+      })
+    : sessions.length
+      ? sessions.map(session => ({ session, turns }))
+      : []
+  const sigTexts = signatures.filter(item => item?.sig).map(item => `${item.sig} ×${Number(item.count) || 1}`)
+  const description = oneLine(usage?.description ?? '', 180)
+  const patch = {
+    trigger: `任务落在技能「${skillName}」的职责范围${description ? `（${description}）` : ''}，并出现失败/停滞/未验证信号时触发。`,
+    preconditions: [
+      '确认工作区可写、依赖与相关命令可用，再进入原步骤',
+      ...(signatures.length ? [`先检查历史高频失败前置条件：${sigTexts.slice(0, 3).map(text => text.replace(/\s*×\d+$/, '')).join('；')}`] : []),
+    ],
+    inputConstraints: [
+      '输入需包含明确任务目标与可执行范围，缺失目标或路径时先澄清而不是猜测',
+      '要求提供或可推导出可复跑的自检命令；未通过自检不得宣称完成',
+    ],
+    fixSteps: signatures.length
+      ? [
+          ...signatures.filter(item => item?.sig).map(item => `遇到 \`${oneLine(item.sig, 100).replace(/`/g, "'")}\` 时先定位并修复对应输入/环境或前置条件，再继续后续步骤`),
+          '重跑自检命令确认通过；若再次失败，记录新的失败信号再决定是否继续',
+        ]
+      : ['先核对输入与环境前置条件，再按原流程执行', '结束后运行自检命令确认结果；未验证时明确标注未验证'],
+    pitfalls: [
+      ...sigTexts.map(text => `常见失败信号：${text}`),
+      ...(stalled || error || unverified
+        ? [`历史结局分布：未完成 ${failed} 次（stalled ${stalled} / error ${error} / unverified ${unverified}）`]
+        : []),
+      '不要只在文末追加复盘文字而不改步骤；按修正后的步骤执行并复跑自检',
+    ],
+    selfCheckCommands,
+    episodes,
+  }
+  const base = stripMarkdownSection(stripMarkdownSection(original, /^\s*##\s*步骤\s*$/), /^\s*##\s*复盘提示/)
+  const bodyLines = [
+    base,
+    '',
+    '## 触发场景',
+    '',
+    `- ${patch.trigger}`,
+    '',
+    '## 前置条件',
+    '',
+    ...patch.preconditions.map(item => `- ${item}`),
+    '',
+    '## 输入约束',
+    '',
+    ...patch.inputConstraints.map(item => `- ${item}`),
+    '',
+    '## 修正后的步骤（替换旧步骤）',
+    '',
+    ...patch.fixSteps.map((item, index) => `${index + 1}. ${item}`),
+    '',
+    '## 常见坑',
+    '',
+    ...patch.pitfalls.map(item => `- ${item}`),
+    '',
+    '## 自检命令',
+    '',
+    ...(selfCheckCommands.length ? selfCheckCommands.map(command => `- \`${command.replace(/`/g, "'")}\``) : ['- （尚未记录到自检命令；采纳前请补充可复跑命令）']),
+    '',
+    '## 证据 episodes',
+    '',
+    ...(episodes.length
+      ? episodes.map(episode => `- ${episode.ref ?? `session ${episode.session ?? '?'}${episode.turn ? ` 第 ${[episode.turn].flat().join(',')} 轮` : ''}${episode.outcome ? `（${episode.outcome}）` : ''}`}`)
+      : ['- （无会话证据）']),
     '',
     '## 复盘提示（自动草稿，待审核）',
     '',
@@ -124,22 +217,24 @@ export function draftSkillImprovement({ name, body, usage }: any = {}) {
   ]
   for (const item of signatures) {
     if (!item?.sig) continue
-    lines.push(`- 常见失败信号：\`${oneLine(item.sig, 100).replace(/`/g, "'")}\` ×${Number(item.count) || 1}`)
+    bodyLines.push(`- 常见失败信号：\`${oneLine(item.sig, 100).replace(/`/g, "'")}\` ×${Number(item.count) || 1}`)
   }
-  lines.push('- 建议：在「何时使用」收紧触发条件，在「步骤」补上前置检查，在「验证」补上可复跑命令；不适用的条目直接删掉。')
-  lines.push('')
-  const base = String(body ?? '').replace(/\s+$/, '')
+  bodyLines.push('')
+  const nextBody = bodyLines.join('\n')
   return {
     id: `skill-improve-${fnv(String(name ?? ''))}`,
     kind: 'improve',
-    name: String(name ?? ''),
-    title: String(name ?? ''),
+    name: skillName,
+    title: skillName,
     description: oneLine(usage?.description ?? '', 160),
-    body: `${base}\n${lines.join('\n')}`,
+    body: nextBody,
+    baseSha256: sha256Hex(original),
+    proposedSha256: sha256Hex(nextBody),
+    patch,
     evidence: {
       occurrences: uses,
-      sessions: Array.isArray(usage?.sessions) ? usage.sessions.slice(0, 5) : [],
-      turns: [],
+      sessions,
+      turns,
       rounds: 0,
       calls: 0,
       uses,

@@ -901,13 +901,15 @@ geini 还全局内置了两个免密钥、零本地依赖的远程 HTTP MCP（�
 ```bash
 geini skill review            # 列出待审技能草稿
 geini skill review --propose  # 扫描会话，生成新建与改进草稿（不调用模型）
-geini skill review --accept <id> [--global]   # 先过 skill-review，再安装到项目或 ~/.geini/skills
-geini skill review --usage    # 每个技能被载入的次数、成功与失败率
+geini skill review --accept <id> [--global] [--eval]   # 先过 skill-review，再安装到项目或 ~/.geini/skills
+geini skill review --usage    # 按 skillName + 内容 SHA256 统计载入次数、成功与失败率
+geini skill review --rollback <name> --to <sha256>     # 切回任一历史内容快照
 ```
 
 - 新建草稿来自「复杂且验证通过」的回合：`status=completed`、`endReason=completed`、完成闸门 `gate=verified`、轮次 ≥ 6、工具调用 ≥ 8 且有过成功的写入。草稿只复述这次做过的步骤与验证命令，采纳前请改写为可复用的 SKILL.md。
-- 改进草稿来自失败偏多的已安装技能（载入 ≥ 3 且失败 ≥ 2）：在原 `SKILL.md` 末尾追加「复盘提示（自动草稿，待审核）」；accept 时覆盖原文件并先备份 `<SKILL.md>.bak`。
-- accept 时 skill-review 判 `block` 的草稿会被跳过并保持待审；被 `--reject` 的候选要等证据翻倍（改进候选的使用次数翻倍）才会重新入队。
+- 改进草稿来自失败偏多的已安装技能（载入 ≥ 3 且失败 ≥ 2）：生成**参数化技能补丁**（`patch.trigger` / `preconditions` / `inputConstraints` / `fixSteps` / `pitfalls` / `selfCheckCommands` / `episodes`），正文替换原 `## 步骤` 为「修正后的步骤」并补全触发场景、前置条件、输入约束、常见坑、自检命令与证据 episodes，不再只在文末追加复盘提示。
+- **内容寻址版本库**：每次 accept 把基线/补丁正文不可变快照到 `~/.geini/skill-versions/<sha256>/SKILL.md`，候选记录 `baseSha256` 与 `proposedSha256`；accept 前若磁盘 `SKILL.md` 已不等于 `baseSha256` 以 `stale-base` 拒绝覆盖（乐观锁），并继续保留 `<SKILL.md>.bak` 兼容。回滚可切回任意历史 sha256（切换前也给当前内容留快照）。
+- accept 时 skill-review 判 `block` 的草稿会被跳过并保持待审；`--eval` 会在临时目录对关联失败 episodes 跑 baseline vs patched 离线回放（信号覆盖、结构章节、skill-review 不回归）并排展示，发现回归则跳过并保持待审；被 `--reject` 的候选要等证据翻倍（改进候选的使用次数翻倍）才会重新入队。
 - `geini cron add --schedule "daily 03:00" --kind skill-propose` 可定时整固，同样不跑模型、不自动安装。
 
 ### 插件与钩子
@@ -938,11 +940,13 @@ geini plugin remove <name>
 
 `USER.md` 的自动内容分两层：**稳定事实**（宿主/工具链/配置/常用工作区/使用习惯，`geini profile` 重算）与**近期活动**（近 14 天活跃工作区、当前与近期工作区里的事项 Space、命令偏好变化 vs 前 14 天，独立标记段 `geini:profile:recent`，带统计窗口与数据来源）。近期活动段只靠会话文件时间与消息、`.geini/spaces` 元数据推导，不重探工具链：会话结束时自动刷新（5 分钟内重复退出跳过），也可以 `geini cron add --schedule "daily 03:00" --kind profile-refresh` 定时刷新，或直接 `geini profile` 整份重生。Space 没有“已关闭”状态字段，超过 14 天未更新的事项会标注出来由读者判断。
 
-上下文压缩时被驱逐的消息原文仍保存在会话账本中，可用 `Recall` 按关键词回取。
+上下文压缩时被驱逐的消息原文仍保存在会话账本中，可用 `Recall` 按关键词回取。长会话（默认超过 32 MiB，可用 `GEINI_SESSION_SEAL_BYTES` 或 `new Session(cwd, { sealBytes })` 调整）会把已闭合早期段落封存为 `<session>.segments/NNNN.jsonl.zst`，manifest 原子提交且崩溃可恢复（`pendingTrim` + 孤儿段清理）；`Session.load`、`geini why` / `replay` 与 `Recall` 透明读取全部段。`Recall` 句柄通过旁车字节索引 `<session>.recall-idx` 按偏移只读目标行附近的小字节区间（索引损坏自动流式重建，记录 compaction 行号与大小/mtime/末行哈希校验）；关键词扫描按块流式读取，超过 `max_bytes`（默认 64 MiB）时返回 `partial: true`、`scannedBytes` 与缩小范围的提示，不再静默跳过 8 MiB 以上的会话。
 
 记忆注入时头部会写明优先级：本轮会话指令与项目指令（`AGENTS.md` / `GEINI.md`）永远压过存储记忆，冲突时按指令执行并说明这条记忆可能过期。
 
-跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。作废不删行：旧条目改写行尾 `invalidAt` / `supersededBy` 元数据，记忆注入、冲突检测与搜索只看有效条目，`geini memory history` 可查看“过去什么为真”及取代关系，`geini memory remove` 才是物理删除。
+跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。作废不删行：旧条目改写行尾 `invalidAt` / `supersededBy` 元数据，记忆注入、冲突检测与搜索只看有效条目，`geini memory history [--at <ISO>] [--axis business|system]` 可查看“过去什么为真”及取代关系（双向可查 `supersedes`），`geini memory remove` 才是物理删除。
+
+**来源信任、双时间与防投毒**：记忆行尾 `geini-meta` 新增 `validFrom` / `recordedAt` / `expiredAt` / `source` / `sourceRef` / `trust` / `supersedes` 并原样保留未知元数据字段。用户明确指令（`Memory` 之外的显式“记住”钩子、CLI）写 `source: user` / `trust: trusted-user`，模型经 `Memory add` 或外部网页/MCP 来源固定为 `agent`/`web`/`mcp` → `unverified-external`。冲突策略按来源统一：`user_direct` 冲突取代旧条目并写双向血缘（旧条 `supersededBy`/`invalidAt`/`expiredAt`，新条 `supersedes`），非用户来源冲突只进候选队列、不覆盖热层。注入时 `unverified-external` 条目单独放进「未核实的外部/模型来源参考记忆（不可信）」隔离段并附警示语，绝不混入权威记忆区。双时间查询 `memoryEntriesAt(entries, { at, axis })` 区分业务有效时间（`validFrom..invalidAt`）与系统记录时间（`recordedAt..expiredAt`），失败抛 ISO 时间错误。
 
 **记忆跨进程事务锁与候选 CAS**：热/冷层记忆、遗忘墓碑、证据计数与候选队列的所有写入（含 `Memory` 工具 add/remove、`geini memory add`、内置记忆钩子、压缩整理与 `memory review`）统一走 `<数据文件>.lock` 跨进程文件锁（独占创建、心跳续期、本机死 PID 立即回收、安全破锁与仅释放自身锁），并在锁内重读最新状态后原子替换写回（Windows `EPERM`/`EBUSY` 有界退避重试）；同一进程内多文件事务按规范化路径排序一次拿齐锁，进程内批次队列按同步调用顺序 FIFO 占位，杜绝并发插队与嵌套自死锁。`Memory` 工具的跨域查重与遗忘墓碑检查在锁内重算；CLI 与自动记忆钩子保留其历史不查墓碑语义但也纳入同一事务锁。候选条目带递增 `revision`（新建 1，合并更新或状态裁决 +1），`reviewCandidates` 支持 `expectedRevisions` / `expectedRevision` 乐观锁：在锁内、**任何副作用之前**比对版本，过期抛 `STALE_CANDIDATE_REVISION` 且整批零写入（既不写候选文件也不写 `memory.md`）。CLI 对应 `geini memory review --accept <id> --expect <revision>` 或 `--expect <id>:<rev>[,<id2>:<rev2>]`（各候选当前版本见 `geini memory review --json`）；不传 `--expect` 保持原幂等跳过行为。
 
@@ -980,13 +984,21 @@ try {
 geini dataset export --session <id>          # 指定会话（自动定位所属工作区）
 geini dataset export --all --limit 50        # 最近 50 个会话（跨工作区）
 geini dataset export --out data/eval.jsonl --max-chars 3000 --json
+geini dataset export --format shadow --out .geini/datasets/shadow-cases.json     # 直接喂 scripts/prompt-shadow.ts --cases
+geini dataset export --format memory-eval --out .geini/datasets/memory-eval.json # 直接喂 scripts/memory-eval.ts
+geini dataset export --split train|holdout --format trajectory                  # 按仓库 + 时间窗整桶切分，防同会话跨集泄漏
+geini dataset export --resolve-artifacts                                       # 按 artifactRef 回读归档全文并重新脱敏
 ```
 
 每条记录（`kind: "geini.trajectory"`、`version: 1`）含：`id`（`<sessionId>:<turn>`）、`sessionId`、`workspace`（取目录名）、`turn`、`model`、`mode`、`router`（该轮带 `assistantAutonomy` 账本字段时为 `true`）、`prompt`、`startedAt`、`steps`（每步 `assistant`、`stopReason`、`usage`、`cost` 与 `toolCalls[{ id, name, input, ok, blockedBy, durationMs, resultPreview, ... }]`）、`tools` / `skills` 列表、`outcome`（`status` / `endReason` / `rounds` / `gate` / `durationMs` / `usage` / `cost`）、`redacted`（本记录脱敏处数）与 `exportedAt`。当账本事件携带 `structuredContent`（脱敏后的结构化旁路）或四段耗时字段时，`toolCalls[]` 项条件性附带 `structuredContent`（再经 dataset 敏感键脱敏与截断）与 `wallDurationMs` / `execDurationMs` / `approvalWaitMs` / `hookDurationMs`；未携带这些字段的旧账本事件保持原有键集合不变。未闭合的轮（缺 `turn_end`）记为 `outcome.status: "incomplete"`。
 
-**脱敏**：先做路径替换（用户主目录 → `~`，工作区与当前目录 → `<workspace>`），再复用 `redactToolSecrets` 抹掉凭据与宿主环境里的真实密钥，工具输入里的 `api_key` / `authorization` / `cookie` / `password` / `secret` / `token` 等敏感键整体替换为 `<redacted>`；文本超过 `--max-chars`（默认 2000）截断并标注 `…[+N chars]`。导出只读取模型 `said` 与工具结果 `preview` 等账本摘要字段（并非完整原文），子代理的内部步骤不在父会话账本里，因此不会出现在轨迹里。
+新增字段（条件输出，旧事件形状不变）：`children` 挂接 `subagent_start`/`subagent_end` 的紧凑 trace（id/role/rounds/verification/usage/trace，单轮最多 8 个子代理、每个 40 条工具记录）；`toolCalls[].artifactRef`/`artifactChars` 指向 `tool_result_archived` 归档文件（`--resolve-artifacts` 时附带重新脱敏的 `resolvedResult`）；`humanSignal` 把下一轮用户的明确负反馈/回滚记为弱标签；`outcome.externalPassed`/`grader` 支持显式外部评分器。`datasetStats` 分开统计 `turnCompleted`（只代表回合跑完）与 `verifiedSuccess`（仅 `gate === "verified"` 或外部评分器通过），并报告 `unverifiedCompleted` / `children` / `negativeSignals`。每次导出同时写 `<out>.manifest.json` 旁车清单（仓库 commit、提示版本 hash、工具目录 hash、模型、时间窗、样本哈希与 split 信息）。
 
-导出的 JSONL 是通用轨迹格式；若要喂给内置离线评测脚本，可按需从记录映射出 `scripts/prompt-shadow.ts` 的 `cases.json`（`name` / `prompt` / `router` / `worker` / `expect`）或 `scripts/memory-eval.ts` 的 fixture（`entries` / `queries`）——当前不内置自动转换器。
+**统一 eval runner**：`geini eval run --suite <dir|suite.json> --models mock,a --reps N [--out dir]` 复用 `phase3-ab` 的隔离子进程（独立 `GEINI_HOME`、工作区与工具表）逐 case 跑 baseline/candidate，同时评最终结果判分器（命令退出码 / 文件断言，`graders[]`）与轨迹指标（轮数、工具错误率、无效重复调用、token、费用、耗时、返工率），复用精确 McNemar、Wilson、Holm 与配对符号检验，输出报告到工作区 `.geini/evals/<id>/`（`report.md` + `summary.json`）或 `--out`，不覆盖 `docs/` 静态报告；`--models mock` 可离线跑确定性套件。suite 的 `variants.baseline/candidate` 支持 `promptAppend`、`config`、`scenario`（mock）与 `skill`（临时技能目录）。
+
+**脱敏**：先做路径替换（用户主目录 → `~`，工作区与当前目录 → `<workspace>`），再复用 `redactToolSecrets` 抹掉凭据与宿主环境里的真实密钥，工具输入里的 `api_key` / `authorization` / `cookie` / `password` / `secret` / `token` 等敏感键整体替换为 `<redacted>`；文本超过 `--max-chars`（默认 2000）截断并标注 `…[+N chars]`。导出只读取模型 `said` 与工具结果 `preview` 等账本摘要字段（并非完整原文）；子代理内部步骤通过 `children[].trace` 导出（限深度/条数防爆量），归档大结果只存引用 ID，需要全文时用 `--resolve-artifacts` 回读并重新脱敏。
+
+内置确定性转换器：`--format shadow` 把轨迹复现成 `prompt-shadow` 的 `cases.json`（Router 轮按 assistant 步骤重放，非 Router 轮重放最终输出；输出含宽松轮次上限与最终输出片段断言），导出文件可直接交给 `node scripts/prompt-shadow.ts --cases <file> --json` 零手工修改运行；`--format memory-eval` 把轨迹里的 `Memory add` 调用转成 `memory-eval` fixture（entries/queries + manifest）。
 
 ## ACP、验证与顾问
 
@@ -1007,6 +1019,8 @@ geini acp remove opencode
 ```
 
 `autoApprove` 默认关闭。`geini acp run` 直接拉起本机 runner 时，只有显式开启后，远端 agent 的写操作或命令请求才会被批准。
+
+**ACP runner 作为一等 Route Worker（P1-3）**：Route 任务的 `runtime`（或 `assistant.json` 画像 `runtime`）可设为 `"acp:<runnerName>"`（也接受 `{ "acp": "<name>" }` / `{ "type": "acp", "name": "<name>" }`），任务级优先画像；非法 runtime 在派发前报错不静默回落。外部 runner Worker 与内置 geini Worker 共用同一看板、`worktree` 隔离/分支/diff/patch、权限桥（`acp-host-bridge`：`fs/*` 代理与 `session/request_permission` 经宿主 `Agent.ctx.runTool`/权限模式/询问卡/工作区边界/账本，runner 自身的 `autoApprove: true` 绝不提升 Worker 权限，只读/plan 任务越权写会被宿主拒绝并使任务失败）、子代理紧凑 trace 与 `captureWorkerHandoff` 证据链（工作区变更由宿主 git diff 审查后 `RouteManage action="merge"` 合并）。完成判定不采信外部 runner 自述：`stopReason !== end_turn` 或有被宿主拒绝的操作即失败；成功但无宿主验证证据标 `verification: "unverified"`。用量优先取 runner 的 `usage_update`，未上报时 `usageKnown: false`（看板/上下文显示「费用未知（订阅）」而不是 `$0.0000`）；若任务记录已有 `acp.sessionId` 且 runner 支持 `session/load` 则续接同一会话，否则新建并标 `resumed: false`。
 
 **`AcpCall` 外部调用权限桥与文件代理**：通过 `AcpCall` 调用本机 ACP runner 时，宿主建立 `acp-host-bridge`（`src/acp-host-bridge.ts`）接管远端 `session/request_permission` 与 `fs/read_text_file` / `fs/write_text_file`：
 - **硬边界先于授权与弹窗**：`Verify` 等 `readOnly` 调用硬拒一切远端权限请求与文件写入，并在 `clientCapabilities.fs.writeTextFile` 中声明 `false`；内置安全守卫 `deny` 直接拒绝；非只读请求的显式目标路径逐个校验必须落在 `workspaceRoot` 内（含符号链接/junction 祖先真实路径解析与可写目标检查），越界即使在 `bypassPermissions` 下也直接硬拒且磁盘不产生文件。`fs/write_text_file` 通过边界校验后走宿主 `ctx.runTool('Write')` 完整管线（schema 预检、权限确认卡、Pre/PostToolUse 钩子、`tool_started` 检查点、原子写入、密钥脱敏与账本），不是裸 `writeFile`；`fs/read_text_file` 先限定在 `workspaceRoot + readRoots` 内，再走宿主 `Read` 管线后返回原始行切片。

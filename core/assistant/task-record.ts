@@ -78,6 +78,21 @@ export function serializeTaskRecord(record) {
     openTodos: Array.isArray(record.openTodos) ? record.openTodos.map(String).slice(0, 20) : [],
     rounds: Number(record.rounds ?? 0),
     messages: trimConversation(record.messages ?? []),
+    // 外部 ACP runner 的续会话凭据与用量证据：只在存在时写入，旧记录 JSON 形状保持不变。
+    ...(record.runtime ? { runtime: String(record.runtime).slice(0, 120) } : {}),
+    ...(record.acp && typeof record.acp === 'object' ? {
+      acp: {
+        runner: String(record.acp.runner ?? '').slice(0, 80),
+        sessionId: String(record.acp.sessionId ?? '').slice(0, 200),
+        pid: Math.max(0, Math.floor(Number(record.acp.pid) || 0)),
+        worktreePath: String(record.acp.worktreePath ?? '').slice(0, 500),
+        stopReason: String(record.acp.stopReason ?? '').slice(0, 60),
+        resumed: record.acp.resumed === true,
+      },
+    } : {}),
+    ...(record.usageKnown === true || record.usageKnown === false ? { usageKnown: record.usageKnown } : {}),
+    ...(record.usage && typeof record.usage === 'object' ? { usage: record.usage } : {}),
+    ...(typeof record.cost === 'number' && Number.isFinite(record.cost) ? { cost: record.cost } : {}),
   }
 }
 

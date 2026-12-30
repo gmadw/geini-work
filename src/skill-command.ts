@@ -13,6 +13,19 @@ export async function runSkillReviewCommand(opts: any = {}) {
   const write = chunk => process.stdout.write(chunk)
   const maxSessions = Number(opts.sessions) > 0 ? Number(opts.sessions) : 60
 
+  if (opts.rollback) {
+    const { rollbackSkillVersion, skillHistoryFor } = await import('./skill-versions.ts')
+    const to = opts.to ?? opts.sha
+    if (!to) throw new Error('回滚需要 --to <sha256>：geini skill review --rollback <name> --to <sha256>')
+    const result = await rollbackSkillVersion({ cwd, name: String(opts.rollback), sha: String(to), target: opts.global ? 'user' : 'project' })
+    if (opts.json) {
+      write(`${JSON.stringify({ ...result, history: await skillHistoryFor(result.name) }, null, 2)}\n`)
+      return 0
+    }
+    write(`已回滚技能：${result.name} → ${result.file}（版本 ${result.sha.slice(0, 12)}${result.previousSha ? `，回滚前版本已快照 ${result.previousSha.slice(0, 12)}` : ''}）\n`)
+    return 0
+  }
+
   if (opts.usage) {
     const { loadDigests } = await import('./insights.ts')
     const { measureSkillUsage, renderSkillUsage } = await import('../core/insights/skill-usage.ts')
@@ -51,12 +64,17 @@ export async function runSkillReviewCommand(opts: any = {}) {
     reopen,
     note: opts.note ?? '',
     target: opts.global ? 'user' : 'project',
+    eval: opts.eval === true,
   })
   const lines = []
   for (const item of result.installed) {
     const verdict = item.review?.verdict === 'warn' ? `，安全审查有 ${item.review.findings.length} 条提醒` : ''
     if (item.kind === 'improve') {
-      lines.push(`已更新技能：${item.name} → ${item.file}（旧版备份 ${item.backup}${verdict}）`)
+      const versions = item.baseSha256 && item.proposedSha256 ? `；版本 ${item.baseSha256.slice(0, 12)} → ${item.proposedSha256.slice(0, 12)}` : ''
+      const replay = item.eval
+        ? `；--eval 回放 baseline ${item.eval.baseline.addressed}/${item.eval.baseline.total} vs patched ${item.eval.patched.addressed}/${item.eval.patched.total}（修复 ${item.eval.fixed.length}，回归 ${item.eval.regressions.length}）`
+        : ''
+      lines.push(`已更新技能：${item.name} → ${item.file}（旧版备份 ${item.backup}${verdict}${versions}${replay}）`)
     } else {
       lines.push(`已安装技能：${item.name} → ${item.dir}${verdict}`)
     }
@@ -72,6 +90,14 @@ export async function runSkillReviewCommand(opts: any = {}) {
     }
     if (item.reason === 'exists' || item.reason === 'missing-skill') {
       lines.push(`跳过 ${item.id}：${item.detail}`)
+      continue
+    }
+    if (item.reason === 'stale-base') {
+      lines.push(`跳过 ${item.id}：${item.detail}`)
+      continue
+    }
+    if (item.reason === 'eval-regressed') {
+      lines.push(`跳过 ${item.id}：${item.detail}；候选保持待审，可修改后重试`)
       continue
     }
     lines.push(`跳过 ${item.id}：${item.reason}${item.detail ? `（${item.detail}）` : ''}`)

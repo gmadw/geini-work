@@ -39,6 +39,11 @@ function normalizeSkillCandidate(raw) {
     decidedAt: typeof raw.decidedAt === 'string' ? raw.decidedAt : null,
     note: typeof raw.note === 'string' ? raw.note : '',
     installedFile: typeof raw.installedFile === 'string' ? raw.installedFile : null,
+    baseSha256: typeof raw.baseSha256 === 'string' && raw.baseSha256 ? raw.baseSha256 : null,
+    proposedSha256: typeof raw.proposedSha256 === 'string' && raw.proposedSha256 ? raw.proposedSha256 : null,
+    installedSha256: typeof raw.installedSha256 === 'string' && raw.installedSha256 ? raw.installedSha256 : null,
+    patch: raw.patch && typeof raw.patch === 'object' && !Array.isArray(raw.patch) ? raw.patch : null,
+    ...(raw.evalReplay && typeof raw.evalReplay === 'object' ? { evalReplay: raw.evalReplay } : {}),
   }
 }
 
@@ -155,6 +160,9 @@ export function mergeSkillCandidates(state, incoming, { now = 0 }: any = {}) {
     existing.description = candidate.description
     existing.body = candidate.body
     existing.evidence = candidate.evidence
+    existing.baseSha256 = candidate.baseSha256
+    existing.proposedSha256 = candidate.proposedSha256
+    existing.patch = candidate.patch
     updated += 1
   }
 

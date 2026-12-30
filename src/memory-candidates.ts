@@ -6,7 +6,6 @@ import { readFile } from 'node:fs/promises'
 import { projectStateDir } from './config.ts'
 import {
   MEMORY_SCOPES,
-  addMemory,
   invalidateMemory,
   isEntryInvalid,
   loadGlobalMemory,
@@ -21,11 +20,12 @@ import { findConflictingEntries } from '../core/insights/memory-conflict.ts'
 import { forgottenFile, forgetText, findForgotten } from './forgotten.ts'
 import { evidenceFile, recordEvidence } from './memory-evidence.ts'
 import { globalMemoryFile, projectMemoryFile, withMemoryLock, withMemoryLocks } from './memory-io.ts'
-import { writeAtomicFile } from './atomic-write.ts'
+import { candidatesFile, loadCandidates, saveCandidates } from './memory-candidate-store.ts'
+import { applyMemoryChange } from './memory-write.ts'
+export { candidatesFile, loadCandidates, saveCandidates } from './memory-candidate-store.ts'
 import {
   candidateMemoryText,
   decideCandidate,
-  emptyCandidates,
   enqueueMemoryMirrors,
   mergeCandidates,
   parseCandidates,
@@ -33,12 +33,6 @@ import {
   serializeCandidates,
 } from '../core/insights/candidates.ts'
 import { renderCandidateList } from '../core/insights/render.ts'
-
-const FILE = 'memory-candidates.json'
-
-export function candidatesFile(cwd) {
-  return path.join(projectStateDir(cwd), FILE)
-}
 
 function reviewLockFiles(cwd) {
   return [
@@ -49,23 +43,6 @@ function reviewLockFiles(cwd) {
     forgottenFile(cwd, 'global'),
     evidenceFile(cwd),
   ]
-}
-
-export async function loadCandidates(cwd) {
-  try {
-    return parseCandidates(await readFile(candidatesFile(cwd), 'utf8'))
-  } catch (error) {
-    if (error?.code === 'ENOENT') return emptyCandidates()
-    throw error
-  }
-}
-
-export async function saveCandidates(cwd, state, { tx }: any = {}) {
-  const file = candidatesFile(cwd)
-  return withMemoryLock(file, async () => {
-    await writeAtomicFile(file, serializeCandidates(state))
-    return state
-  }, { tx })
 }
 
 // 只写候选文件，绝不写 memory.md；合并必须在跨进程锁内重读最新队列后完成，防并发蒸馏互相覆盖。
@@ -208,8 +185,21 @@ export async function reviewCandidates(cwd, {
         })
         continue
       }
-      await addMemory(cwd, check.text, { date: today(), tx: innerTx })
-      await recordEvidence(cwd, check.text, { now, tx: innerTx })
+      const applied = await applyMemoryChange(cwd, check.text, {
+        scope: 'project',
+        source: 'agent',
+        date: today(),
+        now,
+        tx: innerTx,
+        checkForgotten: false,
+        onForgotten: 'skip',
+        onDuplicate: 'skip',
+        recordEvidenceOnDuplicate: false,
+      })
+      if (!applied.written) {
+        skipped.push({ id, reason: applied.reason ?? 'not-written' })
+        continue
+      }
       state = decideCandidate(state, id, 'accept', { now, note })
       accepted.push(id)
     }

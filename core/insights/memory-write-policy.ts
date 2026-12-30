@@ -7,6 +7,57 @@ import { validateMemoryText } from './guards.ts'
 import { normalizeMemoryKey } from './memory-rank.ts'
 import { findTombstone } from './tombstone.ts'
 
+export const MEMORY_TRUST_LEVELS = Object.freeze(['trusted-user', 'corroborated', 'unverified-external'])
+export const MEMORY_SOURCE_VALUES = Object.freeze(['user', 'agent', 'web', 'mcp', 'import'])
+
+// 写侧来源/信任归一：用户显式指令是权威来源；网页/MCP/外部资料与模型推断默认不可信（unverified-external），
+// 只有用户确认或显式标 corroborated 才进入权威记忆区。
+export function normalizeMemoryWriteSource(source, trust) {
+  const raw = String(source ?? 'user_direct').trim().toLowerCase()
+  let role = 'agent'
+  let metaSource = 'agent'
+  if (raw === 'user_direct' || raw === 'user' || raw === 'explicit-user' || raw === 'user-direct') {
+    role = 'user_direct'; metaSource = 'user'
+  } else if (raw === 'web' || raw === 'external' || raw === 'external-web') {
+    role = 'external'; metaSource = 'web'
+  } else if (raw === 'mcp') {
+    role = 'external'; metaSource = 'mcp'
+  } else if (raw === 'import') {
+    role = 'import'; metaSource = 'import'
+  } else if (raw === 'agent' || raw === 'model') {
+    role = 'agent'; metaSource = 'agent'
+  } else {
+    throw new Error(`记忆来源 "${source}" 不支持：只接受 user_direct / user / agent / web / mcp / external / import`)
+  }
+  const requestedTrust = String(trust ?? '').trim()
+  if (requestedTrust && !MEMORY_TRUST_LEVELS.includes(requestedTrust)) {
+    throw new Error(`记忆信任级别 "${trust}" 不支持：只接受 ${MEMORY_TRUST_LEVELS.join(' / ')}`)
+  }
+  const defaultTrust = role === 'user_direct' ? 'trusted-user' : 'unverified-external'
+  return { role, source: metaSource, trust: requestedTrust || defaultTrust }
+}
+
+// 只有用户显式指令（“记住/以后都…”）遇到极性冲突时允许直接取代旧条；模型推断与外部来源必须走候选裁决。
+export function memoryConflictPolicy(role) {
+  return role === 'user_direct' ? 'supersede' : 'queue-candidate'
+}
+
+export function buildMemoryWriteMeta({ sourceInfo, sourceRef = '', validFrom = '', supersedes = null, recordedAt = '', metaExtra = null }: any) {
+  const meta: any = { source: sourceInfo.source, trust: sourceInfo.trust }
+  const ref = String(sourceRef ?? '').trim().slice(0, 300)
+  if (ref) meta.sourceRef = ref
+  const from = String(validFrom ?? '').trim()
+  if (from) {
+    if (!Number.isFinite(Date.parse(from))) throw new Error(`validFrom 需要合法的 ISO 时间（收到 "${validFrom}"）`)
+    meta.validFrom = from
+  }
+  if (recordedAt) meta.recordedAt = recordedAt
+  const list = Array.isArray(supersedes) ? supersedes.map(item => String(item ?? '').trim()).filter(Boolean).slice(0, 20) : []
+  if (list.length) meta.supersedes = list
+  if (metaExtra && typeof metaExtra === 'object' && !Array.isArray(metaExtra)) meta.metaExtra = { ...metaExtra }
+  return meta
+}
+
 export function findActiveDuplicate(entries, text, now = Date.now()) {
   const key = normalizeMemoryKey(text)
   if (!key) return null

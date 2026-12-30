@@ -21,7 +21,9 @@ function compactMemoryLine(result) {
 function historyLine(entry, index) {
   const when = entry.invalidAt ? `作废于 ${entry.invalidAt}` : '已作废'
   const by = entry.supersededBy ? ` · 被「${entry.supersededBy}」取代` : ' · 无明确取代者（人工裁决作废）'
-  return `${index}. ${entry.date ? `[${entry.date}] ` : ''}${entry.text}\n    ${when}${by}`
+  const supersedes = Array.isArray(entry.supersedes) && entry.supersedes.length ? `\n    取代了：${entry.supersedes.map(item => `「${item}」`).join('、')}` : ''
+  const meta = [entry.source && `来源 ${entry.source}`, entry.trust && `信任 ${entry.trust}`, entry.validFrom && `生效 ${entry.validFrom}`, entry.recordedAt && `记录于 ${entry.recordedAt}`, entry.expiredAt && `作废于系统时间 ${entry.expiredAt}`].filter(Boolean).join(' · ')
+  return `${index}. ${entry.date ? `[${entry.date}] ` : ''}${entry.text}\n    ${when}${by}${meta ? `\n    ${meta}` : ''}${supersedes}`
 }
 
 export async function runMemoryCommand(opts, write: any = chunk => process.stdout.write(chunk)) {
@@ -58,19 +60,24 @@ export async function runMemoryCommand(opts, write: any = chunk => process.stdou
   }
 
   if (action === 'history') {
+    const axis = String(opts.axis ?? 'business').trim().toLowerCase()
+    const at = String(opts.at ?? '').trim()
+    if (at && !['business', 'valid', 'system', 'recorded'].includes(axis)) {
+      throw new Error(`memory history --axis "${opts.axis}" 不支持：只接受 business（validFrom..invalidAt）或 system（recordedAt..expiredAt）`)
+    }
     const rows = []
     for (const scope of scopes) {
-      for (const entry of await memoryHistory(cwd, { scope })) rows.push({ scope, ...entry })
+      for (const entry of await memoryHistory(cwd, { scope, at, axis: axis === 'valid' ? 'business' : axis === 'recorded' ? 'system' : axis })) rows.push({ scope, ...entry })
     }
     if (opts.json) {
       write(`${JSON.stringify(rows, null, 2)}\n`)
       return 0
     }
     if (rows.length === 0) {
-      write('(no invalidated memory entries)\n')
+      write(at ? `(${at} 时没有为真的记忆条目，轴 ${axis})\n` : '(no invalidated memory entries)\n')
       return 0
     }
-    const lines = ['过去为真（已作废、不再注入，但仍留在记忆文件里）：']
+    const lines = [at ? `在 ${at} 时为真（时间轴：${axis === 'system' ? '系统认知 recordedAt..expiredAt' : '业务有效 validFrom..invalidAt'}）：` : '过去为真（已作废、不再注入，但仍留在记忆文件里）：']
     rows.forEach((entry, index) => lines.push(historyLine(entry, index + 1)))
     write(`${lines.join('\n')}\n`)
     return 0
@@ -79,16 +86,20 @@ export async function runMemoryCommand(opts, write: any = chunk => process.stdou
   if (action === 'add') {
     const text = opts._.slice(2).join(' ') || opts.prompt
     if (!text) throw new Error('memory add needs text')
-    const { commitMemoryAdd } = await import('./memory-write.ts')
+    const { applyMemoryChange } = await import('./memory-write.ts')
     const scope = globalOnly ? 'global' : 'project'
-    // CLI 沿用原有语义（只校验文本格式并追加，不查墓碑/不写 evidence），但落盘放进跨进程事务防丢写。
-    const result = await commitMemoryAdd(cwd, text, {
+    // CLI 是用户亲自输入的命令（user_direct / trusted-user），统一走 applyMemoryChange 事务；
+    // 为兼容旧 CLI 语义仍不查墓碑/不因重复报错（冲突时按 user_direct 规则直接取代旧条）。
+    const result = await applyMemoryChange(cwd, text, {
       scope,
+      source: 'user_direct',
+      sourceRef: 'cli:memory-add',
       checkForgotten: false,
       checkDuplicate: false,
       recordEvidenceOnAdd: false,
     })
-    write(`Added ${result.scope} memory #${result.index}\n`)
+    const superseded = result.superseded?.length ? `（已取代：${result.superseded.join('；')}）` : ''
+    write(`Added ${result.scope} memory #${result.index}${superseded}\n`)
     return 0
   }
 

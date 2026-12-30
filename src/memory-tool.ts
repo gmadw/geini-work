@@ -12,7 +12,7 @@ import {
 import { evidenceFor, evidenceLabel } from '../core/insights/memory-evidence.ts'
 import { loadForgotten, unforget } from './forgotten.ts'
 import { loadEvidence } from './memory-evidence.ts'
-import { commitMemoryAdd, commitMemoryRemove, resolveMemoryScope } from './memory-write.ts'
+import { applyMemoryChange, commitMemoryRemove, resolveMemoryScope, forgottenAddMessage } from './memory-write.ts'
 
 function resolveScope(input) {
   return resolveMemoryScope(input?.scope ?? 'project')
@@ -50,7 +50,8 @@ export function createMemoryTool() {
     name: 'Memory',
     readOnly: false,
     description:
-      'Maintain durable long-term memory: project memory is workspace-local (default), global memory is shared across every workspace. Add one-line facts, list/remove entries per scope, compress a scope by deduplicating, expiring old notes and trimming to the cap (evicted notes move to a cold layer, not deleted), or recall entries from both layers by keyword. Never store credentials, tokens or file contents.',
+      'Maintain durable long-term memory: project memory is workspace-local (default), global memory is shared across every workspace. Add one-line facts, list/remove entries per scope, compress a scope by deduplicating, expiring old notes and trimming to the cap (evicted notes move to a cold layer, not deleted), or recall entries from both layers by keyword. Never store credentials, tokens or file contents. '
+      + 'Memory add writes as an agent-sourced note (trust=unverified-external until the user confirms it): if it conflicts with an existing opposite rule it is NOT written directly; it is queued in the memory candidate list (geini memory review) together with the conflicting entry for human decision. Only explicit user directives can supersede an existing rule.',
     input_schema: {
       type: 'object',
       properties: {
@@ -90,9 +91,20 @@ export function createMemoryTool() {
 
       if (action === 'add') {
         const scope = resolveScope(input)
-        // 校验、遗忘墓碑、跨作用域查重、追加与 evidence 累加统一在跨进程事务内完成。
-        const result = await commitMemoryAdd(cwd, input?.text, { scope })
-        return `Added ${scope} memory #${result.index}${evidenceLabel(result.evidence)}`
+        // 校验、遗忘墓碑、跨作用域查重、极性冲突策略、追加与 evidence 累加统一在跨进程事务内完成。
+        // 模型自己写入的来源固定为 agent（不可信外部/推断）：冲突只进候选队列，不直接覆盖旧规则。
+        const result = await applyMemoryChange(cwd, input?.text, { scope, source: 'agent', sourceRef: `memory-tool:${scope}` })
+        if (!result.written) {
+          if (result.reason === 'conflict') {
+            const pairs = (result.conflicts ?? []).map(item => `[${item.scope}] ${item.text}`).join('；')
+            const mirror = result.mirrored?.length ? `，并镜像旧条目 ${result.mirrored.length} 条待审` : ''
+            return `未直接写入（与现有记忆极性冲突）：${pairs}。新条已加入候选队列${result.candidateId ? ` #${result.candidateId}` : ''}${mirror}；用 geini memory review accept/reject 裁决，用户明确要求时才可直接取代旧规则。`
+          }
+          if (result.reason === 'forgotten') throw new Error(forgottenAddMessage(result.tombstone))
+          return `未写入（${result.reason}）`
+        }
+        const superseded = result.superseded?.length ? `；已取代旧记忆：${result.superseded.join('；')}` : ''
+        return `Added ${scope} memory #${result.index}${evidenceLabel(result.evidence)}${superseded}`
       }
 
       if (action === 'remove') {

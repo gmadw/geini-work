@@ -10,6 +10,7 @@ import { groupTurns } from '../core/ledger.ts'
 import { redactSecrets } from '../core/insights/guards.ts'
 import { draftSkillFromTurn, draftSkillImprovement } from '../core/insights/skill-draft.ts'
 import { measureSkillUsage } from '../core/insights/skill-usage.ts'
+import { sha256Hex } from '../core/sha256.ts'
 import { proposeSkillCandidates } from './skill-candidates.ts'
 import { loadSkills } from './skills.ts'
 
@@ -79,21 +80,48 @@ export async function consolidateSkills({ cwd = process.cwd(), maxSessions = 60,
   const { digests, stats } = await loadDigests({ cwd, maxSessions })
   const drafts = []
 
-  // 1) 改进候选：已安装技能被反复载入却频繁失败 → 生成"复盘提示"追加草稿。
-  const usageRows = measureSkillUsage(digests)
+  // 1) 改进候选：已安装技能被反复载入却频繁失败 → 生成参数化技能补丁（带内容哈希乐观锁）。
   const installed = await loadSkills({ cwd })
+  const skillBodies = new Map()
+  const skillHashes = {}
+  for (const [name, skill] of installed) {
+    if (!skill?.file) continue
+    try {
+      const body = await readFile(skill.file, 'utf8')
+      skillBodies.set(name, body)
+      skillHashes[name] = sha256Hex(body)
+    } catch {
+      // 技能文件在扫描期间被删：本轮不为它生成改进草稿。
+    }
+  }
+  const usageRows = measureSkillUsage(digests, { skillHashes })
   for (const row of usageRows) {
     if (row.uses < IMPROVE_MIN_USES || row.failed < IMPROVE_MIN_FAILED) continue
     const skill = installed.get(row.name)
     if (!skill?.file) continue
-    let body
-    try {
-      body = await readFile(skill.file, 'utf8')
-    } catch {
-      // 技能文件在扫描期间被删：本轮不为它生成改进草稿。
-      continue
+    const body = skillBodies.get(row.name)
+    if (typeof body !== 'string') continue
+    if (row.contentSha256 && row.contentSha256 !== skillHashes[row.name]) continue
+    const episodes = []
+    for (const digest of digests) {
+      for (const turn of digest.turns ?? []) {
+        if (!(turn.skillLoads ?? []).some(item => (typeof item === 'string' ? item : item?.name) === row.name)) continue
+        episodes.push({
+          session: digest.session ?? null,
+          turn: turn.turn ?? null,
+          outcome: `${turn.endReason ?? turn.status ?? 'unknown'}`,
+          ts: turn.ts ?? null,
+        })
+      }
     }
-    drafts.push(draftSkillImprovement({ name: row.name, body, usage: { ...row, description: skill.description ?? '' } }))
+    const draft = draftSkillImprovement({
+      name: row.name,
+      body,
+      usage: { ...row, description: skill.description ?? '', episodes: episodes.slice(-8).reverse() },
+    })
+    // 每次基于新的基线内容生成独立候选 id，已接受过的旧版本不会把新版本挡在队列外（旧候选仍保持 accepted）。
+    if (draft.baseSha256) draft.id = `${draft.id}-${draft.baseSha256.slice(0, 8)}`
+    drafts.push(draft)
   }
 
   // 2) 新建候选：复杂、有真实写入、且完成闸门判 verified 的回合。

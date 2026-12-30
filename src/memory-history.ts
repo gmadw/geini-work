@@ -4,16 +4,18 @@
 import {
   invalidateMemoryEntry,
   invalidatedEntries,
+  memoryEntriesAt,
   parseMemoryText,
   renderMemoryEntryLine,
 } from '../core/memory.ts'
 import { memoryFileFor, readMemoryText, withMemoryLock, writeMemoryFile } from './memory-io.ts'
 
-// 行序与其它行原样保留，只替换目标行。
+// 行序与其它行原样保留，只替换目标行。expiredAt 只在显式传入时写（双时间轴），旧调用保持单时间兼容。
 export async function invalidateMemory(cwd, index, {
   scope = 'project',
   supersededBy = '',
   invalidAt = '',
+  expiredAt = '',
   now = Date.now(),
   tx,
 }: any = {}) {
@@ -28,6 +30,7 @@ export async function invalidateMemory(cwd, index, {
     const target = entries[position - 1]
     const updated = invalidateMemoryEntry(target, {
       invalidAt: invalidAt || new Date(now).toISOString(),
+      expiredAt,
       supersededBy,
     })
     lines.splice(target.lineIndex, 1, renderMemoryEntryLine(updated))
@@ -36,8 +39,14 @@ export async function invalidateMemory(cwd, index, {
   }, { tx })
 }
 
-// 过去为真：读原始记忆文件里的失效条目，不再过滤。
-export async function memoryHistory(cwd, { scope = 'project' }: any = {}) {
+// 过去为真：默认返回已作废条目 + “取代了旧条”的新条目（双向可查）；
+// 指定 at 时按双时间轴（business=validFrom..invalidAt，system=recordedAt..expiredAt）返回当时为真的条目。
+export async function memoryHistory(cwd, { scope = 'project', at = '', axis = 'business' }: any = {}) {
   const raw = (await readMemoryText(memoryFileFor(cwd, scope))) ?? ''
-  return invalidatedEntries(parseMemoryText(raw).entries)
+  const entries = parseMemoryText(raw).entries
+  if (at) return memoryEntriesAt(entries, { at, axis })
+  const invalid = invalidatedEntries(entries)
+  const seen = new Set(invalid.map(entry => entry.lineIndex))
+  const superseders = entries.filter(entry => !seen.has(entry.lineIndex) && Array.isArray(entry.supersedes) && entry.supersedes.length > 0)
+  return [...invalid, ...superseders]
 }

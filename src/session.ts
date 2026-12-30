@@ -12,6 +12,7 @@ import { producedFromEvents, pruneProducedFiles } from './produced-files.ts'
 import { addCost, addUsage, buildTurnMeta } from '../core/ledger.ts'
 import { writeFileAtomic } from './fs-atomic.ts'
 import { appendSessionEvent, createWriteQueue } from './session-append.ts'
+import { maybeSealSession, readTranscriptText, sealThresholdBytes } from './session-segments.ts'
 
 const SAFE_ID = /^[A-Za-z0-9._-]+$/
 
@@ -78,7 +79,7 @@ async function summariesInDir(dir, { limit = 30, state = null, includeArchived =
     picked.map(async item => {
       const meta = sessionMeta(state, item.id)
       try {
-        const summary = summarizeEvents(await readFile(item.file, 'utf8'))
+        const summary = summarizeEvents(await readTranscriptText(item.file))
         return {
           ...item,
           ...summary,
@@ -95,6 +96,7 @@ async function summariesInDir(dir, { limit = 30, state = null, includeArchived =
 export class Session {
   declare id: any
   declare cwd: any
+  declare sealBytes: any
   declare dir: any
   declare file: any
   declare walFile: any
@@ -102,10 +104,11 @@ export class Session {
   declare ready: any
   declare enqueue: any
 
-  constructor(cwd, { id }: any = {}) {
+  constructor(cwd, { id, sealBytes }: any = {}) {
     if (id !== undefined) assertSessionId(String(id))
     this.cwd = cwd
     this.id = id ?? `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
+    this.sealBytes = sealThresholdBytes(sealBytes)
     this.dir = sessionsDir(cwd)
     this.file = path.join(this.dir, `${this.id}.jsonl`)
     this.walFile = sessionWalFile(this.file)
@@ -115,13 +118,21 @@ export class Session {
   }
 
   append(event) {
-    return this.enqueue(() => appendSessionEvent(this.file, event))
+    return this.enqueue(async () => {
+      await appendSessionEvent(this.file, event)
+      await maybeSealSession(this.file, { maxBytes: this.sealBytes }).catch(() => {
+        // 封存失败不丢已写入事件：活跃文件仍完整，下次追加或读取会重试恢复。
+      })
+    })
   }
 
   appendMessage(message) {
     return this.enqueue(async () => {
       await appendSessionEvent(this.file, { type: 'message', message })
       await commitSessionWal(this.walFile, message)
+      await maybeSealSession(this.file, { maxBytes: this.sealBytes }).catch(() => {
+        // 同上：封存是存储治理旁路，失败不影响本轮消息已持久化。
+      })
     })
   }
 
@@ -131,7 +142,7 @@ export class Session {
 
   static async load(cwd, id) {
     const file = path.join(sessionsDir(cwd), `${id}.jsonl`)
-    const raw = await readFile(file, 'utf8')
+    const raw = await readTranscriptText(file)
     let droppedLines = 0
     const events = raw
       .split('\n')
@@ -202,9 +213,13 @@ export class Session {
       backup: `rewinds/${path.basename(backup)}`,
     }
     const next = [...kept, stampSessionEvent(audit)]
-    await writeFileAtomic(path.join(dir, `${id}.jsonl`), `${next.map(event => JSON.stringify(event)).join('\n')}\n`)
+    const targetFile = path.join(dir, `${id}.jsonl`)
+    await writeFileAtomic(targetFile, `${next.map(event => JSON.stringify(event)).join('\n')}\n`)
+    // 回滚把完整保留事件重写到活跃文件；旧封存段/旁车索引必须一起清掉，否则再次加载会把旧段与全文重复拼接。
+    await rm(path.join(dir, `${id}.segments`), { recursive: true, force: true }).catch(() => {})
+    await rm(path.join(dir, `${id}.recall-idx`), { force: true }).catch(() => {})
     // 回滚后旧时间线可能残留已完成工具的 sidecar WAL；不清理会在下次恢复时把已截断轮次的结果又拼回去。
-    await rm(sessionWalFile(path.join(dir, `${id}.jsonl`)), { force: true }).catch(() => {})
+    await rm(sessionWalFile(targetFile), { force: true }).catch(() => {})
     return { id, turn: cut, kept: kept.length, removed: events.length - kept.length, backup }
   }
 

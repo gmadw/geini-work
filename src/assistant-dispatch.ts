@@ -190,6 +190,11 @@ export async function runDispatch(state, prepared, options: any = {}) {
       openTodos: outcome.openTodos ?? [],
       verification: outcome.verification ?? null,
       resumed: outcome.resumed === true,
+      ...(outcome.runtime ? { runtime: outcome.runtime } : {}),
+      ...(outcome.usageKnown === true || outcome.usageKnown === false ? { usageKnown: outcome.usageKnown } : {}),
+      ...(outcome.usage ? { usage: outcome.usage } : {}),
+      ...(outcome.cost !== null && outcome.cost !== undefined ? { cost: outcome.cost } : {}),
+      ...(outcome.acp ? { acp: outcome.acp } : {}),
       summary: outcome.ok ? (outcome.text ?? '').split('\n')[0].slice(0, 120) : '',
     }
     records.set(task.id, record)
@@ -218,6 +223,11 @@ export async function runDispatch(state, prepared, options: any = {}) {
       entry.openTodos = record.openTodos
       entry.artifact = record.artifact
       entry.resumed = record.resumed
+      entry.runtime = record.runtime ?? ''
+      entry.usageKnown = record.usageKnown ?? null
+      entry.usage = record.usage ?? null
+      entry.cost = record.cost ?? null
+      entry.acp = record.acp ?? null
       entry.currentTool = ''
       entry.finishedAt = Date.now()
       entry.updatedAt = entry.finishedAt

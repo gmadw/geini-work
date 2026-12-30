@@ -1,27 +1,16 @@
 import readline from 'node:readline'
-import { readFile, writeFile } from 'node:fs/promises'
+import { writeFile } from 'node:fs/promises'
 import { resolveInsideAny } from './path-guard.ts'
 import { redactSecrets } from '../core/insights/guards.ts'
 import { spawnRunner, killProcessTree } from './acp-spawn.ts'
+import { AcpRunnerError, normalizeAcpUsage, readRunnerTextFile, runnerExitInfoText, selectRunnerPermissionOutcome } from './acp-runner-support.ts'
+export { AcpRunnerError, normalizeAcpUsage } from './acp-runner-support.ts'
 export { spawnRunner } from './acp-spawn.ts'
 
 const PROTOCOL_VERSION = 1
 // 远端 agent 一次任务常常要跑几分钟，默认比 HTTP 版宽，单个 runner 可覆盖。
 export const DEFAULT_RUNNER_TIMEOUT_MS = 600_000
 const STDERR_KEEP = 4000
-
-export class AcpRunnerError extends Error {
-  declare code: any
-  declare stderr: any
-
-  constructor(message, { code = null, stderr = '' }: any = {}) {
-    super(message)
-    this.name = 'AcpRunnerError'
-    this.code = code
-    // stderr 可能带 API key / token：写入错误对象前先脱敏，防止随工具结果落进会话 JSONL。
-    this.stderr = redactSecrets(stderr)
-  }
-}
 
 /**
  * 以子进程方式拉起一个本机 ACP agent（stdio JSON-RPC），
@@ -42,6 +31,7 @@ export class AcpRunnerClient {
   declare fsBridge: any
   declare text: any
   declare sessionId: any
+  declare lastUsage: any
 
   declare command: any
   declare runnerEnv: any
@@ -90,6 +80,7 @@ export class AcpRunnerClient {
     this.fsBridge = fsBridge
     this.text = ''
     this.sessionId = null
+    this.lastUsage = null
     this.child = null
     this.stderrTail = ''
     this.pending = new Map()
@@ -108,7 +99,7 @@ export class AcpRunnerClient {
     this.exitInfo.then(info => {
       if (this.closed) return
       this.failAll(new AcpRunnerError(
-        `runner "${this.name}" 子进程提前退出${exitInfoText(info, this.stderrTail)}`,
+        `runner "${this.name}" 子进程提前退出${runnerExitInfoText(info, this.stderrTail)}`,
         { stderr: this.stderrTail },
       ))
     })
@@ -141,25 +132,50 @@ export class AcpRunnerClient {
     return this.agentInfo
   }
 
-  async run(prompt, { timeoutMs = this.timeoutMs, cwd = this.cwd }: any = {}) {
-    const created: any = await this.request('session/new', { cwd, mcpServers: [] })
-    if (!created?.sessionId) throw new AcpRunnerError(`runner "${this.name}" 未返回 sessionId`)
-    this.sessionId = created.sessionId
+  async run(prompt, { timeoutMs = this.timeoutMs, cwd = this.cwd, sessionId = '', resumeSession = false }: any = {}) {
+    const reused = Boolean(resumeSession && sessionId)
+    if (reused) {
+      this.sessionId = sessionId
+    } else {
+      const created: any = await this.request('session/new', { cwd, mcpServers: [] })
+      if (!created?.sessionId) throw new AcpRunnerError(`runner "${this.name}" 未返回 sessionId`)
+      this.sessionId = created.sessionId
+    }
     this.text = ''
+    this.lastUsage = null
 
     const done: any = await this.request(
       'session/prompt',
       { sessionId: this.sessionId, prompt: [{ type: 'text', text: prompt }] },
       timeoutMs,
     )
+    const doneUsage = normalizeAcpUsage(done?.usage ?? done?.tokenUsage)
+    if (doneUsage) this.lastUsage = { ...(this.lastUsage ?? {}), ...doneUsage }
     return {
       sessionId: this.sessionId,
       stopReason: done?.stopReason ?? 'end_turn',
       text: this.text.trim(),
       agent: this.name,
+      usage: this.lastUsage,
+      resumed: reused,
       // 被只读策略挡下的动作要带回去：验证者可能“看起来给了结论”，
       // 但它试图执行的写/越界读取说明证据不可信。
       blocked: [...this.blocked],
+    }
+  }
+
+  // ACP 可选能力 session/load：runner 不支持（-32601 或任意错误）时返回 false，由调用方新建 session 并显式交接。
+  async loadSession(sessionId, { cwd = this.cwd, timeoutMs = Math.min(this.timeoutMs, 30_000) }: any = {}) {
+    if (!sessionId) return false
+    try {
+      const loaded: any = await this.request('session/load', { sessionId, cwd, mcpServers: [] }, timeoutMs)
+      if (loaded?.sessionId && loaded.sessionId !== sessionId) return false
+      this.sessionId = sessionId
+      // 某些 runner 会在 load 时重放历史消息：清空文本缓存，只把本次新 prompt 的回复带回。
+      this.text = ''
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -217,7 +233,7 @@ export class AcpRunnerClient {
         // 超时说明对方已不再按协议响应：直接终止进程树（之前只等 1.5s 不杀进程，超时后子进程继续泄漏运行）。
         this.killTree().then(() => {
           reject(new AcpRunnerError(
-            `runner "${this.name}" 在 ${Math.round(timeoutMs / 1000)}s 内没有响应 ${method}${exitInfoText(null, this.stderrTail)}`,
+            `runner "${this.name}" 在 ${Math.round(timeoutMs / 1000)}s 内没有响应 ${method}${runnerExitInfoText(null, this.stderrTail)}`,
             { stderr: this.stderrTail },
           ))
         }, () => {
@@ -305,6 +321,11 @@ export class AcpRunnerClient {
     }
     if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
       this.onTool?.(update)
+      return
+    }
+    if (update.sessionUpdate === 'usage_update' || update.sessionUpdate === 'usage') {
+      const usage = normalizeAcpUsage(update.usage ?? update.tokenUsage ?? update)
+      if (usage) this.lastUsage = { ...(this.lastUsage ?? {}), ...usage }
     }
   }
 
@@ -327,7 +348,7 @@ export class AcpRunnerClient {
         try {
           const content = this.fsBridge?.read
             ? await this.fsBridge.read(params)
-            : await readTextFile(await this.readTarget(params?.path), params?.line, params?.limit)
+            : await readRunnerTextFile(await this.readTarget(params?.path), params?.line, params?.limit)
           this.respond(id, { content })
         } catch (error) {
           this.noteBlocked('read', error.message)
@@ -389,34 +410,8 @@ export class AcpRunnerClient {
   }
 
   permissionOutcome(params) {
-    const options = Array.isArray(params?.options) ? params.options : []
-    const reject = options.find(item => item?.kind === 'reject_once')
-      ?? options.find(item => String(item?.kind ?? '').startsWith('reject'))
-    const rejected = reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' }
-    if (this.readOnly || !this.autoApprove) return rejected
-    const once = options.find(item => item?.kind === 'allow_once')
-    return once ? { outcome: 'selected', optionId: once.optionId } : rejected
+    return selectRunnerPermissionOutcome(params, { readOnly: this.readOnly, autoApprove: this.autoApprove })
   }
-}
-
-async function readTextFile(target, line, limit) {
-  if (!target) throw new AcpRunnerError('fs/read_text_file 缺少 path')
-  const raw = await readFile(target, 'utf8')
-  if (line === undefined && limit === undefined) return raw
-  const lines = raw.split('\n')
-  const start = Math.max(0, (Number(line) || 1) - 1)
-  const end = limit === undefined ? lines.length : start + Number(limit)
-  return lines.slice(start, end).join('\n')
-}
-
-function exitInfoText(info, stderrTail) {
-  const clean = redactSecrets(stderrTail ?? '')
-  const parts = []
-  if (info?.error) parts.push(`启动失败：${redactSecrets(info.error.message)}`)
-  else if (info && info.code !== null) parts.push(`进程退出码 ${info.code}`)
-  else if (info) parts.push('进程已退出')
-  if (clean.trim()) parts.push(`stderr 末尾：${clean.trim().split('\n').slice(-3).join(' | ')}`)
-  return parts.length ? `（${parts.join('；')}）` : ''
 }
 
 export async function runAcpRunner(runner, prompt, options: any = {}) {
@@ -446,3 +441,4 @@ export async function runAcpRunner(runner, prompt, options: any = {}) {
     await client.close()
   }
 }
+

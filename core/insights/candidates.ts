@@ -33,6 +33,7 @@ function normalizeCandidate(raw) {
     decidedAt: typeof raw.decidedAt === 'string' ? raw.decidedAt : null,
     note: typeof raw.note === 'string' ? raw.note : '',
     acceptedText: typeof raw.acceptedText === 'string' ? raw.acceptedText : null,
+    conflictWith: Array.isArray(raw.conflictWith) ? raw.conflictWith.map(String).filter(Boolean).slice(0, 5) : [],
   }
 }
 
@@ -88,13 +89,59 @@ export function candidateMemoryText(candidate) {
 }
 
 // FNV-1a：镜像 id 必须由内容决定，同一条记忆两次入队不能得到两个 id。
-function mirrorId(rule) {
+function stableHash(rule) {
   let hash = 2166136261
   for (const char of normalizeMemoryKey(rule)) {
     hash ^= char.codePointAt(0)
     hash = Math.imul(hash, 16777619) >>> 0
   }
-  return `mem-${hash.toString(36)}`
+  return hash.toString(36)
+}
+
+function mirrorId(rule) {
+  return `mem-${stableHash(rule)}`
+}
+
+// 非用户显式指令遇到极性冲突时不直接写热层，而是把新条连同冲突对送进候选队列等人工裁决。
+// 使用 kind='memory' 保证候选正文原样落盘（不会像 lesson 那样追加 #lesson 标签）。
+export function enqueueConflictCandidate(state, text, { now = 0, conflicts = [] }: any = {}) {
+  const rule = String(text ?? '').trim()
+  const next = {
+    version: CANDIDATES_VERSION,
+    updatedAt: state?.updatedAt ?? '',
+    candidates: (state?.candidates ?? []).map(item => ({ ...item, evidence: { ...item.evidence } })),
+    rejected: [...(state?.rejected ?? [])],
+  }
+  if (!rule) return { state: next, id: '', added: false }
+  const id = `conflict-${stableHash(rule)}`
+  const stamp = now > 0 ? new Date(now).toISOString() : ''
+  const conflictWith = (conflicts ?? []).map(item => String(item?.text ?? item ?? '').trim()).filter(Boolean).slice(0, 5)
+  const existing = next.candidates.find(item => item.id === id)
+  if (existing) {
+    if (existing.status === 'pending') {
+      existing.conflictWith = [...new Set([...(existing.conflictWith ?? []), ...conflictWith])].slice(0, 5)
+      existing.revision = (Number.isInteger(existing.revision) ? existing.revision : 1) + 1
+      next.updatedAt = stamp
+    }
+    return { state: next, id, added: false }
+  }
+  next.candidates.push({
+    id,
+    kind: 'memory',
+    rule,
+    metric: 'conflict',
+    evidence: { occurrences: 0, sessionCount: 0, sessions: [], days: [], firstTs: '', lastTs: '' },
+    confidence: 0,
+    status: 'pending',
+    revision: 1,
+    createdAt: stamp,
+    decidedAt: null,
+    note: conflictWith.length ? `与现有记忆冲突：${conflictWith.join('；').slice(0, 200)}` : '',
+    acceptedText: null,
+    conflictWith,
+  })
+  next.updatedAt = stamp
+  return { state: next, id, added: true }
 }
 
 // 冲突的另一方已经在热层里：把它镜像成待审候选，人拒绝它就等于裁决"旧的那条作废"。

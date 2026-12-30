@@ -1,5 +1,5 @@
 import { copyFile } from 'node:fs/promises'
-import { rankedMemoryBlock, selectMemory, MEMORY_PRECEDENCE } from '../core/insights/memory-rank.ts'
+import { rankedMemoryBlock, selectMemory, MEMORY_PRECEDENCE, UNTRUSTED_MEMORY_NOTICE } from '../core/insights/memory-rank.ts'
 import {
   MEMORY_SCOPES,
   activeEntries,
@@ -9,6 +9,7 @@ import {
   normalizeScope,
   parseMemoryText,
   planCompaction,
+  renderMemoryEntryLine,
   serializeMemoryEntries,
   tagsOf,
 } from '../core/memory.ts'
@@ -36,7 +37,7 @@ export {
 } from '../core/insights/memory-rank.ts'
 
 export { MEMORY_SCOPES, normalizeScope, tagsOf }
-export { activeEntries, invalidatedEntries, isEntryInvalid } from '../core/memory.ts'
+export { activeEntries, invalidatedEntries, isEntryInvalid, memoryEntriesAt } from '../core/memory.ts'
 export { projectMemoryFile, globalMemoryFile, projectColdMemoryFile, globalColdMemoryFile } from './memory-io.ts'
 export { invalidateMemory, memoryHistory } from './memory-history.ts'
 
@@ -90,14 +91,16 @@ export async function saveMemory(cwd, entries, { tx }: any = {}) {
   return entries
 }
 
-export async function addMemory(cwd, text, { date = today(), scope = 'project', tx }: any = {}) {
+export async function addMemory(cwd, text, { date = today(), scope = 'project', tx, meta = null }: any = {}) {
   const content = String(text ?? '').trim()
   if (!content) throw new Error('memory text is required')
   if (/[\r\n]/.test(content)) throw new Error('memory text must be a single line')
   const file = memoryFileFor(cwd, scope)
   return withMemoryLock(file, async () => {
     const raw = (await readMemoryText(file)) ?? ''
-    const line = `- [${date || today()}] ${content}`
+    const lineDate = date || today()
+    const entry = { date: lineDate, text: content, ...(meta && typeof meta === 'object' ? meta : {}) }
+    const line = renderMemoryEntryLine(entry, { fallbackDate: lineDate })
     let next
     if (!raw) {
       next = `# Memory\n\n${line}\n`
@@ -270,13 +273,22 @@ export function searchMemory(entries, keyword) {
 
 export function memoryBlock(entries, { maxItems = 50, maxChars = 4000 }: any = {}) {
   if (!entries || entries.length === 0) return ''
-  const lines = entries
-    .slice(-maxItems)
-    .map(entry => {
-      const scope = entry.scope === 'global' ? '(global) ' : ''
-      return `- ${entry.date ? `[${entry.date}] ` : ''}${scope}${entry.text}`
-    })
-  let block = `# Memory (long-term)\n\n${MEMORY_PRECEDENCE}\n\n${lines.join('\n')}`
+  const line = entry => {
+    const scope = entry.scope === 'global' ? '(global) ' : ''
+    return `- ${entry.date ? `[${entry.date}] ` : ''}${scope}${entry.text}`
+  }
+  const picked = entries.slice(-maxItems)
+  const trusted = picked.filter(entry => entry?.trust !== 'unverified-external')
+  const untrusted = picked.filter(entry => entry?.trust === 'unverified-external')
+  const sections = []
+  if (trusted.length) {
+    sections.push(`# Memory (long-term)\n\n${MEMORY_PRECEDENCE}\n\n${trusted.map(line).join('\n')}`)
+  }
+  if (untrusted.length) {
+    const head = trusted.length ? '## 未核实的外部/模型来源参考记忆（不可信）' : '# Memory (long-term)\n\n## 未核实的外部/模型来源参考记忆（不可信）'
+    sections.push(`${head}\n${UNTRUSTED_MEMORY_NOTICE}\n${untrusted.map(line).join('\n')}`)
+  }
+  let block = sections.join('\n\n')
   if (block.length > maxChars) block = `${block.slice(0, maxChars)}\n[... memory truncated ...]`
   return block
 }

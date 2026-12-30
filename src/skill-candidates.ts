@@ -9,6 +9,8 @@ import { geiniPath, projectStateDir } from './config.ts'
 import { installSkill, safeSkillName } from './extension-add.ts'
 import { loadSkills } from './skills.ts'
 import { reviewSkillDir } from './skill-review.ts'
+import { evaluateSkillPatchReplay } from './skill-eval.ts'
+import { recordSkillHistory, skillContentSha, snapshotSkillVersion } from './skill-versions.ts'
 import {
   decideSkillCandidate,
   emptySkillCandidates,
@@ -81,6 +83,7 @@ export async function reviewSkillCandidates(cwd, {
   note = '',
   now = Date.now(),
   target = 'project',
+  eval: evalBeforeAccept = false,
 }: any = {}) {
   let state = await loadSkillCandidates(cwd)
   const accepted = []
@@ -104,6 +107,40 @@ export async function reviewSkillCandidates(cwd, {
         skipped.push({ id, reason: 'missing-skill', detail: `找不到已安装的技能 "${candidate.name}"：它可能被改名或删掉了` })
         continue
       }
+      let currentBody
+      try {
+        currentBody = await readFile(skill.file, 'utf8')
+      } catch {
+        skipped.push({ id, reason: 'missing-skill', detail: `读不到技能文件 "${skill.file}"：它可能被删掉了` })
+        continue
+      }
+      const currentSha = skillContentSha(currentBody)
+      if (candidate.baseSha256 && currentSha !== candidate.baseSha256) {
+        skipped.push({
+          id,
+          reason: 'stale-base',
+          detail: `技能文件已变化（当前 ${currentSha.slice(0, 12)} ≠ 候选基线 ${candidate.baseSha256.slice(0, 12)}），请基于新版重新生成候选后再 accept`,
+        })
+        continue
+      }
+      const actualProposed = skillContentSha(candidate.body)
+      if (candidate.proposedSha256 && candidate.proposedSha256 !== actualProposed) {
+        skipped.push({ id, reason: 'hash-mismatch', detail: `候选正文哈希与 proposedSha256 不一致，候选可能已损坏` })
+        continue
+      }
+      let evalReplay = null
+      if (evalBeforeAccept) {
+        evalReplay = await evaluateSkillPatchReplay({ cwd, candidate, skill, body: currentBody })
+        if (evalReplay.verdict === 'regressed') {
+          skipped.push({
+            id,
+            reason: 'eval-regressed',
+            detail: `--eval 回放发现回归（${evalReplay.regressions.join('；')}）；baseline ${evalReplay.baseline.addressed}/${evalReplay.baseline.total} vs patched ${evalReplay.patched.addressed}/${evalReplay.patched.total}`,
+            evalReplay,
+          })
+          continue
+        }
+      }
       const stage = await stageSkill(candidate.body)
       try {
         const review = await reviewSkillDir(stage)
@@ -111,15 +148,31 @@ export async function reviewSkillCandidates(cwd, {
           skipped.push({ id, reason: 'blocked', review })
           continue
         }
-        // 覆盖前先备份旧版：accept 错了还能手工还原。
+        // 内容寻址版本库：先落快照（基线/补丁均可回滚），乐观锁已在上面校验。
+        const baseSha = await snapshotSkillVersion(currentBody)
+        const proposedSha = await snapshotSkillVersion(candidate.body)
+        // 覆盖前先备份旧版（兼容旧回滚路径）；真正的多版本回滚走 skill-versions。
         await copyFile(skill.file, `${skill.file}.bak`)
         const temp = `${skill.file}.${process.pid}.${Date.now().toString(36)}.tmp`
         await writeFile(temp, candidate.body, 'utf8')
         await rename(temp, skill.file)
         state = decideSkillCandidate(state, id, 'accept', { now, note })
         const saved = state.candidates.find(item => item.id === id)
-        if (saved) saved.installedFile = skill.file
-        installed.push({ id, kind: 'improve', name: candidate.name, file: skill.file, backup: `${skill.file}.bak`, review })
+        if (saved) {
+          saved.installedFile = skill.file
+          saved.baseSha256 = candidate.baseSha256 ?? baseSha
+          saved.proposedSha256 = proposedSha
+          saved.installedSha256 = proposedSha
+          saved.patch = candidate.patch ?? saved.patch ?? null
+          if (evalReplay) saved.evalReplay = evalReplay
+        }
+        const at = new Date(now).toISOString()
+        await recordSkillHistory(candidate.name, { sha: baseSha, at, file: skill.file, action: 'base' })
+        await recordSkillHistory(candidate.name, { sha: proposedSha, at, file: skill.file, action: 'accept', candidateId: id })
+        installed.push({
+          id, kind: 'improve', name: candidate.name, file: skill.file, backup: `${skill.file}.bak`, review,
+          baseSha256: baseSha, proposedSha256: proposedSha, ...(evalReplay ? { eval: evalReplay } : {}),
+        })
         accepted.push(id)
       } finally {
         await cleanup(stage)
@@ -156,8 +209,21 @@ export async function reviewSkillCandidates(cwd, {
       }
       state = decideSkillCandidate(state, id, 'accept', { now, note })
       const saved = state.candidates.find(item => item.id === id)
-      if (saved) saved.installedFile = result.dir
-      installed.push({ id, kind: 'new', name: result.name, dir: result.dir, review })
+      const installedSha = await snapshotSkillVersion(candidate.body)
+      if (saved) {
+        saved.installedFile = result.dir
+        saved.proposedSha256 = installedSha
+        saved.installedSha256 = installedSha
+        saved.patch = candidate.patch ?? saved.patch ?? null
+      }
+      await recordSkillHistory(result.name ?? candidate.name, {
+        sha: installedSha,
+        at: new Date(now).toISOString(),
+        file: path.join(result.dir, 'SKILL.md'),
+        action: 'accept',
+        candidateId: id,
+      })
+      installed.push({ id, kind: 'new', name: result.name, dir: result.dir, review, proposedSha256: installedSha })
       accepted.push(id)
     } finally {
       await cleanup(stage)
