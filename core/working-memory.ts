@@ -5,19 +5,20 @@
 
 import { estimateTokens } from './compact.ts'
 import { WORKING_MEMORY_MODES } from './aci-config.ts'
+import { COMPACT_FULL_TOOL_NAMES, compactBuiltinToolForm, indexToolForm } from './tool-aci.ts'
 
-export const WORKING_MEMORY_TIER_NAMES = ['small', 'standard', 'large']
+export const WORKING_MEMORY_TIER_NAMES = ['small', 'standard', 'large', 'xlarge']
 
 // 冻结：档位是全局契约，resolveWorkingMemory 直接把表里的对象交给调用方，
 // 不冻结的话任何一处就地改字段都会静默污染后续所有会话的预算。
 export const WORKING_MEMORY_TIERS = Object.freeze({
   small: Object.freeze({
-    toolOutputTokens: 500, // 单次工具结果上限（含压缩后）
-    roundEvidenceTokens: 1200, // 同一轮内所有工具结果累计上限；超出后逐次收紧
-    stateCardTokens: 400, // 状态卡硬上限
-    historyRounds: 0, // 请求投影保留的历史工具轮数（0 = 只留当前轮）
-    dataMapTokens: 220, // DataMap 输出上限
-    queryRowLimit: 10, // TableQuery 默认返回行数上限
+    toolOutputTokens: 1000, // 单次工具结果上限（含压缩后）
+    roundEvidenceTokens: 2400, // 同一轮内所有工具结果累计上限；超出后逐次收紧
+    stateCardTokens: 600, // 状态卡硬上限
+    historyRounds: 1, // 请求投影保留的历史工具轮数（0 = 只留当前轮）
+    dataMapTokens: 400, // DataMap 输出上限
+    queryRowLimit: 20, // TableQuery 默认返回行数上限
     actionSet: 'core', // 'core' = 非核心工具只发索引形态（ToolSearch 取回）
     supportVerifier: 'strict', // 'strict' | 'standard' | 'off'
     maxSupportRetries: 2,
@@ -37,28 +38,55 @@ export const WORKING_MEMORY_TIERS = Object.freeze({
     toolOutputTokens: 4000,
     roundEvidenceTokens: 12000,
     stateCardTokens: 1400,
-    historyRounds: 2,
+    historyRounds: 6,
     dataMapTokens: 900,
     queryRowLimit: 50,
     actionSet: 'full',
     supportVerifier: 'off',
     maxSupportRetries: 1,
   }),
+  xlarge: Object.freeze({
+    toolOutputTokens: 8000,
+    roundEvidenceTokens: 24000,
+    stateCardTokens: 2400,
+    historyRounds: 12,
+    dataMapTokens: 1600,
+    queryRowLimit: 100,
+    actionSet: 'full',
+    supportVerifier: 'off',
+    maxSupportRetries: 1,
+  }),
 })
 
-const TIER_RANK = { small: 0, standard: 1, large: 2 }
+const TIER_RANK = { small: 0, standard: 1, large: 2, xlarge: 3 }
 
-// auto 的窗口分界：≤8k 走 small，≤64k 走 standard，其余 large。
-// 窗口未知（缺失 / 0 / 非有限）按 large 处理——不缩预算是最保守的选择，
+// auto 的纯窗口分界：≤32k 走 small，≤64k 走 standard，≤128k 走 large，其余（256k 级）走 xlarge。
+// 窗口未知（缺失 / 0 / 非有限）按 large 处理：不盲目给 xlarge 的 8k 输出预算，也不强加小档紧缩，
 // 真正的兜底仍由既有的 lastInputTotal 与 postTurnCompactRatio 承担。
-export const WORKING_MEMORY_WINDOW_BOUNDARIES = Object.freeze({ small: 8192, standard: 65536 })
+export const WORKING_MEMORY_WINDOW_BOUNDARIES = Object.freeze({ small: 32768, standard: 65536, large: 131072 })
 
 export function workingMemoryTierForWindow(maxContextTokens) {
   const windowTokens = Number(maxContextTokens)
   if (!Number.isFinite(windowTokens) || windowTokens <= 0) return 'large'
   if (windowTokens <= WORKING_MEMORY_WINDOW_BOUNDARIES.small) return 'small'
   if (windowTokens <= WORKING_MEMORY_WINDOW_BOUNDARIES.standard) return 'standard'
-  return 'large'
+  if (windowTokens <= WORKING_MEMORY_WINDOW_BOUNDARIES.large) return 'large'
+  return 'xlarge'
+}
+
+// 本地/内网端点判定（与 model-probe 的私有地址口径一致）：localhost、环回、RFC1918 私网段。
+// 云端官方 API 不在这里命中，避免 auto 模式为探测给外部服务多发一次推理请求。
+export function isLocalWorkingMemoryEndpoint(baseUrl) {
+  let host = ''
+  try {
+    host = new URL(String(baseUrl ?? '')).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  } catch {
+    return false
+  }
+  if (host === 'localhost' || host === '::1' || host === '0.0.0.0') return true
+  if (/^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host)) return true
+  const private172 = host.match(/^172\.(\d+)\./)
+  return Boolean(private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31)
 }
 
 function normalizeMode(raw) {
@@ -69,14 +97,35 @@ function normalizeMode(raw) {
   return WORKING_MEMORY_MODES.includes(mode) ? mode : 'off'
 }
 
-export function resolveWorkingMemory(config: any = {}) {
+export function resolveWorkingMemory(config: any = {}, { toolCalling = null }: any = {}) {
   const mode = normalizeMode(config?.workingMemoryMode)
   if (mode === 'off') {
     return { enabled: false, mode: 'off', tier: null, knobs: null, cappedByWindow: false }
   }
   const windowTier = workingMemoryTierForWindow(config?.maxContextTokens)
   if (mode === 'auto') {
-    return { enabled: true, mode, tier: windowTier, knobs: WORKING_MEMORY_TIERS[windowTier], cappedByWindow: false }
+    // 工具调用探测（宿主层实测后传入）：不支持原生工具调用时档位不低于 standard，
+    // 并把动作集收回 core、开启支撑核验；探测未知（null）只按窗口选档，不误伤本地大模型。
+    if (toolCalling === false) {
+      const tier = TIER_RANK[windowTier] < TIER_RANK.standard ? 'standard' : windowTier
+      const base = WORKING_MEMORY_TIERS[tier]
+      const knobs = Object.freeze({
+        ...base,
+        actionSet: 'core',
+        supportVerifier: base.supportVerifier === 'off' ? 'standard' : base.supportVerifier,
+        maxSupportRetries: Math.max(1, base.maxSupportRetries),
+      })
+      return { enabled: true, mode, tier, knobs, baseTier: windowTier, toolCalling: false, cappedByWindow: false }
+    }
+    return {
+      enabled: true,
+      mode,
+      tier: windowTier,
+      knobs: WORKING_MEMORY_TIERS[windowTier],
+      baseTier: windowTier,
+      toolCalling: toolCalling === true ? true : null,
+      cappedByWindow: false,
+    }
   }
   // 显式档位直接生效，不做静默降档：用户点名 small 就是 small。
   // cappedByWindow 只如实标注"这个档位比窗口自动选出来的更宽"，供提示与账本使用。
@@ -137,4 +186,28 @@ export function supportRetryBudget(question, knobs) {
   // 简单/普通问题只给一次再检索：反复重查小问题比直接如实回答更贵。
   if (questionDepth(question) === 'hard') return cap
   return Math.min(1, cap)
+}
+
+// actionSet='core' 的线表核心集（只影响下发 schema，不删工具）。
+// 注：规格 §5 核心集列了 DataMap，但 §6 绑定用例明确要求 small 档下 DataMap 被精简并带 ToolSearch 提示；
+// 这里以 §6 的具体验收断言为准让 DataMap 走精简形态（反正 DataMap 无必填参数，精简后 properties={}），
+// 其它检索入口（TableQuery / OutputFetch / Recall / Memory / Digest）保留完整参数表。
+export const WORKING_MEMORY_CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...COMPACT_FULL_TOOL_NAMES,
+  'TableQuery',
+  'OutputFetch',
+  'Recall',
+  'Memory',
+  'Digest',
+])
+
+export function applyWorkingActionSet(tools, { actionSet = 'full', compactBuiltins = false }: any = {}) {
+  const list = Array.isArray(tools) ? tools : []
+  if (actionSet !== 'core') return list.map(tool => indexToolForm(tool, { compactBuiltins }))
+  return list.map(tool => {
+    if (!tool) return tool
+    if (tool.name.startsWith('mcp__')) return indexToolForm(tool, { compactBuiltins })
+    if (WORKING_MEMORY_CORE_TOOL_NAMES.has(tool.name)) return indexToolForm(tool, { compactBuiltins })
+    return compactBuiltinToolForm(tool)
+  })
 }

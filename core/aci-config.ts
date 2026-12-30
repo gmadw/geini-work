@@ -4,8 +4,8 @@ export const PROMPT_PROFILES = ['full', 'compact']
 export const TOOL_PROFILES = ['full', 'compact']
 export const SELF_CORRECTION_MODES = ['off', 'direct', 'feedback-refine']
 export const LOCAL_WINDOW_PRESET_NAMES = ['4k', '8k', '32k']
-// 工作记忆协议（F005）：默认 off —— 不开启时旧行为逐字节不变；auto 按窗口自动选档。
-export const WORKING_MEMORY_MODES = ['off', 'auto', 'small', 'standard', 'large']
+// 工作记忆协议（F005）：默认 off —— 不开启时旧行为逐字节不变；auto 按窗口与工具调用探测自动选档。
+export const WORKING_MEMORY_MODES = ['off', 'auto', 'small', 'standard', 'large', 'xlarge']
 
 export const ACI_DEFAULTS = {
   promptProfile: 'full',
@@ -128,12 +128,13 @@ export function providerCapabilityWarnings(config: any = {}) {
     )
   }
   // 小窗口 + 工作记忆关闭：历史与工具输出会很快挤爆上下文。opt-in 开关不自动打开，只提醒。
+  // 32768 与 working-memory.ts 的 small 档窗口上界一致（不 import 那边以免与它的 aci-config 导入成环）。
   const workingMemoryOff = !config.workingMemoryMode || config.workingMemoryMode === 'off'
   const presetName = typeof config.localWindowPreset === 'string' ? config.localWindowPreset.trim().toLowerCase() : ''
-  const smallWindow = (Number.isFinite(windowTokens) && windowTokens > 0 && windowTokens <= 8192) || presetName === '4k' || presetName === '8k'
+  const smallWindow = (Number.isFinite(windowTokens) && windowTokens > 0 && windowTokens <= 32768) || presetName === '4k' || presetName === '8k'
   if (workingMemoryOff && smallWindow) {
     warnings.push(
-      '当前窗口 ≤8k 且 workingMemoryMode="off"：小窗口下历史和工具输出会很快挤爆上下文，建议设为 "auto"（数据不进上下文 + 状态卡 + 工具输出预算）。',
+      '当前窗口 ≤32k 且 workingMemoryMode="off"：小窗口下历史和工具输出会很快挤爆上下文，建议设为 "auto"（数据不进上下文 + 状态卡 + 工具输出预算）。',
     )
   }
   return warnings
@@ -170,7 +171,7 @@ export function validateAciConfig(config) {
   }
   if (!WORKING_MEMORY_MODES.includes(config.workingMemoryMode)) {
     throw new Error(
-      'workingMemoryMode 必须是 "off"（关闭）、"auto"（按窗口自动选档）或 "small" / "standard" / "large" 之一，收到：' +
+      'workingMemoryMode 必须是 "off"（关闭）、"auto"（按窗口与工具探测自动选档）或 "small" / "standard" / "large" / "xlarge" 之一，收到：' +
       JSON.stringify(config.workingMemoryMode),
     )
   }

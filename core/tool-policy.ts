@@ -8,6 +8,8 @@ export const BUILTIN_TOOL_POLICY = {
   ViewMedia: { parallelRead: true },
   Recall: { parallelRead: true },
   OutputFetch: { parallelRead: true, selfPaged: true },
+  DataMap: { parallelRead: true, selfPaged: true },
+  TableQuery: { parallelRead: true, selfPaged: true },
   ToolSearch: { parallelRead: true },
   PortCheck: { parallelRead: true },
   ProjectProfile: { parallelRead: true },

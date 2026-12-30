@@ -22,6 +22,7 @@ import {
 } from '../../core/state-card.ts'
 import { createRetrievalGateway } from '../retrieval-gateway.ts'
 import { loadStateCardState, saveStateCardState, stateCardFilePath } from '../state-card.ts'
+import { probeAutoToolCalling } from '../working-memory-probe.ts'
 
 const MAX_TURN_EVIDENCE_ITEMS = 12
 const MAX_TURN_EVIDENCE_CHARS = 60_000
@@ -31,15 +32,19 @@ export function createWorkingMemoryRuntime(agent, { artifactsDir = null }: any =
   const resolved = resolveWorkingMemory(agent?.config)
   // Router 是编排器不是数据消费者；关闭或路由角色一律不建运行时。
   if (!resolved.enabled || !resolved.knobs || agent?.role === 'router') return null
-  const knobs = resolved.knobs
+  // 可变浅拷贝：探测完成后原地更新旋钮并保留同一对象引用，闭包与 ctx.workingMemoryKnobs 同步看到新值。
+  const knobs = { ...resolved.knobs }
   const dir = artifactsDir ?? agent.artifactsDir ?? null
   const file = stateCardFilePath(dir)
-  const gateway = createRetrievalGateway({
+  const makeGateway = () => createRetrievalGateway({
     artifactsDir: dir,
     knobs,
     logLedger: (event, data) => agent.logLedger(event, data),
   })
+  let gateway = makeGateway()
+  let currentTier = resolved.tier
   agent.turnEvidence = []
+  if (agent.ctx) agent.ctx.workingMemoryKnobs = knobs
 
   let state = createStateCardState()
   let supportRetries = 0
@@ -154,12 +159,26 @@ export function createWorkingMemoryRuntime(agent, { artifactsDir = null }: any =
     return { compacted: true, mode: 'state-card', before, after, removed: dropped.length, evicted: dropped }
   }
 
+  const applyResolved = (next) => {
+    const prevToolTokens = knobs.toolOutputTokens
+    const prevRoundTokens = knobs.roundEvidenceTokens
+    for (const key of Object.keys(knobs)) delete knobs[key]
+    Object.assign(knobs, next.knobs)
+    currentTier = next.tier
+    // 网关创建时快照单次/单轮预算，预算变化必须重建实例才会按新预算压缩；同时清状态卡渲染缓存。
+    if (knobs.toolOutputTokens !== prevToolTokens || knobs.roundEvidenceTokens !== prevRoundTokens) {
+      gateway = makeGateway()
+    }
+    cardCacheKey = ''
+    cardCacheText = ''
+  }
+
   const runtime = {
     enabled: true,
     mode: resolved.mode,
-    tier: resolved.tier,
+    get tier() { return currentTier },
     knobs,
-    gateway,
+    get gateway() { return gateway },
     get state() { return state },
     get facts() { return state.facts },
     get supportRetries() { return supportRetries },
@@ -170,6 +189,29 @@ export function createWorkingMemoryRuntime(agent, { artifactsDir = null }: any =
       })
       const changed = applyRestoreFallback()
       agent.ctx.noteFact = fact => runtime.noteFact(fact)
+      if (resolved.mode === 'auto') {
+        const timeoutMs = Number(agent.workingMemoryProbeTimeoutMs) > 0 ? Number(agent.workingMemoryProbeTimeoutMs) : 5000
+        const probeOut = await probeAutoToolCalling(agent.config, {
+          timeoutMs,
+          probeImpl: agent.workingMemoryProbeImpl ?? null,
+        })
+        if (probeOut) {
+          const next = resolveWorkingMemory(agent.config, { toolCalling: probeOut.supported })
+          applyResolved(next)
+          await agent.logLedger('working_memory_probe', {
+            provider: agent.config.provider ?? '',
+            baseUrl: agent.config.baseUrl ?? '',
+            model: agent.config.model ?? '',
+            toolCalling: probeOut.supported,
+            reason: probeOut.reason,
+            windowTier: next.baseTier,
+            tier: next.tier,
+            supportVerifier: knobs.supportVerifier,
+            actionSet: knobs.actionSet,
+            cached: probeOut.cached === true,
+          })
+        }
+      }
       lastLoggedCardText = renderCard()
       if (changed) await save()
       return state

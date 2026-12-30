@@ -42631,16 +42631,19 @@ await check('wave0 skill: skill-creator matches geini tools/paths and lint-skill
 })
 
 await check('working-memory: 配置校验与默认关闭', async () => {
-  assert.deepEqual(WORKING_MEMORY_MODES, ['off', 'auto', 'small', 'standard', 'large'])
+  assert.deepEqual(WORKING_MEMORY_MODES, ['off', 'auto', 'small', 'standard', 'large', 'xlarge'])
   assert.equal((await loadConfig({})).workingMemoryMode, 'off', '默认必须关闭：off 时旧行为逐字节不变')
   assert.equal((await loadConfig({ workingMemoryMode: 'auto' })).workingMemoryMode, 'auto', 'loadConfig 必须回读同一个值')
   assert.equal((await loadConfig({ workingMemoryMode: 'small' })).workingMemoryMode, 'small')
+  assert.equal((await loadConfig({ workingMemoryMode: 'xlarge' })).workingMemoryMode, 'xlarge')
   await assert.rejects(() => loadConfig({ workingMemoryMode: 'tiny' }), /workingMemoryMode/)
   await assert.rejects(() => loadConfig({ workingMemoryMode: true }), /workingMemoryMode/)
 
-  // auto 按窗口选档：≤8k small，≤64k standard，其余 large。
+  // auto 纯窗口选档（未叠加探测）：≤32k small，≤64k standard，≤128k large，其余（如 256k）xlarge。
   const windowCases: Array<[number, string]> = [
-    [4096, 'small'], [8192, 'small'], [32768, 'standard'], [65536, 'standard'], [128000, 'large'], [1024000, 'large'],
+    [4096, 'small'], [8192, 'small'], [32768, 'small'], [32769, 'standard'],
+    [65536, 'standard'], [65537, 'large'], [131072, 'large'], [131073, 'xlarge'],
+    [262144, 'xlarge'], [1024000, 'xlarge'],
   ]
   for (const [windowTokens, tier] of windowCases) {
     const resolved = resolveWorkingMemory({ workingMemoryMode: 'auto', maxContextTokens: windowTokens })
@@ -42682,19 +42685,21 @@ await check('working-memory: 配置校验与默认关闭', async () => {
     '窗口与预设同时命中时不能重复提醒',
   )
   assert.equal(providerCapabilityWarnings({ workingMemoryMode: 'off', localWindowPreset: '4k' }).some(item => item.includes('workingMemoryMode')), true)
+  assert.equal(providerCapabilityWarnings({ workingMemoryMode: 'off', maxContextTokens: 32768 }).some(item => item.includes('≤32k')), true)
+  assert.equal(providerCapabilityWarnings({ workingMemoryMode: 'off', maxContextTokens: 32769 }).some(item => item.includes('workingMemoryMode')), false)
   assert.equal(providerCapabilityWarnings({ workingMemoryMode: 'auto', maxContextTokens: 8192 }).some(item => item.includes('workingMemoryMode')), false)
   assert.equal(providerCapabilityWarnings({ workingMemoryMode: 'off', maxContextTokens: 128000 }).some(item => item.includes('workingMemoryMode')), false)
 })
 
 await check('working-memory: 档位旋钮与问题难度/重试预算', async () => {
-  assert.deepEqual(WORKING_MEMORY_TIER_NAMES, ['small', 'standard', 'large'])
+  assert.deepEqual(WORKING_MEMORY_TIER_NAMES, ['small', 'standard', 'large', 'xlarge'])
   assert.deepEqual(WORKING_MEMORY_TIERS.small, {
-    toolOutputTokens: 500,
-    roundEvidenceTokens: 1200,
-    stateCardTokens: 400,
-    historyRounds: 0,
-    dataMapTokens: 220,
-    queryRowLimit: 10,
+    toolOutputTokens: 1000,
+    roundEvidenceTokens: 2400,
+    stateCardTokens: 600,
+    historyRounds: 1,
+    dataMapTokens: 400,
+    queryRowLimit: 20,
     actionSet: 'core',
     supportVerifier: 'strict',
     maxSupportRetries: 2,
@@ -42714,16 +42719,29 @@ await check('working-memory: 档位旋钮与问题难度/重试预算', async ()
     toolOutputTokens: 4000,
     roundEvidenceTokens: 12000,
     stateCardTokens: 1400,
-    historyRounds: 2,
+    historyRounds: 6,
     dataMapTokens: 900,
     queryRowLimit: 50,
     actionSet: 'full',
     supportVerifier: 'off',
     maxSupportRetries: 1,
   })
+  assert.deepEqual(WORKING_MEMORY_TIERS.xlarge, {
+    toolOutputTokens: 8000,
+    roundEvidenceTokens: 24000,
+    stateCardTokens: 2400,
+    historyRounds: 12,
+    dataMapTokens: 1600,
+    queryRowLimit: 100,
+    actionSet: 'full',
+    supportVerifier: 'off',
+    maxSupportRetries: 1,
+  })
   // 档位表是全局契约：任何一处就地改字段都会污染后续所有会话的预算。
   assert.throws(() => { (WORKING_MEMORY_TIERS.small as any).toolOutputTokens = 1 })
-  assert.equal(WORKING_MEMORY_TIERS.small.toolOutputTokens, 500)
+  assert.throws(() => { (WORKING_MEMORY_TIERS.xlarge as any).historyRounds = 1 })
+  assert.equal(WORKING_MEMORY_TIERS.small.toolOutputTokens, 1000)
+  assert.ok(WORKING_MEMORY_TIERS.large.historyRounds >= 6, 'large 档放宽历史保留轮数')
 
   // 提示块：固定文案逐行存在；只有 small 档追加"一次 1–2 个工具调用"。
   assert.equal(workingMemoryPromptBlock(null), '', '未启用（knobs 为 null）时不注入任何提示')
@@ -42932,7 +42950,7 @@ await check('working-memory: 输出句柄落盘与 OutputFetch 分页', async ()
     const noDirOut = await memoryOnly.compress({ name: 'Grep', text: fullText, round: 1 })
     assert.equal(noDirOut.handle, null)
     assert.equal(noDirOut.truncated, true)
-    assert.ok(noDirOut.text.includes('[... 已压缩到 ~500 tokens ...]'))
+    assert.ok(noDirOut.text.includes('[... 已压缩到 ~1000 tokens ...]'), `无目录压缩尾注应反映 small 新预算 1000，实际：${noDirOut.text.slice(-200)}`)
     assert.ok(!noDirOut.text.includes('OutputFetch'))
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 10 })
@@ -42977,7 +42995,7 @@ await check('working-memory: 开启后工具结果被压缩并记网关账本（
     assert.ok(on.toolResult, 'mock 回合必须回填 tool_result')
     assert.equal(on.agent.workingMemoryRuntime.enabled, true)
     assert.equal(on.agent.workingMemoryRuntime.tier, 'small')
-    assert.ok(estimateTokens(on.toolResult.content) <= 500 + 80, `small 档单次工具结果应接近 500 tokens，实际 ${estimateTokens(on.toolResult.content)}`)
+    assert.ok(estimateTokens(on.toolResult.content) <= 1000 + 80, `small 档单次工具结果应接近 1000 tokens，实际 ${estimateTokens(on.toolResult.content)}`)
     assert.ok(on.toolResult.content.includes('OutputFetch(handle="o1"'), '开启 WM 后压缩结果应带句柄与 OutputFetch 提示')
     assert.ok(on.toolResult.content.includes('[exit code: 0]'), 'Bash 压缩结果保留退出码')
     assert.equal(on.agent.turnEvidence.length, 1, '模型看到的压缩结果必须进入本轮证据')
@@ -42990,8 +43008,8 @@ await check('working-memory: 开启后工具结果被压缩并记网关账本（
     assert.ok(compressEvents[0].beforeTokens > compressEvents[0].afterTokens)
     assert.equal(compressEvents[0].budgetHit, false)
     const turnStart = on.events.find(event => event.event === 'turn_start')
-    assert.deepEqual(turnStart.workingMemory, { mode: 'small', tier: 'small', stateCardTokens: 400, toolOutputTokens: 500 })
-    assert.ok(on.events.some(event => event.event === 'tool_result' && event.name === 'Bash' && event.bytes < 4000), '工具账本记录压缩后的实际字节数')
+    assert.deepEqual(turnStart.workingMemory, { mode: 'small', tier: 'small', stateCardTokens: 600, toolOutputTokens: 1000 })
+    assert.ok(on.events.some(event => event.event === 'tool_result' && event.name === 'Bash' && event.bytes < 8000), '工具账本记录压缩后的实际字节数（远小于 10 万字节原文）')
 
     // 句柄全文落盘在脱敏之后、且未走旧 archiveToolResult 双份归档。
     const handleFile = path.join(on.agent.artifactsDir, 'outputs', 'o1.txt')
@@ -43037,39 +43055,42 @@ await check('working-memory: roundEvidenceTokens 累计收紧', async () => {
     knobs: WORKING_MEMORY_TIERS.small,
     logLedger: async (event, data) => { ledger.push({ event, ...data }) },
   })
-  const knobs = WORKING_MEMORY_TIERS.small // toolOutputTokens 500 / roundEvidenceTokens 1200
-  const makeBig = seed => `${seed}-` + Array.from({ length: 500 }, (_, i) => `${seed}${i}x${(i * 31 % 17).toString(36)}`).join(' ')
+  const knobs = WORKING_MEMORY_TIERS.small // toolOutputTokens 1000 / roundEvidenceTokens 2400
+  const makeBig = seed => `${seed}-` + Array.from({ length: 1200 }, (_, i) => `${seed}${i}x${(i * 31 % 17).toString(36)}`).join(' ')
 
   const r1 = await gateway.compress({ name: 'WebFetch', text: makeBig('a'), round: 1 })
   const r2 = await gateway.compress({ name: 'WebFetch', text: makeBig('b'), round: 1 })
-  assert.equal(r1.budgetTokens, 500)
-  assert.equal(r2.budgetTokens, 500)
+  assert.equal(r1.budgetTokens, knobs.toolOutputTokens)
+  assert.equal(r2.budgetTokens, knobs.toolOutputTokens)
   assert.equal(r1.budgetHit, false)
   assert.equal(r2.budgetHit, false)
 
   const r3 = await gateway.compress({ name: 'WebFetch', text: makeBig('c'), round: 1 })
   const spentAfterTwo = r1.afterTokens + r2.afterTokens
-  assert.ok(spentAfterTwo > 700, `前两次输出累计应超过 700 tokens 以触发收紧，实际 ${spentAfterTwo}`)
+  assert.ok(spentAfterTwo > knobs.roundEvidenceTokens - knobs.toolOutputTokens, `前两次输出累计应超过收紧阈值 ${knobs.roundEvidenceTokens - knobs.toolOutputTokens}，实际 ${spentAfterTwo}`)
   assert.equal(r3.budgetHit, true, '累计超过 roundEvidenceTokens - toolOutputTokens 后必须标记 budgetHit')
   assert.equal(r3.budgetTokens, Math.max(120, knobs.roundEvidenceTokens - spentAfterTwo))
   assert.ok(r3.budgetTokens < knobs.toolOutputTokens, '第三次单次预算必须小于正常档位上限')
 
-  // 再连续压几次逼近 minBudgetTokens=120 下限，绝不跌穿下限。
-  const r4 = await gateway.compress({ name: 'WebFetch', text: makeBig('d'), round: 1 })
-  const r5 = await gateway.compress({ name: 'WebFetch', text: makeBig('e'), round: 1 })
-  assert.equal(r4.budgetTokens, 120)
-  assert.equal(r5.budgetTokens, 120)
-  assert.ok(r5.budgetHit)
+  // 继续压缩必然单调收紧并触及 minBudgetTokens=120 下限，绝不跌穿下限。
+  let lastOut = r3
+  for (let i = 0; i < 8 && lastOut.budgetTokens > 120; i++) {
+    lastOut = await gateway.compress({ name: 'WebFetch', text: makeBig(`extra${i}`), round: 1 })
+  }
+  assert.equal(lastOut.budgetTokens, 120)
+  const floorOut = await gateway.compress({ name: 'WebFetch', text: makeBig('floor'), round: 1 })
+  assert.equal(floorOut.budgetTokens, 120)
+  assert.ok(floorOut.budgetHit)
   const compressLedger = ledger.filter(item => item.event === 'gateway_compress')
   assert.ok(compressLedger.some(item => item.budgetHit === true), '预算收紧必须写 gateway_compress 且 budgetHit=true')
 
   // 换到下一轮（或显式 resetRound）后预算恢复满额。
   const nextRound = await gateway.compress({ name: 'WebFetch', text: makeBig('f'), round: 2 })
-  assert.equal(nextRound.budgetTokens, 500)
+  assert.equal(nextRound.budgetTokens, knobs.toolOutputTokens)
   assert.equal(nextRound.budgetHit, false)
   gateway.resetRound(2)
   const resetOut = await gateway.compress({ name: 'WebFetch', text: makeBig('g'), round: 2 })
-  assert.equal(resetOut.budgetTokens, 500)
+  assert.equal(resetOut.budgetTokens, knobs.toolOutputTokens)
 })
 
 await check('state-card: reducer 确定性、去重与裁剪', async () => {
@@ -43341,12 +43362,13 @@ await check('state-card: WM 请求只发状态卡 + 本轮结果（mock Agent）
     assert.equal(countToolResults(req2), 1)
     assert.ok(!req2.some(m => typeof m.content === 'string' && m.content.includes('payload-char-')), '第一次请求的原始大输出不应以原文形态残留')
 
-    // 第三次模型请求（第 2 个工具轮后）：small 档 historyRounds=0 仍只保留最近 1 个工具轮组，
-    // 但本地 this.messages 完整保留全部 2 个工具轮组（投影不改写 append-only 历史）。
+    // 第三次模型请求（第 2 个工具轮后）：small 档 historyRounds=1 保留当前轮 + 1 个历史工具轮组（共 2 组压缩片段），
+    // 本地 this.messages 同样保留全部 2 个工具轮组（投影不改写 append-only 历史）。
     const req3 = wm.outgoing[2].messages
+    const expectedGroups3 = Math.min(2, WORKING_MEMORY_TIERS.small.historyRounds + 1)
     assert.ok(String(req3[0].content).startsWith('[working state]'))
-    assert.equal(countToolUseGroups(req3), 1, 'small 档第三次请求投影只保留最近 1 个工具轮组')
-    assert.equal(countToolResults(req3), 1)
+    assert.equal(countToolUseGroups(req3), expectedGroups3, `small 档第三次请求投影应保留 ${expectedGroups3} 个工具轮组`)
+    assert.equal(countToolResults(req3), expectedGroups3)
     assert.equal(countToolUseGroups(wm.agent.messages), 2, '本地完整历史仍保留两个 tool_use 轮次')
     assert.equal(countToolResults(wm.agent.messages), 2)
 
@@ -43359,7 +43381,7 @@ await check('state-card: WM 请求只发状态卡 + 本轮结果（mock Agent）
       `第二次 model_request messageTokens：WM=${wmModelReqs[1].messageTokens} 应明显小于 off=${offModelReqs[1].messageTokens}`,
     )
     assert.ok(
-      wmModelReqs[2].messageTokens < offModelReqs[2].messageTokens * 0.3,
+      wmModelReqs[2].messageTokens < offModelReqs[2].messageTokens * 0.5,
       `第三次 model_request messageTokens：WM=${wmModelReqs[2].messageTokens} 应明显小于全历史 off=${offModelReqs[2].messageTokens}`,
     )
 
@@ -43622,6 +43644,888 @@ await check('state-card: 持久化与恢复', async () => {
     assert.ok(offAgent.requestMessages().some(m => m.content === 'hello'))
     assert.ok(offAgent.requestMessages().every(m => m.meta?.kind !== 'state_card'))
   } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('data-map: CSV/TSV/JSONL/日志画像与类型推断', async () => {
+  const {
+    DATA_MAP_VERSION,
+    buildDataMapEntry,
+    countLogLevels,
+    detectDataKind,
+    detectTimeRange,
+    inferColumnType,
+    parseDelimitedLine,
+    profileDelimited,
+    profileJsonText,
+    profileJsonl,
+    renderDataMap,
+    sniffBinary,
+  } = await import('../core/data-map.ts')
+  const { surveyDataMap } = await import('../src/data-map.ts')
+
+  assert.equal(DATA_MAP_VERSION, 1)
+  assert.equal(detectDataKind('a.csv'), 'csv')
+  assert.equal(detectDataKind('a.tsv'), 'tsv')
+  assert.equal(detectDataKind('a.tab'), 'tsv')
+  assert.equal(detectDataKind('a.json'), 'json')
+  assert.equal(detectDataKind('a.jsonl'), 'jsonl')
+  assert.equal(detectDataKind('a.ndjson'), 'jsonl')
+  assert.equal(detectDataKind('a.log'), 'log')
+  assert.equal(detectDataKind('a.md'), 'text')
+  assert.equal(detectDataKind('Makefile'), 'unknown')
+
+  assert.equal(sniffBinary('普通文本\n第二行'), false)
+  assert.equal(sniffBinary('a\0b\0c'), true, '含 NUL 即判二进制')
+  assert.deepEqual(parseDelimitedLine('1,"a,b","say ""hi""",', ','), ['1', 'a,b', 'say "hi"', ''], '双引号包裹逗号与 "" 转义解析正确')
+  assert.deepEqual(parseDelimitedLine('x\ty', '\t'), ['x', 'y'])
+
+  assert.equal(inferColumnType(['1', '-2', '3']), 'integer')
+  assert.equal(inferColumnType(['1', '2.5', '-0.3']), 'number')
+  assert.equal(inferColumnType(['true', 'FALSE']), 'boolean')
+  assert.equal(inferColumnType(['2026-01-01', '2026-06-30T12:00:00']), 'date')
+  assert.equal(inferColumnType(['a', 'b']), 'string')
+  assert.equal(inferColumnType(['', '  ']), 'empty')
+
+  const delimited = profileDelimited([
+    'id,price,ok,day,tag,blank',
+    '1,10.5,true,2026-01-01,alpha,',
+    '2,20.0,false,2026-02-03,beta,',
+    '3,,true,2026-03-05,gamma,',
+  ], { delimiter: ',' })
+  assert.equal(delimited.columnCount, 6)
+  assert.deepEqual(delimited.columns.map(c => c.name), ['id', 'price', 'ok', 'day', 'tag', 'blank'])
+  assert.deepEqual(delimited.columns.map(c => c.type), ['integer', 'number', 'boolean', 'date', 'string', 'empty'])
+  assert.equal(delimited.columns[0].nullable, false)
+  assert.equal(delimited.columns[0].samples.length, 3)
+  assert.deepEqual(delimited.columns[0].samples, ['1', '2', '3'])
+  assert.equal(delimited.columns[1].nullable, true, '第 3 行 amount 为空故可空')
+  assert.equal(delimited.columns[5].nullable, true)
+  assert.deepEqual(delimited.columns[5].samples, [])
+  assert.equal(delimited.previewRows.length, 3)
+  assert.equal(delimited.previewRows[0][1], '10.5')
+
+  const jsonlProf = profileJsonl(['{"id":1,"name":"a","extra":true}', '{"id":2,"name":"b"}', 'not-json'])
+  assert.deepEqual(jsonlProf.columns.map(c => c.name), ['id', 'name', 'extra'])
+  assert.equal(jsonlProf.columns[2].nullable, true, '第二行缺 extra 字段故可空')
+  assert.equal(jsonlProf.columns[1].type, 'string')
+  assert.deepEqual(profileJsonText('{"a":1,"b":2}', { maxKeys: 60 }), { shape: 'object', keys: ['a', 'b'] })
+  assert.deepEqual(profileJsonText('[{"a":1},{"b":2}]'), { shape: 'array', length: 2, itemKeys: ['a'] })
+  assert.deepEqual(profileJsonText('42'), { shape: 'scalar' })
+
+  assert.deepEqual(detectTimeRange(['2026-12-30T10:00:00 start', 'at 2026-12-01 end']), { start: '2026-12-01', end: '2026-12-30T10:00:00' })
+  assert.equal(detectTimeRange(['没有时间戳']), null)
+  assert.deepEqual(
+    countLogLevels(['2026-01-01 ERROR boom', 'warn: slow', 'INFO ok', 'FATAL crash', 'info detail', 'debug ignore']),
+    { error: 2, warn: 1, info: 2 },
+  )
+
+  const entry = buildDataMapEntry(3, 'x.csv', { kind: 'csv', bytes: 100, lines: 11, ...delimited })
+  assert.equal(entry.id, 'd3')
+  assert.equal(entry.rows, 10, 'CSV 数据行数扣除表头行')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-dm-profile-'))
+  const artifacts = await mkdtemp(path.join(tmpdir(), 'geini-dm-art-'))
+  try {
+    await writeFile(path.join(dir, 'a.csv'), 'id,score\n1,3.5\n2,4.5\n', 'utf8')
+    await writeFile(path.join(dir, 'b.tsv'), 'name\tage\tday\n张三\t28\t2026-05-01\n李四\t31\t2026-05-02\n', 'utf8')
+    await writeFile(path.join(dir, 'app.log'), '2026-12-01T08:00:00 INFO boot\n2026-12-05T09:00:00 ERROR boom\n2026-12-30 WARN low disk\n', 'utf8')
+    await writeFile(path.join(dir, 'users.jsonl'), '{"uid":1,"city":"杭州"}\n{"uid":2}\n', 'utf8')
+    await writeFile(path.join(dir, 'cfg.json'), '{"a":1,"b":"x"}', 'utf8')
+    await writeFile(path.join(dir, 'blob.bin'), Buffer.from([0, 1, 2, 3, 0, 255, 254, 0, 17, 0, 0, 128, 0, 7, 0, 255]))
+    const res = await surveyDataMap({ cwd: dir, path: '.', artifactsDir: artifacts })
+    const byName = Object.fromEntries(res.map.entries.map(e => [e.file, e]))
+    assert.equal(byName['a.csv'].kind, 'csv')
+    assert.deepEqual(byName['a.csv'].columns.map(c => c.name), ['id', 'score'])
+    assert.deepEqual(byName['b.tsv'].columns.map(c => c.name), ['name', 'age', 'day'], 'TSV 自动嗅探制表符分隔符')
+    assert.deepEqual(byName['b.tsv'].columns.map(c => c.type), ['string', 'integer', 'date'])
+    assert.deepEqual(byName['app.log'].levels, { error: 1, warn: 1, info: 1 })
+    assert.deepEqual(byName['app.log'].timeRange, { start: '2026-12-01T08:00:00', end: '2026-12-30' })
+    assert.deepEqual(byName['users.jsonl'].columns.map(c => c.name), ['uid', 'city'])
+    assert.equal(byName['users.jsonl'].columns[1].nullable, true)
+    assert.equal(byName['cfg.json'].shape, 'object')
+    assert.deepEqual(byName['cfg.json'].keys, ['a', 'b'])
+    assert.equal(byName['blob.bin'].binary, true, '二进制文件必须标 binary:true')
+    assert.equal(byName['blob.bin'].kind, 'binary')
+    assert.equal(byName['blob.bin'].lines, null)
+    assert.equal(byName['blob.bin'].columns, undefined, '二进制文件不做列结构解析')
+    const text = renderDataMap(res.map, { maxTokens: 450 })
+    assert.ok(text.includes('csv') && text.includes('TableQuery'), '渲染清单含 kind 与取数提示')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+    await rm(artifacts, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('data-map: 地图渲染遵守 token 上限且列表截断如实', async () => {
+  const { buildDataMapEntry, renderDataMap, renderFileDetail } = await import('../core/data-map.ts')
+  const { surveyDataMap } = await import('../src/data-map.ts')
+  const { estimateTokens } = await import('../core/compact.ts')
+
+  const cols = [
+    { name: 'order_id', type: 'integer', nullable: false, samples: ['1', '2', '3'] },
+    { name: 'user_id', type: 'integer', nullable: false, samples: ['10', '11'] },
+    { name: 'amount', type: 'number', nullable: true, samples: ['12.5', '88.0'] },
+    { name: 'status', type: 'string', nullable: false, samples: ['paid', 'pending'] },
+    { name: 'created_at', type: 'date', nullable: false, samples: ['2026-01-01'] },
+  ]
+  const entries = []
+  for (let i = 0; i < 30; i++) {
+    entries.push(buildDataMapEntry(i + 1, `partition_${i % 5}/orders_${String(i + 1).padStart(3, '0')}.csv`, {
+      kind: 'csv',
+      bytes: 1024 * (i + 3),
+      lines: 1200 + i,
+      columns: cols,
+      columnCount: cols.length,
+      timeRange: { start: '2026-01-01', end: '2026-06-30' },
+      previewRows: [['1', '10', '12.5', 'paid', '2026-01-01'], ['2', '11', '20', 'paid', '2026-01-02']],
+    }))
+  }
+  const map = {
+    id: 'dm-1a2b3c4d',
+    target: 'data/',
+    entries,
+    totals: { files: 30, bytes: entries.reduce((s, e) => s + e.bytes, 0), lines: 36600 },
+  }
+
+  for (const maxTokens of [450, 300, 220, 120, 80]) {
+    const text = renderDataMap(map, { maxTokens })
+    assert.ok(estimateTokens(text) <= maxTokens, `maxTokens=${maxTokens} 预算不得超（实际 ${estimateTokens(text)}）`)
+    assert.ok(text.includes('[数据地图 dm-1a2b3c4d | data/ · 30 文件'), '头部格式与规格样例一致')
+    assert.ok(text.includes('TableQuery(file_path="data/'), '取数提示给出可直接调用的 file_path')
+  }
+
+  const tight = renderDataMap(map, { maxTokens: 220 })
+  const omittedMatch = tight.match(/… 还有 (\d+) 个文件/)
+  assert.ok(omittedMatch, '超预算截断时必须出现「… 还有 N 个文件」')
+  const shownLines = tight.split('\n').filter(line => /^d\d+ /.test(line))
+  assert.ok(shownLines.length > 0 && shownLines.length < 30, '预算内保留了一部分文件但非全部')
+  assert.equal(shownLines.length + Number(omittedMatch[1]), 30, '已展示条数 + 省略条数必须精确等于总文件数')
+  assert.ok(tight.includes('cols: order_id,user_id,amount,status,created_at'))
+  assert.ok(tight.includes('time: 2026-01-01..2026-06-30'))
+
+  const capMap = { ...map, entries: entries.slice(0, 3), truncated: true, filesScanned: '200+', totals: { files: 3, bytes: 3072, lines: 3600 } }
+  assert.ok(renderDataMap(capMap, { maxTokens: 900 }).includes('filesScanned=200+'), '超过 maxFiles 时顶部如实写 filesScanned')
+
+  const detail = renderFileDetail(entries[0], { maxTokens: 450 })
+  assert.ok(detail.includes('order_id') && detail.includes('integer') && detail.includes('非空'), '详情含列名、类型与可空标记')
+  assert.ok(detail.includes('12.5') && detail.includes('样例'), '详情含样例值')
+  assert.ok(detail.includes('2026-01-01') && detail.includes('2026-06-30'), '详情含时间范围')
+  const previewSection = detail.split('样例行')[1] ?? ''
+  assert.ok(previewSection.split('\n').filter(l => l.startsWith('- ')).length <= 5, '样例行最多 5 行')
+  const tightDetail = renderFileDetail({ ...entries[0], previewRows: Array.from({ length: 5 }, () => ['长单元格'.repeat(20)]) }, { maxTokens: 100 })
+  assert.ok(estimateTokens(tightDetail) <= 100, '详情同样遵守 token 上限')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-dm-30files-'))
+  try {
+    for (let i = 0; i < 30; i++) {
+      await writeFile(path.join(dir, `table_${String(i).padStart(2, '0')}.csv`), `id,val,created_at\n${i},1.5,2026-01-0${(i % 9) + 1}\n`, 'utf8')
+    }
+    const res = await surveyDataMap({ cwd: dir, path: '.', dataMapTokens: 220 })
+    assert.equal(res.map.totals.files, 30)
+    assert.ok(estimateTokens(res.text) <= 220, `真实 30 文件地图 estimateTokens(${estimateTokens(res.text)}) <= 220`)
+    assert.ok(/… 还有 \d+ 个文件/.test(res.text), '真实 30 文件地图超预算截断时如实标注省略文件数')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('data-map: surveyDataMap 确定性、缓存与 readOnly', async () => {
+  const { surveyDataMap, createDataMapTool } = await import('../src/data-map.ts')
+  const { toolPolicyFor } = await import('../core/tool-policy.ts')
+  const { estimateTokens } = await import('../core/compact.ts')
+
+  const root = await mkdtemp(path.join(tmpdir(), 'geini-dm-survey-'))
+  const cwd = path.join(root, 'ws')
+  const outside = path.join(root, 'outside')
+  const artifacts = path.join(root, 'artifacts')
+  try {
+    await mkdir(path.join(cwd, 'data', 'sub'), { recursive: true })
+    await mkdir(path.join(cwd, 'node_modules', 'pkg'), { recursive: true })
+    await mkdir(outside, { recursive: true })
+    await writeFile(path.join(cwd, 'data', 'orders.csv'), 'id,city\n1,杭州\n2,上海\n', 'utf8')
+    await writeFile(path.join(cwd, 'data', 'notes.txt'), 'hello world\n第二行\n', 'utf8')
+    await writeFile(path.join(cwd, 'data', 'sub', 'extra.csv'), 'k,v\n1,a\n', 'utf8')
+    await writeFile(path.join(cwd, 'node_modules', 'pkg', 'ignored.csv'), 'x\n1\n', 'utf8')
+    await writeFile(path.join(outside, 'secret.csv'), 's\n99\n', 'utf8')
+
+    const events = []
+    const logLedger = (event, data) => { events.push({ event, data }) }
+    const first = await surveyDataMap({ cwd, path: 'data', artifactsDir: artifacts, logLedger })
+    assert.equal(first.cached, false)
+    assert.match(first.id, /^dm-[0-9a-f]{8}$/)
+    assert.deepEqual(first.map.entries.map(e => e.file), ['notes.txt', 'orders.csv', 'sub/extra.csv'], '按码点排序确定性编号')
+    assert.ok(first.artifactPath && (await readFile(first.artifactPath, 'utf8')).includes(first.id), '全量地图已原子落盘')
+    const diskMap = JSON.parse(await readFile(first.artifactPath, 'utf8'))
+    assert.equal(diskMap.id, first.id)
+    const dmEvents = events.filter(e => e.event === 'data_map')
+    assert.equal(dmEvents.length, 1)
+    assert.deepEqual(Object.keys(dmEvents[0].data).sort(), ['bytes', 'cached', 'files', 'handle', 'lines', 'tokens', 'truncated'].sort())
+    assert.equal(dmEvents[0].data.handle, first.id)
+    assert.equal(dmEvents[0].data.cached, false)
+
+    const second = await surveyDataMap({ cwd, path: 'data', artifactsDir: artifacts, logLedger })
+    assert.equal(second.cached, true, '签名相同第二次命中缓存')
+    assert.equal(second.id, first.id)
+    assert.deepEqual(second.map.entries, first.map.entries)
+
+    const forced = await surveyDataMap({ cwd, path: 'data', artifactsDir: artifacts, refresh: true })
+    assert.equal(forced.cached, false, 'refresh:true 强制重扫')
+    assert.equal(forced.id, first.id, '内容未变签名与 id 不变')
+
+    await writeFile(path.join(cwd, 'data', 'orders.csv'), 'id,city\n1,杭州\n2,上海\n3,北京\n4,深圳\n', 'utf8')
+    const afterChange = await surveyDataMap({ cwd, path: 'data', artifactsDir: artifacts })
+    assert.equal(afterChange.cached, false, '文件内容变化使签名失效，不返回陈旧缓存')
+    assert.notEqual(afterChange.id, first.id)
+    const csvEntry = afterChange.map.entries.find(e => e.file === 'orders.csv')
+    assert.equal(csvEntry.lines, 5)
+
+    const globbed = await surveyDataMap({ cwd, path: 'data', glob: '**/*.csv', artifactsDir: artifacts })
+    assert.deepEqual(globbed.map.entries.map(e => e.file), ['orders.csv', 'sub/extra.csv'], 'glob 过滤生效')
+
+    const rootScan = await surveyDataMap({ cwd, path: '.', artifactsDir: artifacts })
+    assert.ok(!rootScan.map.entries.some(e => e.file.includes('node_modules') || e.file.includes('ignored.csv')), 'SKIP_DIRS 跳过 node_modules')
+
+    await assert.rejects(
+      surveyDataMap({ cwd, path: outside, artifactsDir: artifacts }),
+      /拒绝读取工作区外路径/,
+      '工作区外绝对路径被拒绝',
+    )
+    await assert.rejects(
+      surveyDataMap({ cwd, path: '../outside', artifactsDir: artifacts }),
+      /拒绝读取工作区外路径/,
+      '../ 逃逸路径被拒绝',
+    )
+    const capped = await surveyDataMap({ cwd, path: 'data', maxFiles: 2, artifactsDir: artifacts })
+    assert.equal(capped.map.truncated, true)
+    assert.equal(capped.map.filesScanned, '2+')
+    assert.ok(capped.text.includes('filesScanned=2+'), '顶部写 filesScanned=2+')
+    assert.equal(capped.map.totals.files, 2)
+
+    const tool = createDataMapTool()
+    assert.equal(tool.name, 'DataMap')
+    assert.equal(tool.readOnly, true)
+    assert.equal(TOOL_BY_NAME.get('DataMap')?.readOnly, true, 'DataMap 已注册进 TOOLS')
+    const dmPolicy = toolPolicyFor('DataMap')
+    assert.equal(dmPolicy.parallelRead, true)
+    assert.equal(dmPolicy.selfPaged, true)
+    assert.deepEqual({ parallelRead: toolPolicyFor('TableQuery').parallelRead, selfPaged: toolPolicyFor('TableQuery').selfPaged }, { parallelRead: true, selfPaged: true })
+
+    const facts = []
+    const toolEvents = []
+    const ctx = {
+      cwd,
+      artifactsDir: artifacts,
+      config: { workingMemoryMode: 'off' },
+      noteFact: f => { facts.push(f) },
+      logLedger: (event, data) => { toolEvents.push({ event, data }) },
+    }
+    const toolText = await tool.run({ path: 'data' }, ctx)
+    assert.equal(typeof toolText, 'string')
+    assert.ok(estimateTokens(toolText) <= 450, 'off 档单独调用用 standard dataMapTokens=450')
+    assert.equal(facts.length, 1)
+    assert.equal(facts[0].kind, 'data_map')
+    assert.ok(facts[0].text.startsWith('数据地图 dm-') && facts[0].text.includes(' 文件 / ') && facts[0].text.includes(' 行'))
+    assert.equal(toolEvents.filter(e => e.event === 'data_map').length, 1, '账本不重复记两次')
+
+    const detailText = await tool.run({ file: 'd2' }, ctx)
+    assert.ok(detailText.includes('orders.csv'), 'DataMap(file="d2") 返回单文件详情')
+    assert.ok(detailText.includes('列定义'))
+
+    await assert.rejects(
+      tool.run({ file: 'd99' }, ctx),
+      (err: any) => {
+        assert.equal(err.message, `数据地图 ${toolEvents.at(-1).data.handle} 里没有 d99：先调用 DataMap(path=…) 重新生成`)
+        return true
+      },
+    )
+
+    const smallText = await tool.run({ path: 'data', refresh: true }, { ...ctx, config: { workingMemoryMode: 'small' }, dataMapTokens: undefined })
+    assert.ok(estimateTokens(smallText) <= WORKING_MEMORY_TIERS.small.dataMapTokens, `small 档按 dataMapTokens=${WORKING_MEMORY_TIERS.small.dataMapTokens} 截断`)
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('tabular-query: where/group_by/aggregate/sort/limit 确定性结果', async () => {
+  const {
+    QUERY_DEFAULTS,
+    coerceCell,
+    matchesWhere,
+    normalizeWhere,
+  } = await import('../core/tabular-query.ts')
+  const { EMPTY_RESULT_HINT } = await import('../core/retrieval-gateway.ts')
+  const { runTableQuery, createTableQueryTool } = await import('../src/tabular-query.ts')
+
+  assert.equal(coerceCell('12.5'), 12.5)
+  assert.equal(coerceCell('-3'), -3)
+  assert.equal(coerceCell(''), '')
+  assert.equal(coerceCell('abc'), 'abc')
+  assert.deepEqual(normalizeWhere([{ field: 'city', value: ['杭州', '北京'] }]), [{ field: 'city', op: 'in', value: ['杭州', '北京'] }])
+  assert.equal(matchesWhere({ a: '10' }, [{ field: 'a', op: 'eq', value: 10 }]), true)
+  assert.equal(matchesWhere({ a: 'abc' }, [{ field: 'a', op: 'gt', value: 10 }]), false)
+  assert.throws(
+    () => normalizeWhere([{ field: 'a', op: 'like', value: 'x' }]),
+    (err: any) => err.message === 'where[0].op="like" 不是支持的操作符（可用：eq/ne/gt/gte/lt/lte/contains/starts/ends/in/regex）',
+  )
+  assert.throws(() => normalizeWhere([{ op: 'eq', value: 1 }]), /缺少 field/)
+  assert.throws(() => normalizeWhere([{ field: 'a', op: 'regex', value: '[' }]), /正则无效/)
+
+  const root = await mkdtemp(path.join(tmpdir(), 'geini-tq-'))
+  try {
+    await writeFile(path.join(root, 'orders.csv'), [
+      'order_id,city,amount,status,created_at',
+      '1,杭州,10,paid,2026-01-01',
+      '2,上海,20,paid,2026-01-02',
+      '3,杭州,30,pending,2026-01-03',
+      '4,北京,40,paid,2026-01-04',
+      '5,杭州,50,paid,2026-01-05',
+      '6,上海,,pending,2026-01-06',
+      '',
+    ].join('\n'), 'utf8')
+    await writeFile(path.join(root, 'notes.txt'), 'hello\n', 'utf8')
+
+    // 1) 过滤 + limit
+    const q1 = await runTableQuery({ cwd: root, file: 'orders.csv', where: [{ field: 'city', op: 'eq', value: '杭州' }], limit: 2 })
+    assert.equal(q1.matched, 3)
+    assert.equal(q1.returned, 2)
+    assert.deepEqual(q1.rows.map(r => r.order_id), [1, 3])
+    assert.equal(q1.truncated, true)
+    assert.ok(q1.text.includes('… 还有 1 条'))
+    const q1b = await runTableQuery({ cwd: root, file: 'orders.csv', where: [{ field: 'status', value: ['paid'] }, { field: 'city', op: 'contains', value: '州' }] })
+    assert.equal(q1b.matched, 2)
+
+    // 2) 分组计数 + 求和 + 均值（avg 分母只数数值单元；count 带 field 只数非空单元）
+    const q2 = await runTableQuery({
+      cwd: root,
+      file: 'orders.csv',
+      groupBy: 'city',
+      metrics: [
+        { op: 'count' },
+        { op: 'sum', field: 'amount' },
+        { op: 'avg', field: 'amount' },
+      ],
+    })
+    assert.deepEqual(q2.columns, ['city', 'count_rows', 'sum_amount', 'avg_amount'])
+    assert.equal(q2.matched, 6)
+    assert.equal(q2.groups, 3)
+    assert.equal(q2.returned, 3)
+    assert.deepEqual(q2.rows.map(r => r.city), ['上海', '北京', '杭州'], '组按 key 码点稳定排序')
+    assert.deepEqual(q2.rows[0], { city: '上海', count_rows: 2, sum_amount: 20, avg_amount: 20 })
+    assert.deepEqual(q2.rows[2], { city: '杭州', count_rows: 3, sum_amount: 90, avg_amount: 30 })
+    const q2b = await runTableQuery({
+      cwd: root,
+      file: 'orders.csv',
+      where: [{ field: 'city', op: 'eq', value: '上海' }],
+      groupBy: ['city'],
+      metrics: [{ op: 'count', field: 'amount', as: 'non_null_amount' }],
+    })
+    assert.equal(q2b.rows[0].non_null_amount, 1)
+
+    // 3) count_distinct / min / max
+    const q3 = await runTableQuery({
+      cwd: root,
+      file: 'orders.csv',
+      metrics: [
+        { op: 'count_distinct', field: 'city', as: 'cities' },
+        { op: 'min', field: 'amount' },
+        { op: 'max', field: 'amount' },
+      ],
+    })
+    assert.equal(q3.rows.length, 1)
+    assert.equal(q3.rows[0].cities, 3)
+    assert.equal(q3.rows[0].min_amount, 10)
+    assert.equal(q3.rows[0].max_amount, 50)
+
+    // 4) sort desc + offset + columns
+    const q4 = await runTableQuery({
+      cwd: root,
+      file: 'orders.csv',
+      sort: { field: 'amount', order: 'desc' },
+      offset: 1,
+      limit: 3,
+      columns: ['order_id', 'amount'],
+    })
+    assert.deepEqual(q4.columns, ['order_id', 'amount'])
+    assert.deepEqual(Object.keys(q4.rows[0]), ['order_id', 'amount'])
+    assert.deepEqual(q4.rows, [{ order_id: 4, amount: 40 }, { order_id: 3, amount: 30 }, { order_id: 2, amount: 20 }])
+
+    // 5) 非法 op / 缺字段 / 不支持扩展名 / 工作区外路径报错
+    await assert.rejects(
+      runTableQuery({ cwd: root, file: 'orders.csv', where: [{ field: 'amount', op: 'like', value: '1' }] }),
+      (err: any) => err.message === 'where[0].op="like" 不是支持的操作符（可用：eq/ne/gt/gte/lt/lte/contains/starts/ends/in/regex）',
+    )
+    await assert.rejects(runTableQuery({ cwd: root, file: 'orders.csv', where: [{ value: 1 }] }), /缺少 field/)
+    await assert.rejects(runTableQuery({ cwd: root, file: 'orders.csv', metrics: [{ op: 'median', field: 'amount' }] }), /不是支持的统计指标/)
+    await assert.rejects(
+      runTableQuery({ cwd: root, file: 'notes.txt' }),
+      (err: any) => err.message === 'TableQuery 只支持 .csv / .tsv / .jsonl（收到 .txt）：用 DataMap 看结构，用 Grep/Read 看文本，或先转成 CSV。',
+    )
+    await assert.rejects(runTableQuery({ cwd: root, file: '../../outside.csv' }), /拒绝读取工作区外路径/)
+
+    // 空匹配附四步提示，且与压缩网关共用同一份常量
+    const empty = await runTableQuery({ cwd: root, file: 'orders.csv', where: [{ field: 'city', op: 'eq', value: '不存在城市' }] })
+    assert.equal(empty.matched, 0)
+    assert.equal(empty.text.trim().endsWith(EMPTY_RESULT_HINT), true)
+    assert.ok(empty.text.includes(EMPTY_RESULT_HINT))
+    for (const marker of ['①', '②', '③', '④']) assert.ok(empty.text.includes(marker), `空结果四步提示含 ${marker}`)
+    assert.ok(empty.text.startsWith('| order_id | city |'), '0 命中时仍给出 CSV 表头供核对列名')
+
+    // 默认行数随档位 queryRowLimit 变化：small=20 / off(standard)=25 / large=50，且受 maxLimit=200 封顶
+    const bigCsv = ['id,v'].concat(Array.from({ length: 60 }, (_, i) => `${i + 1},${i}`)).join('\n') + '\n'
+    await writeFile(path.join(root, 'big.csv'), bigCsv, 'utf8')
+    const tqTool = createTableQueryTool()
+    assert.equal(tqTool.name, 'TableQuery')
+    assert.equal(tqTool.readOnly, true)
+    assert.equal(tqTool.input_schema.required.includes('file_path'), true)
+    const smallOut = await tqTool.run({ file_path: 'big.csv' }, { cwd: root, config: { workingMemoryMode: 'small' } })
+    assert.ok(smallOut.includes('matched=60 returned=20') && smallOut.includes('… 还有 40 条'))
+    const offOut = await tqTool.run({ file_path: 'big.csv' }, { cwd: root, config: { workingMemoryMode: 'off' } })
+    assert.ok(offOut.includes('matched=60 returned=25'), 'off 档按 standard queryRowLimit=25')
+    const largeOut = await tqTool.run({ file_path: 'big.csv' }, { cwd: root, config: { workingMemoryMode: 'large' } })
+    assert.ok(largeOut.includes('matched=60 returned=50'))
+    const clamped = await runTableQuery({ cwd: root, file: 'big.csv', limit: 9999 })
+    assert.ok(clamped.returned <= QUERY_DEFAULTS.maxLimit)
+
+    const events = []
+    const logged = await runTableQuery({ cwd: root, file: 'orders.csv', where: [{ field: 'status', op: 'eq', value: 'paid' }], logLedger: (event, data) => events.push({ event, data }) })
+    assert.equal(events.length, 1)
+    assert.equal(events[0].event, 'table_query')
+    assert.equal(events[0].data.matched, logged.matched)
+    assert.equal(events[0].data.returned, logged.returned)
+    assert.equal(events[0].data.complete, true)
+    assert.equal(typeof events[0].data.scannedRows, 'number')
+
+    // 工具经统一 executeTool schema 预检后正常执行并返回字符串
+    const viaExec = await executeTool('TableQuery', { file_path: 'orders.csv', where: [{ field: 'status', op: 'eq', value: 'paid' }], group_by: 'city', aggregate: [{ op: 'count' }] }, { cwd: root, config: {} })
+    assert.equal(typeof viaExec, 'string')
+    assert.ok(viaExec.includes('[table-query] matched=4'))
+  } finally {
+    await rm(root, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('tabular-query: 流式扫描上限如实标记', async () => {
+  const { runTableQuery } = await import('../src/tabular-query.ts')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tq-stream-'))
+  try {
+    const rows = ['id,city,val']
+    for (let i = 1; i <= 2000; i++) rows.push(`${i},city_${i % 10},${i * 1.5}`)
+    const csv = rows.join('\n') + '\n'
+    await writeFile(path.join(dir, 'big.csv'), csv, 'utf8')
+    const totalBytes = Buffer.byteLength(csv, 'utf8')
+
+    const events = []
+    const res = await runTableQuery({
+      cwd: dir,
+      file: 'big.csv',
+      scanBytes: 4096,
+      limit: 10,
+      logLedger: (event, data) => events.push({ event, data }),
+    })
+    assert.equal(res.complete, false, '超 scanBytes 停止必须 complete:false')
+    assert.equal(typeof res.stoppedAtBytes, 'number')
+    assert.ok(res.stoppedAtBytes > 0 && res.stoppedAtBytes < totalBytes)
+    assert.ok(res.scannedRows < 2000, `流式扫描提前停止（scannedRows=${res.scannedRows} < 2000）`)
+    assert.equal(res.matched, res.scannedRows, 'matched 是扫描范围内真实命中数')
+    assert.match(res.text, /\[scan stopped at \d+ bytes of \d+; complete=false\]/)
+    assert.ok(res.text.includes(`[scan stopped at ${res.stoppedAtBytes} bytes of ${totalBytes}; complete=false]`))
+    assert.equal(res.text.includes('complete=false'), true)
+    assert.equal(events.at(-1).event, 'table_query')
+    assert.equal(events.at(-1).data.complete, false)
+    assert.equal(events.at(-1).data.stoppedAtBytes, res.stoppedAtBytes)
+
+    // 尾部条件在小 scanBytes 下查不到也要如实标 complete=false 而非假装全表无此数据
+    const tailOnly = await runTableQuery({ cwd: dir, file: 'big.csv', where: [{ field: 'id', op: 'gte', value: 1990 }], scanBytes: 1024 })
+    assert.equal(tailOnly.complete, false)
+    assert.equal(tailOnly.matched, 0)
+
+    // JSONL 坏行：不中断扫描，全部坏行计入 badRows，前 3 个坏行行号写进输出
+    const jsonlLines = [
+      '{"id":1,"v":"a"}',
+      '{bad json',
+      'not json at all',
+      '{"id":2,"v":"b"}',
+      '{"broken":',
+      '{"also":bad}',
+      '{"id":3,"v":"c"}',
+    ]
+    await writeFile(path.join(dir, 'mixed.jsonl'), jsonlLines.join('\n') + '\n', 'utf8')
+    const jl = await runTableQuery({ cwd: dir, file: 'mixed.jsonl' })
+    assert.equal(jl.badRows, 4, '全部 4 行坏 JSON 都计入 badRows，而不是抛错中断')
+    assert.deepEqual(jl.badLineNumbers, [2, 3, 5], '精确记录前 3 个坏行的物理行号')
+    assert.equal(jl.matched, 3)
+    assert.equal(jl.returned, 3)
+    assert.equal(jl.complete, true)
+    assert.ok(jl.text.includes('badRows=4') && jl.text.includes('2, 3, 5'))
+    assert.deepEqual(jl.rows.map(r => r.id), [1, 2, 3])
+
+    // 组桶内存封顶：distinct group 真实计数 300，但桶最多保留 maxGroups=40
+    const manyGroups = ['g,v'].concat(Array.from({ length: 300 }, (_, i) => `group_${i},1`)).join('\n') + '\n'
+    await writeFile(path.join(dir, 'groups.csv'), manyGroups, 'utf8')
+    const gres = await runTableQuery({
+      cwd: dir,
+      file: 'groups.csv',
+      groupBy: 'g',
+      metrics: [{ op: 'sum', field: 'v' }],
+      maxGroups: 40,
+      limit: 200,
+    })
+    assert.equal(gres.groups, 300, '真实 distinct 分组数如实统计')
+    assert.ok(gres.groupsReturned <= 40, '分组桶数量不超过 maxGroups 上限')
+    assert.equal(gres.truncated, true)
+    assert.equal(gres.matched, 300)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('working-memory: 小档 actionSet=core 只降 schema 不删工具', async () => {
+  const { COMPACT_FULL_TOOL_NAMES, compactBuiltinToolForm } = await import('../core/tool-aci.ts')
+  const { WORKING_MEMORY_CORE_TOOL_NAMES, applyWorkingActionSet } = await import('../core/working-memory.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-actionset-'))
+  try {
+    const smallAgent = new Agent({
+      config: { model: 'mock', mock: true, workingMemoryMode: 'small' },
+      cwd: dir,
+      session: null,
+      role: 'coder',
+      output: () => {},
+    })
+    const offAgent = new Agent({
+      config: { model: 'mock', mock: true, workingMemoryMode: 'off' },
+      cwd: dir,
+      session: null,
+      role: 'coder',
+      output: () => {},
+    })
+    const largeAgent = new Agent({
+      config: { model: 'mock', mock: true, workingMemoryMode: 'large' },
+      cwd: dir,
+      session: null,
+      role: 'coder',
+      output: () => {},
+    })
+
+    assert.ok(smallAgent.workingMemoryRuntime && smallAgent.workingMemoryRuntime.knobs.actionSet === 'core', 'small 运行时 actionSet 确为 core')
+    const smallTools = smallAgent.availableTools()
+    const offTools = offAgent.availableTools()
+    const largeTools = largeAgent.availableTools()
+
+    assert.equal(smallTools.length, offTools.length, '工具总数与 off 完全相同（只降 schema 不删工具）')
+    assert.deepEqual(smallTools.map(t => t.name), offTools.map(t => t.name), '工具名称与顺序完全一致')
+
+    const smallByName = new Map(smallTools.map(t => [t.name, t]))
+    const offByName = new Map(offTools.map(t => [t.name, t]))
+
+    // DataMap：条目保留，properties 仅必填字段，描述带 ToolSearch 提示
+    const dm = smallByName.get('DataMap')
+    const offDm = offByName.get('DataMap')
+    assert.ok(dm && offDm, 'DataMap 在 small 与 off 工具列表里都存在')
+    const dmRequired = dm.input_schema.required ?? []
+    assert.ok(Object.keys(dm.input_schema.properties).every(key => dmRequired.includes(key)), 'DataMap properties 只含必填字段')
+    assert.ok(Object.keys(dm.input_schema.properties).length < Object.keys(offDm.input_schema.properties).length, 'DataMap 可选参数已收起')
+    assert.ok(dm.description.includes('ToolSearch'), '精简描述里带 ToolSearch 提示')
+
+    // 抽查其它被精简且含必填参数的 built-in 工具同样只保留必填字段
+    let checkedRequiredTool = null
+    for (const full of offTools) {
+      if (full.name.startsWith('mcp__') || WORKING_MEMORY_CORE_TOOL_NAMES.has(full.name)) continue
+      const req = full.input_schema?.required ?? []
+      if (req.length === 0) continue
+      const compacted = smallByName.get(full.name)
+      assert.ok(compacted.description.includes('ToolSearch'), `${full.name} 精简后带 ToolSearch 提示`)
+      assert.deepEqual(Object.keys(compacted.input_schema.properties), req)
+      assert.deepEqual(compacted.input_schema.required, req)
+      checkedRequiredTool = full.name
+      break
+    }
+    assert.ok(checkedRequiredTool, '确实存在非核心内置工具被收起可选参数（而非原样透传）')
+
+    // Read / TableQuery / ToolSearch 保留完整 schema
+    const read = smallByName.get('Read')
+    assert.deepEqual(read.input_schema, offByName.get('Read').input_schema, 'Read 仍是完整 schema')
+    assert.ok(read.input_schema.properties.offset && read.input_schema.properties.limit)
+    const tq = smallByName.get('TableQuery')
+    assert.deepEqual(tq.input_schema, offByName.get('TableQuery').input_schema, 'TableQuery 在核心集内保留完整 schema')
+    for (const key of ['file_path', 'where', 'group_by', 'aggregate', 'sort', 'limit', 'offset', 'columns']) {
+      assert.ok(tq.input_schema.properties[key], `TableQuery schema 含 ${key}`)
+    }
+    assert.ok(COMPACT_FULL_TOOL_NAMES.has('ToolSearch') && smallByName.get('ToolSearch').input_schema.properties.names)
+    assert.equal(compactBuiltinToolForm(offDm).name, 'DataMap')
+
+    // ToolSearch 能按名取回 DataMap 完整 schema
+    const searchOut = await executeTool('ToolSearch', { names: ['DataMap'] }, smallAgent.ctx)
+    assert.ok(searchOut.includes('## DataMap'))
+    const jsonBlock = searchOut.match(/```json\n([\s\S]*?)\n```/)
+    assert.ok(jsonBlock, 'ToolSearch 输出内嵌完整 JSON schema')
+    assert.deepEqual(JSON.parse(jsonBlock[1]), TOOL_BY_NAME.get('DataMap').input_schema, 'ToolSearch 取回的是完整 input_schema（含 path/glob/file 等可选参数）')
+    assert.ok(JSON.parse(jsonBlock[1]).properties.glob && JSON.parse(jsonBlock[1]).properties.refresh)
+
+    // large（actionSet='full'）与 off 的 DataMap 线表 schema 一致；mcp__* 索引形态不被 compactBuiltinToolForm 覆盖
+    const largeDm = largeTools.find(t => t.name === 'DataMap')
+    assert.deepEqual(largeDm.input_schema, offDm.input_schema, 'large 档 DataMap 保持完整 schema')
+    const mcpForm = applyWorkingActionSet([{ name: 'mcp__srv__tool', description: 'a\nb', input_schema: { type: 'object', properties: { x: { type: 'string' } } } }], { actionSet: 'core' })[0]
+    assert.deepEqual(mcpForm.input_schema, { type: 'object', properties: {}, additionalProperties: true })
+    assert.deepEqual(applyWorkingActionSet([offDm], { actionSet: 'full' })[0], offDm)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('working-memory: 四档窗口边界与工具调用探测叠加选档（纯函数）', async () => {
+  const { isLocalWorkingMemoryEndpoint } = await import('../core/working-memory.ts')
+  assert.equal(isLocalWorkingMemoryEndpoint('http://127.0.0.1:11434/v1'), true)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://localhost:1234/v1'), true)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://[::1]:8000/v1'), true)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://192.168.1.2:8000/v1'), true)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://10.0.0.5/v1'), true)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://172.20.0.1/v1'), true)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://172.31.255.254/v1'), true)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://0.0.0.0:8000/v1'), true)
+  assert.equal(isLocalWorkingMemoryEndpoint('https://api.openai.com/v1'), false)
+  assert.equal(isLocalWorkingMemoryEndpoint('https://api.anthropic.com'), false)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://172.32.0.1/v1'), false)
+  assert.equal(isLocalWorkingMemoryEndpoint('http://172.15.0.1/v1'), false)
+  assert.equal(isLocalWorkingMemoryEndpoint('not a url'), false)
+  assert.equal(isLocalWorkingMemoryEndpoint(''), false)
+  assert.equal(isLocalWorkingMemoryEndpoint(undefined), false)
+
+  assert.equal(WORKING_MEMORY_TIERS.large.historyRounds, 6)
+  assert.ok(WORKING_MEMORY_TIERS.small.toolOutputTokens >= 1000)
+  assert.ok(Object.isFrozen(WORKING_MEMORY_TIERS.xlarge))
+
+  // 窗口 small + 工具不支持 -> 抬到 standard（1500 预算 + 支撑核验）；全局 small 表不被污染。
+  const liftedSmall = resolveWorkingMemory({ workingMemoryMode: 'auto', maxContextTokens: 32768 }, { toolCalling: false })
+  assert.equal(liftedSmall.tier, 'standard')
+  assert.equal(liftedSmall.baseTier, 'small')
+  assert.equal(liftedSmall.toolCalling, false)
+  assert.equal(liftedSmall.knobs.toolOutputTokens, WORKING_MEMORY_TIERS.standard.toolOutputTokens)
+  assert.equal(liftedSmall.knobs.actionSet, 'core')
+  assert.ok(liftedSmall.knobs.supportVerifier !== 'off')
+  assert.equal(WORKING_MEMORY_TIERS.small.toolOutputTokens, 1000)
+  assert.equal(WORKING_MEMORY_TIERS.small.supportVerifier, 'strict')
+
+  // 窗口 large + 工具不支持 -> 保持 large 窗口预算与历史轮数，但动作集收回 core 并打开支撑核验。
+  const weakLarge = resolveWorkingMemory({ workingMemoryMode: 'auto', maxContextTokens: 131072 }, { toolCalling: false })
+  assert.equal(weakLarge.tier, 'large')
+  assert.equal(weakLarge.knobs.historyRounds, 6)
+  assert.equal(weakLarge.knobs.toolOutputTokens, 4000)
+  assert.equal(weakLarge.knobs.actionSet, 'core')
+  assert.equal(weakLarge.knobs.supportVerifier, 'standard')
+  assert.notEqual(weakLarge.knobs, WORKING_MEMORY_TIERS.large)
+  assert.ok(Object.isFrozen(weakLarge.knobs))
+
+  // 窗口 xlarge + 工具不支持 -> 保持 xlarge 预算，同样收回 core + 支撑核验。
+  const weakXlarge = resolveWorkingMemory({ workingMemoryMode: 'auto', maxContextTokens: 262144 }, { toolCalling: false })
+  assert.equal(weakXlarge.tier, 'xlarge')
+  assert.equal(weakXlarge.knobs.toolOutputTokens, 8000)
+  assert.equal(weakXlarge.knobs.actionSet, 'core')
+  assert.equal(weakXlarge.knobs.supportVerifier, 'standard')
+
+  // 工具支持或未知（null）时不改档位，knobs 直接复用冻结档位表。
+  const strongLarge = resolveWorkingMemory({ workingMemoryMode: 'auto', maxContextTokens: 131072 }, { toolCalling: true })
+  assert.equal(strongLarge.tier, 'large')
+  assert.equal(strongLarge.knobs, WORKING_MEMORY_TIERS.large)
+  const unknownSmall = resolveWorkingMemory({ workingMemoryMode: 'auto', maxContextTokens: 32768 }, { toolCalling: null })
+  assert.equal(unknownSmall.tier, 'small')
+  assert.equal(unknownSmall.knobs, WORKING_MEMORY_TIERS.small)
+
+  // 显式档位忽略探测结果，不做隐式升档或降档。
+  assert.equal(resolveWorkingMemory({ workingMemoryMode: 'small' }, { toolCalling: false }).knobs, WORKING_MEMORY_TIERS.small)
+  assert.equal(resolveWorkingMemory({ workingMemoryMode: 'large' }, { toolCalling: false }).knobs, WORKING_MEMORY_TIERS.large)
+  assert.equal(resolveWorkingMemory({ workingMemoryMode: 'xlarge' }, { toolCalling: false }).knobs, WORKING_MEMORY_TIERS.xlarge)
+})
+
+await check('working-memory: probeAutoToolCalling 仅 auto 本地端点生效且并发去重、异常不抛出', async () => {
+  const { probeAutoToolCalling, clearWorkingMemoryProbeCache } = await import('../src/working-memory-probe.ts')
+  clearWorkingMemoryProbeCache()
+  try {
+    const calls = []
+    const spy = async (cfg, opts) => {
+      calls.push({ cfg, opts })
+      return { supported: false, reason: 'spy: 无原生工具调用' }
+    }
+    assert.equal(await probeAutoToolCalling({ workingMemoryMode: 'small', provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm-off' }, { probeImpl: spy }), null)
+    assert.equal(await probeAutoToolCalling({ workingMemoryMode: 'auto', provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'm-cloud' }, { probeImpl: spy }), null)
+    assert.equal(calls.length, 0, '非 auto 与云端端点都不发探测请求')
+
+    const localCfg = { workingMemoryMode: 'auto', provider: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'm-local-a', apiKey: 'k' }
+    const [r1, r2] = await Promise.all([
+      probeAutoToolCalling(localCfg, { probeImpl: spy }),
+      probeAutoToolCalling(localCfg, { probeImpl: spy }),
+    ])
+    assert.equal(calls.length, 1, '并发首次探测共享同一 Promise，只调用一次')
+    assert.deepEqual([r1.cached, r2.cached].sort(), [false, true])
+    assert.equal(r1.supported, false)
+    const r3 = await probeAutoToolCalling(localCfg, { probeImpl: spy })
+    assert.equal(r3.cached, true)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].cfg.apiKey, 'k')
+    assert.equal(calls[0].opts.timeoutMs, 5000, '默认超时 5000ms')
+
+    await probeAutoToolCalling({ ...localCfg, model: 'm-local-b' }, { probeImpl: spy })
+    assert.equal(calls.length, 2, '不同 model 是不同缓存键')
+
+    const nullOut = await probeAutoToolCalling({ ...localCfg, model: 'm-null' }, { probeImpl: async () => ({ supported: null, reason: 'HTTP 503' }) })
+    assert.equal(nullOut.supported, null)
+    const throwOut = await probeAutoToolCalling(
+      { ...localCfg, model: 'm-throw' },
+      { probeImpl: async () => { throw new Error('probe blew up') } },
+    )
+    assert.equal(throwOut.supported, null, '探测实现抛错按 unknown(null) 回退')
+    assert.ok(throwOut.reason.includes('probe blew up'))
+  } finally {
+    clearWorkingMemoryProbeCache()
+  }
+})
+
+await check('working-memory: auto 本地端点在 Agent.init 实测工具能力并联动预算、工具与账本', async () => {
+  const { clearWorkingMemoryProbeCache } = await import('../src/working-memory-probe.ts')
+  const { createTableQueryTool } = await import('../src/tabular-query.ts')
+  clearWorkingMemoryProbeCache()
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-probe-'))
+  const hits = []
+  const server = http.createServer(async (req, res) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    const rawBody = Buffer.concat(chunks).toString('utf8')
+    let body: any = {}
+    try { body = JSON.parse(rawBody) } catch { /* 非 JSON 探测体按空对象记录 */ }
+    hits.push({ url: req.url, model: body.model })
+    if (String(body.model).includes('weak')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        id: 'chatcmpl-weak', object: 'chat.completion', created: 1, model: body.model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'I will call geini_probe_ping in plain text.' }, finish_reason: 'stop' }],
+      }))
+      return
+    }
+    if (String(body.model).includes('flaky')) {
+      res.writeHead(503, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'service overloaded' } }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      id: 'chatcmpl-strong', object: 'chat.completion', created: 1, model: body.model,
+      choices: [{
+        index: 0,
+        message: { role: 'assistant', content: null, tool_calls: [{ id: 'call_ping_1', type: 'function', function: { name: 'geini_probe_ping', arguments: '{}' } }] },
+        finish_reason: 'tool_calls',
+      }],
+    }))
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const address = server.address()
+  const baseUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}/v1`
+
+  const makeAgent = async (id, { model, maxContextTokens, base = baseUrl }) => {
+    const session = new Session(dir, { id })
+    await session.ready
+    const agent = new Agent({
+      config: { provider: 'openai', baseUrl: base, apiKey: '', model, mock: true, permissionMode: 'bypassPermissions', workingMemoryMode: 'auto', maxContextTokens },
+      cwd: dir,
+      session,
+      role: 'coder',
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    return { agent, session }
+  }
+
+  try {
+    // 1) 弱工具端点 + 32k 窗口：纯窗口是 small，探测后升 standard 且支撑核验开启。
+    const weakModel = `wm-weak-${Date.now()}`
+    await writeFile(path.join(dir, 'probe-big.csv'), ['id,v', ...Array.from({ length: 60 }, (_, i) => `${i + 1},${i}`)].join('\n') + '\n', 'utf8')
+    const { agent: weakAgent, session: weakSession } = await makeAgent('wm-probe-weak-1', { model: weakModel, maxContextTokens: 32768 })
+    await weakAgent.init()
+
+    const weakRt = weakAgent.workingMemoryRuntime
+    assert.equal(weakRt.tier, 'standard')
+    assert.equal(weakRt.knobs.toolOutputTokens, 1500)
+    assert.equal(weakRt.knobs.actionSet, 'core')
+    assert.equal(weakRt.knobs.supportVerifier, 'standard')
+    assert.equal(weakAgent.ctx.workingMemoryKnobs, weakRt.knobs, 'ctx 上的旋钮引用与运行时同步')
+    assert.ok(weakAgent.system.includes(WORKING_MEMORY_PROMPT_LINES[0]))
+    assert.equal(weakAgent.system.includes(WORKING_MEMORY_SMALL_EXTRA_LINE), false, '探测后升到 standard，提示块同步去掉 small 专属行')
+
+    const weakDm = weakAgent.availableTools().find(t => t.name === 'DataMap')
+    assert.ok(weakDm.description.includes('ToolSearch'), '弱工具端点动作集收回 core，DataMap 走精简线表')
+
+    // 工具经 ctx.workingMemoryKnobs 读到探测后的 standard.queryRowLimit=25（而非 config 里 auto 默认窗口推算的 50）。
+    const tqOut = await createTableQueryTool().run({ file_path: 'probe-big.csv' }, weakAgent.ctx)
+    assert.ok(tqOut.includes('matched=60 returned=25'), `TableQuery 应使用运行时探测后的 queryRowLimit=25，实际：${tqOut.slice(0, 200)}`)
+
+    // 运行时网关预算同样换成 standard 的 1500：先 resetRound 清掉上一轮测试可能留下的计数。
+    weakRt.resetTurn()
+    const bigText = Array.from({ length: 1200 }, (_, i) => `line ${i} payload payload payload payload payload payload`).join('\n')
+    await weakRt.compressToolResult(bigText, { name: 'Grep', round: 1 })
+    const weakEvents = (await readSessionFile(weakSession.file)).filter(e => e.type === 'ledger')
+    const probeLedger1 = weakEvents.find(e => e.event === 'working_memory_probe')
+    assert.ok(probeLedger1, '探测结果必须写 working_memory_probe 账本')
+    assert.equal(probeLedger1.toolCalling, false)
+    assert.equal(probeLedger1.windowTier, 'small')
+    assert.equal(probeLedger1.tier, 'standard')
+    assert.equal(probeLedger1.supportVerifier, 'standard')
+    assert.equal(probeLedger1.actionSet, 'core')
+    assert.equal(probeLedger1.cached, false)
+    const compressEv = weakEvents.filter(e => e.event === 'gateway_compress').at(-1)
+    assert.ok(compressEv && compressEv.beforeTokens > 2500 && compressEv.afterTokens <= 1700, `网关单次预算应为 standard 1500，实际 afterTokens=${compressEv?.afterTokens}`)
+
+    // 2) 同 baseUrl+model 的第二个 Agent：命中缓存，不再请求服务器，账本标 cached=true。
+    const { agent: weakAgent2, session: weakSession2 } = await makeAgent('wm-probe-weak-2', { model: weakModel, maxContextTokens: 32768 })
+    await weakAgent2.init()
+    assert.equal(weakAgent2.workingMemoryRuntime.tier, 'standard')
+    assert.equal(hits.filter(h => h.model === weakModel).length, 1, '同一 baseUrl+model 的重复 init 命中缓存只发一次探测')
+    const weakEvents2 = (await readSessionFile(weakSession2.file)).filter(e => e.type === 'ledger')
+    assert.equal(weakEvents2.find(e => e.event === 'working_memory_probe')?.cached, true)
+
+    // 3) 强工具端点 + 128k 窗口：保持 large（historyRounds=6、支撑核验 off、完整动作集）。
+    const strongModel = `wm-strong-${Date.now()}`
+    const { agent: strongAgent, session: strongSession } = await makeAgent('wm-probe-strong-1', { model: strongModel, maxContextTokens: 131072 })
+    await strongAgent.init()
+    assert.equal(strongAgent.workingMemoryRuntime.tier, 'large')
+    assert.equal(strongAgent.workingMemoryRuntime.knobs.historyRounds, 6)
+    assert.equal(strongAgent.workingMemoryRuntime.knobs.supportVerifier, 'off')
+    assert.equal(strongAgent.workingMemoryRuntime.knobs.actionSet, 'full')
+    const strongDm = strongAgent.availableTools().find(t => t.name === 'DataMap')
+    assert.deepEqual(strongDm.input_schema, TOOL_BY_NAME.get('DataMap').input_schema)
+    const strongEvents = (await readSessionFile(strongSession.file)).filter(e => e.type === 'ledger')
+    assert.equal(strongEvents.find(e => e.event === 'working_memory_probe')?.toolCalling, true)
+
+    // 4) 本地端点 503（工具支持未知 null）：回退纯窗口选档（256k -> xlarge）。
+    const flakyModel = `wm-flaky-${Date.now()}`
+    const { agent: flakyAgent } = await makeAgent('wm-probe-flaky-1', { model: flakyModel, maxContextTokens: 262144 })
+    await flakyAgent.init()
+    assert.equal(flakyAgent.workingMemoryRuntime.tier, 'xlarge')
+    assert.equal(flakyAgent.workingMemoryRuntime.knobs.actionSet, 'full')
+    assert.equal(flakyAgent.workingMemoryRuntime.knobs.supportVerifier, 'off')
+
+    // 5) 云端官方端点：即使 auto 也不发探测（注入 probeImpl 也不调用）。
+    const { agent: cloudAgent, session: cloudSession } = await makeAgent('wm-probe-cloud-1', {
+      model: 'gpt-4o-cloud-test',
+      maxContextTokens: 32768,
+      base: 'https://api.openai.com/v1',
+    })
+    let cloudProbeCalls = 0
+    cloudAgent.workingMemoryProbeImpl = async () => { cloudProbeCalls += 1; return { supported: false, reason: 'should not run' } }
+    await cloudAgent.init()
+    assert.equal(cloudProbeCalls, 0, '云端端点不得触发工具探测')
+    assert.equal(cloudAgent.workingMemoryRuntime.tier, 'small', '云端 32k 未探测时按纯窗口 small')
+    const cloudEvents = existsSync(cloudSession.file) ? (await readSessionFile(cloudSession.file)).filter(e => e.type === 'ledger') : []
+    assert.equal(cloudEvents.some(e => e.event === 'working_memory_probe'), false)
+  } finally {
+    clearWorkingMemoryProbeCache()
+    await new Promise<void>(resolve => server.close(() => resolve()))
     await rm(dir, { recursive: true, force: true, maxRetries: 10 })
   }
 })

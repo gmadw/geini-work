@@ -20,7 +20,7 @@ import { isParallelReadTool, LEGACY_PARALLEL_READ_NAMES, PARALLEL_READ_SCHEDULE_
 import { recallHintFor, isRecallHintLine } from './recall-hints.ts'
 import { collectEnvSecretValues, lastExitCode, sanitizeToolResult } from '../core/tool-output.ts'
 import { createWorkingMemoryRuntime } from './agent/working-memory.ts'
-import { workingMemoryPromptBlock } from '../core/working-memory.ts'
+import { applyWorkingActionSet, workingMemoryPromptBlock } from '../core/working-memory.ts'
 import { createOtelExporter, resolveOtelOptions } from './otel-exporter.ts'
 import { workspaceBoundaryError } from './workspace-boundary.ts'
 import { canonicalSubDirs, workspaceRootBlocks, applyAgentSubDirs, loadWorkspaceSubDirs } from './workspace-roots.ts'
@@ -362,6 +362,8 @@ export class Agent {
   declare lessonInjection: any
   declare subagentMeta: any
   declare workingMemoryRuntime: any
+  declare workingMemoryProbeImpl: any
+  declare workingMemoryProbeTimeoutMs: any
   declare turnEvidence: any
 
   constructor({ config, cwd, output, rawOutput, ask, askChoice, session, mode, runtime, allowedTools, events, signal = null, promptOverrides = null, role = 'coder', promptRole = null, unattended = false, unattendedGrant = [], artifactsDir = null, advisorEnabled = false, advisorClientFactory = createClient, ledgerSink = null, budgetLedger = null, sandbox = null, execution = null, wakeReason = null, snapshotWorkspace = workspaceSnapshot, otelExporter = null, workspaceBoundary = null, subDirs = null, usageTracker = null }: any) {
@@ -1212,8 +1214,9 @@ export class Agent {
       this.runtime.mcp = extensions.mcp
     }
     if (this.ctx.subDirsAuto) this.ctx.subDirs = await loadWorkspaceSubDirs(this.cwd)
-    this.system = await this.buildSystem()
+    // 工作记忆 init 可能按本地工具探测调整档位与提示旋钮，必须先于 buildSystem 完成。
     await this.workingMemoryRuntime?.init()
+    this.system = await this.buildSystem()
     this.throwIfAborted()
     // 待办从会话目录恢复：压缩与 resume 都不该让"还剩什么没做"消失。
     const restored = await loadTodos(this.todosFile)
@@ -1271,7 +1274,10 @@ export class Agent {
       && (!['RepoOutline', 'FindSymbol'].includes(tool.name) || this.config.symbolTools !== false))
     // 工具段夹在 system 与消息之间：顺序必须确定，否则注册时序一变就击穿前缀缓存。
     // MCP 工具只发索引形态（名称 + 一句话 + ToolSearch 提示），完整 schema 按需取回。
-    return [...list].sort((left, right) => left.name.localeCompare(right.name)).map(tool => toolIndexForm(tool, this.config.toolProfile === 'compact'))
+    const sorted = [...list].sort((left, right) => left.name.localeCompare(right.name))
+    const actionSet = this.workingMemoryRuntime?.knobs?.actionSet
+    if (!actionSet || actionSet === 'full') return sorted.map(tool => toolIndexForm(tool, this.config.toolProfile === 'compact'))
+    return applyWorkingActionSet(sorted, { actionSet, compactBuiltins: this.config.toolProfile === 'compact' })
   }
 
   async setAdvisor({ enabled = this.advisorEnabled, model }: any = {}) {

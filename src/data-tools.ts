@@ -1,17 +1,18 @@
-// F005 数据工具集（DataMap / TableQuery 在 Phase 3 并入 DATA_TOOLS；Phase 1 先落地 OutputFetch）。
+// F005 数据工具集：DataMap（数据地图）+ TableQuery（流式表格查询/聚合）+ OutputFetch（压缩结果分页）。
 
 import { resolveWorkingMemory, WORKING_MEMORY_TIERS } from '../core/working-memory.ts'
+import { createDataMapTool } from './data-map.ts'
 import { createRetrievalGateway } from './retrieval-gateway.ts'
+import { createTableQueryTool } from './tabular-query.ts'
 
 function gatewayForContext(ctx) {
   const artifactsDir = ctx?.artifactsDir ?? null
-  const resolved = resolveWorkingMemory(ctx?.config)
-  const knobs = resolved.knobs ?? WORKING_MEMORY_TIERS.standard
+  const knobs = ctx?.workingMemoryKnobs ?? resolveWorkingMemory(ctx?.config).knobs ?? WORKING_MEMORY_TIERS.standard
   if (!ctx) {
     return createRetrievalGateway({ artifactsDir, knobs })
   }
   if (!ctx.retrievalGateways) ctx.retrievalGateways = new Map()
-  const key = `${artifactsDir ?? ''}|${knobs.toolOutputTokens}`
+  const key = `${artifactsDir ?? ''}|${knobs.toolOutputTokens}|${knobs.roundEvidenceTokens}`
   let gateway = ctx.retrievalGateways.get(key)
   if (!gateway) {
     gateway = createRetrievalGateway({ artifactsDir, knobs, logLedger: ctx.logLedger ?? null })
@@ -54,4 +55,4 @@ export function createOutputFetchTool() {
   }
 }
 
-export const DATA_TOOLS = [createOutputFetchTool()]
+export const DATA_TOOLS = [createDataMapTool(), createTableQueryTool(), createOutputFetchTool()]

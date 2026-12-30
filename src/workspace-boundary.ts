@@ -10,6 +10,7 @@ const FILE_WRITE_TOOLS = new Set(['Write', 'Edit', 'DbExecute'])
 const DIR_READ_TOOLS = new Set(['Glob', 'Grep', 'ProjectProfile'])
 const READ_PATH_TOOLS = new Set([
   'Read', 'ViewMedia', ...DIR_READ_TOOLS, 'DbQuery', 'DbSchema', 'DbFind', 'Digest', 'RepoOutline', 'FindSymbol',
+  'TableQuery', 'DataMap',
 ])
 
 function nonEmpty(value) {
@@ -25,9 +26,13 @@ async function resolveToolPath(name, input, base, subDirs) {
       const raw = nonEmpty(input?.file_path)
       return raw ? resolveWorkspaceWritePath(base, raw) : null
     }
-    if (name === 'Edit' || name === 'Read' || name === 'ViewMedia') {
+    if (name === 'Edit' || name === 'Read' || name === 'ViewMedia' || name === 'TableQuery') {
       const raw = nonEmpty(input?.file_path)
       return raw ? await resolveWorkspaceReadPath(base, subDirs, raw) : null
+    }
+    if (name === 'DataMap') {
+      if (nonEmpty(input?.file)) return null
+      return await resolveWorkspaceReadPath(base, subDirs, nonEmpty(input?.path) ?? '.')
     }
     if (DIR_READ_TOOLS.has(name) || name === 'RepoOutline' || name === 'FindSymbol') {
       return await resolveWorkspaceReadPath(base, subDirs, input?.path ?? '.')
