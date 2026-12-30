@@ -3,12 +3,12 @@
 // 不碰文件、时钟或进程：RunBoard 与持久化层负责持有时间戳并调用这里的不变量。
 import { normalizeHandoff, specExtras, taskViewExtras } from './handoff.ts'
 
-export const RUN_STATUSES = Object.freeze(['queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'])
+export const RUN_STATUSES = Object.freeze(['queued', 'running', 'gate_pending', 'completed', 'failed', 'cancelled', 'interrupted'])
 
-export const TASK_STATUSES = Object.freeze(['queued', 'running', 'completed', 'failed', 'cancelled', 'skipped', 'interrupted'])
+export const TASK_STATUSES = Object.freeze(['queued', 'running', 'gate_pending', 'completed', 'failed', 'cancelled', 'skipped', 'interrupted'])
 
-const ACTIVE_RUNS = new Set(['queued', 'running'])
-const ACTIVE_TASKS = new Set(['queued', 'running'])
+const ACTIVE_RUNS = new Set(['queued', 'running', 'gate_pending'])
+const ACTIVE_TASKS = new Set(['queued', 'running', 'gate_pending'])
 export const INTERRUPTED_MESSAGE = '进程退出或宿主关闭导致运行中断，未自动重放；确认现场后可用「重试」或「续做」重新发起'
 
 export function isRunActive(status) {
@@ -34,7 +34,7 @@ function oneOf(value, allowed, fallback) {
 }
 
 export function runCounts(tasks = []) {
-  const counts = { total: tasks.length, queued: 0, running: 0, completed: 0, failed: 0, cancelled: 0, skipped: 0, interrupted: 0, active: 0, ok: 0 }
+  const counts = { total: tasks.length, queued: 0, running: 0, gate_pending: 0, completed: 0, failed: 0, cancelled: 0, skipped: 0, interrupted: 0, active: 0, ok: 0 }
   for (const task of tasks) {
     const status = oneOf(task?.status, TASK_STATUSES, 'queued')
     counts[status] += 1
@@ -68,10 +68,57 @@ function normalizeSpec(raw: any = {}) {
   }
 }
 
+function normalizeApprovalTicket(raw: any = {}) {
+  if (!raw || typeof raw !== 'object' || !raw.stageId) return null
+  return {
+    id: text(raw.id),
+    stageId: text(raw.stageId),
+    kind: 'approve',
+    status: oneOf(raw.status, ['pending', 'approved', 'rejected', 'expired', 'superseded'], 'pending'),
+    createdAt: Number(raw.createdAt) || 0,
+    decidedAt: Number(raw.decidedAt) || 0,
+    question: text(raw.question, 600),
+    source: text(raw.source, 80),
+  }
+}
+
+function normalizeSopWhen(raw: any) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const on = oneOf(String(raw.on ?? 'success').toLowerCase(), ['success', 'failure', 'always'], 'success')
+  const stages = {}
+  if (raw.stages && typeof raw.stages === 'object' && !Array.isArray(raw.stages)) {
+    for (const [id, cond] of Object.entries(raw.stages as Record<string, any>)) {
+      if (!cond || typeof cond !== 'object') continue
+      const entry: any = {}
+      if (typeof cond.status === 'string' && cond.status) entry.status = cond.status
+      if (typeof cond.gate === 'string' && cond.gate) entry.gate = cond.gate
+      if (Object.keys(entry).length) stages[id] = entry
+    }
+  }
+  return { on, ...(Object.keys(stages).length ? { stages } : {}) }
+}
+
+function normalizeSopMeta(raw: any) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const approvals = (Array.isArray(raw.approvals) ? raw.approvals : []).map(normalizeApprovalTicket).filter(Boolean)
+  return {
+    name: text(raw.name),
+    version: Math.max(0, Number(raw.version) || 0),
+    templateHash: text(raw.templateHash),
+    input: text(raw.input, 4000),
+    inputHash: text(raw.inputHash),
+    source: text(raw.source, 500),
+    recordPath: text(raw.recordPath, 600),
+    approvals,
+  }
+}
+
 export function normalizeStoredTask(raw: any = {}) {
   if (!raw || typeof raw !== 'object' || !raw.id) return null
   const status = oneOf(raw.status, TASK_STATUSES, 'queued')
   const spec = normalizeSpec(raw.spec ?? raw)
+  const gateSource = raw.gate ?? raw.spec?.gate
+  const whenSource = raw.when ?? raw.spec?.when
   return {
     id: String(raw.id),
     spec,
@@ -101,6 +148,16 @@ export function normalizeStoredTask(raw: any = {}) {
     artifact: text(raw.artifact),
     resumed: raw.resumed === true,
     handoff: normalizeHandoff(raw.handoff),
+    // SOP 阶段字段：闸门、when 条件、输入/结果哈希、审批票据与阶段备注（普通 Route 任务为空值）。
+    gate: gateSource === 'verify' || gateSource === 'approve' ? gateSource : null,
+    gateResult: raw.gateResult === undefined || raw.gateResult === null ? null : text(raw.gateResult, 40),
+    when: normalizeSopWhen(whenSource),
+    inputHash: text(raw.inputHash),
+    resultHash: text(raw.resultHash),
+    note: text(raw.note, 500),
+    reused: raw.reused === true,
+    whenSkipped: raw.whenSkipped === true,
+    approvalTicket: normalizeApprovalTicket(raw.approvalTicket),
   }
 }
 
@@ -109,12 +166,13 @@ export function normalizeStoredRun(raw: any = {}) {
   const tasks = (Array.isArray(raw.tasks) ? raw.tasks : []).map(normalizeStoredTask).filter(Boolean)
   if (!tasks.length) return null
   const status = oneOf(raw.status, RUN_STATUSES, 'interrupted')
+  const sop = normalizeSopMeta(raw.sop)
   return {
     id: String(raw.id),
     sessionId: text(raw.sessionId),
     title: text(raw.title || tasks[0].spec.goal.slice(0, 60), 120),
     background: raw.background !== false,
-    action: ['route', 'retry', 'continue'].includes(raw.action) ? raw.action : 'route',
+    action: ['route', 'retry', 'continue', 'sop'].includes(raw.action) ? raw.action : 'route',
     sourceRunId: text(raw.sourceRunId),
     status,
     createdAt: Number(raw.createdAt) || 0,
@@ -124,6 +182,7 @@ export function normalizeStoredRun(raw: any = {}) {
     durationMs: Math.max(0, Number(raw.durationMs) || 0),
     summary: text(raw.summary, 400),
     error: text(raw.error, 1000),
+    ...(sop ? { sop } : {}),
     tasks,
   }
 }
@@ -140,6 +199,9 @@ export function interruptStaleRuns(runs = [], now = Date.now()) {
   const interruptedIds = []
   for (const run of runs) {
     if (!isRunActive(run.status)) continue
+    // gate_pending 是持久审批票据：重启后票据仍 pending，不按"运行中断"收尾——
+    // 进程恢复时不重跑前面阶段，等用户用 resume 重发审批请求或显式拒绝。
+    if (run.status === 'gate_pending') continue
     run.status = 'interrupted'
     run.error = INTERRUPTED_MESSAGE
     run.summary = '运行中断，未自动重放'
@@ -198,6 +260,9 @@ export function taskView(task, run) {
     openTodos: [...(task.openTodos ?? [])],
     artifact: task.artifact || '',
     resumed: task.resumed === true,
+    ...(task.gate ? { gate: task.gate, gateResult: task.gateResult ?? null } : {}),
+    ...(task.note ? { note: task.note } : {}),
+    ...(task.reused === true ? { reused: true } : {}),
     ...taskViewExtras(task),
   }
 }
@@ -217,6 +282,24 @@ export function runView(run) {
     durationMs: run.durationMs,
     summary: run.summary || '',
     error: run.error || '',
+    ...(run.sop
+      ? {
+          sop: {
+            name: run.sop.name,
+            version: run.sop.version,
+            templateHash: run.sop.templateHash,
+            inputHash: run.sop.inputHash,
+            recordPath: run.sop.recordPath,
+            approvals: (run.sop.approvals ?? []).map(item => ({
+              stageId: item.stageId,
+              status: item.status,
+              createdAt: item.createdAt,
+              decidedAt: item.decidedAt,
+              source: item.source || '',
+            })),
+          },
+        }
+      : {}),
     counts: runCounts(run.tasks),
     tasks: run.tasks.map(task => taskView(task, run)),
   }
@@ -303,6 +386,7 @@ function statusLabel(task) {
   return {
     queued: '排队中',
     running: '运行中',
+    gate_pending: '等待闸门',
     completed: '已完成',
     failed: '失败',
     cancelled: '已取消',

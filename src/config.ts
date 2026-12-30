@@ -154,6 +154,8 @@ export const DEFAULTS = { ...ACI_DEFAULTS,
   advisorTimeoutMs: 120_000,
   // 语音：ASR（/mic 录音转写）与 TTS（朗读），字段与校验见 core/voice.ts。
   voice: { ...VOICE_DEFAULTS },
+  // SOP 执行引擎：board = 编译到统一 RunBoard/Run 持久运行（默认）；legacy = 旧的独立线性执行器（过渡回滚用）。
+  sop: { engine: 'board' },
 }
 
 function envBool(raw, fallback) {
@@ -351,6 +353,14 @@ function validate(config) {
   config.advisorModel = config.advisorModel.trim()
   config.advisorModelKey = normalizeAdvisorIdentity(config.advisorModelKey)
   config.voice = mergeVoiceConfig(config.voice)
+  {
+    const sopRaw = config.sop && typeof config.sop === 'object' && !Array.isArray(config.sop) ? config.sop : {}
+    const engine = String(sopRaw.engine ?? 'board').trim().toLowerCase() || 'board'
+    if (!['board', 'legacy'].includes(engine)) {
+      throw new Error(`sop.engine 必须是 board 或 legacy（当前 "${sopRaw.engine}"）`)
+    }
+    config.sop = { ...sopRaw, engine }
+  }
   validatePricing(config.pricing); validateAciConfig(config)
   return config
 }

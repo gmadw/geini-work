@@ -7,6 +7,7 @@ import { estimateTokens, messageTokens, messagesTokens, toolResultTokens } from 
 import { usableBudget } from '../../core/budget.ts'
 import { preview } from '../../core/ledger.ts'
 import { redactOutputSecrets } from '../../core/policy.ts'
+import { policyBuffersOutput } from '../policy.ts'
 import { isTransientStreamError } from '../../core/stream-errors.ts'
 import { prepareComputePolicy } from '../../core/compute-policy.ts'
 import { normalizeResponseTextToolCalls } from '../../core/text-tool-fallback.ts'
@@ -103,6 +104,13 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
   let response
   let contextRetryUsed = false
   let transientAttempts = 0
+  // output 侧存在 block 规则时不能先上屏再拦截：增量帧发出后撤不回，命中词已经泄漏给用户。
+  // 此时整个回答先缓冲，等 send() 里 applyOutputPolicy 处理完再一次性打印；没有 block 规则时保持流式。
+  const bufferOutput = policyBuffersOutput(agent.cwd)
+  if (bufferOutput && !agent.outputBufferNotified) {
+    agent.outputBufferNotified = true
+    agent.print('\n\x1b[2m[policy] output 有 block 规则：回答改为完整过护栏后一次性输出（缓冲模式）\x1b[0m')
+  }
   // 凭据与 URL token 可能跨多个 SSE delta：在原始未发射文本上保留尾部缓冲，只发射与全文脱敏结果
   // 前缀一致的部分，且切点不越过未完成凭据起点，避免半截密钥先上屏、剩余半截再拼成完整密钥。
   let streamRawTail = ''
@@ -145,6 +153,8 @@ export async function runModelRequest(agent, { tools, rounds, roundWindow, windo
         tools,
         onDelta: delta => {
           if (agent.signal.aborted) return
+          // 缓冲模式下不发射任何增量帧，也不把 streamed 置真：最终文本由 send() 过护栏后一次性输出。
+          if (bufferOutput) return
           if (delta.type === 'text' && delta.text) {
             if (!streamed) agent.rawOutput('\n')
             streamed = true

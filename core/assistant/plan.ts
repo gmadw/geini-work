@@ -50,6 +50,9 @@ export function normalizeTask(raw, index, { defaultProject = '', defaultAgent = 
       ? Math.floor(Number(raw.timeout_ms ?? raw.timeoutMs))
       : 0,
     bestOf: Number(raw.best_of ?? raw.bestOf ?? 0),
+    // SOP 阶段扩展字段：普通 Route 任务不用；gate 决定阶段完成后的验证/审批闸门，when 是确定性条件分流。
+    gate: raw.gate === 'verify' || raw.gate === 'approve' ? raw.gate : null,
+    when: raw.when && typeof raw.when === 'object' && !Array.isArray(raw.when) ? raw.when : null,
     ...specExtras(raw),
   }
 }

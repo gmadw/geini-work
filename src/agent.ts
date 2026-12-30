@@ -90,7 +90,7 @@ import { announceSandbox, resolveSandbox } from './sandbox.ts'
 import { bashPreflight, resolveExecution } from './execution.ts'
 import { createTurnGates, consumeSupervisionDirectives } from './agent/turn-gates.ts'
 import { createBoundedStream, runModelRequest } from './agent/request-runner.ts'
-import { applyOutputPolicy, applyToolPolicy } from './policy.ts'
+import { applyOutputPolicy, applyToolPolicy, evaluatePreToolPolicy } from './policy.ts'
 import { capSubagentMode } from './agent/mode-control.ts'
 
 // maxRounds 是一个工作窗口的工具往返预算；有真实进展的窗口才允许自动接续。
@@ -3316,6 +3316,36 @@ export class Agent {
         return result
       }
 
+      // pre_tool 策略阶段：接在 tool-pipeline 最前、authorize 问人之前做确定性 allow/ask/deny。
+      // 与内置安全守卫同级优先：不受 permissionMode 影响，bypassPermissions 也照样拦。
+      const prePolicy = evaluatePreToolPolicy(this.cwd, {
+        toolName: name,
+        input: input ?? {},
+        workspace: this.ctx.cwd,
+        secrets: this.toolSecretValues,
+      })
+      if (prePolicy.hits.length) {
+        await this.logLedger('policy_verdict', {
+          round: this.round,
+          id,
+          tool: name,
+          stage: 'pre_tool',
+          action: prePolicy.action,
+          hits: prePolicy.hits,
+        })
+      }
+      if (prePolicy.action === 'deny') {
+        blockedBy = 'pre_tool_policy'
+        const first = prePolicy.hits.find(hit => hit.action === 'deny')
+        result = {
+          type: 'tool_result',
+          tool_use_id: id,
+          content: `Blocked by policy (pre_tool rule ${first?.id ?? 'unknown'}): ${first?.reason ?? '策略拒绝该工具调用'}`,
+          is_error: true,
+        }
+        return result
+      }
+
       // 内置安全守卫先于外部钩子，且不受权限模式影响：危险命令没有"放行开关"。
       // deny 是终态——这里直接结束调用；下面 authorize 仍然收到同一条守卫结论，
       // 即使将来有人把这段提前返回挪走，"deny 不被高权限模式覆盖"也不会失效。
@@ -3368,9 +3398,15 @@ export class Agent {
       const networkAskActive = this.sandbox?.mode !== 'off' && this.sandbox?.network === 'ask'
         && (this.sandbox?.available === true || (dockerActive && resolveContainerNetwork(this.execution, this.sandbox) === 'ask'))
       const networkWanted = networkAskActive && name === 'Bash' ? matchNetworkCommand(input?.command) : null
-      // pre-execute 的最终决定：守卫、钩子、网络需求取最严。deny 已在上面先行返回，
+      // pre-execute 的最终决定：策略、守卫、钩子、网络需求取最严。deny 已在上面先行返回，
       // 这里通常只剩 ask；用同一个函数表达优先级，避免又写一遍 || 的隐含顺序。
-      const preDecision = mergePreDecisions({ guard, hook: pre, network: networkWanted })
+      const policyAsk = prePolicy.action === 'ask' ? prePolicy.hits.find(hit => hit.action === 'ask') : null
+      const preDecision = mergePreDecisions({
+        policy: policyAsk ? { ask: true, askReason: `护栏策略 pre_tool 规则 ${policyAsk.id}：${policyAsk.reason}` } : null,
+        guard,
+        hook: pre,
+        network: networkWanted,
+      })
       const needsAsk = preDecision.action === 'ask'
       const askReason = preDecision.reason
       let hookApproved = false
@@ -3384,13 +3420,15 @@ export class Agent {
         const normalized = String(answer ?? '').trim().toLowerCase()
         if (!['y', 'yes', 'a', 'always'].includes(normalized)) {
           // 归属要分清：网络放行被拒不是钩子拦的，事后要能从 blockedBy 看出是哪一类。
-          blockedBy = preDecision.source === 'network' ? 'network' : 'hook_ask'
+          blockedBy = preDecision.source === 'network' ? 'network' : preDecision.source === 'policy' ? 'pre_tool_policy' : 'hook_ask'
           result = {
             type: 'tool_result',
             tool_use_id: id,
             content: preDecision.source === 'network'
               ? `Permission denied: ${askReason}`
-              : `Permission denied by hook: ${askReason}`,
+              : preDecision.source === 'policy'
+                ? `Permission denied by policy: ${askReason}`
+                : `Permission denied by hook: ${askReason}`,
             is_error: true,
           }
           return result

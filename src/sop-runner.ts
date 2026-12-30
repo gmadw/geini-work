@@ -1,35 +1,17 @@
-// SOP 执行器：把模板阶段展开成 Route 任务，逐阶段串行派发，阶段完成后按 gate 把闸。
-// 复用现有派发引擎（prepareDispatch / runDispatch）与交接（handoff）、Verify 工具；
-// 运行记录写到 <cwd>/.geini/sops/runs/<runId>.json 并在账本留 sop_start / sop_stage / sop_end。
+// SOP 执行器入口：默认走统一 RunBoard 持久运行（src/sop-board.ts）；
+// config.sop.engine='legacy' 时回退旧的独立线性执行器（过渡回滚开关，只影响新启动的 SOP）。
+// 旧执行器：逐阶段串行派发，阶段完成后按 gate 把闸；运行记录写 <cwd>/.geini/sops/runs/<runId>.json。
 
 import { expandSopTasks, isGateApproved, renderSopRunReport, sopRunStatus } from '../core/assistant/sop.ts'
 import { prepareDispatch, runDispatch } from './assistant-dispatch.ts'
-import { createVerifyTool } from './verify.ts'
 import { loadSop, writeSopRun } from './sop-store.ts'
+import { verifyStage } from './sop-gates.ts'
+import { resumeSopOnBoard, runSopOnBoard } from './sop-board.ts'
+import { boardForAgent } from './assistant-run-hub.ts'
 
 function safeSlug(value) {
   const slug = String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24)
   return slug || 'sop'
-}
-
-function overallOf(report) {
-  return String(report ?? '').match(/^Verify：(\w+)/m)?.[1] ?? 'unknown'
-}
-
-// verify 闸门fail-closed：只有总体结论明确是 pass 才放行；后端不可用、验证者越权污染都算未通过。
-async function verifyStage(ctx, stage, projectPath) {
-  const cwd = projectPath || ctx?.cwd
-  if (!cwd) return { overall: 'unknown', note: 'verify 闸门没有可验证的工作区目录' }
-  try {
-    const report = await createVerifyTool().run(
-      { checks: [{ id: stage.id, claim: stage.acceptance, how: stage.goal, files: stage.files }], backend: 'auto' },
-      { ...ctx, cwd },
-    )
-    const overall = overallOf(report)
-    return { overall, note: overall === 'pass' ? '' : `verify 闸门结论 ${overall}`, report: String(report ?? '').slice(0, 2000) }
-  } catch (error) {
-    return { overall: 'unknown', note: `verify 闸门无法执行：${error.message}` }
-  }
 }
 
 async function approveStage(state, sop, stage) {
@@ -44,6 +26,20 @@ async function approveStage(state, sop, stage) {
 }
 
 export async function runSop(state, { name, input = '', title = '' }: any = {}, { ctx = null }: any = {}) {
+  const engine = String(state.agent?.config?.sop?.engine ?? 'board').trim().toLowerCase()
+  if (engine === 'legacy') return runSopLegacy(state, { name, input, title }, { ctx })
+  return runSopOnBoard(state, { name, input, title }, { ctx, board: state.runs ?? boardForAgent(state.agent) })
+}
+
+export async function resumeSop(state, { runId, continue: continueInterrupted = false, fromStage = '', input = undefined, title = '' }: any = {}, { ctx = null }: any = {}) {
+  return resumeSopOnBoard(
+    state,
+    { runId, continue: continueInterrupted, fromStage, input, title },
+    { ctx, board: state.runs ?? boardForAgent(state.agent) },
+  )
+}
+
+export async function runSopLegacy(state, { name, input = '', title = '' }: any = {}, { ctx = null }: any = {}) {
   const loaded = await loadSop(state.agent.cwd, name)
   const { sop, path: sourcePath } = loaded
   const tasks = expandSopTasks(sop, { input })

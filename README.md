@@ -398,7 +398,16 @@ Windows 启动时会检测 Git Bash 的真实路径，并写入智能体的环�
 
 ```json
 {
-  "execution": { "backend": "docker", "network": "host", "docker": { "image": "node:22-alpine" } }
+  "execution": {
+    "backend": "docker",
+    "network": "host",
+    "docker": {
+      "image": "node:22-alpine",
+      "securityProfile": "strict",
+      "user": "65534:65534",
+      "limits": { "cpus": 1.5, "memory": "512m", "pids": 128 }
+    }
+  }
 }
 ```
 
@@ -412,11 +421,13 @@ Windows 启动时会检测 Git Bash 的真实路径，并写入智能体的环�
 | --- | --- |
 | `local`（默认） | 在本机按原规则选择 Git Bash / cmd / `/bin/sh` |
 | `docker` | `docker run --rm -i -v <cwd>:/workspace -w /workspace <image> /bin/sh -c <command>`；网络档位取 `execution.network`（未设置时继承 `sandbox.network`，再兜底 `host`），`none` 与未放行的 `ask` 都加 `--network none` |
-| `ssh` | `ssh -T [-p port] <target> "<command>"`；配置 `workdir` 时先 `cd`（已做 shell 单引号转义） |
+| `ssh` | `ssh -T [-p port] <target> "<command>"`；配置 `workdir` 时先 `cd`（已做 shell 单引号转义）；运行中命令用 `setsid` 放进独立进程组并写 pgid 文件，外层套远端 `timeout -k 5 <秒>` 兜底 |
 
-- **fail-closed**：启动时探测 `docker --version` / `ssh -V`；后端已配置但本机不可用时，`Bash` 直接拒绝（`[execution] 已拒绝 Bash，命令没有执行`），绝不悄悄退回本机执行。账本 `tool_result` 记 `blockedBy: "execution"`，`sandbox_verdict` 同条带上 `execution` 摘要，`GET /api/state` 新增 `execution` 字段（`backend` / `available` / `reason`，docker 带 `image`、ssh 带 `target`）。
+- **Docker 安全档位（`docker.securityProfile`）**：默认 `standard`（保持旧参数不变）；`strict` 额外加固容器：`--init`、`--name geini-<runId>`、管理标签（`geini.run=<runId>`、`geini.managed=true`）、只读根文件系统 `--read-only`、`--tmpfs /tmp:rw,noexec,nosuid,size=64m`、`--cap-drop ALL`、`--security-opt no-new-privileges`、默认非 root `--user 65534:65534`（可用 `docker.user` 覆盖）、显式 `-v <cwd>:/workspace -w /workspace`；`docker.limits` 可设 `cpus`（正数）、`memory`（如 `512m`）、`pids`（正整数），配置非法值在归一化阶段直接报错 fail-closed。`strict` 下**默认断网**：只有显式 `execution.network: "host"` 才换成 `--network host`，其余（未设置 / `none` / `ask` / 继承 `sandbox.network: "host"`）一律 `--network none`，避免继承出网档位意外放开容器网络。
+- **超时清理**：`Bash` 超时被中止时，docker 后端会异步执行 `docker rm -f <容器名>`，ssh 后端会按远端 pgid 文件 `kill -TERM -<pgid>` 并清理 `/tmp/geini-<runId>.pgid`；收尾输出与返回值带清理结论（Docker `容器 … 清理已确认/未确认`，SSH `remote_cleanup: confirmed/unverified`），账本分别记 `docker_cleanup` / `remote_cleanup`。清理结果未确认前工具调用会等它收敛，不把失败伪装成干净退出。docker / ssh 后端不允许 `allowBackground`（后台裸进程会绕过清理与沙箱收尾）。
+- **fail-closed**：启动时探测 `docker --version` / `ssh -V`；后端已配置但本机不可用时，`Bash` 直接拒绝（`[execution] 已拒绝 Bash，命令没有执行`），绝不悄悄退回本机执行。账本 `tool_result` 记 `blockedBy: "execution"`，`sandbox_verdict` 同条带上 `execution` 摘要，`GET /api/state` 新增 `execution` 字段（`backend` / `available` / `reason`，docker 带 `image`，strict 摘要带 `securityProfile`，ssh 带 `target`）。
 - **与沙箱的关系**：`sandbox` 只包 `local` 路径；`docker` / `ssh` 不叠本地 bwrap/seatbelt。**Docker 本身就是隔离后端**：本地沙箱不可用（如 Windows）但 Docker 客户端可用时，`effectiveSandboxStatus` 会把有效沙箱状态合成 `available: true, backend: 'docker'`（同时保留 `localBackend` / `localReason` 与合成后的 `network`），`sandbox.mode=require` 与 Docker 隔离不再互斥拒绝；Web `/api/state`、启动提示、`bashPreflight` 与账本 `sandbox_verdict` 读取同一合成结果。只有本地沙箱与 Docker **都不可用**时 `require` 才 fail-closed 拒绝（`reason` 同时列出两边原因）。`ssh` 只切换远端 shell、不提供沙箱隔离，不享受 Docker 的合成放行。Docker 网络档位为 `ask`（显式配置或继承 `sandbox.network: "ask"`）且 `sandbox.mode !== 'off'` 时，默认容器断网；命中联网特征的 Bash 命令经权限门放行后，只对**这一次**工具调用把容器网络切为 `host`（下一条命令恢复断网，被拒绝则命令不执行且账本记 `blockedBy: "network"`）。
-- **边界**：ssh 依赖本机 `ssh` 客户端与已配置好的免密登录/agent；命令超时会结束本地 `ssh` 进程，但不保证远端进程立刻退出；docker 模式会把当前工作目录直接挂载进容器（容器内以 `--rm` 一次性运行）。子代理继承父会话的执行后端配置。
+- **边界**：ssh 依赖本机 `ssh` 客户端与已配置好的免密登录/agent；超时会先中止本地 `ssh` 进程，再按远端 pgid 文件尝试结束远端的进程组并回传 `confirmed` / `unverified`（远端主机失联时只能如实标注 unverified）；docker 模式会把当前工作目录直接挂载进容器（`standard` 以 `--rm` 一次性运行，`strict` 带固定名字与管理标签并在超时/退出时 `docker rm -f` 兜底）。子代理继承父会话的执行后端配置。
 
 ## Agent 执行机制
 
@@ -555,26 +566,32 @@ geini assistant --supervise       # --assistant-supervise 同效：开启 Route 
 
 ### SOP 流程模板（`.geini/sops`）
 
-把固定流程沉淀成声明式模板，由 Router 用 `Sop` 工具执行：`.geini/sops/<name>.json`（或 `<name>/sop.json`，用户级 `~/.geini/sops` 兜底，项目级同名覆盖）。阶段按声明顺序线性串行，逐段走与 `Route` 相同的派发引擎，后一阶段拿得到上一阶段的结果与交接：
+把固定流程沉淀成声明式模板，由 Router 用 `Sop` 工具执行：`.geini/sops/<name>.json`（或 `<name>/sop.json`，用户级 `~/.geini/sops` 兜底，项目级同名覆盖）。默认把 SOP 编译成统一 RunBoard 上的持久 Run（`action: "sop"`）：阶段状态迁移写入 `<cwd>/.geini/assistant/runs/<runId>.json` 并出现在 `/api/assistant/runs` 看板与 `Supervise` 可监督范围里，逐段走与 `Route` 相同的派发引擎，后一阶段拿得到上游阶段的结果、产物引用与交接：
 
 ```json
 {
+  "version": 2,
   "name": "release-check",
   "description": "发布前检查",
   "stages": [
     { "id": "scout", "goal": "只读梳理本次改动与风险", "acceptance": "列出改动文件、风险点与需要跑的验证命令", "read_only": true },
     { "id": "impl", "goal": "按侦察结论修复问题", "acceptance": "npm test 通过且改动覆盖风险点", "gate": "verify" },
+    { "id": "docs", "goal": "补文档", "acceptance": "README 更新", "depends_on": ["scout"], "worktree": true },
     { "id": "ship", "goal": "整理发布说明", "acceptance": "给出面向用户的变更说明", "gate": "approve" }
   ]
 }
 ```
 
-- 阶段字段：`id`、`goal`、`acceptance`（必填，Route 同款硬约束）、可选 `agent` / `project` / `model` / `context` / `constraints` / `files` / `notes` / `worktree` / `read_only` / `timeout_ms` / `retries` 等；不能写 `depends_on`（顺序就是依赖）。
+- 阶段字段：`id`、`goal`、`acceptance`（必填，Route 同款硬约束）、可选 `agent` / `project` / `model` / `context` / `constraints` / `files` / `notes` / `worktree` / `read_only` / `parallel` / `timeout_ms` / `retries` / `gate` / `depends_on` / `when`。
+- **DAG 与并行**：`depends_on` 显式声明依赖（必须是模板里存在的阶段，不能自依赖或成环）；省略时保持 v1 的串行糖（依赖声明在前的阶段），显式 `[]` 表示根阶段。互不依赖、可能并发的两个阶段双方都必须声明 `worktree: true`、`read_only: true` 或 `parallel: true` 之一，否则模板校验直接拒绝，防止两个写阶段悄悄踩同一个工作区；并发上限沿用看板 `maxParallel`。`version: 2` 才启用新字段（旧 `version: 1` 仍可用）。
+- **条件分流（`when`）**：只接受确定性枚举条件 `{ "on": "success" | "failure" | "always", "stages": { "<id>": { "status"?: "...", "gate"?: "pass" | "fail" | "approved" | "rejected" | "none" } } }`（不能引用自己、未知键/枚举值校验报错）。条件不满足的阶段标 `skipped` 并写 `sop_stage` 与原因，不进入 `spawnWorker`；因 `when` 跳过的分支不算阻塞，整次运行仍可按完成收尾。上游失败时依赖它的阶段默认（`on: "success"`）被跳过而不是继续硬跑。
 - `gate: "verify"`：阶段完成后用现有 `Verify` 工具核对 `acceptance`（fail-closed：只有总体结论 `pass` 才放行，后端不可用、证据不实或工作区被验证者改动都算未通过）。
-- `gate: "approve"`：阶段完成后向操作者确认（`y` 批准 / `n` 停止）；无人可问（`-p`、cron、Web 助理）或拒绝即停，剩余阶段标记 `skipped`，不会自动重放。
-- Router 工具：`Sop action="list" | "show" | "run"`（`run` 可带 `input` 并入每个阶段 context、`title`）。Perceive 与状态块会列出可用模板名。
-- 每次运行写运行记录 `<cwd>/.geini/sops/runs/<runId>.json`（每阶段状态、闸门结论、verify 摘录、交接），账本记 `sop_start` / `sop_stage` / `sop_end`。
-- 边界：SOP 只在当前回合同步执行，不支持 `run_in_background`；单阶段失败或闸门未过会停在该阶段，剩余阶段不会继续。`gate: approve` 依赖宿主的提问通道，非交互宿主按拒绝处理。
+- `gate: "approve"`：阶段完成后落**持久审批票据**（`run.sop.approvals`，`pending → approved / rejected / expired`），阶段与 Run 进入 `gate_pending` 等待操作者确认（`y` 批准 / `n` 停止）。宿主关闭时保留 `gate_pending` 与 pending 票据（不标 `interrupted`）；重启后 `Sop action="resume"` 只重发审批、不重跑已完成阶段。无人值守宿主（`-p`、cron、非回环 Web 等 `unattended` 上下文）或无提问通道按拒绝处理；回环 Web 与 TUI 属于有人值守宿主，会正常弹确认。
+- **续做（`resume`）**：`Sop action="resume" run_id="…"`（可选 `continue: true` / `from_stage` / `input` / `title`）。已完成阶段仅在其 `inputHash` 仍匹配（运行输入 + 阶段 spec + 直接上游结果哈希/闸门结果）且产物引用可读时复用，不重新调用 Worker；中断阶段（`interrupted`，进程崩溃/宿主关闭留下）**绝不自动重放**，必须显式 `continue: true`；`from_stage` 重跑目标阶段并作废其全部下游 handoff；`gate_pending` 阶段只重发审批。
+- Router 工具：`Sop action="list" | "show" | "run" | "resume"`（`run` 可带 `input` 并入每个阶段 context、`title`）。Perceive 与状态块会列出可用模板名。
+- 每次运行写兼容运行记录 `<cwd>/.geini/sops/runs/<runId>.json`（每阶段状态、闸门结论、verify 摘录、交接、`inputHash` / `resultHash`、`reused`），账本记 `sop_start` / `sop_stage` / `sop_approval` / `sop_resume` / `sop_end`（都带看板 Run id）；同时统一 Run 记录落 `<cwd>/.geini/assistant/runs/<runId>.json`。
+- **引擎开关**：`sop.engine` 配置为 `board`（默认）或 `legacy`；`legacy` 保留旧同步执行器与原记录格式，用于回退排查。
+- 边界：SOP 仍在当前回合同步执行，不支持 `run_in_background`；阶段失败会阻断依赖它的下游（默认 `when.on=success` 跳过），无关并行分支照常完成，未完成部分可按上述 `resume` 流程续做。
 
 ## 工具与权限
 
@@ -649,25 +666,31 @@ geini assistant --supervise       # --assistant-supervise 同效：开启 Route 
 
 ### 护栏策略（policy）
 
-在 `~/.geini/policy.json`（全局）或 `<cwd>/.geini/policy.json`（项目）里声明**事后检查规则**，对「外部工具结果」与「模型最终输出」两个阶段生效（`check-only`：只判定、改写或拦截，不替代内置守卫、权限模式或沙箱）：
+在 `~/.geini/policy.json`（全局）或 `<cwd>/.geini/policy.json`（项目）里声明护栏规则，对「工具执行前」「外部工具结果」「模型最终输出」三个阶段生效。内置守卫、权限模式与沙箱仍然独立生效，`pre_tool` 是叠在它们**之前**的声明式裁决层：
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "disabled": ["external.injection.role-tag"],
   "rules": [
     { "id": "out.block-internal", "stage": "output", "pattern": "internal\\.corp", "action": "block", "reason": "输出不能含内网域名" },
-    { "id": "ext.no-pipe-sh", "stage": "external", "pattern": "curl\\s+[^|]+\\|\\s*sh", "action": "flag", "reason": "外部内容含下载即执行命令" }
+    { "id": "ext.no-pipe-sh", "stage": "external", "pattern": "curl\\s+[^|]+\\|\\s*sh", "action": "flag", "reason": "外部内容含下载即执行命令" },
+    { "id": "tool.no-rm-rf", "stage": "pre_tool", "action": "deny", "reason": "禁止递归强删", "match": { "tool": "Bash", "command": "rm -rf *" } },
+    { "id": "tool.no-meta", "stage": "pre_tool", "action": "deny", "reason": "禁止访问云元数据地址", "match": { "tool": ["WebFetch", "CustomFetch"], "domain": ["169.254.169.254/32", "*.internal"] } },
+    { "id": "tool.ask-outside", "stage": "pre_tool", "action": "ask", "reason": "写工作区外路径需确认", "match": { "tool": ["Write", "Edit"], "path": ["../**", "/etc/**"] } }
   ]
 }
 ```
 
 | 阶段 | 触发点 | 动作 |
 | --- | --- | --- |
+| `pre_tool`（需 `version: 2`） | 每次工具调用执行前（内置守卫与权限询问之前） | `deny`（直接拒绝，`bypassPermissions` 也不能绕过，结果 `blockedBy: "pre_tool_policy"`）、`ask`（经权限询问通道确认，拒绝则 `Permission denied by policy: …`）、`allow`（显式放行，只参与排序不越过 deny） |
 | `external` | Web / 搜索 / MCP 等外部内容工具结果进入上下文前 | `flag`（默认）：原文保留，末尾追加「命中规则、只作不可信证据」提示；`redact` 改写；`block` 替换为拒绝说明 |
 | `output` | 模型最终响应组装后、打印/落盘前 | `redact` 用 `[redacted:<id>]` 全局替换；`block` 整段替换为 `[policy] 内容被护栏策略拦截（规则 …）`；`flag` 只记账不改文 |
 
-内置规则：`external.injection.override`、`external.injection.role-tag`、`external.injection.prompt-exfil`（外部内容的中英文提示注入特征）与 `output.secret`（凭据脱敏：复用工具结果同一套规则，并额外抹掉 URL 查询参数里的 token/key/secret/password/signature/authorization 类值 ≥16 位的凭据）。同一规则 id 后加载的文件覆盖先加载的；坏 JSON 或坏规则逐条报错但不抛异常，内置规则照常生效。命中记入账本 `policy_verdict`。`geini policy` 查看生效规则，`geini policy check "<text>" [--stage external|output] [--json]` 离线检查一段文本。
+- **`pre_tool` 匹配**：`match` 支持 `tool`（工具名 glob，含 `mcp__<server>__<tool>`）、`path`（路径 glob，同时试原始相对路径与按 cwd 归一化的路径，大小写不敏感，末尾 `**` 匹配任意剩余字符）、`domain`（主机名 glob 或 IPv4 CIDR）、`command`（空白归一后的命令 glob）、`args`（按入参字段 glob）；条件之间 AND、列表内部 OR；多条规则命中按 `deny > ask > allow` 取最严；命中摘要先按凭据规则脱敏再进账本（`policy_verdict{stage:"pre_tool", action, hits}`）。非法规则（空 `match`、未知字段、坏 `domain`、非 v2 文档写 `pre_tool`）整条报错不生效。
+- **正则防护与输出缓冲**：自定义 `pattern` 编译期静态拒绝嵌套量词等高危 ReDoS 结构（如 `(a+)+`、`(?:\w*)*`、`(a{1,})+`）；扫描分块 16KB、块间重叠 256 字符防跨块漏检，单条规则最多扫前缀 512KB，超预算如实标 `truncated`。文本里存在 `output` 的 `block` 规则时，回答进入**缓冲模式**（增量 delta 不直接上屏，整段响应过护栏后一次性输出，避免被拦截内容先出现在终端）；只有 `redact`/`flag` 规则时保持原流式脱敏行为。
+- 内置规则：`external.injection.override`、`external.injection.role-tag`、`external.injection.prompt-exfil`（外部内容的中英文提示注入特征）与 `output.secret`（凭据脱敏：复用工具结果同一套规则，并额外抹掉 URL 查询参数里的 token/key/secret/password/signature/authorization 类值 ≥16 位的凭据）。同一规则 id 后加载的文件覆盖先加载的；坏 JSON 或坏规则逐条报错但不抛异常，内置规则照常生效。`geini policy` 查看生效规则，`geini policy check "<text>" [--stage external|output] [--json]` 离线检查一段文本。
 
 ### 大文件消化（Digest）
 
@@ -827,6 +850,25 @@ MCP 配置位于 `~/.geini/mcp.json`：
 ```
 
 支持 stdio、HTTP JSON 和 HTTP SSE。项目 `./mcp/*.mjs` / `*.mts` 也会按当前工作区注册为内置服务器，但默认不启动。配置层叠顺序为：全局内置、项目内置、插件、用户级；后层同名条目整体覆盖前层（覆盖时请写完整配置），或用 `null` / `disabled:true` 把同名服务器从目录中彻底屏蔽。
+
+**协议握手与反向请求**：客户端与 stdio / Streamable HTTP 服务器握手时会协商 MCP 协议版本（支持 `2025-06-18` / `2025-03-26` / `2024-11-05`，服务器返回未知版本时握手直接报错而不是带未知语义继续跑）。服务器在工具调用窗口中发来的反向请求统一走同一份协议分发器并**必有响应**（stdio 写回 stdin、HTTP 通过 POST 发回，不再只在 HTTP 侧静默忽略）：
+
+- `ping` 回 `{}`；`roots/list` 只返回当前工作区 realpath 的 `file://` 根（不暴露宿主用户目录等其它目录）。
+- `elicitation/create` 先校验扁平基础字段 schema（只允许 string/boolean/number/integer，可带 enum；嵌套对象、数组、组合 schema 与超限字段一律 `-32602`）。交互宿主会在权限卡片里询问用户（显式标注服务器文案属于不可信第三方文案、不代表授权本地操作），回答按 `key=value` 行解析校验；无人值守宿主、没有活跃调用上下文或用户拒绝时直接回 `decline` / `cancel`。
+- `sampling/createMessage` 默认拒绝（`-32601`，明确说明不允许第三方 MCP 服务器消费宿主模型额度）；其它未知方法一律回 `-32601 method not found`。`notifications/tools/list_changed` 照常触发工具列表刷新。
+
+**OAuth 2.1 / PKCE**：HTTP 服务器可在配置里显式开启（未开启保持旧行为，直接按 401 报错，不会偷偷走授权流程）：
+
+```json
+{
+  "mcpServers": {
+    "remote": { "type": "http", "url": "https://mcp.example.com/mcp", "oauth": true },
+    "corp": { "type": "http", "url": "https://mcp.corp.example/mcp", "oauth": { "clientId": "pre-registered-client", "scopes": "mcp:read" } }
+  }
+}
+```
+
+收到 401 后按 `WWW-Authenticate` 的 `resource_metadata` 发现 Protected Resource Metadata → 授权服务器元数据（`issuer` 必须与发现地址一致，必须支持 S256 PKCE）→ 动态客户端注册（或配置的 `clientId`，按存储目录缓存 `clients.json`）→ 起 `127.0.0.1` 随机端口回环回调（校验 `Host`、`state` 常数时间比对、`iss` 与元数据一致）→ 授权码 + `code_verifier` 换令牌 → 只重试原请求一次。授权链接默认打印到 stderr（宿主/调用方可通过 `McpHttpClient` 的 `oauthOnAuthUrl` 回调接管展示）。令牌保存在 `~/.geini/auth/mcp-oauth/<server>-<hash>.json`（目录 0700 / 文件 0600，原子写入），不写进 `mcp.json`、会话记录或账本；令牌临期或 401 时单飞刷新（并发请求只打一次 token 端点），`invalid_grant` / `insufficient_scope` 标 `needsReauth` 提示重新授权。所有 OAuth 发现 / 注册 / 令牌端点都过 SSRF 防线：必须 `https`（仅回环主机允许 `http` 开发例外）、禁止内嵌 userinfo、拒绝私网 / 链路本地 / 云元数据地址（如 `169.254.169.254`，DNS 解析后同样检查），重定向手动跟随并逐跳重校验（最多 3 跳）。
 
 **只读声明的信任边界**：MCP 的 `annotations.readOnlyHint` 只是服务端自报提示，geini **默认不采信外部 MCP 服务器的自报**。采信范围只有两类：项目 `./mcp/*.mjs` / `*.mts` 自动发现且未被改启动目标（`command`/`args`/`url`/`type`）的内置服务器（含仓库显式打包并开启信任的 `context7`/`deepwiki` 预设），以及显式开启 `trustReadOnlyHint` 信任开关的服务器。其余 MCP 工具一律按非只读处理：`plan` 模式拦截、`default` 模式需确认、不进只读子代理、不参与只读并行（也不会被免确认工具放行）。
 
@@ -1318,5 +1360,5 @@ geini replay <session-id> --full
 - 单文件可执行程序不内嵌 `web/` 静态资源。
 - Shell 自动选择针对常见命令形态；复杂或混合语法应显式使用 `shell:"git-bash"` 或 `shell:"cmd"`。
 - Windows 暂无内置沙箱后端：`sandbox.mode=require` 会 fail-closed 拒绝 `Bash`（不降级），`auto` 明确提示后无隔离执行；需要隔离请在 WSL2 或容器里运行。
-- 护栏策略（policy）是检查型规则层：只对外部工具结果与最终响应生效，不拦截工具执行（危险命令仍由内置守卫与权限模式把关）；流式输出阶段只实时脱敏凭据，自定义 `output` 规则在整段响应组装后生效（终端已打印的增量无法撤回）；`external` 阶段的 `flag` 只追加提示不改原文。
-- 执行后端（execution）的 `docker` / `ssh` 需要本机 `docker` / `ssh` 客户端可用，配置后不可用会 fail-closed 拒绝 `Bash`（不回落本地）；ssh 依赖已配置的免密登录，超时只结束本地 ssh 进程；`docker` 把当前工作目录挂载到容器 `/workspace`，容器内没有宿主环境变量。
+- 护栏策略（policy）是声明式规则层：`pre_tool` 在工具执行前按工具名/路径/域名/命令/参数裁决（`deny` / `ask` / `allow`，`deny` 在权限模式之前生效，`bypassPermissions` 也不能绕过），`external` / `output` 仍是检查型规则，只在外部工具结果与最终响应上改写或拦截（不替代内置守卫、权限模式与沙箱）；流式输出默认只实时脱敏凭据，自定义 `output` 规则在整段响应组装后生效；仅当存在 `output` 的 `block` 规则时回答进入缓冲模式（增量不上屏、整段过护栏后一次性输出），`external` 阶段的 `flag` 只追加提示不改原文。
+- 执行后端（execution）的 `docker` / `ssh` 需要本机 `docker` / `ssh` 客户端可用，配置后不可用会 fail-closed 拒绝 `Bash`（不回落本地）；ssh 依赖已配置的免密登录，超时先结束本地 ssh 再尝试按 pgid 文件清理远端进程并回传 confirmed/unverified；`docker` 把当前工作目录挂载到容器 `/workspace`，容器内没有宿主环境变量；`securityProfile: "strict"` 为只读根、去能力、非 root、默认断网（显式 `execution.network: "host"` 才放行）并在超时/退出时按名字强制清理容器。

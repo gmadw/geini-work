@@ -4,6 +4,7 @@ import path from 'node:path'
 import { geiniPath } from './config.ts'
 import { McpClient } from './mcp-client.ts'
 import { McpHttpClient } from './mcp-http-client.ts'
+import { mcpOAuthConfig, mcpRootsFor } from './mcp-client-shared.ts'
 import { mcpToolDefinition } from '../core/mcp-tool.ts'
 import { mcpEnvConfig } from '../core/mcp-env.ts'
 import { nodeCommand } from './node-runtime.ts'
@@ -182,81 +183,8 @@ const PROJECT_MCP_DIR = 'mcp'
 const PROJECT_MCP_MANIFEST = 'mcp.json'
 const SERVER_NAME = /^[a-z0-9][a-z0-9-]*$/
 
-// 项目内置服务器的第一行注释就是它的用途说明；只读文件头，不 spawn 进程。
-const NOISY_COMMENT = /^(?:!|coding[:=]|SPDX-|Copyright|This file is part of|See LICENSE|eslint-|@ts-|[\w@./-]+\.(?:mjs|cjs|js|ts|py)$)/i
-
-export function firstCommentLine(text, marker = '//') {
-  const pattern = marker === '#' ? /^\s*#\s*(.+?)\s*$/ : /^\s*\/\/\s*(.+?)\s*$/
-  for (const line of String(text ?? '').split(/\r?\n/).slice(0, 12)) {
-    const match = line.match(pattern)
-    if (!match) continue
-    const value = match[1].replace(/^[-=*#\s]+/, '').trim()
-    if (value && !NOISY_COMMENT.test(value)) return value
-  }
-  return ''
-}
-
-// Python 服务器通常用模块 docstring 说明用途；首行注释多是 shebang/编码/许可证。
-export function firstDocstringLine(text) {
-  const lines = String(text ?? '').split(/\r?\n/)
-  for (let index = 0; index < lines.length && index < 60; index += 1) {
-    const line = lines[index].trim()
-    if (!line) continue
-    if (line.startsWith('#!') || line.startsWith('#')) continue
-    const match = line.match(/^(?:"""|''')/)
-    if (!match) return ''
-    const rest = line.slice(3).replace(/(?:"""|''')$/, '').trim()
-    if (rest) return rest
-    for (let next = index + 1; next < lines.length; next += 1) {
-      const value = lines[next].trim()
-      if (!value) continue
-      if (/^(?:"""|''')/.test(value)) return ''
-      return value
-    }
-    return ''
-  }
-  return ''
-}
-
-const LOCAL_SCRIPT = /\.(?:mjs|cjs|js|ts|py)$/i
-
-export async function localServerDescription(config, { cwd = process.cwd() }: any = {}) {
-  if (typeof config?.description === 'string' && config.description.trim()) return config.description.trim()
-  const args = Array.isArray(config?.args) ? config.args : []
-  for (const arg of args) {
-    if (typeof arg !== 'string' || !LOCAL_SCRIPT.test(arg)) continue
-    const file = path.isAbsolute(arg) ? arg : path.resolve(cwd, arg)
-    try {
-      const text = await readFileHead(file)
-      const line = arg.toLowerCase().endsWith('.py')
-        ? firstDocstringLine(text) || firstCommentLine(text, '#')
-        : firstCommentLine(text)
-      if (line) return line
-    } catch {
-      // 本地脚本不存在或读不到：跳过，不影响服务器本身。
-    }
-  }
-  return ''
-}
-
-// 用户级 mcp.json 常用 `node <script>` / `python <script>` 指向本地文件；
-// 给这些条目补上脚本头部说明，避免覆盖内置服务器后描述又变空。
-export async function enrichMcpServers(servers, { cwd }: any = {}) {
-  const next: any = {}
-  for (const [name, config] of Object.entries((servers ?? {}) as Record<string, any>)) {
-    if (!config || typeof config !== 'object' || Array.isArray(config)) {
-      next[name] = config
-      continue
-    }
-    if (typeof config.description === 'string' && config.description.trim()) {
-      next[name] = config
-      continue
-    }
-    const description = await localServerDescription(config, { cwd })
-    next[name] = description ? { ...config, description } : config
-  }
-  return next
-}
+import { firstCommentLine } from './mcp-descriptions.ts'
+export { firstCommentLine, firstDocstringLine, localServerDescription, enrichMcpServers } from './mcp-descriptions.ts'
 
 async function readFileHead(file, bytes = 4096) {
   const handle = await open(file, 'r')
@@ -341,9 +269,10 @@ function isHttpServer(config) {
   return config?.type === 'http' || config?.type === 'sse' || (!config?.command && Boolean(config?.url))
 }
 
-export async function connectServers(servers, { cwd, timeoutMs = DEFAULT_MCP_CONNECT_TIMEOUT_MS, cache = true, cacheFile, cacheTtlMs = DEFAULT_MCP_TOOLS_CACHE_TTL_MS, now = Date.now() }: any = {}) {
+export async function connectServers(servers, { cwd, timeoutMs = DEFAULT_MCP_CONNECT_TIMEOUT_MS, cache = true, cacheFile, cacheTtlMs = DEFAULT_MCP_TOOLS_CACHE_TTL_MS, now = Date.now(), roots = null, elicit = null }: any = {}) {
   const entries = Object.entries((servers ?? {}) as Record<string, any>)
   const toolCache = cache ? await loadMcpToolCache(cacheFile) : {}
+  const resolvedRoots = roots ?? mcpRootsFor(cwd)
 
   const started = await Promise.all(
     entries.map(async ([name, config]) => {
@@ -352,8 +281,25 @@ export async function connectServers(servers, { cwd, timeoutMs = DEFAULT_MCP_CON
       }
 
       const client = isHttpServer(config)
-        ? new McpHttpClient({ name, url: config.url, headers: config.headers ?? {} })
-        : new McpClient({ name, command: config.command, args: config.args ?? [], cwd, ...mcpEnvConfig(config) })
+        ? new McpHttpClient({
+            name,
+            url: config.url,
+            headers: config.headers ?? {},
+            roots: resolvedRoots,
+            elicit,
+            samplingEnabled: config.allowSampling === true,
+            oauth: mcpOAuthConfig(config),
+          })
+        : new McpClient({
+            name,
+            command: config.command,
+            args: config.args ?? [],
+            cwd,
+            ...mcpEnvConfig(config),
+            roots: resolvedRoots,
+            elicit,
+            samplingEnabled: config.allowSampling === true,
+          })
 
       const signature = mcpServerSignature(config)
       const cached = cache ? cachedToolsFor(toolCache[name], { signature, ttlMs: cacheTtlMs, now }) : null

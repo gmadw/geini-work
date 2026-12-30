@@ -2,9 +2,19 @@ import { EventEmitter } from 'node:events'
 import { sseMessages } from './sse.ts'
 import { APP_VERSION } from './version.ts'
 import { buildMcpResultEnvelope, normalizeRequestOptions } from '../core/mcp-tool.ts'
-import { abortReasonError, cancellationReasonText, listAllTools, readJsonRpcFromSse, validRpcResponse } from './mcp-client-shared.ts'
+import { MCP_PROTOCOL_VERSION, createMcpServerRequestDispatcher, negotiateMcpProtocolVersion } from '../core/mcp-protocol.ts'
+import {
+  abortReasonError,
+  beginMcpCallContext,
+  cancellationReasonText,
+  listAllTools,
+  readJsonRpcFromSse,
+  resolveMcpElicitation,
+  validRpcResponse,
+} from './mcp-client-shared.ts'
+import { createMcpOAuthManager } from './mcp-oauth.ts'
 
-const PROTOCOL_VERSION = '2025-06-18'
+const PROTOCOL_VERSION = MCP_PROTOCOL_VERSION
 
 export class McpHttpClient extends EventEmitter {
   declare headers: any
@@ -20,8 +30,15 @@ export class McpHttpClient extends EventEmitter {
   declare transport: any
   declare closed: any
   declare listenController: any
+  declare roots: any
+  declare elicit: any
+  declare samplingEnabled: any
+  declare activeContexts: any
+  declare oauth: any
+  declare dispatcher: any
+  declare lastElicitationError: any
 
-  constructor({ name, url, headers = {} }) {
+  constructor({ name, url, headers = {}, roots = null, elicit = null, samplingEnabled = false, oauth = null, oauthStoreDir = null, oauthOnAuthUrl = null }: any = {}) {
     super()
     this.name = name
     this.url = url
@@ -35,16 +52,36 @@ export class McpHttpClient extends EventEmitter {
     this.transport = 'http'
     this.closed = false
     this.listenController = null
+    this.roots = roots
+    this.elicit = elicit
+    this.samplingEnabled = samplingEnabled === true
+    this.activeContexts = new Set()
+    this.lastElicitationError = ''
+    this.oauth = oauth
+      ? createMcpOAuthManager({ serverName: name, resourceUrl: url, config: oauth, storeDir: oauthStoreDir, onAuthUrl: oauthOnAuthUrl })
+      : null
+    this.dispatcher = createMcpServerRequestDispatcher({
+      serverName: name,
+      getRoots: () => (typeof this.roots === 'function' ? this.roots() : (this.roots ?? [])),
+      elicit: request => resolveMcpElicitation(this, request),
+      samplingEnabled: this.samplingEnabled,
+      onToolsListChanged: () => this.emit('list_changed', { client: this, server: this.name }),
+    })
   }
 
-  buildHeaders() {
-    const headers = {
+  beginCallContext(ctx) {
+    return beginMcpCallContext(this, ctx)
+  }
+
+  buildHeaders(authHeader = null) {
+    const headers: any = {
       'content-type': 'application/json',
       accept: 'application/json, text/event-stream',
       ...this.expandEnv(this.headers),
     }
     if (this.sessionId) headers['mcp-session-id'] = this.sessionId
     if (this.protocolVersion) headers['mcp-protocol-version'] = this.protocolVersion
+    if (authHeader) headers.authorization = authHeader
     return headers
   }
 
@@ -65,35 +102,57 @@ export class McpHttpClient extends EventEmitter {
     return out
   }
 
-  async post(body, signal) {
-    const response = await fetch(this.url, {
+  // 发一轮 JSON-RPC POST；配置了 OAuth 时自动附带 Bearer，401 后按单飞刷新/重新授权并只重试一次。
+  async post(body, signal, { allowAuthRetry = true }: any = {}) {
+    let authHeader = null
+    if (this.oauth) authHeader = await this.oauth.authHeader({ signal })
+    let response = await fetch(this.url, {
       method: 'POST',
-      headers: this.buildHeaders(),
+      headers: this.buildHeaders(authHeader),
       body: JSON.stringify(body),
       signal,
     })
+    if (response.status === 401 && this.oauth && allowAuthRetry) {
+      const challenge = response.headers.get('www-authenticate') ?? ''
+      await response.body?.cancel().catch(() => {})
+      const recovered = await this.oauth.recover({ challenge, signal })
+      if (recovered) {
+        response = await fetch(this.url, {
+          method: 'POST',
+          headers: this.buildHeaders(recovered),
+          body: JSON.stringify(body),
+          signal,
+        })
+      }
+    }
     const sessionId = response.headers.get('mcp-session-id')
     if (sessionId) this.sessionId = sessionId
 
     if (!response.ok) {
       const text = await response.text()
-      throw new Error(`${this.name}: HTTP ${response.status} ${text.slice(0, 200)}`)
+      const hint = response.status === 401 && this.oauth ? '（OAuth 令牌无效或未获授权：请重新运行以完成授权）' : ''
+      throw new Error(`${this.name}: HTTP ${response.status} ${text.slice(0, 200)}${hint}`)
     }
     return response
   }
 
+  // 服务器请求的响应：规范允许通过 POST 发回；不等结果，失败由主请求的超时收敛兜底。
+  sendServerResponse(payload) {
+    if (this.closed) return
+    void this.post(payload, AbortSignal.timeout(5000), { allowAuthRetry: false })
+      .then(response => response.body?.cancel())
+      .catch(() => {
+        // 回包失败（连接断开/会话失效）：不阻塞当前流程，主请求会按自己的超时结束。
+      })
+  }
+
+  // 通知与带 id 的服务器请求统一走协议内核分发器：带 id 必有响应（result 或 JSON-RPC error），
+  // HTTP SSE 端不再静默忽略 elicitation/create、roots/list 等请求。
   handleServerMessage(message) {
-    if (message?.method === 'notifications/tools/list_changed') {
-      this.emit('list_changed', { client: this, server: this.name })
-      return
-    }
-    if (message?.method === 'ping' && message.id !== undefined) {
-      void this.post({ jsonrpc: '2.0', id: message.id, result: {} }, AbortSignal.timeout(2000))
-        .then(response => response.body?.cancel())
-        .catch(() => {
-          // ping 回包失败无需打断当前会话，主请求仍按自身超时收敛。
-        })
-    }
+    if (!message || typeof message !== 'object' || message.method === undefined) return
+    void this.dispatcher.handle(message, payload => this.sendServerResponse(payload)).catch(() => {
+      // 分发器内部回包异常不应打断 SSE 消费循环。
+    })
   }
 
   // Streamable HTTP 下取消既发 notifications/cancelled 通知，也中止本地 HTTP/SSE 读取。
@@ -125,6 +184,10 @@ export class McpHttpClient extends EventEmitter {
       const payload = contentType.includes('text/event-stream')
         ? await readJsonRpcFromSse(response.body, controller.signal, id, message => this.handleServerMessage(message))
         : await response.json()
+      if (payload?.method && payload.id !== undefined) {
+        // 非 SSE 响应体里夹杂的服务器请求：先应答，再视为无效响应（它本来就不是本次请求的结果）。
+        this.handleServerMessage(payload)
+      }
       if (!validRpcResponse(payload, id)) throw new Error(`${this.name}: invalid JSON-RPC response to ${method}`)
       if (payload.error) throw new Error(`${this.name}: ${payload.error.message ?? 'RPC error'}`)
       return payload.result
@@ -160,7 +223,8 @@ export class McpHttpClient extends EventEmitter {
     })
     this.serverInfo = init?.serverInfo ?? null
     this.capabilities = init?.capabilities ?? {}
-    this.protocolVersion = init?.protocolVersion ?? PROTOCOL_VERSION
+    // 版本协商：服务端返回不支持的版本时握手即失败，不带未知协议语义继续跑。
+    this.protocolVersion = negotiateMcpProtocolVersion(init?.protocolVersion)
     await this.notify('notifications/initialized', {})
     // 仅当服务端在 initialize 声明 tools.listChanged 时才开 GET SSE 流；返回 405 属于规范允许，静默回退。
     if (this.capabilities?.tools?.listChanged === true) {
@@ -176,9 +240,11 @@ export class McpHttpClient extends EventEmitter {
     const controller = new AbortController()
     this.listenController = controller
     try {
+      let authHeader = null
+      if (this.oauth) authHeader = await this.oauth.authHeader({ signal: controller.signal })
       const response = await fetch(this.url, {
         method: 'GET',
-        headers: { ...this.buildHeaders(), accept: 'text/event-stream' },
+        headers: { ...this.buildHeaders(authHeader), accept: 'text/event-stream' },
         signal: controller.signal,
       })
       const contentType = response.headers.get('content-type') ?? ''
@@ -190,7 +256,7 @@ export class McpHttpClient extends EventEmitter {
         if (controller.signal.aborted || this.closed) break
         try {
           const parsed = JSON.parse(data)
-          if (parsed?.method) this.handleServerMessage(parsed)
+          if (parsed?.method !== undefined) this.handleServerMessage(parsed)
         } catch {
           // 非 JSON 心跳或注释帧跳过即可。
         }

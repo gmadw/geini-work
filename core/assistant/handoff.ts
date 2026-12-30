@@ -19,6 +19,8 @@ export function specExtras(raw: any = {}) {
     worktree: raw.worktree === true,
     worktreeAutoMerge: raw.worktree_auto_merge === true || raw.worktreeAutoMerge === true,
     readOnly: raw.read_only === true || raw.readOnly === true || raw.scout === true || raw.role === 'scout',
+    // parallel 仅用于 SOP 并行安全声明（显式声明该阶段与可并行阶段无写冲突），普通 Route 不依赖它。
+    parallel: raw.parallel === true,
     readRoots: strList(raw.read_roots ?? raw.readRoots, 20, 500),
     handoffFrom: strList(raw.handoff_from ?? raw.handoffFrom, 20, 500),
     collectPatch: raw.collect_patch === true || raw.collectPatch === true,

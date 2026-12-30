@@ -5,9 +5,10 @@ import { createBoundedOutput, terminateProcessTree } from './process-utils.ts'
 import { APP_VERSION } from './version.ts'
 import { buildMcpChildEnv } from '../core/mcp-env.ts'
 import { buildMcpResultEnvelope, normalizeRequestOptions } from '../core/mcp-tool.ts'
-import { abortReasonError, cancellationReasonText, listAllTools } from './mcp-client-shared.ts'
+import { MCP_PROTOCOL_VERSION, createMcpServerRequestDispatcher, negotiateMcpProtocolVersion } from '../core/mcp-protocol.ts'
+import { abortReasonError, beginMcpCallContext, cancellationReasonText, listAllTools, resolveMcpElicitation } from './mcp-client-shared.ts'
 
-const PROTOCOL_VERSION = '2025-06-18'
+const PROTOCOL_VERSION = MCP_PROTOCOL_VERSION
 
 export class McpClient extends EventEmitter {
   declare env: any
@@ -29,8 +30,14 @@ export class McpClient extends EventEmitter {
   declare serverInfo: any
   declare transport: any
   declare closed: any
+  declare roots: any
+  declare elicit: any
+  declare samplingEnabled: any
+  declare activeContexts: any
+  declare lastElicitationError: any
+  declare dispatcher: any
 
-  constructor({ name, command, args = [], env = {}, cwd = undefined, inheritEnv = false, envAllowlist = [] }) {
+  constructor({ name, command, args = [], env = {}, cwd = undefined, inheritEnv = false, envAllowlist = [], roots = null, elicit = null, samplingEnabled = false }) {
     super()
     this.name = name
     this.command = command
@@ -39,6 +46,11 @@ export class McpClient extends EventEmitter {
     this.inheritEnv = inheritEnv === true
     this.envAllowlist = Array.isArray(envAllowlist) ? envAllowlist : []
     this.cwd = cwd
+    this.roots = roots
+    this.elicit = elicit
+    this.samplingEnabled = samplingEnabled === true
+    this.activeContexts = new Set()
+    this.lastElicitationError = ''
     this.child = null
     this.pending = new Map()
     this.nextId = 1
@@ -50,6 +62,17 @@ export class McpClient extends EventEmitter {
     this.protocolVersion = PROTOCOL_VERSION
     this.transport = 'stdio'
     this.closed = false
+    this.dispatcher = createMcpServerRequestDispatcher({
+      serverName: name,
+      getRoots: () => (typeof this.roots === 'function' ? this.roots() : (this.roots ?? [])),
+      elicit: request => resolveMcpElicitation(this, request),
+      samplingEnabled: this.samplingEnabled,
+      onToolsListChanged: () => this.emit('list_changed', { client: this, server: this.name }),
+    })
+  }
+
+  beginCallContext(ctx) {
+    return beginMcpCallContext(this, ctx)
   }
 
   async start() {
@@ -85,7 +108,8 @@ export class McpClient extends EventEmitter {
     })
     this.serverInfo = init?.serverInfo ?? null
     this.capabilities = init?.capabilities ?? {}
-    this.protocolVersion = init?.protocolVersion ?? PROTOCOL_VERSION
+    // 版本协商：服务端返回不兼容版本时握手即失败，不带着未知协议语义继续跑。
+    this.protocolVersion = negotiateMcpProtocolVersion(init?.protocolVersion)
 
     this.notify('notifications/initialized', {})
     return this
@@ -121,20 +145,11 @@ export class McpClient extends EventEmitter {
   }
 
   handleServerMessage(message) {
-    if (message.method === 'notifications/tools/list_changed') {
-      this.emit('list_changed', { client: this, server: this.name })
-    }
-    if (message.id !== undefined) {
-      try {
-        if (message.method === 'ping') {
-          this.send({ jsonrpc: '2.0', id: message.id, result: {} })
-        } else {
-          this.send({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: `method not found: ${message.method}` } })
-        }
-      } catch {
-        // 回包时子进程可能已退出，发送失败可忽略，由 pending 请求自身的退出清理兜底。
-      }
-    }
+    // 通知（含 tools/list_changed）与带 id 的服务器请求都走同一份分发器：
+    // 带 id 的请求一定有响应（result 或 JSON-RPC error），不会静默丢弃。
+    void this.dispatcher.handle(message, payload => this.send(payload)).catch(() => {
+      // 回包阶段连接中断：由主请求超时/退出清理兜底。
+    })
   }
 
   send(message) {

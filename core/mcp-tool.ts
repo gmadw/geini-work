@@ -128,13 +128,19 @@ export function mcpToolDefinition(client, tool, config: any = {}) {
     mcpServer: client.name,
     run: async (input, ctx) => {
       const reqOpts = timeout === undefined ? { signal: ctx?.signal } : { timeout, signal: ctx?.signal }
-      if (typeof client.callToolEnvelope === 'function') {
-        const env = await client.callToolEnvelope(tool.name, input, reqOpts, { outputSchema })
-        if (env.isError) throw new Error(env.content || 'MCP tool returned an error')
-        // 宿主 Agent.runTool 传 rawToolEnvelope 时拿到完整信封，其它直接调用方仍拿字符串保持兼容。
-        return ctx?.rawToolEnvelope === true ? env : env.content
+      // 记录本次调用的宿主上下文：elicitation/create 等反向请求只能在这个窗口内询问用户。
+      const release = typeof client.beginCallContext === 'function' ? client.beginCallContext(ctx) : () => {}
+      try {
+        if (typeof client.callToolEnvelope === 'function') {
+          const env = await client.callToolEnvelope(tool.name, input, reqOpts, { outputSchema })
+          if (env.isError) throw new Error(env.content || 'MCP tool returned an error')
+          // 宿主 Agent.runTool 传 rawToolEnvelope 时拿到完整信封，其它直接调用方仍拿字符串保持兼容。
+          return ctx?.rawToolEnvelope === true ? env : env.content
+        }
+        return await client.callTool(tool.name, input, reqOpts)
+      } finally {
+        release()
       }
-      return client.callTool(tool.name, input, reqOpts)
     },
   }
 }

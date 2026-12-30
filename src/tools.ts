@@ -9,7 +9,7 @@ import { editTool, writeTool } from './file-edit-tools.ts'
 import { createSymbolTools } from './symbol-tools.ts'
 import { resolveRgPath, runRipgrep } from './ripgrep.ts'
 import { wrapWithSandbox } from './sandbox.ts'
-import { dockerArgv, resolveContainerNetwork, sshArgv } from '../core/exec-backend.ts'
+import { dockerArgv, dockerCleanupArgv, dockerContainerName, resolveContainerNetwork, resolveStrictContainerNetwork, sshArgv, sshRemoteKillArgv } from '../core/exec-backend.ts'
 import { bashPreflight, resolveExecution } from './execution.ts'
 import { createBoundedBytes, decodeProcessOutput, terminateProcessTree } from './process-utils.ts'
 import { WEB_TOOLS } from './web-tools.ts'
@@ -204,24 +204,70 @@ async function grepTool(input, ctx) {
   return grepBuiltin(input, ctx)
 }
 
-export function buildBashCommand(command, { cwd, shell: requestedShell = 'auto', sandbox = null, execution = null }: any = {}) {
+export function buildBashCommand(command, { cwd, shell: requestedShell = 'auto', sandbox = null, execution = null, runId = '', timeoutMs = 0 }: any = {}) {
   const exec = execution ?? { backend: 'local', available: true }
-  const remote = exec.backend === 'docker'
-    ? { command: 'docker', args: dockerArgv({ command, cwd, network: resolveContainerNetwork(exec, sandbox) }, exec.docker) }
-    : exec.backend === 'ssh'
-      ? { command: 'ssh', args: sshArgv({ command, target: exec.ssh.target, port: exec.ssh.port, workdir: exec.ssh.workdir || '' }) }
-      : null
+  let remote: any = null
+  if (exec.backend === 'docker') {
+    const strict = exec.docker?.securityProfile === 'strict'
+    const network = strict ? resolveStrictContainerNetwork(exec) : resolveContainerNetwork(exec, sandbox)
+    const name = strict ? dockerContainerName(runId || `t${Date.now().toString(36)}`) : ''
+    remote = {
+      command: 'docker',
+      args: dockerArgv({ command, cwd, network, runId }, exec.docker),
+      detached: false,
+      sandboxed: false,
+      dockerRun: strict && name ? { name, runId: runId || name } : null,
+    }
+  } else if (exec.backend === 'ssh') {
+    remote = {
+      command: 'ssh',
+      args: sshArgv({ command, target: exec.ssh.target, port: exec.ssh.port, workdir: exec.ssh.workdir || '', runId, timeoutMs }),
+      detached: false,
+      sandboxed: false,
+      sshRun: runId ? { runId, target: exec.ssh.target, port: exec.ssh.port } : null,
+    }
+  }
   const shell = selectShell(command, { requested: requestedShell })
   // 沙箱只包"真的要走 shell"的那条路径；远端后端自带容器/远端 shell，不再叠本地沙箱。
-  if (remote) return { ...remote, detached: false, sandboxed: false }
+  if (remote) return remote
   return shell.kind === 'cmd'
     ? { command: normalizeShellCommand(command), args: null, detached: false, sandboxed: false }
     : wrapWithSandbox({ command: shell.command, args: ['-c', command], cwd, detached: shell.kind === 'posix' }, sandbox)
 }
 
+// 超时/取消后的远端清理：docker rm -f 或 ssh 按 pgid 终止进程组。返回 true 表示清理已确认。
+function runCleanupProcess(command, args, timeoutMs = 4000) {
+  return new Promise<boolean>(resolve => {
+    let settled = false
+    let timer: any = null
+    const finish = ok => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      resolve(ok)
+    }
+    let child
+    try {
+      child = spawn(command, args, { windowsHide: true, stdio: 'ignore' })
+    } catch {
+      resolve(false)
+      return
+    }
+    timer = setTimeout(() => {
+      try { terminateProcessTree(child) } catch { /* 清理命令自身超时：按未确认处理 */ }
+      finish(false)
+    }, timeoutMs)
+    timer.unref?.()
+    child.on('error', () => finish(false))
+    child.on('close', code => finish(code === 0))
+  })
+}
+
 function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowBackground = false, sandbox = null, execution = null }) {
+  const effectiveTimeout = timeout ?? 120_000
   return new Promise(resolve => {
-    const wrapped = buildBashCommand(command, { cwd, shell: requestedShell, sandbox, execution })
+    const runId = `b-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+    const wrapped = buildBashCommand(command, { cwd, shell: requestedShell, sandbox, execution, runId, timeoutMs: effectiveTimeout })
     const child = wrapped.args === null
       ? spawn(wrapped.command, { cwd, env: process.env, windowsHide: true, shell: true })
       : spawn(wrapped.command, wrapped.args, { cwd, env: process.env, windowsHide: true, detached: wrapped.detached })
@@ -241,6 +287,10 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
     let backgrounded = false
     let settleBackground = null
     let forcedFinish = null
+    let cleanupInfo: any = null
+    let pendingCleanup: Promise<void> | null = null
+    let cleanupFinished = false
+    let pendingCode: any = null
 
     const decoded = buffer => decodeProcessOutput(buffer.buffer)
 
@@ -258,11 +308,16 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
 
     const finish = (code, error = null) => {
       if (settled) return
+      // 远端清理是一次异步往返：close/兜底定时器先到时先记住退出码，等清理结果出来再收尾。
+      if (!error && killed && pendingCleanup && !cleanupFinished) {
+        pendingCode = code
+        return
+      }
       settled = true
       clearTimeout(timer)
       if (forcedFinish) clearTimeout(forcedFinish)
       if (error) {
-        resolve({ text: truncate(`[spawn error] ${error.message}`), background: null })
+        resolve({ text: truncate(`[spawn error] ${error.message}`), background: null, cleanup: null })
         return
       }
       const { parts } = collect(code)
@@ -271,8 +326,20 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
       if (wrapped.sandboxed && code !== 0) {
         parts.push(`[sandbox] 该命令在 bwrap 内执行：根只读，只有工作区与 /tmp 可写${sandbox?.network !== 'host' ? '，且无网络' : ''}`)
       }
+      // 容器/远端进程超时被终止后，清理是否真正完成必须如实回报，不能默认它已经没了。
+      if (cleanupInfo) {
+        if (cleanupInfo.kind === 'docker') {
+          parts.push(cleanupInfo.confirmed
+            ? `[docker] 容器 ${cleanupInfo.name} 清理已确认（docker rm -f 成功）`
+            : `[docker] 容器 ${cleanupInfo.name} 清理未确认：请手动执行 docker rm -f ${cleanupInfo.name}`)
+        } else {
+          parts.push(cleanupInfo.confirmed
+            ? '[ssh] 远端进程组清理已确认（remote_cleanup: confirmed）'
+            : `[ssh] 远端进程可能仍在运行（remote_cleanup: unverified）：请登录 ${cleanupInfo.target} 检查并终止遗留进程`)
+        }
+      }
       parts.push(`[exit code: ${code}]`)
-      resolve({ text: parts.join('\n'), background: null })
+      resolve({ text: parts.join('\n'), background: null, cleanup: cleanupInfo })
     }
 
     const timer = setTimeout(() => {
@@ -307,9 +374,34 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
       child.stdin?.destroy()
       child.stdout?.destroy()
       child.stderr?.destroy()
-      // close 会在进程树及其 stdio 真正退出后触发；立即 finish 会让调用方在进程仍持有 cwd 时继续。
-      forcedFinish = setTimeout(() => finish(null), 1_000)
-      forcedFinish.unref?.()
+      if (wrapped.dockerRun || wrapped.sshRun) {
+        // strict 容器 / ssh 远端任务在本地客户端被杀后未必立刻退出：发远端清理并如实记录是否确认。
+        const cleanup = async () => {
+          if (wrapped.dockerRun) {
+            const confirmed = await runCleanupProcess('docker', dockerCleanupArgv(wrapped.dockerRun.name))
+            cleanupInfo = { kind: 'docker', name: wrapped.dockerRun.name, runId, confirmed }
+          } else if (wrapped.sshRun) {
+            const confirmed = await runCleanupProcess('ssh', sshRemoteKillArgv(wrapped.sshRun))
+            cleanupInfo = { kind: 'ssh', target: wrapped.sshRun.target, runId, confirmed, remoteCleanup: confirmed ? 'confirmed' : 'unverified' }
+          }
+        }
+        forcedFinish = setTimeout(() => finish(null), 8_000)
+        forcedFinish.unref?.()
+        pendingCleanup = cleanup().catch(() => {
+          // 清理过程本身异常：cleanupInfo 保持 null，按未确认收尾。
+        }).finally(() => {
+          cleanupFinished = true
+          if (settled) return
+          if (forcedFinish) clearTimeout(forcedFinish)
+          const code = pendingCode ?? null
+          forcedFinish = setTimeout(() => finish(code), 200)
+          forcedFinish.unref?.()
+        })
+      } else {
+        // close 会在进程树及其 stdio 真正退出后触发；立即 finish 会让调用方在进程仍持有 cwd 时继续。
+        forcedFinish = setTimeout(() => finish(null), 1_000)
+        forcedFinish.unref?.()
+      }
     }, timeoutMs)
 
     child.on('close', code => {
@@ -339,8 +431,13 @@ async function bashTool(input, ctx) {
   // 否则预算墙就形同虚设。并发上限由宿主给，超了就当普通超时处理。
   // 没写 timeout 等于默认 120s；不能拿 0 去比 remaining，否则墙钟 < 120s 时任何命令都会被误判成"用户自己设了更短的超时"。
   const requestedTimeout = inputTimeout ?? 120_000
+  const execStatus = ctx?.execution ?? resolveExecution(ctx?.config?.execution)
+  // 远端后端（docker/ssh）不转后台：客户端脱手后容器/远端进程失去监控与清理句柄，
+  // 超时必须当场终止并走远端清理，而不是裸 unref 后承诺“结束会回注”。
+  const remoteBackend = execStatus?.backend === 'docker' || execStatus?.backend === 'ssh'
   const allowBackground =
-    typeof ctx?.startBackground === 'function'
+    !remoteBackend
+    && typeof ctx?.startBackground === 'function'
     && (typeof ctx?.canBackground !== 'function' || ctx.canBackground())
     && (remaining === null || requestedTimeout < remaining)
   const result: any = await runBash(input.command, {
@@ -348,8 +445,18 @@ async function bashTool(input, ctx) {
     timeout,
     shell: input.shell,
     allowBackground,
-    sandbox: ctx?.sandbox ?? null, execution: ctx?.execution ?? resolveExecution(ctx?.config?.execution),
+    sandbox: ctx?.sandbox ?? null, execution: execStatus,
   })
+  if (result.cleanup) {
+    const event = result.cleanup.kind === 'docker' ? 'docker_cleanup' : 'remote_cleanup'
+    await ctx?.logLedger?.(event, {
+      runId: result.cleanup.runId,
+      confirmed: result.cleanup.confirmed,
+      ...(result.cleanup.name ? { container: result.cleanup.name } : {}),
+      ...(result.cleanup.target ? { target: result.cleanup.target } : {}),
+      ...(result.cleanup.remoteCleanup ? { remoteCleanup: result.cleanup.remoteCleanup } : {}),
+    })
+  }
   if (remaining !== null && Date.now() >= deadline && result.text.includes('[killed after')) {
     throw new Error(`Bash 超过本轮墙钟预算，已在剩余 ${timeout}ms 额度内中止`)
   }

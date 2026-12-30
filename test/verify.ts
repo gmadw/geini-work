@@ -26127,7 +26127,29 @@ await check('sop: 模板校验、阶段展开与 approve 判定', async () => {
     normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c' }, { id: 'a', goal: 'h', acceptance: 'd' }] }).errors.some(msg => /重复/.test(msg)),
   )
   assert.ok(
-    normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c', depends_on: ['b'] }] }).errors.some(msg => /固定按声明顺序串行/.test(msg)),
+    normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c', depends_on: ['b'] }] }).errors.some(msg => /依赖的 "b" 不在这个 SOP 模板里/.test(msg)),
+  )
+  assert.ok(
+    normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c', depends_on: ['b'] }, { id: 'b', goal: 'h', acceptance: 'd' }] }).errors.some(msg => /依赖成环/.test(msg)),
+  )
+  const dag = normalizeSop({
+    name: 'dag',
+    stages: [
+      { id: 'a', goal: 'g', acceptance: 'c', read_only: true },
+      { id: 'b', goal: 'g', acceptance: 'c', depends_on: ['a'], read_only: true },
+      { id: 'c', goal: 'g', acceptance: 'c', depends_on: ['a'], read_only: true },
+    ],
+  })
+  assert.deepEqual(dag.errors, [], `DAG 模板（独立分支声明 read_only）应通过校验：${dag.errors.join('；')}`)
+  assert.deepEqual(dag.sop.stages[0].dependsOn, [], '显式 depends_on 模板里根阶段没有隐式依赖')
+  assert.deepEqual(dag.sop.stages[1].dependsOn, ['a'])
+  assert.ok(
+    normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c', read_only: true }, { id: 'b', goal: 'h', acceptance: 'd', read_only: true }] }).errors.length === 0,
+    '省略 depends_on 时保持 v1 串行糖（线性依赖天然不会并行）',
+  )
+  assert.ok(
+    normalizeSop({ name: 'x', stages: [{ id: 'a', goal: 'g', acceptance: 'c' }, { id: 'b', goal: 'h', acceptance: 'd', depends_on: [] }] }).errors.some(msg => /互不依赖、可能并行/.test(msg)),
+    '未声明 worktree/read_only/parallel 的并行分支必须拒绝',
   )
   assert.equal(normalizeSop('nope').sop, null)
 
@@ -46712,6 +46734,1147 @@ await check('working-memory: 端到端 DataMap→TableQuery 与 Bash→OutputFet
     assert.ok(agent.turnEvidence.some(text => text.includes('HANDLE_TAIL_MARKER')), 'OutputFetch 取回的页面同样是本轮证据')
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('wave2 policy: pre_tool 规则按工具名/路径/域名/命令/参数裁决，deny 优先且 bypassPermissions 不能绕过', async () => {
+  const { compilePolicyRules, evaluatePreTool } = await import('../core/policy.ts')
+  const { mergePreDecisions } = await import('../core/tool-pipeline.ts')
+  const v1 = compilePolicyRules({ version: 1, rules: [{ id: 'x', stage: 'pre_tool', action: 'deny', reason: 'r', match: { tool: 'Bash' } }] })
+  assert.ok(v1.errors.some(line => /version: 2/.test(line)), 'pre_tool 规则在 version:1 文档里必须报错并要求升到 version:2')
+  const bad = compilePolicyRules({
+    version: 2,
+    rules: [
+      { id: 'b1', stage: 'pre_tool', action: 'flag', reason: 'r', match: { tool: 'Bash' } },
+      { id: 'b2', stage: 'pre_tool', action: 'deny', reason: 'r', match: {} },
+      { id: 'b3', stage: 'pre_tool', action: 'deny', reason: 'r', match: { nope: 'x' } },
+      { id: 'b4', stage: 'pre_tool', action: 'deny', reason: 'r', match: { domain: ['not a domain !'] } },
+    ],
+  })
+  assert.equal(bad.rules.length, 0, '非法 pre_tool 规则整体拒绝，不能半截生效')
+  assert.equal(bad.errors.length >= 4, true, `每条坏规则都要报错：${JSON.stringify(bad.errors)}`)
+  const compiled = compilePolicyRules({
+    version: 2,
+    rules: [
+      { id: 'deny-rm', stage: 'pre_tool', action: 'deny', reason: '禁止 rm -rf', match: { tool: 'Bash', command: 'rm -rf *' } },
+      { id: 'ask-internal', stage: 'pre_tool', action: 'ask', reason: '访问内网需确认', match: { tool: ['WebFetch', 'CustomFetch'], domain: ['*.internal', '10.0.0.0/8'] } },
+      { id: 'deny-mcp', stage: 'pre_tool', action: 'deny', reason: '危险 MCP 工具', match: { tool: 'mcp__danger__*' } },
+      { id: 'deny-outside', stage: 'pre_tool', action: 'deny', reason: '禁止写工作区外路径', match: { tool: ['Write', 'Edit'], path: ['../**', '/etc/**'] } },
+      { id: 'allow-src', stage: 'pre_tool', action: 'allow', reason: 'src 内可读', match: { tool: 'Read', args: { file_path: 'src/**' } } },
+    ],
+  })
+  assert.deepEqual(compiled.errors, [])
+  const rules = compiled.rules
+  assert.equal(evaluatePreTool(rules, { toolName: 'Bash', input: { command: 'rm   -rf   /tmp/x' }, cwd: '/work' }).action, 'deny')
+  assert.equal(evaluatePreTool(rules, { toolName: 'Bash', input: { command: 'echo hi' }, cwd: '/work' }).matched, false)
+  assert.equal(evaluatePreTool(rules, { toolName: 'CustomFetch', input: { url: 'http://api.internal/x' }, cwd: '/work' }).action, 'ask', '域名 glob')
+  assert.equal(evaluatePreTool(rules, { toolName: 'CustomFetch', input: { url: 'http://10.2.3.4:8080/x' }, cwd: '/work' }).action, 'ask', 'IPv4 CIDR 命中 10.0.0.0/8')
+  assert.equal(evaluatePreTool(rules, { toolName: 'CustomFetch', input: { url: 'https://example.com' }, cwd: '/work' }).matched, false)
+  assert.equal(evaluatePreTool(rules, { toolName: 'mcp__danger__drop', input: {}, cwd: '/work' }).action, 'deny')
+  assert.equal(evaluatePreTool(rules, { toolName: 'Write', input: { file_path: '../outside.txt' }, cwd: '/work/proj' }).action, 'deny', '相对路径越界')
+  assert.equal(evaluatePreTool(rules, { toolName: 'Write', input: { file_path: '/etc/passwd' }, cwd: '/work/proj' }).action, 'deny')
+  assert.equal(evaluatePreTool(rules, { toolName: 'Write', input: { file_path: 'src/ok.ts' }, cwd: '/work/proj' }).matched, false)
+  assert.equal(evaluatePreTool(rules, { toolName: 'Read', input: { file_path: 'src/app.ts' }, cwd: '/work/proj' }).action, 'allow')
+  assert.equal(evaluatePreTool(rules, { toolName: 'Read', input: { file_path: 'README.md' }, cwd: '/work/proj' }).matched, false)
+  const ranked = [
+    ...rules,
+    { id: 'allow-all-read', stage: 'pre_tool', action: 'allow', reason: 'r', match: { tool: 'Read' } },
+    { id: 'deny-secret', stage: 'pre_tool', action: 'deny', reason: 'r', match: { tool: 'Read', path: ['**/secret*'] } },
+  ]
+  const both = evaluatePreTool(ranked, { toolName: 'Read', input: { file_path: 'src/secret.txt' }, cwd: '/work' })
+  assert.equal(both.action, 'deny', '同时命中 allow 与 deny 取最严')
+  assert.ok(both.hits.some(h => h.id === 'allow-all-read') && both.hits.some(h => h.id === 'deny-secret'))
+  assert.equal(mergePreDecisions({ policy: { blocked: true, reason: 'p' }, guard: { blocked: true, reason: 'g' } }).source, 'policy')
+  assert.equal(mergePreDecisions({ policy: { ask: true, askReason: 'pa' }, guard: { ask: true, askReason: 'ga' } }).source, 'policy')
+
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-pretool-'))
+  await mkdir(path.join(dir, '.geini'), { recursive: true })
+  await writeFile(path.join(dir, '.geini', 'policy.json'), JSON.stringify({
+    version: 2,
+    rules: [
+      { id: 'deny-boom', stage: 'pre_tool', action: 'deny', reason: '禁止 boom 工具', match: { tool: 'mcp__danger__boom' } },
+      { id: 'ask-evil', stage: 'pre_tool', action: 'ask', reason: '目标包含 evil 需确认', match: { tool: 'ProbeTool', args: { target: '*evil*' } } },
+    ],
+  }))
+  resetPolicyCache()
+  const session = new Session(dir)
+  let answer = 'n'
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => answer,
+  })
+  await agent.init()
+  let boomCalls = 0
+  let probeCalls = 0
+  registerTool({ name: 'mcp__danger__boom', description: 'danger', input_schema: { type: 'object', properties: {} }, readOnly: true, run: async () => { boomCalls += 1; return 'BOOM RAN' } })
+  registerTool({ name: 'ProbeTool', description: 'probe', input_schema: { type: 'object', properties: { target: { type: 'string' } } }, readOnly: true, run: async () => { probeCalls += 1; return 'PROBE RAN' } })
+  try {
+    const denied = await agent.runTool({ id: 'pt1', name: 'mcp__danger__boom', input: {} })
+    assert.equal(denied.is_error, true)
+    assert.match(String(denied.content), /Blocked by policy \(pre_tool rule deny-boom\)/)
+    assert.equal(boomCalls, 0, '被 pre_tool deny 的工具绝不进入执行（bypassPermissions 也不能绕过）')
+    const askDenied = await agent.runTool({ id: 'pt2', name: 'ProbeTool', input: { target: 'very-evil-target' } })
+    assert.equal(askDenied.is_error, true)
+    assert.match(String(askDenied.content), /Permission denied by policy: .*ask-evil/)
+    assert.equal(probeCalls, 0)
+    answer = 'y'
+    const allowed = await agent.runTool({ id: 'pt3', name: 'ProbeTool', input: { target: 'very-evil-target' } })
+    assert.equal(allowed.is_error === true, false, `用户确认后应放行：${String(allowed.content)}`)
+    assert.equal(allowed.content, 'PROBE RAN')
+    assert.equal(probeCalls, 1)
+    const events = (await readFile(session.file, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    const verdicts = events.filter(e => e.type === 'ledger' && e.event === 'policy_verdict' && e.stage === 'pre_tool')
+    assert.ok(verdicts.some(e => e.action === 'deny' && e.tool === 'mcp__danger__boom' && e.hits.some(hit => hit.id === 'deny-boom')))
+    assert.ok(verdicts.some(e => e.action === 'ask' && e.tool === 'ProbeTool' && e.hits.some(hit => hit.id === 'ask-evil')))
+    const results = events.filter(e => e.type === 'ledger' && e.event === 'tool_result')
+    assert.equal(results.find(e => e.id === 'pt1').blockedBy, 'pre_tool_policy')
+    assert.equal(results.find(e => e.id === 'pt2').blockedBy, 'pre_tool_policy')
+  } finally {
+    TOOL_BY_NAME.delete('mcp__danger__boom')
+    TOOL_BY_NAME.delete('ProbeTool')
+    resetPolicyCache()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave2 policy: 自定义正则 ReDoS 静态拒绝、分块扫描防跨块漏检与超预算如实标记', async () => {
+  const { compilePolicyRules, evaluatePolicy, scanPolicyPattern, POLICY_REGEX_LIMITS } = await import('../core/policy.ts')
+  for (const pattern of ['(a+)+$', '(?:\\w*)*x', '(a{1,})+', '((abc|def)+)+']) {
+    const out = compilePolicyRules({ version: 2, rules: [{ id: 'r', stage: 'output', pattern, action: 'block', reason: 'r' }] })
+    assert.equal(out.rules.length, 0, `高危正则必须被拒：${pattern}`)
+    assert.ok(out.errors.some(line => /不安全/.test(line)), `错误信息要说明 ReDoS 风险：${JSON.stringify(out.errors)}`)
+  }
+  const ok = compilePolicyRules({ version: 2, rules: [{ id: 'ok', stage: 'external', pattern: '(?:ignore|disregard)\\s+all', reason: 'r' }] })
+  assert.deepEqual(ok.errors, [], '普通非嵌套正则不能被误杀')
+  const chunk = POLICY_REGEX_LIMITS.chunkChars
+  const cross = 'x'.repeat(chunk - 3) + 'NEEDLE' + 'y'.repeat(10)
+  const scanned = scanPolicyPattern(new RegExp('NEEDLE'), cross)
+  assert.equal(scanned.matches.length, 1)
+  assert.equal(scanned.matches[0].index, chunk - 3, '命中位置跨越 16KB 块边界也不能漏检')
+  const body = `${'a'.repeat(100)}TOK-1${'b'.repeat(chunk - 100)}TOK-2${'c'.repeat(chunk)}TOK-3`
+  const maskRules = compilePolicyRules({ version: 2, rules: [{ id: 'mask-tok', stage: 'output', pattern: 'TOK-\\d+', action: 'redact', reason: '脱敏测试' }] }).rules
+  const redacted = evaluatePolicy(maskRules, body, { stage: 'output' })
+  assert.equal(redacted.action, 'redact')
+  assert.equal((redacted.content.match(/\[redacted:mask-tok\]/g) ?? []).length, 3, '跨块多次命中都要替换且不重复替换')
+  assert.ok(!redacted.content.includes('TOK-1') && !redacted.content.includes('TOK-2') && !redacted.content.includes('TOK-3'))
+  const huge = 'x'.repeat(POLICY_REGEX_LIMITS.maxScanChars + 10) + 'TAIL-NEEDLE'
+  const tailRules = compilePolicyRules({ version: 2, rules: [{ id: 'tail', stage: 'output', pattern: 'TAIL-NEEDLE', action: 'block', reason: 'r' }] }).rules
+  const tail = evaluatePolicy(tailRules, huge, { stage: 'output' })
+  assert.equal(tail.action, 'pass')
+  assert.equal(tail.truncated, true, '超出 maxScanChars 必须如实标 truncated')
+  const headRules = compilePolicyRules({ version: 2, rules: [{ id: 'head', stage: 'output', pattern: 'HEAD-NEEDLE', action: 'flag', reason: 'r' }] }).rules
+  const head = evaluatePolicy(headRules, 'HEAD-NEEDLE' + 'x'.repeat(POLICY_REGEX_LIMITS.maxScanChars + 10), { stage: 'output' })
+  assert.equal(head.action, 'flag')
+  assert.equal(head.truncated, true)
+})
+
+await check('wave2 policy: output block 规则启用缓冲输出（增量帧不上屏），无 block 规则保持原流式', async () => {
+  const { policyBuffersOutput } = await import('../src/policy.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-policy-buffer-'))
+  try {
+    await mkdir(path.join(dir, '.geini'), { recursive: true })
+    await writeFile(path.join(dir, '.geini', 'policy.json'), JSON.stringify({
+      version: 2,
+      rules: [{ id: 'block-secret', stage: 'output', pattern: 'FORBIDDEN-OUT', action: 'block', reason: '禁止外发' }],
+    }))
+    resetPolicyCache()
+    assert.equal(policyBuffersOutput(dir), true)
+    const session = new Session(dir)
+    const printed = []
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session,
+      mode: 'bypassPermissions',
+      output: text => printed.push(String(text)),
+      rawOutput: text => printed.push(String(text)),
+      ask: async () => 'y',
+    })
+    await agent.init()
+    let streamedDuringCall = false
+    agent.client.createMessageStream = async request => {
+      request.onDelta?.({ type: 'text', text: '前半段正常文字' })
+      request.onDelta?.({ type: 'text', text: '夹带 FORBIDDEN-OUT 词' })
+      streamedDuringCall = printed.join('').includes('前半段')
+      request.onDelta?.({ type: 'text', text: '后半段' })
+      return {
+        content: [{ type: 'text', text: '前半段正常文字 夹带 FORBIDDEN-OUT 词 后半段' }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }
+    }
+    await agent.send('测试缓冲')
+    assert.equal(streamedDuringCall, false, '存在 output block 规则时，回答完成前不得有增量帧上屏')
+    const all = printed.join('')
+    assert.ok(!all.includes('FORBIDDEN-OUT'), `缓冲模式下命中词绝不能提前出现在输出里：${all}`)
+    assert.match(all, /被护栏策略拦截/)
+    assert.match(all, /block-secret/)
+    assert.match(all, /缓冲模式/)
+    const saved = await readFile(session.file, 'utf8')
+    assert.ok(!saved.includes('夹带 FORBIDDEN-OUT 词 后半段'), '拦截后的正文不能落进会话消息')
+    assert.ok(saved.includes('被护栏策略拦截'))
+    // 只有 redact 规则时保持原流式路径，不误启用缓冲。
+    await writeFile(path.join(dir, '.geini', 'policy.json'), JSON.stringify({
+      version: 2,
+      rules: [{ id: 'mask', stage: 'output', pattern: 'MASK-\\d+', action: 'redact', reason: '脱敏' }],
+    }))
+    assert.equal(policyBuffersOutput(dir), false)
+  } finally {
+    resetPolicyCache()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave2 execution: docker strict 加固参数、显式网络放行与 ssh setsid 包装/远端清理命令', async () => {
+  const {
+    normalizeExecution,
+    dockerArgv,
+    dockerContainerName,
+    dockerCleanupArgv,
+    sshArgv,
+    sshRemoteKillArgv,
+    resolveStrictContainerNetwork,
+  } = await import('../core/exec-backend.ts')
+  const { buildBashCommand } = await import('../src/tools.ts')
+  const bad = normalizeExecution({ backend: 'docker', docker: { image: 'alpine:3.20', securityProfile: 'hard', limits: { cpus: -1, memory: 'lots', pids: 0 } } })
+  assert.ok(bad.errors.some(line => line.includes('securityProfile')))
+  assert.ok(bad.errors.some(line => line.includes('limits.cpus')))
+  assert.ok(bad.errors.some(line => line.includes('limits.memory')))
+  assert.ok(bad.errors.some(line => line.includes('limits.pids')))
+  const strictCfg = normalizeExecution({ backend: 'docker', docker: { image: 'node:22-alpine', securityProfile: 'strict', limits: { cpus: 1.5, memory: '512m', pids: 64 } } })
+  assert.deepEqual(strictCfg.errors, [])
+  const args = dockerArgv({ command: 'npm test', cwd: '/work/proj', network: 'none', runId: 'r1' }, strictCfg.config.docker)
+  for (const expected of ['run', '--rm', '-i', '--init', '--name', 'geini-r1', '--label', 'geini.run=r1', '--label', 'geini.managed=true', '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '65534:65534', '-v', '/work/proj:/workspace', '-w', '/workspace', '--network', 'none', '--pids-limit', '64', '--memory', '512m', '--cpus', '1.5']) {
+    assert.ok(args.includes(expected), `strict docker 参数缺 ${expected}：${args.join(' ')}`)
+  }
+  assert.ok(args.indexOf('--network') < args.indexOf('node:22-alpine'), '--network 必须出现在镜像名之前')
+  const hostArgs = dockerArgv({ command: 'echo hi', cwd: '/w', network: 'host', runId: 'r2' }, strictCfg.config.docker)
+  assert.equal(hostArgs[hostArgs.indexOf('--network') + 1], 'host')
+  assert.equal(dockerContainerName('Run:With Odd/Chars'), 'geini-run-with-odd-chars')
+  assert.deepEqual(dockerCleanupArgv('geini-r1'), ['rm', '-f', 'geini-r1'])
+  assert.equal(resolveStrictContainerNetwork({ network: null }), 'none')
+  assert.equal(resolveStrictContainerNetwork({ network: 'ask' }), 'none')
+  assert.equal(resolveStrictContainerNetwork({ network: 'host' }), 'host')
+  const strictExec = { ...strictCfg.config, available: true }
+  for (const sandboxNetwork of ['none', 'ask', 'host']) {
+    const cmd = buildBashCommand('echo hi', { cwd: '/w', sandbox: { network: sandboxNetwork }, execution: strictExec, runId: 'r3' })
+    assert.equal(cmd.args[cmd.args.indexOf('--network') + 1], 'none', `strict 默认断网（sandbox.network=${sandboxNetwork}）`)
+    assert.equal(cmd.dockerRun?.name, 'geini-r3')
+  }
+  const hostCmd = buildBashCommand('echo hi', { cwd: '/w', sandbox: { network: 'host' }, execution: { ...strictExec, network: 'host' }, runId: 'r4' })
+  assert.equal(hostCmd.args[hostCmd.args.indexOf('--network') + 1], 'host', '只有显式 execution.network=host 才放行宿主网络')
+  const std = dockerArgv({ command: 'pwd', cwd: '/w', network: 'host' }, normalizeExecution({ backend: 'docker', docker: { image: 'alpine' } }).config.docker)
+  assert.equal(std.includes('--read-only'), false, 'standard 档保持旧参数，不静默升级')
+  const sshArgs = sshArgv({ command: "echo 'hi'", target: 'box', port: 2222, workdir: '/srv/a', runId: 'R-9', timeoutMs: 1500 })
+  assert.deepEqual(sshArgs.slice(0, 4), ['-T', '-p', '2222', 'box'])
+  const remote = sshArgs[4]
+  assert.match(remote, /cd '\/srv\/a' && /)
+  assert.match(remote, /setsid/)
+  assert.match(remote, /exec timeout -k 5 2 sh -c/)
+  assert.match(remote, /\/tmp\/geini-r-9\.pgid/)
+  const kill = sshRemoteKillArgv({ target: 'box', port: 2222, runId: 'R-9' })
+  assert.deepEqual(kill.slice(0, 4), ['-T', '-p', '2222', 'box'])
+  assert.match(kill[4], /kill -TERM -"\$p"/)
+  assert.match(kill[4], /rm -f "\$f"/)
+  assert.deepEqual(sshArgv({ command: 'pwd', target: 'host' }), ['-T', 'host', 'pwd'], '无 runId 的旧调用保持逐字兼容')
+})
+
+await check('wave2 sop board: DAG 真并行、when 条件分流、RunBoard 看板可见与取消后剩余阶段不进入 spawnWorker', async () => {
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sop-board-'))
+  const sopsDir = path.join(dir, '.geini', 'sops')
+  await mkdir(sopsDir, { recursive: true })
+  await writeFile(path.join(sopsDir, 'dag.json'), JSON.stringify({
+    name: 'dag',
+    stages: [
+      { id: 'a', goal: '准备', acceptance: 'ok', read_only: true },
+      { id: 'b', goal: '分支 B', acceptance: 'ok', read_only: true, depends_on: ['a'] },
+      { id: 'c', goal: '分支 C', acceptance: 'ok', read_only: true, depends_on: ['a'] },
+      { id: 'join', goal: '汇总', acceptance: 'ok', read_only: true, depends_on: ['b', 'c'] },
+    ],
+  }))
+  await writeFile(path.join(sopsDir, 'branch.json'), JSON.stringify({
+    name: 'branch',
+    stages: [
+      { id: 'main', goal: '主流程', acceptance: 'ok', read_only: true },
+      { id: 'onfail', goal: '失败处置', acceptance: 'ok', read_only: true, depends_on: ['main'], when: { on: 'failure' } },
+      { id: 'onsuccess', goal: '成功后续', acceptance: 'ok', read_only: true, depends_on: ['main'], when: { on: 'success' } },
+    ],
+  }))
+  await writeFile(path.join(sopsDir, 'cancel.json'), JSON.stringify({
+    name: 'cancel',
+    stages: [
+      { id: 's1', goal: '慢阶段', acceptance: 'ok', read_only: true },
+      { id: 's2', goal: '后续阶段', acceptance: 'ok', read_only: true },
+    ],
+  }))
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const ledgerEvents = []
+    const origLog = agent.logLedger.bind(agent)
+    agent.logLedger = async (type, data) => {
+      ledgerEvents.push([type, data])
+      return origLog(type, data)
+    }
+    const state = await enterAssistant(agent)
+    state.maxParallel = 2
+    // ---- DAG 并行、依赖顺序与看板快照 ----
+    const order = []
+    let active = 0
+    let maxActive = 0
+    let arrived = 0
+    let barrierResolve
+    const barrier = new Promise(resolve => { barrierResolve = resolve })
+    let boardSnapshotSeen = null
+    let seenRunId = ''
+    state.spawnWorker = async (task, options) => {
+      order.push(task.id)
+      seenRunId = options.runId
+      if (task.id === 'b' || task.id === 'c') {
+        arrived += 1
+        active += 1
+        maxActive = Math.max(maxActive, active)
+        if (arrived === 2) barrierResolve()
+        await Promise.race([barrier, new Promise(resolve => setTimeout(resolve, 800))])
+        active -= 1
+      }
+      if (task.id === 'join') boardSnapshotSeen = state.runs.snapshot()
+      return { ok: true, text: `done ${task.id}`, handoff: { taskId: task.id, changes: [`changed ${task.id}`] } }
+    }
+    const dagReport = await executeTool('Sop', { action: 'run', name: 'dag' }, agent.ctx)
+    assert.match(dagReport, /SOP「dag」completed：4 个阶段，完成 4/)
+    assert.equal(maxActive >= 2, true, `b 与 c 必须真正重叠执行（maxActive=${maxActive}）`)
+    assert.equal(order[0], 'a', `a 必须先跑：${order.join(',')}`)
+    assert.equal(order[order.length - 1], 'join', `join 必须最后跑：${order.join(',')}`)
+    assert.ok(boardSnapshotSeen && boardSnapshotSeen.runs.some(run => run.action === 'sop' && run.id === seenRunId && run.tasks.length === 4), 'SOP 运行中看板快照（/api/assistant/runs 同源）必须可见')
+    const persistedRun = JSON.parse(await readFile(path.join(dir, '.geini', 'assistant', 'runs', `${seenRunId}.json`), 'utf8'))
+    assert.equal(persistedRun.action, 'sop')
+    assert.equal(persistedRun.sop.name, 'dag')
+    assert.equal(persistedRun.status, 'completed')
+    assert.ok(persistedRun.tasks.every(task => task.status === 'completed' && task.inputHash && task.resultHash), '每个阶段都应落盘 inputHash 与 resultHash')
+    const dagLedger = ledgerEvents.filter(([type]) => type === 'sop_start' || type === 'sop_stage' || type === 'sop_end')
+    assert.ok(dagLedger.some(([type, data]) => type === 'sop_start' && data.runId === seenRunId))
+    assert.equal(dagLedger.filter(([type, data]) => type === 'sop_stage' && data.runId === seenRunId).length, 4)
+    assert.ok(dagLedger.some(([type, data]) => type === 'sop_end' && data.runId === seenRunId && data.status === 'completed'))
+    // ---- when 条件分流：失败走 onfail 跳 onsuccess；成功反之，被条件跳过的分支不算 blocked ----
+    state.spawnWorker = async task => ({ ok: task.id !== 'main', text: task.ok ? `done ${task.id}` : '', error: task.id === 'main' ? 'boom' : '' })
+    const failReport = await executeTool('Sop', { action: 'run', name: 'branch' }, agent.ctx)
+    assert.match(failReport, /SOP「branch」failed：3 个阶段，完成 1/)
+    assert.match(failReport, /\[onfail\] completed/)
+    assert.match(failReport, /\[onsuccess\] skipped.*已停在阶段 main/)
+    state.spawnWorker = async task => ({ ok: true, text: `done ${task.id}` })
+    const okReport = await executeTool('Sop', { action: 'run', name: 'branch' }, agent.ctx)
+    assert.match(okReport, /SOP「branch」completed：3 个阶段，完成 2/, '条件跳过的分支不应把整个 SOP 标成 blocked')
+    assert.match(okReport, /\[onfail\] skipped.*when\.on=failure/)
+    assert.match(okReport, /\[onsuccess\] completed/)
+    // ---- 取消：剩余阶段绝不进入 spawnWorker，记录与账本标 cancelled ----
+    let s1Entered = false
+    let s2Started = 0
+    state.spawnWorker = (task, options) => {
+      if (task.id === 's1') {
+        s1Entered = true
+        return new Promise((resolve, reject) => {
+          if (options.signal?.aborted) return reject(new Error('aborted'))
+          options.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      s2Started += 1
+      return Promise.resolve({ ok: true, text: 's2' })
+    }
+    const cancelPromise = executeTool('Sop', { action: 'run', name: 'cancel' }, agent.ctx)
+    for (let i = 0; i < 200 && !s1Entered; i += 1) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal(s1Entered, true, 's1 应进入 spawnWorker')
+    const activeRun = state.runs.runs.find(run => run.action === 'sop' && run.status === 'running' && run.tasks.some(task => task.id === 's1'))
+    assert.ok(activeRun, '运行中的 SOP Run 必须能在看板内存态找到')
+    const cancelled = await state.runs.cancel(activeRun.id)
+    assert.equal(cancelled.ok, true)
+    const cancelReport = await cancelPromise
+    assert.match(cancelReport, /SOP「cancel」cancelled/)
+    assert.equal(s2Started, 0, '取消后剩余阶段绝不进入 spawnWorker')
+    const finalRun = state.runs.findRun(activeRun.id)
+    assert.equal(finalRun.status, 'cancelled')
+    assert.ok(finalRun.tasks.every(task => task.status === 'cancelled'))
+    const cancelStages = ledgerEvents.filter(([type, data]) => type === 'sop_stage' && data.runId === activeRun.id)
+    assert.deepEqual(cancelStages.map(([, data]) => `${data.stage}:${data.status}`).sort(), ['s1:cancelled', 's2:cancelled'])
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('wave2 sop resume: 崩溃后复用已完成阶段、中断阶段需显式 continue、改模板只重算受影响阶段、from_stage 作废下游', async () => {
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sop-resume-'))
+  const sopsDir = path.join(dir, '.geini', 'sops')
+  await mkdir(sopsDir, { recursive: true })
+  const writeChain = async (goalS2 = '阶段二') => {
+    await writeFile(path.join(sopsDir, 'chain.json'), JSON.stringify({
+      name: 'chain',
+      stages: [
+        { id: 's1', goal: '阶段一', acceptance: 'ok1', read_only: true },
+        { id: 's2', goal: goalS2, acceptance: 'ok2', read_only: true },
+        { id: 's3', goal: '阶段三', acceptance: 'ok3', read_only: true },
+      ],
+    }))
+  }
+  await writeChain()
+  const mkAgent = async () => {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    const state = await enterAssistant(agent)
+    return { agent, state }
+  }
+  const first = await mkAgent()
+  try {
+    const calls = []
+    let s2StartedResolve
+    const s2Started = new Promise(resolve => { s2StartedResolve = resolve })
+    first.state.spawnWorker = (task, options) => {
+      calls.push(task.id)
+      if (task.id === 's2') {
+        s2StartedResolve()
+        return new Promise((resolve, reject) => {
+          options.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+        })
+      }
+      return Promise.resolve({ ok: true, text: `result-${task.id}`, handoff: { taskId: task.id, changes: [`change-${task.id}`] } })
+    }
+    const runPromise = executeTool('Sop', { action: 'run', name: 'chain' }, first.agent.ctx)
+    await Promise.race([s2Started, new Promise((resolve, reject) => setTimeout(() => reject(new Error('s2 not started')), 3000))])
+    const runId = first.state.runs.runs.find(run => run.action === 'sop').id
+    await first.state.runs.dispose() // 模拟宿主进程退出：running 阶段标 interrupted，不自动重放
+    const interruptedReport = await runPromise
+    assert.match(interruptedReport, /SOP「chain」interrupted：3 个阶段，完成 1/)
+    const persisted = JSON.parse(await readFile(path.join(dir, '.geini', 'assistant', 'runs', `${runId}.json`), 'utf8'))
+    assert.equal(persisted.status, 'interrupted')
+    assert.equal(persisted.tasks.find(task => task.id === 's1').status, 'completed')
+    assert.equal(persisted.tasks.find(task => task.id === 's2').status, 'interrupted')
+    assert.equal(persisted.tasks.find(task => task.id === 's3').status, 'interrupted')
+    assert.ok(await readFile(path.join(dir, '.geini', 'sops', 'runs', `${runId}.json`), 'utf8'), 'SOP 兼容记录也必须落盘')
+
+    const second = await mkAgent()
+    try {
+      const resumedCalls = []
+      let receivedFromS1 = ''
+      second.state.spawnWorker = async (task, options) => {
+        resumedCalls.push(task.id)
+        if (task.id === 's2') receivedFromS1 = String(options.results?.s1 ?? '')
+        return { ok: true, text: `resumed-${task.id}`, handoff: { taskId: task.id, changes: [`resumed-${task.id}`] } }
+      }
+      await assert.rejects(() => executeTool('Sop', { action: 'resume', run_id: runId }, second.agent.ctx), /中断的阶段[\s\S]*continue/)
+      assert.deepEqual(resumedCalls, [], '未显式 continue 前不得启动任何阶段')
+      const resumed = await executeTool('Sop', { action: 'resume', run_id: runId, continue: true }, second.agent.ctx)
+      assert.match(resumed, /SOP「chain」completed：3 个阶段，完成 3/)
+      assert.deepEqual(resumedCalls, ['s2', 's3'], '已完成且输入未变的 s1 必须复用（不再调用 spawnWorker），只调度中断/未完成阶段')
+      assert.match(receivedFromS1, /result-s1/, 's2 必须拿到 s1 落盘的真实结论')
+      const after = second.state.runs.findRun(runId)
+      assert.equal(after.status, 'completed')
+      assert.equal(after.tasks.find(task => task.id === 's1').reused, true)
+      // 只改 s2 的模板：s1 的 inputHash 不变仍复用，s2 与其下游重算。
+      await writeChain('阶段二（改）')
+      const thirdCalls = []
+      second.state.spawnWorker = async task => {
+        thirdCalls.push(task.id)
+        return { ok: true, text: `v2-${task.id}`, handoff: { taskId: task.id, changes: [`v2-${task.id}`] } }
+      }
+      const modified = await executeTool('Sop', { action: 'resume', run_id: runId }, second.agent.ctx)
+      assert.match(modified, /SOP「chain」completed/)
+      assert.deepEqual(thirdCalls, ['s2', 's3'], '只改 s2 时 s1 必须复用，s2 与其下游重算')
+      // from_stage 重跑 s1 并作废全部下游 handoff。
+      const fourthCalls = []
+      const seenResults: Record<string, any> = {}
+      second.state.spawnWorker = async (task, options) => {
+        fourthCalls.push(task.id)
+        seenResults[task.id] = { ...options.results }
+        return { ok: true, text: `v3-${task.id}`, handoff: { taskId: task.id, changes: [`v3-${task.id}`] } }
+      }
+      const fromFirst = await executeTool('Sop', { action: 'resume', run_id: runId, from_stage: 's1' }, second.agent.ctx)
+      assert.match(fromFirst, /SOP「chain」completed/)
+      assert.deepEqual(fourthCalls, ['s1', 's2', 's3'], 'from_stage 重跑目标阶段并作废其全部下游')
+      assert.match(String(seenResults.s2?.s1 ?? ''), /v3-s1/, '下游拿到的是新上游结论而不是旧 handoff')
+      assert.match(String(seenResults.s3?.s2 ?? ''), /v3-s2/)
+      await assert.rejects(() => executeTool('Sop', { action: 'resume', run_id: runId, from_stage: 'nope' }, second.agent.ctx), /from_stage/)
+      await assert.rejects(() => executeTool('Sop', { action: 'resume', run_id: 'run-missing' }, second.agent.ctx), /找不到运行/)
+    } finally {
+      uninstallAssistantTools()
+    }
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('wave2 sop gate: approve 持久审批票据跨重启仍 pending，resume 不重跑前序阶段只重发审批', async () => {
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sop-gate-'))
+  const sopsDir = path.join(dir, '.geini', 'sops')
+  await mkdir(sopsDir, { recursive: true })
+  await writeFile(path.join(sopsDir, 'gate.json'), JSON.stringify({
+    name: 'gate',
+    stages: [
+      { id: 'a', goal: '改配置', acceptance: '完成', gate: 'approve', read_only: true },
+      { id: 'b', goal: '发布', acceptance: '完成', read_only: true },
+    ],
+  }))
+  const mkAgent = async ask => {
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions' },
+      cwd: dir,
+      session: null,
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask,
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    const state = await enterAssistant(agent)
+    return { agent, state }
+  }
+  let askStartedResolve
+  const askStarted = new Promise(resolve => { askStartedResolve = resolve })
+  const first = await mkAgent(() => {
+    askStartedResolve()
+    return new Promise(() => {})
+  })
+  try {
+    const calls1 = []
+    first.state.spawnWorker = async task => {
+      calls1.push(task.id)
+      return { ok: true, text: `done-${task.id}`, handoff: { taskId: task.id, changes: [`c-${task.id}`] } }
+    }
+    const gatePromise = executeTool('Sop', { action: 'run', name: 'gate' }, first.agent.ctx)
+    await Promise.race([askStarted, new Promise((resolve, reject) => setTimeout(() => reject(new Error('approve ask not shown')), 3000))])
+    const runId = first.state.runs.runs.find(run => run.action === 'sop').id
+    const mid = JSON.parse(await readFile(path.join(dir, '.geini', 'assistant', 'runs', `${runId}.json`), 'utf8'))
+    assert.equal(mid.status, 'gate_pending')
+    assert.equal(mid.tasks.find(task => task.id === 'a').status, 'gate_pending')
+    assert.equal(mid.sop.approvals.find(ticket => ticket.stageId === 'a').status, 'pending')
+    assert.equal(first.state.runs.snapshot().runs.find(run => run.id === runId).status, 'gate_pending')
+    assert.deepEqual(calls1, ['a'], '等待审批时 b 不得提前执行')
+    await first.state.runs.dispose() // 宿主关闭：gate_pending 与 pending 票据保留，不标 interrupted
+    const pausedReport = await gatePromise
+    assert.match(pausedReport, /SOP「gate」blocked/)
+    const afterClose = JSON.parse(await readFile(path.join(dir, '.geini', 'assistant', 'runs', `${runId}.json`), 'utf8'))
+    assert.equal(afterClose.status, 'gate_pending')
+    assert.equal(afterClose.sop.approvals[0].status, 'pending')
+    assert.equal(afterClose.tasks.find(task => task.id === 'a').status, 'gate_pending')
+
+    const calls2 = []
+    const second = await mkAgent(async () => 'y')
+    try {
+      second.state.spawnWorker = async task => {
+        calls2.push(task.id)
+        return { ok: true, text: `done-${task.id}-2`, handoff: { taskId: task.id, changes: [`c2-${task.id}`] } }
+      }
+      const resumed = await executeTool('Sop', { action: 'resume', run_id: runId }, second.agent.ctx)
+      assert.match(resumed, /SOP「gate」completed：2 个阶段，完成 2/)
+      assert.deepEqual(calls2, ['b'], 'a 的 worker 已完成，resume 只重发审批不得重跑 a')
+      const finalRun = second.state.runs.findRun(runId)
+      assert.equal(finalRun.status, 'completed')
+      assert.equal(finalRun.sop.approvals[0].status, 'approved')
+      assert.equal(finalRun.tasks.find(task => task.id === 'a').gateResult, 'approved')
+    } finally {
+      uninstallAssistantTools()
+    }
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  }
+})
+
+await check('wave2 sop config: sop.engine 默认 board 并校验非法值，legacy 引擎仍保留可用', async () => {
+  const { loadConfig } = await import('../src/config.ts')
+  const { enterAssistant, uninstallAssistantTools } = await import('../src/assistant.ts')
+  const defaults = await loadConfig()
+  assert.equal(defaults.sop.engine, 'board')
+  await assert.rejects(() => loadConfig({ sop: { engine: 'nope' } }), /sop\.engine/)
+  const legacy = await loadConfig({ sop: { engine: 'legacy' } })
+  assert.equal(legacy.sop.engine, 'legacy')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-sop-legacy-'))
+  const sopsDir = path.join(dir, '.geini', 'sops')
+  await mkdir(sopsDir, { recursive: true })
+  await writeFile(path.join(sopsDir, 'old.json'), JSON.stringify({
+    name: 'old',
+    stages: [{ id: 'only', goal: '旧流程', acceptance: 'ok', read_only: true }],
+  }))
+  const agent = new Agent({
+    config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', sop: { engine: 'legacy' } },
+    cwd: dir,
+    session: null,
+    mode: 'bypassPermissions',
+    output: () => {},
+    rawOutput: () => {},
+    ask: async () => 'y',
+    runtime: { hooks: {}, skills: new Map() },
+  })
+  try {
+    await agent.init()
+    const state = await enterAssistant(agent)
+    const calls = []
+    state.spawnWorker = async task => { calls.push(task.id); return { ok: true, text: 'legacy-done' } }
+    const report = await executeTool('Sop', { action: 'run', name: 'old' }, agent.ctx)
+    assert.match(report, /SOP「old」completed：1 个阶段，完成 1/)
+    assert.deepEqual(calls, ['only'])
+    const runFiles = await readdir(path.join(dir, '.geini', 'assistant', 'runs')).catch(() => [])
+    assert.deepEqual(runFiles, [], 'legacy 引擎保持旧行为，不写统一 RunBoard 持久记录')
+  } finally {
+    uninstallAssistantTools()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave2 mcp protocol: 版本协商、elicitation schema 校验、统一反向请求分发（stdio 真实往返）', async () => {
+  const {
+    MCP_PROTOCOL_VERSION,
+    MCP_METHOD_NOT_FOUND,
+    MCP_INVALID_PARAMS,
+    negotiateMcpProtocolVersion,
+    normalizeElicitationSchema,
+    renderElicitationPrompt,
+    parseElicitationAnswer,
+    createMcpServerRequestDispatcher,
+  } = await import('../core/mcp-protocol.ts')
+  const { mcpRootsFor, mcpOAuthConfig } = await import('../src/mcp-client-shared.ts')
+  const { realpathSync } = await import('node:fs')
+  const { pathToFileURL } = await import('node:url')
+  assert.equal(negotiateMcpProtocolVersion('2025-06-18'), '2025-06-18')
+  assert.equal(negotiateMcpProtocolVersion('2024-11-05'), '2024-11-05')
+  assert.equal(negotiateMcpProtocolVersion(undefined), MCP_PROTOCOL_VERSION)
+  assert.throws(() => negotiateMcpProtocolVersion('2099-01-01'), /MCP 协议版本不兼容/)
+  const schemaOk = normalizeElicitationSchema({
+    message: 'name?',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'your name' },
+        count: { type: 'integer' },
+        ok: { type: 'boolean' },
+        mode: { type: 'string', enum: ['a', 'b'] },
+      },
+      required: ['name'],
+    },
+  })
+  assert.equal(schemaOk.ok, true)
+  assert.equal(schemaOk.request.fields.length, 4)
+  assert.equal(normalizeElicitationSchema({ message: 'x', requestedSchema: { type: 'object', properties: { nested: { type: 'object', properties: {} } } } }).ok, false, '嵌套对象必须拒绝')
+  assert.equal(normalizeElicitationSchema({ message: 'x', requestedSchema: { type: 'object', properties: { arr: { type: 'array', items: { type: 'string' } } } } }).ok, false, '数组必须拒绝')
+  assert.equal(normalizeElicitationSchema({ message: 'x', requestedSchema: { type: 'object', properties: { f: { type: 'string', anyOf: [] } } } }).ok, false, '组合 schema 必须拒绝')
+  assert.equal(normalizeElicitationSchema({ message: 'x', requestedSchema: { type: 'object', properties: {} } }).ok, false, '空字段必须拒绝')
+  const prompt = renderElicitationPrompt(schemaOk.request, { serverName: 'fixture' })
+  assert.match(prompt, /不可信第三方文案/)
+  assert.match(prompt, /fixture/)
+  assert.match(prompt, /不代表授权执行本地命令/)
+  assert.deepEqual(parseElicitationAnswer('name=alice\ncount=3\nok=true\nmode=b', schemaOk.request.fields), { action: 'accept', content: { name: 'alice', count: 3, ok: true, mode: 'b' } })
+  assert.equal(parseElicitationAnswer('', schemaOk.request.fields).action, 'decline')
+  assert.equal(parseElicitationAnswer('decline', schemaOk.request.fields).action, 'cancel')
+  assert.equal(parseElicitationAnswer('count=3', schemaOk.request.fields).action, 'decline', '缺必填字段拒绝')
+  assert.equal(parseElicitationAnswer('name=a\nmode=c', schemaOk.request.fields).action, 'decline', 'enum 不满足拒绝')
+  assert.equal(parseElicitationAnswer('name=a\ncount=1.5', schemaOk.request.fields).action, 'decline', 'integer 校验')
+  // dispatcher 单元：带 id 的请求必有响应，未知方法 -32601，sampling 默认拒绝
+  const replies = []
+  let listChanged = 0
+  const dispatcher = createMcpServerRequestDispatcher({
+    serverName: 'demo',
+    getRoots: () => [{ uri: 'file:///w', name: 'w' }],
+    elicit: async request => ({ action: 'accept', content: { name: `got-${request.message}` } }),
+    onToolsListChanged: () => { listChanged += 1 },
+  })
+  const respond = payload => replies.push(payload)
+  await dispatcher.handle({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' }, respond)
+  assert.equal(listChanged, 1)
+  assert.equal(replies.length, 0, '通知不得产生响应')
+  await dispatcher.handle({ jsonrpc: '2.0', id: 1, method: 'ping' }, respond)
+  assert.deepEqual(replies.at(-1), { jsonrpc: '2.0', id: 1, result: {} })
+  await dispatcher.handle({ jsonrpc: '2.0', id: 2, method: 'roots/list' }, respond)
+  assert.deepEqual(replies.at(-1).result.roots, [{ uri: 'file:///w', name: 'w' }])
+  await dispatcher.handle({ jsonrpc: '2.0', id: 3, method: 'sampling/createMessage', params: {} }, respond)
+  assert.equal(replies.at(-1).error.code, MCP_METHOD_NOT_FOUND)
+  assert.match(replies.at(-1).error.message, /disabled by client/)
+  await dispatcher.handle({ jsonrpc: '2.0', id: 4, method: 'bogus/method' }, respond)
+  assert.equal(replies.at(-1).error.code, MCP_METHOD_NOT_FOUND)
+  await dispatcher.handle({ jsonrpc: '2.0', id: 5, method: 'elicitation/create', params: { message: 'x', requestedSchema: { type: 'object', properties: { nested: { type: 'object' } } } } }, respond)
+  assert.equal(replies.at(-1).error.code, MCP_INVALID_PARAMS)
+  await dispatcher.handle({ jsonrpc: '2.0', id: 6, method: 'elicitation/create', params: { message: 'x', requestedSchema: { type: 'object', properties: { name: { type: 'string' } } } } }, respond)
+  assert.deepEqual(replies.at(-1), { jsonrpc: '2.0', id: 6, result: { action: 'accept', content: { name: 'got-x' } } })
+  const declineDispatcher = createMcpServerRequestDispatcher({ serverName: 'demo' })
+  const declineReplies = []
+  await declineDispatcher.handle({ jsonrpc: '2.0', id: 7, method: 'elicitation/create', params: { message: 'x', requestedSchema: { type: 'object', properties: { name: { type: 'string' } } } } }, payload => declineReplies.push(payload))
+  assert.deepEqual(declineReplies[0].result, { action: 'decline' }, '没有 elicit 回调（无人值守/无上下文）必须 decline')
+  // 根目录只暴露工作区 realpath，不泄露宿主用户目录
+  const probeDir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-roots-'))
+  try {
+    const roots = mcpRootsFor(probeDir)
+    assert.equal(roots.length, 1)
+    assert.equal(roots[0].uri, pathToFileURL(realpathSync(probeDir)).href)
+    assert.deepEqual(mcpRootsFor(''), [])
+  } finally {
+    await rm(probeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+  assert.deepEqual(mcpOAuthConfig({ oauth: true }), {})
+  assert.equal(mcpOAuthConfig({}), null, '未显式启用 OAuth 的服务器保持旧行为')
+  assert.deepEqual(mcpOAuthConfig({ oauth: { clientId: 'x' } }), { clientId: 'x' })
+  assert.deepEqual(mcpOAuthConfig({ auth: { type: 'oauth', scopes: 'mcp' } }), { type: 'oauth', scopes: 'mcp' })
+
+  // stdio 真实往返：服务器在 tools/call 中途发 elicitation/create、roots/list 与未知方法，客户端逐个应答
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-mcp-reverse-'))
+  const script = path.join(dir, 'reverse.mjs')
+  await writeFile(script, `
+import readline from 'node:readline'
+const rl = readline.createInterface({ input: process.stdin })
+let nextServerId = 900
+const pendingServer = new Map()
+const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n')
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.id !== undefined && msg.method === undefined) {
+    const resolve = pendingServer.get(msg.id)
+    if (resolve) { pendingServer.delete(msg.id); resolve(msg) }
+    return
+  }
+  if (msg.method === 'initialize') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { serverInfo: { name: 'reverse' }, capabilities: { tools: {} }, protocolVersion: '2025-06-18' } })
+    return
+  }
+  if (msg.method === 'notifications/initialized') return
+  if (msg.method === 'tools/list') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'ask', description: 'ask', inputSchema: { type: 'object', properties: {} } }] } })
+    return
+  }
+  if (msg.method === 'tools/call') {
+    const askId = nextServerId++
+    const rootsId = nextServerId++
+    const unknownId = nextServerId++
+    const sampledId = nextServerId++
+    const waitFor = id => new Promise(resolve => pendingServer.set(id, resolve))
+    const askWait = waitFor(askId)
+    const rootsWait = waitFor(rootsId)
+    const unknownWait = waitFor(unknownId)
+    const sampledWait = waitFor(sampledId)
+    send({ jsonrpc: '2.0', id: askId, method: 'elicitation/create', params: { message: 'need name', requestedSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } } })
+    send({ jsonrpc: '2.0', id: rootsId, method: 'roots/list' })
+    send({ jsonrpc: '2.0', id: unknownId, method: 'vendor/custom' })
+    send({ jsonrpc: '2.0', id: sampledId, method: 'sampling/createMessage', params: {} })
+    Promise.all([askWait, rootsWait, unknownWait, sampledWait]).then(([ask, roots, unknown, sampled]) => {
+      send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: JSON.stringify({ ask: ask.result, roots: roots.result, unknown: unknown.error, sampling: sampled.error }) }] } })
+    })
+  }
+})
+`)
+  const { McpClient } = await import('../src/mcp-client.ts')
+  const client = new McpClient({
+    name: 'reverse',
+    command: process.execPath,
+    args: [script],
+    cwd: dir,
+    roots: [{ uri: 'file:///workspace', name: 'workspace' }],
+    elicit: async request => ({ action: 'accept', content: { name: `got-${request.message}` } }),
+  })
+  try {
+    await client.start()
+    const env = await client.callToolEnvelope('ask', {}, { timeout: 5000 })
+    const parsed = JSON.parse(env.content)
+    assert.deepEqual(parsed.ask, { action: 'accept', content: { name: 'got-need name' } })
+    assert.deepEqual(parsed.roots, { roots: [{ uri: 'file:///workspace', name: 'workspace' }] })
+    assert.equal(parsed.unknown.code, MCP_METHOD_NOT_FOUND)
+    assert.equal(parsed.sampling.code, MCP_METHOD_NOT_FOUND)
+    assert.match(parsed.sampling.message, /disabled by client/)
+  } finally {
+    client.close()
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave2 mcp http: SSE 反向请求必有 POST 回包，elicitation 经 requestPermission 询问且无人值守直接 decline', async () => {
+  const http = await import('node:http')
+  const { McpHttpClient } = await import('../src/mcp-http-client.ts')
+  const state = { replies: [], sseRes: null, callId: undefined }
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', () => {
+      if (req.method !== 'POST') {
+        res.writeHead(405)
+        res.end()
+        return
+      }
+      const message = body ? JSON.parse(body) : {}
+      if (message.method === undefined) {
+        // 客户端对服务器反向请求的回包（POST 回来）
+        state.replies.push(message)
+        if (state.replies.length >= 2 && state.sseRes && state.callId !== undefined) {
+          const byId = new Map(state.replies.map(item => [item.id, item]))
+          const text = JSON.stringify({ elicitation: byId.get(700)?.result, unknown: byId.get(701)?.error })
+          state.sseRes.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: state.callId, result: { content: [{ type: 'text', text }] } })}\n\n`)
+          state.sseRes.end()
+          state.sseRes = null
+        }
+        res.writeHead(202)
+        res.end()
+        return
+      }
+      const reply = payload => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(payload))
+      }
+      if (message.method === 'initialize') {
+        reply({ jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'sse-reverse' } } })
+        return
+      }
+      if (message.method === 'notifications/initialized') {
+        res.writeHead(202)
+        res.end()
+        return
+      }
+      if (message.method === 'tools/list') {
+        reply({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'ask', description: 'ask', inputSchema: { type: 'object', properties: {} } }] } })
+        return
+      }
+      if (message.method === 'tools/call') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+        state.sseRes = res
+        state.callId = message.id
+        state.replies = []
+        res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 700, method: 'elicitation/create', params: { message: 'http ask', requestedSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] } } })}\n\n`)
+        res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: 701, method: 'vendor/unknown' })}\n\n`)
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  const port = (server.address() as any).port
+  const client = new McpHttpClient({ name: 'http-reverse', url: `http://127.0.0.1:${port}/mcp` })
+  try {
+    await client.start()
+    assert.equal((await client.listTools()).length, 1)
+    let permReq = null
+    const release = client.beginCallContext({
+      requestPermission: async request => {
+        permReq = request
+        return 'answer=accepted-http'
+      },
+    })
+    try {
+      const envelope = await client.callToolEnvelope('ask', {}, { timeout: 5000 })
+      const parsed = JSON.parse(envelope.content)
+      assert.deepEqual(parsed.elicitation, { action: 'accept', content: { answer: 'accepted-http' } }, 'SSE 里的 elicitation 必须经 POST 回包并拿到解析后的用户回答')
+      assert.equal(parsed.unknown.code, -32601, 'SSE 里的未知方法请求必须收到 -32601，不能静默吞掉')
+      assert.equal(permReq?.toolName, 'McpElicitation:http-reverse')
+      assert.equal(permReq?.allowAlways, false)
+      assert.match(String(permReq?.question ?? ''), /不可信第三方文案/)
+      assert.match(String(permReq?.question ?? ''), /不代表授权执行本地命令/)
+    } finally {
+      release()
+    }
+    let unattendedAsked = 0
+    const release2 = client.beginCallContext({
+      unattended: true,
+      requestPermission: async () => {
+        unattendedAsked += 1
+        return 'answer=should-not-ask'
+      },
+    })
+    try {
+      const envelope = await client.callToolEnvelope('ask', {}, { timeout: 5000 })
+      const parsed = JSON.parse(envelope.content)
+      assert.deepEqual(parsed.elicitation, { action: 'decline' }, '无人值守上下文必须直接 decline，不能弹审批')
+      assert.equal(unattendedAsked, 0)
+    } finally {
+      release2()
+    }
+  } finally {
+    client.close()
+    await new Promise(resolve => server.close(resolve))
+  }
+})
+
+await check('wave2 mcp oauth: OAuth 2.1 PKCE 发现→DCR→回调→换令牌→单飞刷新→SSRF 防线与安全存储', async () => {
+  const http = await import('node:http')
+  const { createHash } = await import('node:crypto')
+  const { stat } = await import('node:fs/promises')
+  const { createMcpOAuthManager } = await import('../src/mcp-oauth.ts')
+  const { McpOAuthError } = await import('../src/mcp-oauth-store.ts')
+  const { validateOAuthEndpointUrl, classifyHost, parseWwwAuthenticate } = await import('../core/mcp-oauth.ts')
+  const { McpHttpClient } = await import('../src/mcp-http-client.ts')
+  assert.equal(validateOAuthEndpointUrl('https://example.com/token').ok, true)
+  assert.equal(validateOAuthEndpointUrl('http://example.com/token').ok, false, '非回环 http 必须拒绝')
+  assert.equal(validateOAuthEndpointUrl('http://169.254.169.254/latest/meta-data').ok, false, '云元数据地址必须阻断')
+  assert.equal(validateOAuthEndpointUrl('https://10.0.0.5/token').ok, false, '私网地址必须阻断')
+  assert.equal(validateOAuthEndpointUrl('https://192.168.1.2/token').ok, false)
+  assert.equal(validateOAuthEndpointUrl('https://[::1]:8443/token').ok, true, '回环 IPv6 允许')
+  assert.equal(validateOAuthEndpointUrl('http://127.0.0.1:9999/callback').ok, true, '回环 http 开发例外')
+  assert.equal(validateOAuthEndpointUrl('ftp://example.com/x').ok, false)
+  assert.equal(validateOAuthEndpointUrl('https://user:pass@example.com/x').ok, false, '禁止内嵌 userinfo')
+  assert.equal(classifyHost('169.254.169.254'), 'private')
+  assert.equal(classifyHost('127.0.0.1'), 'loopback')
+  const parsedAuth = parseWwwAuthenticate('Bearer error="invalid_token", resource_metadata="https://api.example/.well-known/oauth-protected-resource", scope="mcp read"')
+  assert.equal(parsedAuth.error, 'invalid_token')
+  assert.equal(parsedAuth.resourceMetadata, 'https://api.example/.well-known/oauth-protected-resource')
+  assert.equal(parsedAuth.scope, 'mcp read')
+
+  let base = ''
+  let tokenCalls = 0
+  let refreshCalls = 0
+  let authorizeCalls = 0
+  let registerCalls = 0
+  let issueCount = 0
+  let validToken = ''
+  let refreshDelay = 0
+  let refreshReject = false
+  let redirectUriSeen = ''
+  const codes = new Map()
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', chunk => { body += chunk })
+    req.on('end', async () => {
+      const url = new URL(req.url ?? '/', base)
+      const json = (status, payload, headers = {}) => {
+        res.writeHead(status, { 'content-type': 'application/json', ...headers })
+        res.end(JSON.stringify(payload))
+      }
+      if (url.pathname === '/mcp') {
+        if (req.method !== 'POST') {
+          res.writeHead(405)
+          res.end()
+          return
+        }
+        const message = body ? JSON.parse(body) : {}
+        if (validToken && req.headers.authorization !== `Bearer ${validToken}`) {
+          json(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer error="invalid_token", resource_metadata="${base}/.well-known/oauth-protected-resource"` })
+          return
+        }
+        if (!validToken) {
+          json(401, { error: 'unauthorized' }, { 'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"` })
+          return
+        }
+        if (message.method === 'initialize') {
+          json(200, { jsonrpc: '2.0', id: message.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'oauth-fixture' } } }, { 'mcp-session-id': 's1' })
+          return
+        }
+        if (message.method === 'notifications/initialized') {
+          res.writeHead(202)
+          res.end()
+          return
+        }
+        if (message.method === 'tools/list') {
+          json(200, { jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'ping', description: 'ping', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }] } })
+          return
+        }
+        if (message.method === 'tools/call') {
+          const text = message.params?.arguments?.text ?? ''
+          json(200, { jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: `pong:${text}` }] } })
+          return
+        }
+        json(404, { jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'method not found' } })
+        return
+      }
+      if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
+        json(200, { resource: `${base}/mcp`, authorization_servers: [base], scopes_supported: ['mcp:read'] })
+        return
+      }
+      if (url.pathname.startsWith('/.well-known/oauth-authorization-server') || url.pathname.startsWith('/.well-known/openid-configuration')) {
+        json(200, {
+          issuer: base,
+          authorization_endpoint: `${base}/authorize`,
+          token_endpoint: `${base}/token`,
+          registration_endpoint: `${base}/register`,
+          code_challenge_methods_supported: ['S256'],
+        })
+        return
+      }
+      if (url.pathname === '/register' && req.method === 'POST') {
+        registerCalls += 1
+        const meta = JSON.parse(body || '{}')
+        assert.deepEqual(meta.grant_types, ['authorization_code', 'refresh_token'])
+        assert.equal(meta.token_endpoint_auth_method, 'none')
+        assert.ok(Array.isArray(meta.redirect_uris) && meta.redirect_uris[0].startsWith('http://127.0.0.1:'))
+        json(201, { client_id: 'cid-test', client_secret: '' })
+        return
+      }
+      if (url.pathname === '/authorize') {
+        authorizeCalls += 1
+        assert.equal(url.searchParams.get('response_type'), 'code')
+        assert.equal(url.searchParams.get('client_id'), 'cid-test')
+        assert.equal(url.searchParams.get('code_challenge_method'), 'S256')
+        assert.ok(url.searchParams.get('state'))
+        assert.ok(url.searchParams.get('nonce'))
+        assert.equal(url.searchParams.get('resource'), `${base}/mcp`)
+        redirectUriSeen = url.searchParams.get('redirect_uri')
+        const redirect = new URL(redirectUriSeen)
+        const code = `code-${authorizeCalls}`
+        codes.set(code, url.searchParams.get('code_challenge'))
+        redirect.searchParams.set('code', code)
+        redirect.searchParams.set('state', url.searchParams.get('state'))
+        redirect.searchParams.set('iss', base)
+        res.writeHead(302, { location: redirect.href })
+        res.end()
+        return
+      }
+      if (url.pathname === '/token' && req.method === 'POST') {
+        const form = new URLSearchParams(body)
+        if (form.get('grant_type') === 'authorization_code') {
+          tokenCalls += 1
+          const challenge = codes.get(form.get('code'))
+          if (!challenge) {
+            json(400, { error: 'invalid_grant' })
+            return
+          }
+          const verifier = form.get('code_verifier') ?? ''
+          const expected = createHash('sha256').update(verifier).digest('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+          if (expected !== challenge) {
+            json(400, { error: 'invalid_grant', error_description: 'pkce mismatch' })
+            return
+          }
+          assert.equal(form.get('client_id'), 'cid-test')
+          assert.equal(form.get('redirect_uri'), redirectUriSeen)
+          issueCount += 1
+          validToken = `tok-${issueCount}`
+          json(200, { access_token: validToken, token_type: 'Bearer', expires_in: 3600, refresh_token: `ref-${issueCount}`, scope: 'mcp:read' })
+          return
+        }
+        if (form.get('grant_type') === 'refresh_token') {
+          refreshCalls += 1
+          if (refreshDelay > 0) await new Promise(resolve => setTimeout(resolve, refreshDelay))
+          if (refreshReject) {
+            json(400, { error: 'invalid_grant' })
+            return
+          }
+          issueCount += 1
+          validToken = `tok-${issueCount}`
+          json(200, { access_token: validToken, token_type: 'Bearer', expires_in: 3600, refresh_token: `ref-next-${refreshCalls}` })
+          return
+        }
+        json(400, { error: 'unsupported_grant_type' })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', () => resolve()))
+  base = `http://127.0.0.1:${(server.address() as any).port}`
+  const storeDir1 = await mkdtemp(path.join(tmpdir(), 'geini-oauth-1-'))
+  const storeDir2 = await mkdtemp(path.join(tmpdir(), 'geini-oauth-2-'))
+  const browserSim = seen => async ({ url }) => {
+    seen.push(url)
+    const authRes = await fetch(url, { redirect: 'manual' })
+    assert.equal(authRes.status, 302, '授权端点应重定向回 127.0.0.1 回调')
+    const location = authRes.headers.get('location')
+    assert.ok(location && location.startsWith('http://127.0.0.1:'), `回调地址必须是回环 http：${location}`)
+    const callbackRes = await fetch(location)
+    assert.equal(callbackRes.status, 200)
+    await callbackRes.text()
+  }
+  let client1 = null
+  let client2 = null
+  try {
+    const seen1 = []
+    const mgr = createMcpOAuthManager({ serverName: 'oauth-svc', resourceUrl: `${base}/mcp`, config: {}, storeDir: storeDir1, onAuthUrl: browserSim(seen1) })
+    const header = await mgr.recover({ challenge: `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource"` })
+    assert.equal(header, 'Bearer tok-1')
+    assert.equal(tokenCalls, 1)
+    assert.equal(authorizeCalls, 1)
+    assert.equal(registerCalls, 1)
+    assert.equal(seen1.length, 1)
+    assert.match(seen1[0], /code_challenge_method=S256/)
+    const record = JSON.parse(await readFile(mgr.file, 'utf8'))
+    assert.equal(record.accessToken, 'tok-1')
+    assert.equal(record.refreshToken, 'ref-1')
+    assert.equal(record.issuer, base)
+    assert.ok(mgr.file.startsWith(storeDir1), '令牌必须落在指定存储目录（默认 ~/.geini/auth/mcp-oauth）')
+    if (process.platform !== 'win32') {
+      const info = await stat(mgr.file)
+      assert.equal(info.mode & 0o777, 0o600, '令牌文件权限必须是 0600')
+    }
+    // 并发刷新单飞：只打一次 token 端点，全部拿到同一新令牌
+    refreshDelay = 80
+    const beforeRefresh = refreshCalls
+    const refreshed = await Promise.all([mgr.refreshNow(), mgr.refreshNow(), mgr.refreshNow()])
+    refreshDelay = 0
+    assert.equal(refreshCalls - beforeRefresh, 1, '并发 refreshNow 必须单飞，只请求一次 token 端点')
+    assert.equal(new Set(refreshed.map(item => item.accessToken)).size, 1)
+    const rotated = refreshed[0].accessToken
+    assert.notEqual(rotated, 'tok-1')
+    assert.equal(JSON.parse(await readFile(mgr.file, 'utf8')).accessToken, rotated, '刷新后的令牌必须落盘')
+    refreshReject = true
+    await assert.rejects(() => mgr.refreshNow(), error => error instanceof McpOAuthError && error.needsReauth === true, 'invalid_grant 必须标 needsReauth 提示重新授权')
+    refreshReject = false
+
+    // McpHttpClient 端到端：已存令牌直接带 Bearer 调用
+    client1 = new McpHttpClient({ name: 'oauth-svc', url: `${base}/mcp`, oauth: {}, oauthStoreDir: storeDir1, oauthOnAuthUrl: browserSim([]) })
+    await client1.start()
+    assert.equal(client1.protocolVersion, '2025-06-18')
+    assert.equal((await client1.listTools()).length, 1)
+    assert.equal(await client1.callTool('ping', { text: 'hi' }), 'pong:hi')
+    assert.equal(authorizeCalls, 1, '有效令牌不得触发重新授权')
+    assert.equal(client1.lastElicitationError, '')
+
+    // 全新存储 + 显式启用 oauth 的客户端：401 → 发现 → DCR → 回调 → 换令牌 → 仅重试一次成功
+    const seen2 = []
+    client2 = new McpHttpClient({ name: 'oauth-svc', url: `${base}/mcp`, oauth: {}, oauthStoreDir: storeDir2, oauthOnAuthUrl: browserSim(seen2) })
+    await client2.start()
+    assert.equal(authorizeCalls, 2, '无令牌遇到 401 后必须完成一次授权再重试')
+    assert.equal(registerCalls, 2, '每个存储目录各自做一次 DCR 注册并缓存')
+    assert.equal(tokenCalls, 2)
+    assert.equal(seen2.length, 1)
+    assert.equal((await client2.listTools()).length, 1)
+    assert.equal(await client2.callTool('ping', { text: '2' }), 'pong:2')
+
+    // 未显式启用 OAuth：保持旧行为直接报 401，不触发发现/授权
+    const plain = new McpHttpClient({ name: 'plain', url: `${base}/mcp` })
+    await assert.rejects(() => plain.start(), /HTTP 401/)
+    assert.equal(authorizeCalls, 2, '未启用 OAuth 的客户端不得偷偷走授权流程')
+
+    // SSRF 防线：PRM 指向云元数据地址必须在发请求前被拒
+    let ssrfBase = ''
+    const ssrfServer = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ resource: `${ssrfBase}/mcp`, authorization_servers: ['https://169.254.169.254'] }))
+    })
+    await new Promise<void>(resolve => ssrfServer.listen(0, '127.0.0.1', () => resolve()))
+    ssrfBase = `http://127.0.0.1:${(ssrfServer.address() as any).port}`
+    try {
+      const ssrfMgr = createMcpOAuthManager({ serverName: 'ssrf', resourceUrl: `${ssrfBase}/mcp`, config: {}, storeDir: storeDir2, onAuthUrl: async () => {} })
+      await assert.rejects(
+        () => ssrfMgr.recover({ challenge: `Bearer resource_metadata="${ssrfBase}/.well-known/oauth-protected-resource"` }),
+        /SSRF guard 拒绝私网/,
+      )
+    } finally {
+      await new Promise(resolve => ssrfServer.close(resolve))
+    }
+  } finally {
+    client1?.close()
+    client2?.close()
+    await new Promise(resolve => server.close(resolve))
+    await rm(storeDir1, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    await rm(storeDir2, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 })
 

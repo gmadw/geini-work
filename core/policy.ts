@@ -1,17 +1,22 @@
 // 声明式护栏策略（check-only）：策略只做检查并给出结论，由宿主决定如何执行。
 // 与 core/guard.ts 的分工：guard 拦"命令本身危险"（内置、不可关闭）；policy 拦"内容违反策略"
-// （外部内容里的提示注入特征、最终输出里的凭据外泄等），规则来自内置 + 用户/项目 policy.json。
-// 纯函数、平台无关：编译自定义规则、评估内容、做替换都在这里。
+// （外部内容里的提示注入特征、最终输出里的凭据外泄等）与"工具调用前置裁决"（pre_tool 阶段），
+// 规则来自内置 + 用户/项目 policy.json。纯函数、平台无关：编译自定义规则、评估内容、做替换都在这里。
+// 正则防护（ReDoS 静态检查 + 分块扫描）与凭据脱敏在 core/policy-regex.ts；
+// pre_tool 的工具名/路径/域名/命令匹配在 core/policy-pre-tool.ts。
 
-import { redactToolSecrets } from './tool-output.ts'
+import { redactOutputSecrets, regexSafetyProblem, scanPolicyPattern, POLICY_REGEX_LIMITS } from './policy-regex.ts'
+import { compilePreToolMatch, evaluatePreTool, PRE_TOOL_ACTIONS } from './policy-pre-tool.ts'
 
-export const POLICY_VERSION = 1
-export const POLICY_STAGES = ['external', 'output']
-export const POLICY_ACTIONS = ['flag', 'redact', 'block']
+export { redactOutputSecrets, regexSafetyProblem, scanPolicyPattern, POLICY_REGEX_LIMITS, evaluatePreTool }
+
+export const POLICY_VERSION = 2
+export const POLICY_VERSIONS = [1, 2]
+export const POLICY_STAGES = ['pre_tool', 'external', 'output']
+export const POLICY_CONTENT_ACTIONS = ['flag', 'redact', 'block']
+export const POLICY_PRE_TOOL_ACTIONS = [...PRE_TOOL_ACTIONS]
+export const POLICY_ACTIONS = [...POLICY_CONTENT_ACTIONS, ...POLICY_PRE_TOOL_ACTIONS]
 const ACTION_RANK = { pass: 0, flag: 1, redact: 2, block: 3 }
-
-// URL 查询参数里的凭据：?token=longvalue / &api_key=… 这类最容易随"调试链接"外泄。
-const URL_CREDENTIAL_RE = /([?&](?:token|api[_-]?key|secret|password|passwd|auth|signature|sig|x-amz-signature)=)([A-Za-z0-9._~%+-]{16,})/gi
 
 function builtinRule(id, stage, action, reason, pattern) {
   return { id, stage, action, reason, pattern, builtin: true }
@@ -49,14 +54,6 @@ const BUILTIN_IDS = new Set(BUILTIN_RULES.map(rule => rule.id))
 const RULE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const FLAGS_RE = /^[gimsuy]*$/
 
-// 输出侧凭据替换：高置信密钥表 + KEY=value 赋值 + URL 凭据参数 + 宿主真实密钥值。
-export function redactOutputSecrets(text, secrets = []) {
-  const source = String(text ?? '')
-  let value = redactToolSecrets(source, secrets)
-  value = value.replace(URL_CREDENTIAL_RE, (_full, prefix) => `${prefix}<redacted>`)
-  return { text: value, changed: value !== source }
-}
-
 // 编译一份自定义 policy.json。坏规则只报错不抛异常：一条写错的规则不能拖垮整份策略，
 // 也不能静默跳过（errors 会被 CLI 展示、宿主照常跑内置规则）。
 export function compilePolicyRules(raw, { source = 'policy.json' }: any = {}) {
@@ -65,10 +62,11 @@ export function compilePolicyRules(raw, { source = 'policy.json' }: any = {}) {
   const disabled = []
   if (raw === null || raw === undefined) return { rules, disabled, errors }
   if (typeof raw !== 'object' || Array.isArray(raw)) {
-    return { rules: [], disabled: [], errors: [`${source}：顶层必须是 JSON 对象（形如 { "version": 1, "rules": [...] }）`] }
+    return { rules: [], disabled: [], errors: [`${source}：顶层必须是 JSON 对象（形如 { "version": 2, "rules": [...] }）`] }
   }
-  if (raw.version !== undefined && raw.version !== POLICY_VERSION) {
-    errors.push(`${source}：不支持的 version=${raw.version}（当前只支持 ${POLICY_VERSION}）`)
+  const docVersion = raw.version === undefined ? POLICY_VERSION : raw.version
+  if (!POLICY_VERSIONS.includes(docVersion)) {
+    errors.push(`${source}：不支持的 version=${raw.version}（当前支持 ${POLICY_VERSIONS.join(' / ')}）`)
   }
   if (raw.disabled !== undefined) {
     if (!Array.isArray(raw.disabled)) errors.push(`${source}：disabled 必须是规则 id 数组`)
@@ -107,9 +105,14 @@ export function compilePolicyRules(raw, { source = 'policy.json' }: any = {}) {
       errors.push(`${where}.stage 无效："${stage}"（只能是 ${POLICY_STAGES.join(' / ')}）`)
       return
     }
-    const action = item.action ?? 'flag'
-    if (!POLICY_ACTIONS.includes(action)) {
-      errors.push(`${where}.action 无效："${action}"（只能是 ${POLICY_ACTIONS.join(' / ')}）`)
+    if (stage === 'pre_tool' && POLICY_VERSIONS.includes(docVersion) && docVersion < 2) {
+      errors.push(`${where}.stage="pre_tool" 需要 policy.json version: 2（当前文件写的是 version ${raw.version}）`)
+      return
+    }
+    const allowedActions = stage === 'pre_tool' ? POLICY_PRE_TOOL_ACTIONS : POLICY_CONTENT_ACTIONS
+    const action = item.action ?? (stage === 'pre_tool' ? 'ask' : 'flag')
+    if (!allowedActions.includes(action)) {
+      errors.push(`${where}.action 无效："${item.action}"（${stage} 阶段只能是 ${allowedActions.join(' / ')}）`)
       return
     }
     const reason = String(item.reason ?? '').trim()
@@ -117,12 +120,23 @@ export function compilePolicyRules(raw, { source = 'policy.json' }: any = {}) {
       errors.push(`${where}.reason 不能为空（命中时要告诉人为什么被拦）`)
       return
     }
+    if (stage === 'pre_tool') {
+      const match = compilePreToolMatch(item.match, where, errors)
+      if (!match) return
+      rules.push({ id, stage, action, reason, match, custom: true })
+      return
+    }
     if (typeof item.pattern !== 'string' || !item.pattern) {
       errors.push(`${where}.pattern 必须是非空正则字符串`)
       return
     }
-    if (item.pattern.length > 500) {
-      errors.push(`${where}.pattern 太长（${item.pattern.length} 字符，上限 500）`)
+    if (item.pattern.length > POLICY_REGEX_LIMITS.maxPatternChars) {
+      errors.push(`${where}.pattern 太长（${item.pattern.length} 字符，上限 ${POLICY_REGEX_LIMITS.maxPatternChars}）`)
+      return
+    }
+    const safety = regexSafetyProblem(item.pattern)
+    if (safety) {
+      errors.push(`${where}.pattern 不安全：${safety}。请改写为不含嵌套量词的正则`)
       return
     }
     const flags = item.flags === undefined ? '' : String(item.flags)
@@ -165,10 +179,11 @@ export function builtinPolicyRules() {
 
 // check-only 的核心：对一段内容执行该 stage 的全部规则。
 // 返回 action（最严结论）、hits（逐条命中）与 content（redact/block 已落到文本上，否则原文）。
-export function evaluatePolicy(rules = [], text = '', { stage, secrets = [] }: any = {}) {
+export function evaluatePolicy(rules = [], text = '', { stage, secrets = [], regexLimits = null }: any = {}) {
   const original = String(text ?? '')
   let content = original
   const hits = []
+  let truncated = false
   const active = rules.filter(rule => rule?.stage === stage)
   const secretRule = stage === 'output' ? active.find(rule => rule.id === 'output.secret') : null
   if (secretRule) {
@@ -180,19 +195,27 @@ export function evaluatePolicy(rules = [], text = '', { stage, secrets = [] }: a
   }
   for (const rule of active) {
     if (rule.id === 'output.secret' || !(rule.pattern instanceof RegExp)) continue
-    rule.pattern.lastIndex = 0
-    const match = rule.pattern.exec(content)
-    if (!match) continue
+    const scanned = scanPolicyPattern(rule.pattern, content, regexLimits ?? {})
+    if (scanned.truncated) truncated = true
+    const first = scanned.matches[0]
+    if (!first) continue
     hits.push({
       id: rule.id,
       action: rule.action,
       reason: rule.reason,
       // 命中片段进账本前先按同一套凭据规则脱敏，避免自定义 redact 规则的 match 把密钥原文二次写进会话。
-      match: redactOutputSecrets(String(match[0]), secrets).text.replace(/\s+/g, ' ').slice(0, 80),
+      match: redactOutputSecrets(String(first.match), secrets).text.replace(/\s+/g, ' ').slice(0, 80),
     })
     if (rule.action === 'redact') {
-      rule.pattern.lastIndex = 0
-      content = content.replace(rule.pattern, () => `[redacted:${rule.id}]`)
+      let next = ''
+      let cursor = 0
+      for (const item of scanned.matches) {
+        if (item.index < cursor) continue
+        next += content.slice(cursor, item.index) + `[redacted:${rule.id}]`
+        cursor = item.end
+      }
+      next += content.slice(cursor)
+      content = next
     }
   }
   let action = 'pass'
@@ -203,13 +226,13 @@ export function evaluatePolicy(rules = [], text = '', { stage, secrets = [] }: a
     const first = hits.find(hit => hit.action === 'block')
     content = `[policy] 内容被护栏策略拦截（规则 ${first.id}）：${first.reason}`
   }
-  return { stage, action, hits, content }
+  return { stage, action, hits, content, ...(truncated ? { truncated: true } : {}) }
 }
 
 // 带宿主注释的完整应用：外部内容命中 flag/redact 时在末尾追加一条策略提示（保持原文可取证），
 // block 直接替换正文。返回值里的 changed 表示文本被改写过。
-export function applyPolicy(rules = [], text = '', { stage, secrets = [] }: any = {}) {
-  const result = evaluatePolicy(rules, text, { stage, secrets })
+export function applyPolicy(rules = [], text = '', { stage, secrets = [], regexLimits = null }: any = {}) {
+  const result = evaluatePolicy(rules, text, { stage, secrets, regexLimits })
   let content = result.content
   if (stage === 'external' && result.hits.length && result.action !== 'block') {
     const list = result.hits.map(hit => `${hit.id}（${hit.reason}）`).join('；')
@@ -220,6 +243,9 @@ export function applyPolicy(rules = [], text = '', { stage, secrets = [] }: any 
 
 // 给 CLI `geini policy check` 用的单行描述。
 export function describePolicyAction(action) {
+  if (action === 'deny') return '拒绝（工具调用在执行前被拦下）'
+  if (action === 'ask') return '询问（工具调用前需人工确认）'
+  if (action === 'allow') return '放行（命中显式放行规则）'
   if (action === 'block') return '拦截（内容会被替换为拒绝说明）'
   if (action === 'redact') return '改写（凭据/命中片段被替换）'
   if (action === 'flag') return '提示（内容保留，记录命中）'

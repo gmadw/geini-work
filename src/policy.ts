@@ -8,6 +8,7 @@ import {
   applyPolicy,
   builtinPolicyRules,
   compilePolicyRules,
+  evaluatePreTool,
 } from '../core/policy.ts'
 import { isExternalContentTool } from '../core/tool-output.ts'
 
@@ -75,6 +76,23 @@ export function loadPolicy(cwd, { fresh = false }: any = {}) {
 
 export function resetPolicyCache() {
   cache.clear()
+}
+
+// pre_tool 阶段：在工具执行前按工具名 + 结构化字段（路径 glob、域名/CIDR、命令参数、MCP 工具名）
+// 做确定性 allow/ask/deny 裁决。没有 pre_tool 规则时快速返回 allow（不产生账本噪声）。
+export function evaluatePreToolPolicy(cwd, { toolName, input, workspace = cwd, secrets = [] }: any = {}) {
+  const { rules } = loadPolicy(cwd)
+  if (!rules.some(rule => rule?.stage === 'pre_tool')) {
+    return { stage: 'pre_tool', action: 'allow', hits: [], matched: false }
+  }
+  return evaluatePreTool(rules, { toolName, input, cwd: workspace, secrets })
+}
+
+// 输出侧存在自定义 block 规则时必须缓冲输出：增量帧一旦打印到终端/前端就撤不回，
+// 命中 block 后替换正文也不能让被拦截的词提前出现过。仅有 redact/flag 规则时继续流式输出。
+export function policyBuffersOutput(cwd) {
+  const { rules } = loadPolicy(cwd)
+  return rules.some(rule => rule?.stage === 'output' && rule?.action === 'block')
 }
 
 // 外部内容（网页 / 搜索 / MCP）命中规则时只提示或改写，block 由核心把正文替换成拒绝说明。

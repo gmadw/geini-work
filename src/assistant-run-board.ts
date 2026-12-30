@@ -7,6 +7,7 @@ import { prepareDispatch } from './assistant-dispatch.ts'
 import { deriveContinueSpecs, deriveRetrySpecs, makeTaskStates } from './assistant-run-plans.ts'
 import { executeRunDispatch } from './assistant-run-executor.ts'
 import { enqueueBoardAsk } from './assistant-run-permission.ts'
+import { launchSopOnBoard, startSopRunOnBoard } from './sop-board-launch.ts'
 
 const MAX_KEPT_RUNS = 40
 const rerunInflight = new WeakMap()
@@ -212,6 +213,31 @@ export class RunBoard {
     return { run, done }
   }
 
+  // SOP 编译到统一 Run/RunBoard：创建 status=queued 的 Run 记录，阶段状态迁移由 executeSopRun 原子持久化。
+  async startSop(prepared, { state = this.state, ctx = null, background = false, sop = null, title = '' }: any = {}) {
+    return startSopRunOnBoard(this, prepared, {
+      state, ctx, background, sop, title,
+      settle: (run, bg) => this.#settleRun(run, bg),
+    })
+  }
+
+  // 续做已有 SOP Run：沿用同一个 runId 与持久化记录，重新挂载 AbortController 并执行未完成阶段。
+  async resumeSop(run, prepared, { state = this.state, ctx = null, background = false, sop = null }: any = {}) {
+    await this.ready
+    if (this.disposed) throw new Error('运行看板已关闭，无法续做')
+    if (!state) throw new Error('当前会话还没有可用的助理上下文：先进入助理模式或先发起一轮对话')
+    this.attach({ agent: state.agent, state, registry: state.registry })
+    if (!this.runs.includes(run)) this.runs.unshift(run)
+    return launchSopOnBoard(this, run, prepared, {
+      state, ctx, background, sop,
+      settle: (target, bg) => this.#settleRun(target, bg),
+    })
+  }
+
+  pruneRuns() {
+    this.#prune()
+  }
+
   #settleRun(run, background) {
     this.controllers.delete(run.id)
     this.cancelRequested.delete(run.id)
@@ -240,13 +266,20 @@ export class RunBoard {
     }
     const now = Date.now()
     for (const entry of run.tasks) {
-      if (entry.status === 'queued' || entry.status === 'running') {
+      if (entry.status === 'queued' || entry.status === 'running' || entry.status === 'gate_pending') {
         entry.status = 'cancelled'
         entry.ok = false
         entry.error = '已取消'
         entry.awaitingPermission = false
         entry.finishedAt = now
         entry.updatedAt = now
+      }
+    }
+    for (const ticket of run.sop?.approvals ?? []) {
+      if (ticket.status === 'pending') {
+        ticket.status = 'expired'
+        ticket.decidedAt = now
+        ticket.source = 'cancelled'
       }
     }
     run.status = 'cancelled'
@@ -333,6 +366,21 @@ export class RunBoard {
       if (!isRunActive(run.status)) continue
       this.cancelRequested.add(run.id)
       this.controllers.get(run.id)?.abort(new Error('board disposed'))
+      const gated = run.status === 'gate_pending' || run.tasks.some(entry => entry.status === 'gate_pending')
+      if (gated) {
+        // 持久审批票据：宿主关闭不把等待中的闸门标成 interrupted，保留 gate_pending 与 pending 票据等 resume 重发。
+        for (const entry of run.tasks) {
+          if (entry.status !== 'running') continue
+          entry.status = 'interrupted'
+          entry.ok = false
+          entry.error = '宿主关闭导致运行中断，未自动重放'
+          entry.finishedAt = entry.finishedAt || now
+          entry.updatedAt = now
+        }
+        run.status = 'gate_pending'
+        run.updatedAt = now
+        continue
+      }
       for (const entry of run.tasks) {
         if (entry.status !== 'queued' && entry.status !== 'running') continue
         entry.status = 'interrupted'
@@ -354,8 +402,9 @@ export class RunBoard {
     this.persistTimers.clear()
     if (this.emitTimer) clearTimeout(this.emitTimer)
     this.emitTimer = null
-    await Promise.all(this.runs.map(run => saveRunRecord(this.cwd, run).catch(() => null)))
+    // 先落 disposed 再写盘：关闭期间在飞任务的中止收尾不能再往磁盘写回半截状态覆盖中断快照。
     this.disposed = true
+    await Promise.all(this.runs.map(run => saveRunRecord(this.cwd, run).catch(() => null)))
     // 给已中止的在跑任务一个收尾窗口：避免 dispose 返回后 worker 还在释放 runtime 或写会话文件。
     const inflight = [...this.promises.values()]
     if (inflight.length) await Promise.race([Promise.allSettled(inflight), new Promise(resolve => { setTimeout(resolve, 2000).unref?.() })])
