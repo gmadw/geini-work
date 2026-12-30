@@ -139,8 +139,8 @@ Options:
   --base-url <url>         API base URL (with or without /v1)
   --api-key <key>          API key (prefer ANTHROPIC_API_KEY / OPENAI_API_KEY)
   --max-context <n>        compact above this token budget
-  --working-memory <mode>  working memory protocol: off | auto | small | standard | large
-                           (default off; auto picks the tier from the context window)
+  --working-memory <mode>  working memory protocol: off | auto | small | standard | large | xlarge
+                           (default off; auto picks the tier from the context window and, on local endpoints, probes tool calling)
   --thinking <mode>        auto | off | on
   --reasoning-effort <n>  low | medium | high
   --thinking-budget <n>   Anthropic thinking token budget

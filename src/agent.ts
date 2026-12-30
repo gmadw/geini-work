@@ -1942,7 +1942,7 @@ export class Agent {
     }
   }
 
-  async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false, role = 'worker', append = false, background = false, timeoutMs: requestedTimeout = undefined, agent: profileName = '', model = '' }) {
+  async spawnSubAgent({ description, prompt, mode: requestedMode = null, readOnlyOnly = false, role = 'worker', append = false, background = false, timeoutMs: requestedTimeout = undefined, agent: profileName = '', model = '', workingMemory = null }) {
     this.throwIfAborted()
     const label = String(description ?? '').trim()
     if (!label) throw new Error('子代理需要 description：它同时是 append 的句柄')
@@ -2019,6 +2019,8 @@ export class Agent {
         const { trace, sink: traceSink } = createSubagentTrace(summarizeInput)
         const childConfig = {
           ...setup.config,
+          // 显式 workingMemory:false（如 Digest 分块子代理）只在子配置副本上关闭，绝不原地改父 config。
+          ...(workingMemory === false ? { workingMemoryMode: 'off' } : {}),
           ...(tree.budget > 0 ? { turnTokenBudget: tree.budget } : {}),
         }
         const baseStartData = {
@@ -2096,6 +2098,8 @@ export class Agent {
       const { trace, sink: traceSink } = createSubagentTrace(summarizeInput)
       const childConfig = {
         ...setup.config,
+        // 显式 workingMemory:false（如 Digest 分块子代理）只在子配置副本上关闭，绝不原地改父 config。
+        ...(workingMemory === false ? { workingMemoryMode: 'off' } : {}),
         ...(this.ctx.deadline ? { turnTimeBudgetMs: Math.max(1, this.ctx.deadline - Date.now()) } : {}),
         ...(tree.budget > 0 ? { turnTokenBudget: tree.budget } : {}),
       }
@@ -4372,6 +4376,22 @@ export class Agent {
               writes: turnWrites,
               lastVerifySeq: effectiveLastVerifySeq,
             })
+          }
+          // F005 第 5 层：支撑核验只在完成闸门通过之后、收尾之前跑；不支撑时按问题难度限次再检索，
+          // 次数用尽如实记账（exhausted）而不阻断已输出的答案。系统事件唤醒无人在旁，不触发。
+          if (this.workingMemoryRuntime?.enabled && !systemWake) {
+            const verdict = await this.workingMemoryRuntime.checkSupport({ answer: said, question: promptText, round: rounds })
+            if (verdict && verdict.skipped !== true) {
+              if (verdict.action === 'retry') {
+                const reminder = { role: 'user', content: verdict.reminder }
+                this.messages.push(reminder)
+                await this.session?.appendMessage(reminder)
+                await this.logLedger('support_check', { round: rounds, action: 'retry', retry: verdict.retry, depth: verdict.depth, ...verdict.summary })
+                this.print('\n\x1b[33m[support check: claims not backed by evidence; asking for one more retrieval]\x1b[0m')
+                continue
+              }
+              await this.logLedger('support_check', { round: rounds, action: verdict.action, retry: verdict.retry, depth: verdict.depth, ...verdict.summary })
+            }
           }
           completed = true
           status = 'completed'

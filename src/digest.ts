@@ -14,7 +14,7 @@ import {
 } from '../core/chunks.ts'
 import { parseChunkReport, reduceReports, renderDigest } from '../core/digest-reduce.ts'
 
-export const DIGEST_LIMITS = { maxChunks: 32, parallel: 4 }
+export const DIGEST_LIMITS = { maxChunks: 32, parallel: 4, maxFollowups: 4 }
 
 export async function planFileChunks(
   file,
@@ -94,10 +94,13 @@ async function mapChunks(chunks, { spawn, parallel, file, question, total }) {
       if (index >= chunks.length) return
       const chunk = chunks[index]
       try {
+        // 分块子代理显式关闭工作记忆：每块预算只有 2500 token，若继承小档 1000 token 的工具预算，
+        // 一次 Read 会被网关截成多段再靠 OutputFetch 回取，纯亏；映射任务也不需要状态卡/支撑核验。
         const text = await spawn({
           description: `digest ${chunk.id}`,
           prompt: chunkPrompt({ file, chunk, total, question }),
           readOnlyOnly: true,
+          workingMemory: false,
         })
         results[index] = { id: chunk.id, text: String(text ?? ''), error: '' }
       } catch (error) {
@@ -120,6 +123,65 @@ function refuseText({ file, planned, selected, maxChunks, manifest }) {
   ].join('\n')
 }
 
+// 第二轮补读的确定性计划（不调模型）：只补「本次计划内且尚未 map」的分块，最多 maxFollowups 个；
+// 第一轮选中数 + 补读数合计超过 max_chunks 时一块都不补读（与第一轮超限拒绝同口径）。
+function planFollowupChunks({ result, planChunks, selected, maxChunks, maxFollowups }) {
+  const requested = []
+  for (const item of result?.unresolved ?? []) {
+    for (const id of item?.needs ?? []) {
+      if (!requested.includes(id)) requested.push(id)
+    }
+  }
+  if (requested.length === 0) return null
+  const byId = new Map(planChunks.map(chunk => [chunk.id, chunk]))
+  const mappedIds = new Set(selected.map(chunk => chunk.id))
+  const outside = requested.filter(id => !byId.has(id))
+  const alreadyMapped = requested.filter(id => byId.has(id) && mappedIds.has(id))
+  const followable = requested.filter(id => byId.has(id) && !mappedIds.has(id))
+  const cap = Number.isFinite(Number(maxFollowups)) && Number(maxFollowups) >= 0
+    ? Math.floor(Number(maxFollowups))
+    : DIGEST_LIMITS.maxFollowups
+  const capped = followable.slice(0, cap)
+  const overCapAll = followable.slice(capped.length)
+  let chunks = capped.map(id => byId.get(id))
+  const blockedByMaxChunks = chunks.length > 0 && selected.length + chunks.length > maxChunks
+  if (blockedByMaxChunks) chunks = []
+  const overCap = blockedByMaxChunks ? [...capped, ...overCapAll] : overCapAll
+  return {
+    requested,
+    chunks,
+    outside,
+    alreadyMapped,
+    overCap,
+    blockedByMaxChunks,
+    skipped: requested.length - chunks.length,
+    maxFollowups: cap,
+    maxChunks,
+  }
+}
+
+function renderFollowupNote(follow) {
+  if (!follow) return ''
+  const notes = []
+  if (follow.chunks.length > 0) {
+    notes.push(`（按 needs 自动补读了 ${follow.chunks.length} 块：${follow.chunks.map(chunk => chunk.id).join(', ')}）`)
+  }
+  if (follow.outside.length > 0) notes.push(`（needs 指向的 ${follow.outside.join(', ')} 未在本次计划内，未补读）`)
+  if (follow.alreadyMapped.length > 0) notes.push(`（needs 指向的 ${follow.alreadyMapped.join(', ')} 已在本次 map 中，不重复补读）`)
+  if (follow.overCap.length > 0) {
+    notes.push(follow.blockedByMaxChunks
+      ? `（needs 指向的 ${follow.overCap.join(', ')} 补读后总块数会超过 max_chunks=${follow.maxChunks}，未补读）`
+      : `（needs 指向的 ${follow.overCap.join(', ')} 超过 maxFollowups=${follow.maxFollowups}，未补读）`)
+  }
+  return notes.length ? `\n\n${notes.join('\n')}` : ''
+}
+
+function reportFromMapped(item) {
+  return item.error
+    ? { id: item.id, ok: false, error: item.error, findings: [], notes: '' }
+    : { id: item.id, ...parseChunkReport(item.text) }
+}
+
 export async function runDigest({
   file,
   question = '',
@@ -130,6 +192,8 @@ export async function runDigest({
   only = null,
   ranges = null,
   manifestOnly = false,
+  followNeeds = false,
+  maxFollowups = DIGEST_LIMITS.maxFollowups,
   spawn = null,
   logLedger = null,
 }) {
@@ -171,17 +235,35 @@ export async function runDigest({
     question: question ? question.slice(0, 200) : '',
   })
   const mapped = await mapChunks(selected, { spawn, parallel, file, question, total: plan.chunks.length })
-  const reports = mapped.map(item =>
-    item.error
-      ? { id: item.id, ok: false, error: item.error, findings: [], notes: '' }
-      : { id: item.id, ...parseChunkReport(item.text) },
-  )
-  const unverifiedEvidence = verifyReportEvidence(reports, selected, plan.lines)
-  const result = reduceReports(reports, { chunks: selected })
+  let reports = mapped.map(reportFromMapped)
+  let unverifiedEvidence = verifyReportEvidence(reports, selected, plan.lines)
+  let result = reduceReports(reports, { chunks: selected })
+
+  // 第 4 层衔接：unresolved 的 needs 在 workingMemoryMode 开启（或显式 follow_needs=true）时只补读一轮
+  // 未映射分块，仍走同一只读分块子代理并做同样的证据核对；第二轮产生的 needs 不再递归追（控制成本与环）。
+  const follow = followNeeds
+    ? planFollowupChunks({ result, planChunks: plan.chunks, selected, maxChunks, maxFollowups })
+    : null
+  if (follow) {
+    if (follow.chunks.length > 0) {
+      const followMapped = await mapChunks(follow.chunks, { spawn, parallel, file, question, total: plan.chunks.length })
+      const followReports = followMapped.map(reportFromMapped)
+      unverifiedEvidence += verifyReportEvidence(followReports, follow.chunks, plan.lines)
+      reports = [...reports, ...followReports]
+      result = reduceReports(reports, { chunks: [...selected, ...follow.chunks] })
+    }
+    await logLedger?.('digest_followup', {
+      requested: follow.requested.length,
+      mapped: follow.chunks.length,
+      skipped: follow.skipped,
+    })
+  }
+
   const baseText = renderDigest(result, { file, question })
   const evidenceNote = unverifiedEvidence > 0
     ? `\n\n（另有 ${unverifiedEvidence} 条证据未通过核对（行号不在所属分块范围内或与原文不符），已剔除并相应降权。）`
     : ''
+  const followNote = renderFollowupNote(follow)
   await logLedger?.('digest_end', {
     file,
     mapped: reports.length,
@@ -198,7 +280,7 @@ export async function runDigest({
     selected,
     result,
     unverifiedEvidence,
-    text: baseText + evidenceNote,
+    text: baseText + evidenceNote + followNote,
   }
 }
 
@@ -210,7 +292,8 @@ export function createDigestTool() {
     description:
       '消化一份大到读不进上下文的文件：切成块，派只读子代理并行读各自的行范围，再把结论按证据与置信度合并。'
       + '主上下文不读原文。文件太大或只想看结构时用 manifest_only 拿分块清单（外部检索可以据此选块），'
-      + '再用 only / ranges 只对选中的块做 map。子代理不能再派 Digest。',
+      + '再用 only / ranges 只对选中的块做 map。子代理不能再派 Digest。'
+      + 'unresolved 里的 needs 在 workingMemoryMode 开启时会自动补读（最多 4 块）；可用 follow_needs=false 关闭。',
     input_schema: {
       type: 'object',
       properties: {
@@ -230,6 +313,10 @@ export function createDigestTool() {
           description: '只 map 与这些行号范围相交的分块',
         },
         manifest_only: { type: 'boolean', description: '只返回分块清单，不启动子代理' },
+        follow_needs: {
+          type: 'boolean',
+          description: 'unresolved 的 needs 是否自动补读未映射分块（最多 4 块）；不填时 workingMemoryMode 非 off 默认 true',
+        },
       },
       required: ['file_path'],
     },
@@ -237,6 +324,8 @@ export function createDigestTool() {
       const target = String(input?.file_path ?? '').trim()
       if (!target) throw new Error('Digest 需要 file_path')
       const file = path.resolve(ctx?.cwd ?? process.cwd(), target)
+      const wmMode = String(ctx?.config?.workingMemoryMode ?? 'off')
+      const followNeeds = typeof input?.follow_needs === 'boolean' ? input.follow_needs : wmMode !== 'off'
       const outcome = await runDigest({
         file,
         question: String(input?.question ?? '').trim(),
@@ -246,6 +335,8 @@ export function createDigestTool() {
         only: Array.isArray(input?.only) ? input.only : null,
         ranges: Array.isArray(input?.ranges) ? input.ranges : null,
         manifestOnly: input?.manifest_only === true,
+        followNeeds,
+        maxFollowups: DIGEST_LIMITS.maxFollowups,
         spawn: ctx?.spawnSubAgent,
         logLedger: ctx?.logLedger,
       })
@@ -253,6 +344,13 @@ export function createDigestTool() {
       if (outcome.manifestOnly) return manifestBrief(outcome.manifest)
       // 全部块失败属于工具失败，不能当作成功正文喂回模型。
       if (outcome.status === 'failed') throw new Error(outcome.text)
+      // 结论落进状态卡「已确认事实」：后续轮次投影不再带完整 Digest 正文，靠这条事实知道消化过什么。
+      if (outcome.result) {
+        ctx?.noteFact?.({
+          kind: 'digest',
+          text: `Digest ${path.basename(target)} 完成（${outcome.result.findings.length} 条结论）`,
+        })
+      }
       return outcome.text
     },
   }

@@ -66,6 +66,7 @@ async function safeReal(target) {
   try {
     return await realpath(target)
   } catch {
+    // 目标尚未 resolve 到真实路径（如权限或瞬态删除）时返回 null，由调用方回退到原路径。
     return null
   }
 }

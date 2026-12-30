@@ -593,6 +593,9 @@ geini assistant --supervise       # --assistant-supervise 同效：开启 Route 
 | `WebSearch` / `WebFetch` | 搜索和读取网页，默认限制内网访问；搜索后端可选 bing / so360 / sogou / baidu / shenma / searxng。`WebSearch` 支持 `time_range`（day/week/month/year）、`after` / `before`、`news`（360 资讯 / SearXNG 新闻频道）与 `sort: "date"`；结果按 `[YYYY-MM-DD]` 标注解析出的发布日期，超出时间窗的旧结果会被过滤并在末尾汇总，日期未知的标 `[日期未知]` |
 | `DbQuery` / `DbSchema` / `DbFind` | 只读查看 SQLite：查数据、看表结构、找库文件 |
 | `DbExecute` | 写入 SQLite（INSERT/UPDATE/DDL），会触发权限确认 |
+| `DataMap`（只读） | 工作记忆协议的数据地图：确定性扫描工作区目录/文件，列出文件、行数（含上限标记）、CSV/TSV/JSONL 列名与类型、时间范围、日志级别；结果落盘并缓存，数据本身不进上下文 |
+| `TableQuery`（只读） | 流式查询/聚合 CSV/TSV/JSONL：`where / group_by / aggregate(count,sum,avg,min,max,count_distinct) / sort / limit / offset / columns`，只回命中行或统计表；超扫描上限如实标 `complete=false`（大 JSON 用 `JsonQuery`，SQLite 用 `DbQuery/DbSchema`） |
+| `OutputFetch`（只读） | 按句柄 `o<N>` 分页读取被压缩网关压缩过的工具结果全文，不必重跑原命令 |
 | `EnterWorktree` / `ExitWorktree` | 创建或退出工作树 |
 | `Extensions` | 查看和启停技能与 MCP |
 | `AcpCall` | 调用远端或本机 ACP agent |
@@ -682,6 +685,32 @@ geini digest big.log --ranges 1-400                 # 或按行号范围选块
 ```
 
 超过 `max_chunks`（默认 32）不会启动任何子代理，只回清单与缩小范围的办法。分块子代理只有只读工具，且不能再派 `Task` / `Verify` / `Digest`。有失败块或超限拒绝时退出码非 0。
+
+开启 `workingMemoryMode` 后，`Digest` 默认对 `unresolved` 里的 `needs` 做一轮自动补读（只补本次计划内且未映射的分块，最多 4 块、不递归；第一轮选中数 + 补读数超过 `max_chunks` 时一块都不补读），记 `digest_followup { requested, mapped, skipped }`，可用 `follow_needs: false` 关闭；成功消化后会在状态卡「已确认事实」记一条 `digest` 事实。分块子代理显式关闭工作记忆（`workingMemory: false`，只作用于子配置副本），避免小档工具预算把一次 `Read` 截成多段 `OutputFetch`。
+
+### 工作记忆协议（workingMemoryMode）
+
+面向小窗口/本地模型处理大数据的可选协议（F005），**默认 `off`**：不开时所有既有压缩、摘要、归档、工具输出与工具线表行为逐字节不变。
+
+```bash
+geini config set workingMemoryMode=auto        # 或 --working-memory auto / small / standard / large / xlarge
+geini config set workingMemoryMode=off         # 关闭
+```
+
+| 档位 | 单次工具输出 | 单轮证据累计 | 状态卡 | 保留历史轮 | DataMap 预算 | 查询行数 | 动作集 | 支撑核验 / 重试 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `small` | 1000 | 2400 | 600 | 1 | 400 | 20 | 精简 schema | `strict` / 2 |
+| `standard` | 1500 | 4000 | 800 | 1 | 450 | 25 | 精简 schema | `standard` / 2 |
+| `large` | 4000 | 12000 | 1400 | 6 | 900 | 50 | 完整 | `off` / 1 |
+| `xlarge` | 8000 | 24000 | 2400 | 12 | 1600 | 100 | 完整 | `off` / 1 |
+
+`auto` 按 `maxContextTokens` 选档（`≤32k → small`、`≤64k → standard`、`≤128k → large`、其余 `xlarge`）；对本地/内网端点在初始化时用 `checkTools` 实测原生工具调用能力一次（结果按 `(baseUrl, model)` 缓存并记 `working_memory_probe`）：不支持时档位不低于 `standard`、强制 `core` 动作集并开启支撑核验，云端端点不探测。
+
+- **数据不进上下文**：先用 `DataMap` 看数据地图（文件/行数/列类型/时间范围/日志级别，落盘缓存），再用 `TableQuery` / `Grep` / `Read(offset, limit)` 取需要的片段；不要整文件 `Read`。
+- **压缩网关与句柄**：每次工具结果按 `toolOutputTokens` 与 `roundEvidenceTokens` 预算做结构感知压缩（`Read` 给续读 offset、检索给剩余条数、`Bash` 先保错误行与 `[exit code: N]`、表输出保表头、外部内容边界保壳）；超预算时全文脱敏后写入会话产物目录 `outputs/o<N>.txt` 并在末尾给句柄，模型用 `OutputFetch(handle="oN", offset=0)` 分页读，不重跑原命令。0 命中按固定四步处理（放宽条件 → `DataMap` 核对字段 → 换工具 → 报告缺口）。
+- **滚动状态卡**：每轮请求投影为 `[状态卡] + 最近 N 个工具轮组`，状态卡固定四分区（任务规格 / 已确认事实 / 未解决问题 / 下一步），完全由宿主从目标、用户意图、命令/数据/Digest 事实、工件轨迹、失败轨迹与待办确定性重建（模型只能通过 `TodoWrite` 影响「下一步」，不能自写「已确认事实」）。超过阈值时以 `compaction mode:"state-card"` 折叠更早历史（不调用摘要模型，保留 evicted 供 `Recall` 回取）；状态卡持久化在会话产物目录 `state-card.json`，缺失/损坏从 `goal` 与执行轨迹兜底。完整历史仍 append-only 保留在会话文件中，可 `replay` / `Recall`。
+- **支撑验证器**：最终回答产出后（完成闸门通过之后）确定性抽取其中的引号、代码片段、路径、行号与数字，核对是否能在本轮已取证据（含 `OutputFetch`/`Task` 结果）与状态卡中找到字面支撑；`standard` 档忽略裸数字、`strict` 档连数字一起查。不支撑时按问题难度限次注入 `[harness] 支撑检查` 让模型再检索，次数用尽如实记 `support_check action:"exhausted"` 而**不阻断**已输出的答案；`systemWake` 与 `supportVerifier:"off"` 不触发。
+- **限制**：默认关闭，不会自动为旧配置打开；`localWindowPreset` 也不自动开启它（小窗口关闭时只给不阻断提示）。`core` 动作集只把非核心工具的线表 schema 降为精简形态（`ToolSearch` 可取回完整参数），**不删工具定义**。`large` / `xlarge` 档关闭支撑核验。状态卡不与语义检索/向量库结合，语义检索继续走外部 MCP 或 `Digest --manifest`。`geini digest` CLI 默认不补读（`followNeeds=false`），只在 `Digest` 工具且 `workingMemoryMode` 非 `off` 时默认开启。`workingMemoryMode` 变更需通过 `geini config` 或 `--working-memory` 显式设置。
 
 ## 模型协议
 

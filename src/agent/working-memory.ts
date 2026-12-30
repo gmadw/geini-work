@@ -6,7 +6,8 @@ import { estimateTokens, isUserIntentMessage, messagesTokens } from '../../core/
 import { isVerificationCommand } from '../../core/completion-gate.ts'
 import { evictionRecord } from '../../core/ledger.ts'
 import { lastExitCode } from '../../core/tool-output.ts'
-import { resolveWorkingMemory } from '../../core/working-memory.ts'
+import { questionDepth, resolveWorkingMemory, supportRetryBudget } from '../../core/working-memory.ts'
+import { checkSupport as verifySupport, supportCheckReminder } from '../../core/support-verifier.ts'
 import {
   applyStateCardEvent,
   buildStateCardView,
@@ -35,7 +36,9 @@ export function createWorkingMemoryRuntime(agent, { artifactsDir = null }: any =
   // 可变浅拷贝：探测完成后原地更新旋钮并保留同一对象引用，闭包与 ctx.workingMemoryKnobs 同步看到新值。
   const knobs = { ...resolved.knobs }
   const dir = artifactsDir ?? agent.artifactsDir ?? null
-  const file = stateCardFilePath(dir)
+  // 子代理没有自己的会话（session=null）却共享父会话的 artifactsDir：状态卡只留内存，
+  // 否则子代理 onTurnStart 会把父会话的 state-card.json 覆盖成自己的目标。
+  const file = agent.session ? stateCardFilePath(dir) : null
   const makeGateway = () => createRetrievalGateway({
     artifactsDir: dir,
     knobs,
@@ -92,6 +95,21 @@ export function createWorkingMemoryRuntime(agent, { artifactsDir = null }: any =
     const next = applyStateCardEvent(state, { type: 'fact', kind: String(kind || 'fact'), text: cleanText, round: r })
     state = { ...next, facts: capStateCardFactBuckets(next.facts, STATE_CARD_DEFAULTS) }
     return true
+  }
+
+  // 支撑验证器的证据 = 模型本轮实际看到的工具结果文本（压缩后的最终形态）+ 检查时的状态卡文本。
+  // 统一在 onToolResult 记录而不是 compressToolResult：OutputFetch 结果不经网关压缩，但同样是模型拿到的证据。
+  const recordEvidence = text => {
+    const clean = String(text ?? '')
+    if (!clean.trim()) return
+    const evidence = Array.isArray(agent.turnEvidence) ? agent.turnEvidence : []
+    evidence.push(clean)
+    let totalChars = evidence.reduce((sum, item) => sum + item.length, 0)
+    while (evidence.length > MAX_TURN_EVIDENCE_ITEMS || (totalChars > MAX_TURN_EVIDENCE_CHARS && evidence.length > 1)) {
+      totalChars -= evidence[0].length
+      evidence.shift()
+    }
+    agent.turnEvidence = evidence
   }
 
   const applyRestoreFallback = () => {
@@ -244,6 +262,8 @@ export function createWorkingMemoryRuntime(agent, { artifactsDir = null }: any =
     },
 
     async onToolResult({ name, input, ok, content, round, exitCode }: any = {}) {
+      // 证据先记：所有工具（含 OutputFetch / Task / 媒体占位文本）最终回给模型的文本都算本轮已取证据。
+      recordEvidence(content)
       if (name !== 'Bash') return
       const command = String(input?.command ?? '').trim()
       if (!command) return
@@ -300,9 +320,47 @@ export function createWorkingMemoryRuntime(agent, { artifactsDir = null }: any =
       return compactWithStateCard({ tools: toolList, usedInput })
     },
 
-    // Phase 4 接对抗支撑验证器；此处先给出通过态空壳，保证 Phase 2 不触发额外模型调用。
-    async checkSupport() {
-      return { action: 'pass', retry: 0, supportRetries }
+    // 第 5 层：完成闸门通过后的确定性支撑核验（不调模型）。
+    async checkSupport({ answer, question, round, systemWake = false }: any = {}) {
+      const depth = questionDepth(question)
+      const emptySummary = { checked: 0, supported: 0, coverage: 1, unsupported: [], sufficient: true }
+      if (systemWake || knobs.supportVerifier === 'off') {
+        return { action: 'pass', skipped: true, retry: supportRetries, depth, summary: emptySummary }
+      }
+      const evidence = Array.isArray(agent.turnEvidence)
+        ? agent.turnEvidence.filter(item => typeof item === 'string' && item.trim())
+        : []
+      if (evidence.length === 0) {
+        return { action: 'pass', retry: supportRetries, depth, summary: emptySummary }
+      }
+      const cardText = renderCard()
+      const check = verifySupport({
+        answer,
+        evidence: cardText ? [...evidence, cardText] : evidence,
+        strict: knobs.supportVerifier === 'strict',
+      })
+      const summary = {
+        checked: check.checked,
+        supported: check.supported,
+        coverage: check.coverage,
+        unsupported: check.unsupported.slice(0, 8),
+        sufficient: check.sufficient,
+      }
+      const budget = supportRetryBudget(question, knobs)
+      if (!check.sufficient) {
+        if (supportRetries < budget) {
+          supportRetries += 1
+          return {
+            action: 'retry',
+            retry: supportRetries,
+            depth,
+            reminder: supportCheckReminder(check.unsupported, Math.max(0, budget - supportRetries)),
+            summary,
+          }
+        }
+        return { action: 'exhausted', retry: supportRetries, depth, summary }
+      }
+      return { action: 'pass', retry: supportRetries, depth, summary }
     },
 
     resetTurn() {
@@ -313,14 +371,6 @@ export function createWorkingMemoryRuntime(agent, { artifactsDir = null }: any =
     async compressToolResult(text, { name, round }: any = {}) {
       const r = Number.isFinite(Number(round)) ? Number(round) : (agent.round ?? 0)
       const out = await gateway.compress({ name, text, round: r })
-      const evidence = Array.isArray(agent.turnEvidence) ? agent.turnEvidence : []
-      evidence.push(out.text)
-      let totalChars = evidence.reduce((sum, item) => sum + item.length, 0)
-      while (evidence.length > MAX_TURN_EVIDENCE_ITEMS || (totalChars > MAX_TURN_EVIDENCE_CHARS && evidence.length > 1)) {
-        totalChars -= evidence[0].length
-        evidence.shift()
-      }
-      agent.turnEvidence = evidence
       return out.text
     },
   }

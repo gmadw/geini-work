@@ -416,6 +416,9 @@ Full autonomy only expands plan selection and safety review; it never elevates t
 | `WebSearch` / `WebFetch` | Search and read web pages, blocking intranet access by default; search backends include bing / so360 / sogou / baidu / shenma / searxng. `WebSearch` supports `time_range` (day/week/month/year), `after` / `before`, `news` (360 news / SearXNG news channel), and `sort: "date"`; results are tagged `[YYYY-MM-DD]` with the parsed publish date, old results outside the time window are filtered and summarized at the end, and unknown dates are marked `[日期未知]` |
 | `DbQuery` / `DbSchema` / `DbFind` | Read-only SQLite access: query data, inspect schemas, and find database files |
 | `DbExecute` | Write to SQLite (INSERT/UPDATE/DDL); triggers permission confirmation |
+| `DataMap` (read-only) | Data map for the working memory protocol: deterministically scans workspace files/directories and lists files, line counts (with cap markers), CSV/TSV/JSONL column names and types, time ranges, and log levels; persisted and cached, never pulled into the context as raw data |
+| `TableQuery` (read-only) | Streaming query/aggregate over CSV/TSV/JSONL: `where / group_by / aggregate(count,sum,avg,min,max,count_distinct) / sort / limit / offset / columns`, returning only matching rows or stats tables; marks `complete=false` honestly when the scan cap is hit (use `JsonQuery` for large JSON and `DbQuery/DbSchema` for SQLite) |
+| `OutputFetch` (read-only) | Page through the full text of a tool result compressed by the retrieval gateway via handle `o<N>` without rerunning the original command |
 | `EnterWorktree` / `ExitWorktree` | Create or leave a worktree |
 | `Extensions` | View and toggle skills and MCP |
 | `AcpCall` | Call a remote or local ACP agent |
@@ -456,6 +459,32 @@ geini digest big.log --ranges 1-400                 # or select chunks by line r
 ```
 
 Exceeding `max_chunks` (default 32) starts no sub-agents at all and returns only the manifest and ways to narrow the range. Chunk sub-agents have only read-only tools and cannot spawn `Task` / `Verify` / `Digest`. Failed chunks or an over-limit rejection exit with a non-zero code.
+
+With `workingMemoryMode` enabled, `Digest` automatically follows `needs` listed in `unresolved` for one extra round (only chunks inside this plan that were not mapped yet, at most 4, non-recursive; if first-round selected count + follow-up count exceeds `max_chunks`, nothing is followed up). It logs `digest_followup { requested, mapped, skipped }`, can be disabled with `follow_needs: false`, and records a `digest` fact in the state card after a successful digest. Chunk sub-agents explicitly disable working memory (`workingMemory: false`, applied only to a copy of the child config) so a small tier's tool budget cannot split one `Read` into several `OutputFetch` calls.
+
+### Working memory protocol (workingMemoryMode)
+
+An optional protocol for small-window/local models handling large data (F005). **Off by default** (`off`): when disabled, every existing compaction, summary, archive, tool-output, and tool-lineup behavior stays byte-for-byte unchanged.
+
+```bash
+geini config set workingMemoryMode=auto        # or --working-memory auto / small / standard / large / xlarge
+geini config set workingMemoryMode=off         # disable
+```
+
+| Tier | Per tool output | Per-round evidence | State card | History rounds | DataMap budget | Query rows | Action set | Support check / retries |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `small` | 1000 | 2400 | 600 | 1 | 400 | 20 | compact schema | `strict` / 2 |
+| `standard` | 1500 | 4000 | 800 | 1 | 450 | 25 | compact schema | `standard` / 2 |
+| `large` | 4000 | 12000 | 1400 | 6 | 900 | 50 | full | `off` / 1 |
+| `xlarge` | 8000 | 24000 | 2400 | 12 | 1600 | 100 | full | `off` / 1 |
+
+`auto` picks a tier from `maxContextTokens` (`≤32k → small`, `≤64k → standard`, `≤128k → large`, otherwise `xlarge`); for local/intranet endpoints it probes native tool calling once with `checkTools` during init (cached per `(baseUrl, model)` and logged as `working_memory_probe`): when unsupported the tier is lifted to at least `standard`, the `core` action set is forced, and the support verifier is turned on; cloud endpoints are never probed.
+
+- **Data stays out of the context**: inspect the data map with `DataMap` first (files/line counts/column types/time ranges/log levels, persisted and cached), then fetch only the fragments you need with `TableQuery` / `Grep` / `Read(offset, limit)`; avoid reading whole files.
+- **Compression gateway and handles**: every tool result is structurally compressed to the `toolOutputTokens` / `roundEvidenceTokens` budget (`Read` gets a continuation offset, searches get remaining counts, `Bash` keeps error lines and `[exit code: N]` first, tables keep headers, external-content boundaries stay wrapped). When over budget, the full redacted text is stored at `outputs/o<N>.txt` in the session artifacts directory and a handle is appended; `OutputFetch(handle="oN", offset=0)` pages through it without rerunning the command. Zero hits follow a fixed four-step sequence (relax filters → verify fields with `DataMap` → switch tools → report the gap).
+- **Rolling state card**: each request projects `[state card] + last N tool-round groups`; the card has four fixed sections (task spec / confirmed facts / open issues / next steps) rebuilt deterministically by the host from goal, user intent, command/data/Digest facts, artifact trace, failure trace, and todos (the model can only influence "next steps" via `TodoWrite`; it cannot write "confirmed facts"). Above threshold, older history is folded with `compaction mode:"state-card"` (no summarizer model call; evicted messages are kept for `Recall`); the card persists as `state-card.json` in the session artifacts directory and falls back to `goal` plus execution traces if missing/corrupt. The full history remains append-only in the session file for `replay` / `Recall`.
+- **Support verifier**: after the final answer is produced (after the completion gate passes), quotes, code spans, paths, line references, and numbers are extracted deterministically and checked for literal support in evidence collected this turn (including `OutputFetch`/`Task` results) plus the state card; `standard` ignores bare numbers while `strict` checks numbers too. Unsupported claims trigger a bounded `[harness] 支撑检查` reminder to retrieve more evidence, by question difficulty; when retries run out the ledger records `support_check action:"exhausted"` and the answer is **not** blocked. `systemWake` and `supportVerifier:"off"` never trigger it.
+- **Limits**: off by default and never auto-enabled for existing configs; `localWindowPreset` does not enable it either (small windows with it off only get a non-blocking warning). The `core` action set only downgrades non-core tool schemas in the sent lineup (`ToolSearch` restores full parameters) and **never removes tool definitions**. `large` / `xlarge` tiers turn the support verifier off. The state card does not use semantic retrieval or vector stores; semantic retrieval stays with external MCP or `Digest --manifest`. The `geini digest` CLI does not follow needs by default (`followNeeds=false`); only the `Digest` tool defaults to following when `workingMemoryMode` is not `off`. Change `workingMemoryMode` explicitly via `geini config` or `--working-memory`.
 
 ## Model protocols
 

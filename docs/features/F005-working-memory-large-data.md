@@ -4,7 +4,7 @@ related_features: [F002, F003]
 topics: [working-memory, small-model, state-card, retrieval-gateway, data-map, verification, context]
 doc_kind: spec
 created: 2026-12-30
-status: planned
+status: done
 ---
 
 # F005：工作记忆协议——面向小模型处理大数据的升级方案
@@ -12,6 +12,8 @@ status: planned
 > 依据：`E:\learn\小模型处理大数据.md`（五层设计 + "同一架构按模型能力调参数"）。
 > 本文是可执行实现规格：另一个编码智能体照此逐阶段落地即可，不需要再自行设计接口。
 > 所有路径相对仓库根 `D:\AI\geini-work_ts`（`package.json` 版本 3.11.0）。
+>
+> **落地状态：done（2026-12-30）** — Phase 0–5 全部落地，`workingMemoryMode` 默认 `off` 时旧行为逐字节不变；实现与规格的差异（四档 `xlarge`、`auto` 本地端点工具探测、`workingMemoryProbeTimeoutMs` 等）见文末「10. 落地记录」。
 
 ## 0. 结论先行（TL;DR）
 
@@ -87,7 +89,11 @@ workingMemoryMode: 'off',
   `当前窗口 ≤8k 且 workingMemoryMode="off"：小窗口下历史和工具输出会很快挤爆上下文，建议设为 "auto"（数据不进上下文 + 状态卡 + 工具输出预算）。`
 - `localWindowPreset` 不自动打开该开关（opt-in，遵循 `computePolicy` / `aspectVerifiers` / `selfCorrectionMode` 的既有约定）。
 
+> 落地实现说明：`WORKING_MEMORY_MODES` 实际包含 `'xlarge'`；`providerCapabilityWarnings` 的阈值按四档口径为 `maxContextTokens ≤ 32768`（或 `localWindowPreset` 为 `4k`/`8k`）；非法值错误文案列出 `xlarge`。详见 §10「落地差异」。
+
 ### 3.2 能力档位与旋钮表（`core/working-memory.ts`）
+
+> 落地实现为四档（新增 `xlarge`，并对 `small`/`standard`/`large` 的数值按基准校准；`auto` 窗口边界见 §10），下表为原始设计基线，权威定义以 `core/working-memory.ts` 的 `WORKING_MEMORY_TIERS` 与 §10 为准。
 
 ```ts
 export const WORKING_MEMORY_TIERS = {
@@ -774,3 +780,35 @@ node scripts/insights-report.ts --out docs/insights.md
 | 工具输出 | `Read/Grep/Glob/Bash` 仍 30k `MAX_OUTPUT`；新工具可单独调用但走自身预算 |
 | 提示词 | 不出现 `Working memory protocol`；系统前缀逐字节稳定 |
 | 工具清单 | 多 3 个只读工具（照 `Digest/Recall` 先例），`availableTools` 排序仍按 name；Router 的 `allowedTools` 测试不受影响 |
+
+## 10. 落地记录（2026-12-30）
+
+Phase 0–5 全部落地，ADR 见 `docs/decisions/0017-working-memory-protocol.md`。
+
+### 交付模块
+
+| 层 | 模块 | 说明 |
+|---|---|---|
+| 能力档 | `core/working-memory.ts`、`core/aci-config.ts`、`src/config-command.ts`、`src/cli.ts` | `workingMemoryMode` 默认 `off`；`small / standard / large / xlarge` 四档（见下）；`auto` 按窗口选档并可叠加本地端点 `checkTools` 探测（`src/working-memory-probe.ts`，结果记 `working_memory_probe`） |
+| 第 1 层 | `core/data-map.ts`、`src/data-map.ts`、`src/data-survey.ts` | 确定性数据地图 + 签名缓存，`DataMap` 只读工具 |
+| 第 2 层 | `core/retrieval-gateway.ts`、`src/retrieval-gateway.ts`、`core/tabular-query.ts`、`src/tabular-query.ts`、`src/data-tools.ts` | 结构感知压缩 + 句柄 `outputs/o<N>.txt` + `OutputFetch`；`TableQuery` 流式查询；0 命中固定四步提示 |
+| 第 3 层 | `core/state-card.ts`、`src/state-card.ts`、`src/agent/working-memory.ts`、`src/agent.ts` | 状态卡 reducer/渲染/裁剪、请求投影、状态卡压缩（不调摘要模型）、持久化与恢复 |
+| 第 4 层 | `src/digest.ts`、`src/agent.ts` | `follow_needs` 一轮补读（≤4 块、不递归、`max_chunks` 合计守卫、`digest_followup` 账本）；分块子代理 `workingMemory:false`（子配置副本改 `off`）；Digest 成功写状态卡 `digest` 事实 |
+| 第 5 层 | `core/support-verifier.ts`、`src/agent/working-memory.ts`、`src/agent.ts` | 强证据 token 抽取与核对、按问题难度限次重试、`support_check` 账本；证据在 `onToolResult` 统一记录（含 OutputFetch/Task）并拼入状态卡文本 |
+
+### 与规格的落地差异（如实记录）
+
+- **四档而非三档**：新增 `xlarge`（`toolOutputTokens: 8000`、`roundEvidenceTokens: 24000`、`stateCardTokens: 2400`、`historyRounds: 12`、`dataMapTokens: 1600`、`queryRowLimit: 100`、`actionSet:'full'`、`supportVerifier:'off'`、`maxSupportRetries: 1`）；`auto` 窗口边界为 `≤32768 → small`、`≤65536 → standard`、`≤131072 → large`、其余 `xlarge`，`small` 档默认值按实际基准校准为 `toolOutputTokens: 1000 / roundEvidenceTokens: 2400 / stateCardTokens: 600 / historyRounds: 1 / dataMapTokens: 400 / queryRowLimit: 20`，`standard` 的 `historyRounds: 1`、`large` 的 `historyRounds: 6`。
+- **工具调用探测**：`auto` 只在本地/内网端点（`isLocalWorkingMemoryEndpoint`）调用 `probeAutoToolCalling`（`checkTools`）一次并按 `(baseUrl, model)` 缓存；`toolCalling === false` 时档位不低于 `standard`，强制 `actionSet:'core'` 且 `supportVerifier` 不为 `off`；云端端点不探测。
+- **小窗口提醒阈值**：`providerCapabilityWarnings` 的 `workingMemoryMode="off"` 提醒按四档口径改为 `maxContextTokens ≤ 32768`（或 `localWindowPreset` 为 `4k`/`8k`），文案随之改为 `≤32k`；非法值错误文案也列出 `xlarge` 并说明 `auto` 会结合窗口与工具探测选档。
+- **actionSet 核心集**：`WORKING_MEMORY_CORE_TOOL_NAMES = COMPACT_FULL_TOOL_NAMES ∪ { TableQuery, OutputFetch, Recall, Memory, Digest }`（`DataMap` 按 §6 验收断言走精简形态，无必填参数时 `properties={}`）；仍只改下发 schema，不增删工具定义。
+- **Digest 补读默认值**：`Digest` 工具未显式传 `follow_needs` 时，以 `ctx.config.workingMemoryMode !== 'off'` 决定默认开启；`followNeeds=false` 时不产生任何 `digest_followup` 账本或补读提示；无 `unresolved.needs` 时不写账本（保持旧 `digest_start → digest_end` 事件序列不变）。
+- **支撑验证**：`supportVerifier:'off'` 或 `systemWake` 时 runtime 返回 `skipped`，不落 `support_check`；`turnEvidence` 为空时记 `action:'pass'`（checked=0）；`exhausted` 不阻断完成、不改写 `completion_gate` 既有 `verified` 语义。
+- **无会话子代理的状态卡不落盘**：Task 等子代理（`session=null`）共享父会话的 `artifactsDir`；即使继承 `workingMemoryMode`，其状态卡也只留内存（不写共享的 `state-card.json`），避免子代理 `onTurnStart` 覆盖父会话持久化的目标/事实。根 Agent 与会话级状态卡持久化行为不变。
+
+### 验证与文档
+
+- 用例（`test/verify.ts`）：`working-memory:` 12 条（含端到端 `DataMap→TableQuery` 与 `Bash→OutputFetch` mock Agent 流程）、`state-card:` 5 条、`data-map:` 3 条、`tabular-query:` 2 条、`support-verifier:` 2 条、`digest:` 新增 `follow_needs` 与分块子代理关闭工作记忆 2 条；`node test/verify.ts` 全量 **1078 passed / 0 failed**。
+- 门禁：`npm run typecheck`、`npm run specifiers:check`、`npm run arch`、`node test/long-task-p1.ts`、`npm run gate` 全绿；`docs/dependency-health.md` 已按新模块重新生成。
+- 文档：`docs/decisions/0017-working-memory-protocol.md`、`CHANGELOG.md` `[Unreleased]`、`README.md` / `README.en.md` 工作记忆协议一节、`AGENTS.md` 工作记忆协议与目录约定；`docs/insights.md` 重新生成并在报告 Markdown 中固定列出 F005 新账本事件说明表（`core/insights/render.ts`）。
+

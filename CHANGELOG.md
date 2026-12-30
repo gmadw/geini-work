@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+- 新增 F005 工作记忆协议（`workingMemoryMode`，默认 `"off"` 完全保持旧行为不变；可选 `auto` / `small` / `standard` / `large` / `xlarge`）：`dataMapTokens / queryRowLimit / toolOutputTokens / roundEvidenceTokens / stateCardTokens / historyRounds / actionSet / supportVerifier / maxSupportRetries` 按档位联动；`auto` 按窗口选档，本地/内网端点初始化时用 `checkTools` 探测工具调用能力（不支持原生工具调用时档位不低于 `standard`、收回 `core` 动作集并开启支撑核验，探测结果记 `working_memory_probe`）。CLI 支持 `--working-memory <mode>` / `geini config set workingMemoryMode=<mode>`；小窗口（≤32k）且关闭时 `providerCapabilityWarnings` 给出不阻断建议。
+- 新增三个只读工具：`DataMap`（确定性数据地图：文件清单、行数上限、CSV/TSV/JSONL 列名与类型、时间范围、日志级别，按 `(target,size,mtime)` 签名缓存，数据不读进上下文）、`TableQuery`（流式扫描 CSV/TSV/JSONL，支持 `where / group_by / aggregate(count,sum,avg,min,max,count_distinct) / sort / limit / offset / columns`，超扫描上限如实标 `complete=false`）、`OutputFetch`（按稳定句柄 `o<N>` 分页回取被压缩网关落盘的完整脱敏输出）。均登记 `BUILTIN_TOOL_POLICY`（`parallelRead + selfPaged`），0 命中附固定四步动作提示。
+- 新增工具结果压缩网关与滚动状态卡：按工具结构感知压缩（Read 行号续读、检索条数、Bash 先保错误行与 `[exit code: N]`、表头保留、外部内容边界保壳），超出单次/单轮预算时全文脱敏落 `artifactsDir/outputs/o<N>.txt` 并附句柄；状态卡固定四分区（任务规格/已确认事实/未解决问题/下一步）由宿主确定性重建并持久化 `state-card.json`，请求投影只发状态卡 + 最近工具轮组（保持 tool_use/tool_result 配对），压缩改为 `compaction mode:"state-card"` 且不调摘要模型（保留 evicted 供 Recall 回取），`off` 时全部走旧路径。
+- 新增确定性支撑验证器（`core/support-verifier.ts`）：完成闸门通过后核对最终回答里的引号/代码/路径/行号/数字能否在本轮已取证据与状态卡中找到字面支撑，`standard` 忽略裸数字、`strict` 连数字一起查；不支撑时按问题难度限次注入 `[harness] 支撑检查` 再检索，次数用尽如实记 `support_check action:"exhausted"` 不阻断收尾，`systemWake` 与 `supportVerifier:"off"` 不触发；证据统一在 `onToolResult` 记录（覆盖 OutputFetch/Task）。
+- `Digest` 与工作记忆衔接：分块子代理显式 `workingMemory:false`（`spawnSubAgent` 仅在子配置副本改 `workingMemoryMode:"off"`，父配置不变）；WM 开启时 `Digest` 默认自动补读 `unresolved.needs` 指向且未映射的分块（一轮、最多 4 块、不递归；第一轮选中数+补读数超过 `max_chunks` 时一块都不补读），记 `digest_followup { requested, mapped, skipped }` 并如实提示未补读原因，`follow_needs=false` 可关闭；成功消化后在状态卡记 `digest` 事实。
+- 文档与审计：新增 `docs/decisions/0017-working-memory-protocol.md`，`docs/features/F005-working-memory-large-data.md` 标 `done` 并补落地记录，`README.md` / `README.en.md` 新增工作记忆协议一节，`AGENTS.md` 的工作记忆协议与目录约定同步更新，`docs/dependency-health.md` / `docs/insights.md` 重新生成（insights Markdown 固定附 F005 账本事件说明表）；新增账本事件 `data_map / table_query / gateway_compress / gateway_output_fetch / state_card_update / support_check / digest_followup / working_memory_probe`。
+
 ## [3.13.0] - 2026-12-30
 
 - 版本号更新到 3.13.0

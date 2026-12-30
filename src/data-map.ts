@@ -32,6 +32,7 @@ async function readJsonSafe(file, fallback) {
   try {
     return JSON.parse(await readFile(file, 'utf8'))
   } catch {
+    // 文件缺失或损坏都按“没有缓存/详情”处理，由调用方回退到重扫或内存地图。
     return fallback
   }
 }
@@ -191,6 +192,7 @@ async function loadMapForDetail(cwd, artifactsDir) {
           const info = await stat(file)
           return { file, mtimeMs: info.mtimeMs }
         } catch {
+          // 扫描产物目录时文件可能被清理/替换：单个条目 stat 失败就跳过，不让详情回读整体失败。
           return null
         }
       }))

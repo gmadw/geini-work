@@ -44530,6 +44530,659 @@ await check('working-memory: auto 本地端点在 Agent.init 实测工具能力�
   }
 })
 
+await check('support-verifier: 强证据 token 抽取与支撑判定', async () => {
+  const { SUPPORT_DEFAULTS, checkSupport, extractVerifiableClaims, supportCheckReminder } = await import('../core/support-verifier.ts')
+  assert.equal(SUPPORT_DEFAULTS.minCoverage, 0.6)
+  assert.equal(SUPPORT_DEFAULTS.strictMinCoverage, 0.8)
+
+  const answer = '结论：根据报告“订单下降 12.5%”，代码 `sum(amount)`，路径 src/orders.ts:42-50 与 README.md，共 1,204,553 行，影响 3 个模块，2026-12-30 更新。1. 第一点（2）备注 参考 https://example.com/a.html'
+  const claims = extractVerifiableClaims(answer)
+  assert.deepEqual(claims.map(claim => [claim.kind, claim.token]), [
+    ['quote', '订单下降 12.5%'],
+    ['code', 'sum(amount)'],
+    ['path', 'src/orders.ts'],
+    ['line_ref', 'src/orders.ts:42-50'],
+    ['path', 'README.md'],
+    ['number', '1,204,553 行'],
+    ['number', '3 个'],
+  ], 'token 抽取按出现顺序且 kind 正确')
+  const tokens = claims.map(claim => claim.token)
+  assert.ok(!tokens.includes('12.5%'), '引号内的数字由 quote token 覆盖，不重复计')
+  assert.ok(!tokens.includes('2026') && !tokens.includes('2026-12-30'), '年份不是强证据数字')
+  assert.ok(!tokens.includes('example.com/a.html'), 'URL 不是文件路径证据')
+  assert.equal(extractVerifiableClaims('1. 第一点（2）备注').length, 0, '行首序号与括号序号不算数字证据')
+  assert.equal(extractVerifiableClaims('`a`').length, 0, '长度 < 2 的代码 token 不算证据')
+  const capped = extractVerifiableClaims(Array.from({ length: 12 }, (_, i) => `file-${i}.ts`).join(' '), { maxChecked: 5 })
+  assert.equal(capped.length, 5, '最多抽取 maxChecked 个 token')
+
+  const evidence = '订单下降 12.5% sum(amount) src/orders.ts:42-50 D:\\repo\\README.md 1204553 行 3 个'
+  const ok = checkSupport({ answer, evidence, strict: true })
+  assert.equal(ok.present, true)
+  assert.equal(ok.checked, 7)
+  assert.equal(ok.supported, 7)
+  assert.equal(ok.coverage, 1)
+  assert.deepEqual(ok.unsupported, [])
+  assert.equal(ok.sufficient, true)
+
+  const missingQuote = checkSupport({ answer, evidence: evidence.replace('订单下降 12.5%', '订单下降'), strict: true })
+  assert.equal(missingQuote.sufficient, false)
+  assert.ok(missingQuote.unsupported.some(item => item.kind === 'quote' && item.token === '订单下降 12.5%'), '缺一个引号 token 必须进 unsupported')
+  assert.equal(missingQuote.checked, 7)
+  assert.equal(missingQuote.supported, 6)
+  assert.ok(Math.abs(missingQuote.coverage - 6 / 7) < 1e-9)
+
+  // standard 只检查 quote/code/path/line_ref，忽略裸数字；strict 连数字一起查。
+  const numberOnly = '共 99999 条记录'
+  const standardNumber = checkSupport({ answer: numberOnly, evidence: '毫无关系的内容', strict: false })
+  assert.equal(standardNumber.checked, 0)
+  assert.equal(standardNumber.sufficient, true)
+  const strictNumber = checkSupport({ answer: numberOnly, evidence: '毫无关系的内容', strict: true })
+  assert.equal(strictNumber.checked, 1)
+  assert.equal(strictNumber.sufficient, false)
+  assert.deepEqual(strictNumber.unsupported, [{ token: '99999 条', kind: 'number' }])
+  assert.equal(checkSupport({ answer: numberOnly, evidence: '统计口径：99999 条', strict: true }).sufficient, true)
+
+  // path 允许按 basename 命中；引号允许空白差异。
+  assert.equal(checkSupport({ answer: '见 src/deep/orders.ts', evidence: 'orders.ts', strict: false }).sufficient, true)
+  assert.equal(checkSupport({ answer: '原文 "two  words"', evidence: '原文 "two words"', strict: true }).sufficient, true)
+
+  for (const emptyEvidence of ['', '   ', []]) {
+    const empty = checkSupport({ answer, evidence: emptyEvidence, strict: true })
+    assert.equal(empty.present, false)
+    assert.equal(empty.checked, 0)
+    assert.equal(empty.supported, 0)
+    assert.equal(empty.coverage, 1)
+    assert.equal(empty.sufficient, true)
+  }
+
+  // coverage 边界：3/5=0.6 与 4/5=0.8，但只要有未支撑 token 就不能放行。
+  const five = 'a1.ts a2.ts a3.ts a4.ts a5.ts'
+  const cov3 = checkSupport({ answer: five, evidence: 'a1.ts a2.ts a3.ts', strict: false })
+  assert.equal(cov3.checked, 5)
+  assert.equal(cov3.supported, 3)
+  assert.equal(cov3.coverage, 0.6)
+  assert.equal(cov3.sufficient, false)
+  assert.equal(cov3.unsupported.length, 2)
+  const cov4 = checkSupport({ answer: five, evidence: 'a1.ts a2.ts a3.ts a4.ts', strict: true })
+  assert.equal(cov4.coverage, 0.8)
+  assert.equal(cov4.sufficient, false, 'strict 覆盖率到 0.8 但仍有未支撑 token 同样不放行')
+
+  const reminder = supportCheckReminder([{ token: 'FABRICATED_QUOTE_XYZ', kind: 'quote' }, { token: '99999 条', kind: 'number' }], 1)
+  assert.ok(reminder.startsWith('[harness] 支撑检查：'))
+  assert.ok(reminder.includes('`FABRICATED_QUOTE_XYZ`(quote)'))
+  assert.ok(reminder.includes('`99999 条`(number)'))
+  assert.ok(reminder.includes('TableQuery/Grep/Read'))
+  assert.ok(reminder.includes('未验证'))
+  assert.ok(reminder.includes('剩余重试次数：1'))
+  const nine = supportCheckReminder(Array.from({ length: 10 }, (_, i) => ({ token: `t${i}`, kind: 'quote' })), 0)
+  assert.equal((nine.match(/`t\d`/g) ?? []).length, 8, 'reminder 最多列 8 个 token')
+  assert.ok(nine.includes('剩余重试次数：0'))
+})
+
+await check('support-verifier: 不支撑触发再检索且限次后如实收尾（mock Agent）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-support-'))
+  try {
+    await writeFile(path.join(dir, 'emit-support.mjs'), "console.log('EVIDENCE_TOKEN_ABC'); console.log('total 42000 rows');\n")
+    await writeFile(path.join(dir, 'emit-extra-support.mjs'), "console.log('FABRICATED_QUOTE_XYZ confirmed'); console.log('99999 条');\n")
+    const CLAIM_ANSWER = '结论是「FABRICATED_QUOTE_XYZ」，共有 99999 条记录。'
+    const hardQuestion = '统计脚本输出的全部结论'
+    const simpleQuestion = '看看输出结果'
+
+    const runCase = async ({ id, mode = 'small', question, scenario, wakeReason = null }) => {
+      const session = new Session(dir, { id })
+      await session.ready
+      const agent = new Agent({
+        config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', workingMemoryMode: mode },
+        cwd: dir,
+        session,
+        role: 'coder',
+        mode: 'bypassPermissions',
+        output: () => {},
+        rawOutput: () => {},
+        ask: async () => 'y',
+        runtime: { hooks: {}, skills: new Map() },
+        wakeReason,
+      })
+      await agent.init()
+      agent.client.setScenario(scenario.map(item => ({ role: item.role, content: structuredClone(item.content) })))
+      const outgoing = []
+      const origStream = agent.client.createMessageStream.bind(agent.client)
+      agent.client.createMessageStream = async payload => {
+        outgoing.push(payload.messages.map(m => ({ role: m.role, content: structuredClone(m.content) })))
+        return origStream(payload)
+      }
+      await agent.send(question)
+      const events = (await readSessionFile(session.file)).filter(e => e.type === 'ledger')
+      return { agent, outgoing, events }
+    }
+
+    const toolStep = { role: 'assistant', content: [{ type: 'tool_use', id: 'sv-bash-1', name: 'Bash', input: { command: 'node emit-support.mjs' } }] }
+    const followupToolStep = { role: 'assistant', content: [{ type: 'tool_use', id: 'sv-bash-2', name: 'Bash', input: { command: 'node emit-extra-support.mjs' } }] }
+    const say = text => ({ role: 'assistant', content: [{ type: 'text', text }] })
+    const reminderMessages = agent => agent.messages.filter(m => typeof m.content === 'string' && m.content.startsWith('[harness] 支撑检查：'))
+
+    // 1) 第一轮最终回答含编造引号/数字 → 注入 [harness] 支撑检查 并继续；同一句回答在模型按提醒再检索、
+    //    拿到新证据后才算被支撑 → 正常完成。证明重试确实回到工具循环并累积新证据，不是只改账本。
+    const retryCase = await runCase({
+      id: 'sv-retry-pass',
+      question: hardQuestion,
+      scenario: [toolStep, say(CLAIM_ANSWER), followupToolStep, say(CLAIM_ANSWER)],
+    })
+    assert.equal(retryCase.outgoing.length, 4, '重试后模型再调用一次工具并重新回答：工具轮 + 被拒回答 + 复核工具轮 + 通过回答 = 4 次模型请求')
+    assert.equal(retryCase.agent.lastTurn.status, 'completed')
+    assert.equal(retryCase.agent.workingMemoryRuntime.supportRetries, 1)
+    const retryRequest = retryCase.outgoing[2]
+    const injectedReminder: any = retryRequest.find(m => typeof m.content === 'string' && m.content.startsWith('[harness] 支撑检查：'))
+    assert.ok(injectedReminder, '重试请求里必须带 [harness] 支撑检查 提醒')
+    assert.ok(injectedReminder.content.includes('`FABRICATED_QUOTE_XYZ`(quote)'))
+    assert.ok(injectedReminder.content.includes('`99999 条`(number)'))
+    assert.ok(injectedReminder.content.includes('剩余重试次数：1'), 'hard 问题预算 2 次：第一次提醒后还剩 1 次')
+    assert.equal(reminderMessages(retryCase.agent).length, 1, '提醒必须落进会话消息供后续请求与审计回看')
+    const followupResult = retryCase.agent.messages
+      .flatMap(message => (Array.isArray(message.content) ? message.content : []))
+      .find(block => block && block.type === 'tool_result' && block.tool_use_id === 'sv-bash-2')
+    assert.ok(followupResult && followupResult.content.includes('FABRICATED_QUOTE_XYZ confirmed'), '重试后模型确实执行了新检索并拿到配对 tool_result')
+    assert.ok(retryCase.agent.turnEvidence.some(text => text.includes('EVIDENCE_TOKEN_ABC')), '第一次工具结果必须进入本轮证据')
+    assert.ok(retryCase.agent.turnEvidence.some(text => text.includes('FABRICATED_QUOTE_XYZ confirmed')), '重试后的新工具结果也必须追加进本轮证据')
+    assert.equal(retryCase.agent.turnEvidence.length, 2)
+    const retryChecks = retryCase.events.filter(e => e.event === 'support_check')
+    assert.deepEqual(retryChecks.map(e => [e.action, e.retry, e.depth]), [['retry', 1, 'hard'], ['pass', 1, 'hard']])
+    assert.equal(retryChecks[0].sufficient, false)
+    assert.equal(retryChecks[0].checked, 2)
+    assert.equal(retryChecks[0].supported, 0)
+    assert.equal(retryChecks[0].coverage, 0)
+    assert.ok(retryChecks[0].unsupported.some(item => item.token === 'FABRICATED_QUOTE_XYZ' && item.kind === 'quote'))
+    assert.ok(retryChecks[0].unsupported.some(item => item.token === '99999 条' && item.kind === 'number'))
+    assert.equal(retryChecks[1].sufficient, true)
+    assert.equal(retryChecks[1].checked, 2)
+    assert.equal(retryChecks[1].supported, 2)
+    assert.equal(retryChecks[1].coverage, 1)
+    assert.deepEqual(retryChecks[1].unsupported, [])
+
+    // 2) 一直不支撑：hard 问题重试次数 = supportRetryBudget（small 档 2 次）后如实 exhausted 并结束。
+    const hardExhausted = await runCase({
+      id: 'sv-hard-exhausted',
+      question: hardQuestion,
+      scenario: [toolStep, say(CLAIM_ANSWER), say(CLAIM_ANSWER), say(CLAIM_ANSWER)],
+    })
+    assert.equal(hardExhausted.outgoing.length, 4, 'hard 问题最多重试 2 次：工具轮 + 3 次最终回答 = 4 次请求')
+    assert.equal(hardExhausted.agent.lastTurn.status, 'completed', '次数用尽不阻断收尾')
+    assert.equal(hardExhausted.agent.workingMemoryRuntime.supportRetries, 2)
+    const hardChecks = hardExhausted.events.filter(e => e.event === 'support_check')
+    assert.deepEqual(hardChecks.map(e => [e.action, e.retry]), [['retry', 1], ['retry', 2], ['exhausted', 2]])
+    assert.equal(hardChecks[2].sufficient, false)
+    assert.equal(hardChecks[2].supported, 0)
+    assert.equal(reminderMessages(hardExhausted.agent).length, 2)
+
+    // 3) simple 问题预算只有 1 次（maxSupportRetries=2 但按难度收紧）。
+    const simpleExhausted = await runCase({
+      id: 'sv-simple-exhausted',
+      question: simpleQuestion,
+      scenario: [toolStep, say(CLAIM_ANSWER), say(CLAIM_ANSWER)],
+    })
+    assert.equal(simpleExhausted.outgoing.length, 3, 'simple 问题预算 1 次：工具轮 + 2 次最终回答 = 3 次请求')
+    const simpleChecks = simpleExhausted.events.filter(e => e.event === 'support_check')
+    assert.deepEqual(simpleChecks.map(e => [e.action, e.retry, e.depth]), [['retry', 1, 'simple'], ['exhausted', 1, 'simple']])
+    assert.equal(simpleExhausted.agent.workingMemoryRuntime.supportRetries, 1)
+
+    // 4) systemWake（cron 等）不触发：无 [harness] 提醒、无 support_check 账本。
+    const wakeCase = await runCase({
+      id: 'sv-system-wake',
+      question: hardQuestion,
+      scenario: [toolStep, say(CLAIM_ANSWER)],
+      wakeReason: 'cron',
+    })
+    assert.equal(wakeCase.outgoing.length, 2, 'systemWake 不做支撑核验：只有工具轮 + 最终回答')
+    assert.equal(wakeCase.events.filter(e => e.event === 'support_check').length, 0)
+    assert.equal(reminderMessages(wakeCase.agent).length, 0)
+
+    // 5) supportVerifier='off'（large 档）不触发。
+    const offCase = await runCase({
+      id: 'sv-large-off',
+      mode: 'large',
+      question: hardQuestion,
+      scenario: [toolStep, say(CLAIM_ANSWER)],
+    })
+    assert.equal(offCase.agent.workingMemoryRuntime.tier, 'large')
+    assert.equal(offCase.agent.workingMemoryRuntime.knobs.supportVerifier, 'off')
+    assert.equal(offCase.outgoing.length, 2, 'supportVerifier=off 不触发支撑核验')
+    assert.equal(offCase.events.filter(e => e.event === 'support_check').length, 0)
+    assert.equal(reminderMessages(offCase.agent).length, 0)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('digest: follow_needs 自动补读未映射分块（≤ maxFollowups）且不递归', async () => {
+  const { createDigestTool, runDigest } = await import('../src/digest.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-digest-follow-'))
+  try {
+    const file = path.join(dir, 'big.txt')
+    const lines = [
+      'alpha-token-one padding padding padding padding',
+      'beta-token-needs-c3 padding padding padding padding',
+      'gamma-token-answer padding padding padding padding',
+    ]
+    await writeFile(file, `${lines.join('\n')}\n`, 'utf8')
+    const reportC1NeedsC2C3 = JSON.stringify({
+      findings: [{ claim: 'alpha 依赖后续分块', confidence: 0.7, evidence: [{ line: 1, quote: 'alpha-token-one' }], needs: ['c2', 'c3'] }],
+      notes: '',
+    })
+    const reportC2NeedsC3 = JSON.stringify({
+      findings: [{ claim: 'beta 需要 gamma 才能下结论', confidence: 0.8, evidence: [{ line: 2, quote: 'beta-token-needs-c3' }], needs: ['c3'] }],
+      notes: '',
+    })
+    const reportC3 = JSON.stringify({
+      findings: [{ claim: 'gamma 给出最终答案', confidence: 0.9, evidence: [{ line: 3, quote: 'gamma-token-answer' }], needs: [] }],
+      notes: '',
+    })
+    const reportC3NeedsC1 = JSON.stringify({
+      findings: [{ claim: 'gamma 还需要 alpha 的背景', confidence: 0.6, evidence: [{ line: 3, quote: 'gamma-token-answer' }], needs: ['c1'] }],
+      notes: '',
+    })
+    const reportC2NeedsMissing = JSON.stringify({
+      findings: [{ claim: 'beta 指向不存在的分块', confidence: 0.7, evidence: [{ line: 2, quote: 'beta-token-needs-c3' }], needs: ['c9'] }],
+      notes: '',
+    })
+
+    // 1) 开启补读：只补 needs 指向且未映射的 c3；补读后 unresolved 清空并记 digest_followup。
+    const callsA = []
+    const ledgerA = []
+    const outcomeA = await runDigest({
+      file,
+      chunkTokens: 10,
+      only: ['c2'],
+      followNeeds: true,
+      spawn: async options => {
+        callsA.push(options)
+        if (options.description === 'digest c2') return reportC2NeedsC3
+        if (options.description === 'digest c3') return reportC3
+        throw new Error(`unexpected ${options.description}`)
+      },
+      logLedger: async (event, data) => ledgerA.push({ event, ...data }),
+    })
+    assert.deepEqual(callsA.map(item => item.description), ['digest c2', 'digest c3'], '第二轮只补读 needs 指向且未映射的 c3')
+    assert.ok(callsA.every(item => item.readOnlyOnly === true && item.workingMemory === false), '两轮分块子代理都只读且显式关闭工作记忆')
+    assert.equal(outcomeA.status, 'ok')
+    assert.equal(outcomeA.result.unresolved.length, 0, '补读后 unresolved 必须清空')
+    assert.deepEqual(outcomeA.result.coverage.ok, ['c2', 'c3'])
+    assert.equal(outcomeA.result.coverage.planned, 2)
+    assert.equal(outcomeA.result.coverage.mapped, 2)
+    assert.equal(outcomeA.result.findings.length, 2)
+    assert.ok(outcomeA.text.includes('（按 needs 自动补读了 1 块：c3）'))
+    assert.deepEqual(ledgerA.map(item => item.event), ['digest_start', 'digest_followup', 'digest_end'])
+    const followupA = ledgerA.find(item => item.event === 'digest_followup')
+    assert.deepEqual(
+      { requested: followupA.requested, mapped: followupA.mapped, skipped: followupA.skipped },
+      { requested: 1, mapped: 1, skipped: 0 },
+    )
+
+    // 2) 第二轮报告里的 needs 不再递归触发第三轮。
+    const callsB = []
+    const outcomeB = await runDigest({
+      file,
+      chunkTokens: 10,
+      only: ['c2'],
+      followNeeds: true,
+      spawn: async options => {
+        callsB.push(options)
+        if (options.description === 'digest c2') return reportC2NeedsC3
+        if (options.description === 'digest c3') return reportC3NeedsC1
+        throw new Error(`unexpected ${options.description}`)
+      },
+    })
+    assert.deepEqual(callsB.map(item => item.description), ['digest c2', 'digest c3'], '第二轮产生的 needs 不再递归触发第三轮')
+    assert.equal(outcomeB.result.unresolved.length, 1)
+    assert.deepEqual(outcomeB.result.unresolved[0].needs, ['c1'])
+
+    // 3) followNeeds=false（默认）：与旧行为一致，不补读、不记 digest_followup。
+    const callsC = []
+    const ledgerC = []
+    const outcomeC = await runDigest({
+      file,
+      chunkTokens: 10,
+      only: ['c2'],
+      spawn: async options => {
+        callsC.push(options)
+        return reportC2NeedsC3
+      },
+      logLedger: async (event, data) => ledgerC.push({ event, ...data }),
+    })
+    assert.deepEqual(callsC.map(item => item.description), ['digest c2'], '默认 followNeeds=false 不补读')
+    assert.equal(outcomeC.result.unresolved.length, 1)
+    assert.ok(!outcomeC.text.includes('自动补读'))
+    assert.ok(!ledgerC.some(item => item.event === 'digest_followup'))
+
+    // 4) needs 指向不存在的 id：不触发 spawn，如实提示并记 skipped。
+    const callsD = []
+    const ledgerD = []
+    const outcomeD = await runDigest({
+      file,
+      chunkTokens: 10,
+      only: ['c2'],
+      followNeeds: true,
+      spawn: async options => {
+        callsD.push(options)
+        return reportC2NeedsMissing
+      },
+      logLedger: async (event, data) => ledgerD.push({ event, ...data }),
+    })
+    assert.deepEqual(callsD.map(item => item.description), ['digest c2'], 'needs 指向不存在的 id 不触发 spawn')
+    assert.ok(outcomeD.text.includes('（needs 指向的 c9 未在本次计划内，未补读）'))
+    assert.ok(outcomeD.result.unresolved.some(item => item.needs.includes('c9')))
+    const followupD = ledgerD.find(item => item.event === 'digest_followup')
+    assert.deepEqual(
+      { requested: followupD.requested, mapped: followupD.mapped, skipped: followupD.skipped },
+      { requested: 1, mapped: 0, skipped: 1 },
+    )
+
+    // 5) 补读数不超过 maxFollowups，超出部分如实说明未补读。
+    const callsE = []
+    const ledgerE = []
+    const outcomeE = await runDigest({
+      file,
+      chunkTokens: 10,
+      only: ['c1'],
+      followNeeds: true,
+      maxFollowups: 1,
+      spawn: async options => {
+        callsE.push(options)
+        if (options.description === 'digest c1') return reportC1NeedsC2C3
+        if (options.description === 'digest c2') return reportC2NeedsC3
+        throw new Error(`unexpected ${options.description}`)
+      },
+      logLedger: async (event, data) => ledgerE.push({ event, ...data }),
+    })
+    assert.deepEqual(callsE.map(item => item.description), ['digest c1', 'digest c2'], '补读数不超过 maxFollowups=1')
+    assert.ok(outcomeE.text.includes('（按 needs 自动补读了 1 块：c2）'))
+    assert.ok(outcomeE.text.includes('超过 maxFollowups=1，未补读'))
+    const followupE = ledgerE.find(item => item.event === 'digest_followup')
+    assert.deepEqual(
+      { requested: followupE.requested, mapped: followupE.mapped, skipped: followupE.skipped },
+      { requested: 2, mapped: 1, skipped: 1 },
+    )
+
+    // 6) 第一轮选中数 + 补读数合计超过 max_chunks：一块都不补读（与第一轮超限拒绝同口径）。
+    const callsF = []
+    const ledgerF = []
+    const outcomeF = await runDigest({
+      file,
+      chunkTokens: 10,
+      only: ['c1'],
+      followNeeds: true,
+      maxChunks: 2,
+      spawn: async options => {
+        callsF.push(options)
+        return reportC1NeedsC2C3
+      },
+      logLedger: async (event, data) => ledgerF.push({ event, ...data }),
+    })
+    assert.deepEqual(callsF.map(item => item.description), ['digest c1'], '合计超过 max_chunks 时一块都不补读')
+    assert.ok(outcomeF.text.includes('补读后总块数会超过 max_chunks=2，未补读'))
+    const followupF = ledgerF.find(item => item.event === 'digest_followup')
+    assert.deepEqual(
+      { requested: followupF.requested, mapped: followupF.mapped, skipped: followupF.skipped },
+      { requested: 2, mapped: 0, skipped: 2 },
+    )
+
+    // 7) 工具层：WM 开启时默认自动补读，且成功后把 Digest 结论写进状态卡事实；manifest/失败不写。
+    const tool = createDigestTool()
+    assert.ok(tool.description.includes('follow_needs=false'))
+    assert.equal(tool.input_schema.properties.follow_needs.type, 'boolean')
+    const toolCalls = []
+    const facts = []
+    const toolSpawn = async options => {
+      toolCalls.push(options)
+      if (options.description === 'digest c2') return reportC2NeedsC3
+      if (options.description === 'digest c3') return reportC3
+      throw new Error(`unexpected ${options.description}`)
+    }
+    const wmOut = await tool.run({ file_path: file, chunk_tokens: 10, only: ['c2'] }, {
+      cwd: dir,
+      config: { workingMemoryMode: 'small' },
+      spawnSubAgent: toolSpawn,
+      noteFact: fact => facts.push(fact),
+    })
+    assert.deepEqual(toolCalls.map(item => item.description), ['digest c2', 'digest c3'], 'WM 开启时未显式传 follow_needs 默认补读')
+    assert.ok(wmOut.includes('（按 needs 自动补读了 1 块：c3）'))
+    assert.deepEqual(facts, [{ kind: 'digest', text: 'Digest big.txt 完成（2 条结论）' }])
+
+    toolCalls.length = 0
+    facts.length = 0
+    const offOut = await tool.run({ file_path: file, chunk_tokens: 10, only: ['c2'] }, {
+      cwd: dir,
+      config: { workingMemoryMode: 'off' },
+      spawnSubAgent: async options => {
+        toolCalls.push(options)
+        return reportC2NeedsC3
+      },
+      noteFact: fact => facts.push(fact),
+    })
+    assert.deepEqual(toolCalls.map(item => item.description), ['digest c2'], 'workingMemoryMode=off 时默认不补读')
+    assert.ok(!offOut.includes('自动补读'))
+    assert.equal(facts[0]?.kind, 'digest')
+    assert.equal(facts[0]?.text, 'Digest big.txt 完成（1 条结论）')
+
+    toolCalls.length = 0
+    facts.length = 0
+    const forcedOut = await tool.run({ file_path: file, chunk_tokens: 10, only: ['c2'], follow_needs: true }, {
+      cwd: dir,
+      config: { workingMemoryMode: 'off' },
+      spawnSubAgent: toolSpawn,
+      noteFact: fact => facts.push(fact),
+    })
+    assert.deepEqual(toolCalls.map(item => item.description), ['digest c2', 'digest c3'], 'follow_needs=true 显式开启补读不受 workingMemoryMode 限制')
+    assert.ok(forcedOut.includes('（按 needs 自动补读了 1 块：c3）'))
+
+    facts.length = 0
+    const brief = await tool.run({ file_path: file, chunk_tokens: 10, manifest_only: true }, {
+      cwd: dir,
+      config: { workingMemoryMode: 'small' },
+      noteFact: fact => facts.push(fact),
+    })
+    assert.equal(facts.length, 0, 'manifest_only 不是消化完成，不写状态卡事实')
+    assert.equal(JSON.parse(brief).chunkCount, 3)
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('digest: 分块子代理关闭工作记忆', async () => {
+  const { createDigestTool } = await import('../src/digest.ts')
+  const { loadStateCardState } = await import('../src/state-card.ts')
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-digest-wm-off-'))
+  try {
+    const file = path.join(dir, 'big.txt')
+    const lines = [
+      'alpha-token-one padding padding padding padding',
+      'beta-token-needs-c3 padding padding padding padding',
+      'gamma-token-answer padding padding padding padding',
+    ]
+    await writeFile(file, `${lines.join('\n')}\n`, 'utf8')
+
+    // 1) 工具路径：mapChunks 传给 spawn 的选项显式含 workingMemory:false（两轮分块一致）。
+    const spawnOptions = []
+    const reportFor = id => JSON.stringify({
+      findings: id === 'c2'
+        ? [{ claim: 'beta 需要 c3', confidence: 0.8, evidence: [{ line: 2, quote: 'beta-token-needs-c3' }], needs: ['c3'] }]
+        : [{ claim: 'gamma 答案', confidence: 0.9, evidence: [{ line: 3, quote: 'gamma-token-answer' }], needs: [] }],
+      notes: '',
+    })
+    await createDigestTool().run({ file_path: file, chunk_tokens: 10, only: ['c2'] }, {
+      cwd: dir,
+      config: { workingMemoryMode: 'small' },
+      spawnSubAgent: async options => {
+        spawnOptions.push(options)
+        return reportFor(options.description.replace('digest ', ''))
+      },
+    })
+    assert.equal(spawnOptions.length, 2)
+    assert.ok(spawnOptions.every(item => item.readOnlyOnly === true && item.workingMemory === false), '分块子代理 spawn 选项必须显式 workingMemory:false')
+
+    // 2) 真实 spawnSubAgent：workingMemory:false 只在子配置副本上关闭（无 WM runtime / 无协议提示），父 config 不变。
+    const session = new Session(dir, { id: 'digest-wm-off-parent' })
+    await session.ready
+    const parent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', workingMemoryMode: 'small' },
+      cwd: dir,
+      session,
+      role: 'coder',
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await parent.init()
+    assert.equal(parent.workingMemoryRuntime.enabled, true)
+    await parent.workingMemoryRuntime.noteFact({ kind: 'data_map', text: '父会话事实 PARENT_CARD_SENTINEL' })
+    const parentCardFile = path.join(parent.artifactsDir, 'state-card.json')
+    const cardBefore = await loadStateCardState(parentCardFile)
+    assert.ok(cardBefore.facts.some(fact => fact.text === '父会话事实 PARENT_CARD_SENTINEL'))
+    const spawnChild = async ({ description, workingMemory }: any) => {
+      const captured: any = {}
+      const orig = parent.createSubagentAgent.bind(parent)
+      parent.createSubagentAgent = args => {
+        captured.config = args.config
+        const child = orig(args)
+        child.client.setScenario([{ role: 'assistant', content: [{ type: 'text', text: '{"findings":[]}' }] }])
+        captured.child = child
+        return child
+      }
+      try {
+        const output = await parent.spawnSubAgent({
+          description,
+          prompt: '只处理自己的分块',
+          readOnlyOnly: true,
+          ...(workingMemory === undefined ? {} : { workingMemory }),
+        })
+        return { captured, output }
+      } finally {
+        parent.createSubagentAgent = orig
+      }
+    }
+    const offSpawn = await spawnChild({ description: 'digest c1', workingMemory: false })
+    assert.equal(offSpawn.captured.config.workingMemoryMode, 'off', '子配置副本必须是 workingMemoryMode=off')
+    assert.equal(offSpawn.captured.child.workingMemoryRuntime, null, '关闭后子代理不建 WM 运行时')
+    assert.ok(!offSpawn.captured.child.system.includes(WORKING_MEMORY_PROMPT_LINES[0]), '子代理系统提示不注入工作记忆协议')
+    assert.ok(offSpawn.output.includes('[sub-agent "digest c1"]'))
+    assert.equal(parent.config.workingMemoryMode, 'small', '父 config 不能被原地修改')
+    assert.equal(parent.workingMemoryRuntime.enabled, true)
+
+    // 3) 对照：不传 workingMemory 时子代理继承父配置（小档 WM 生效）。
+    const inheritSpawn = await spawnChild({ description: 'inherited child' })
+    assert.equal(inheritSpawn.captured.config.workingMemoryMode, 'small')
+    assert.equal(inheritSpawn.captured.child.workingMemoryRuntime?.enabled, true)
+    assert.ok(inheritSpawn.captured.child.system.includes(WORKING_MEMORY_PROMPT_LINES[0]))
+    assert.equal(parent.config.workingMemoryMode, 'small', '继承路径同样不得改动父 config')
+    // 继承工作记忆的子代理没有自己的会话：状态卡只留内存，不得覆盖父会话持久化的 state-card.json。
+    const cardAfter = await loadStateCardState(parentCardFile)
+    assert.equal(cardAfter.goal, '', '子代理 onTurnStart 不得把父会话状态卡 goal 改成子任务提示')
+    assert.ok(cardAfter.facts.some(fact => fact.text === '父会话事实 PARENT_CARD_SENTINEL'), '父会话状态卡事实必须保持不变')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
+await check('working-memory: 端到端 DataMap→TableQuery 与 Bash→OutputFetch（mock Agent）', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-wm-e2e-'))
+  try {
+    await writeFile(
+      path.join(dir, 'orders.csv'),
+      ['id,status,amount', '1,paid,10.5', '2,paid,20.5', '3,refund,5'].join('\n') + '\n',
+      'utf8',
+    )
+    await writeFile(
+      path.join(dir, 'emit-huge.mjs'),
+      "process.stdout.write('B'.repeat(5000) + '\\nHANDLE_TAIL_MARKER');\n",
+    )
+    const session = new Session(dir, { id: 'wm-e2e-flow' })
+    await session.ready
+    const agent = new Agent({
+      config: { model: 'mock', mock: true, permissionMode: 'bypassPermissions', workingMemoryMode: 'small' },
+      cwd: dir,
+      session,
+      role: 'coder',
+      mode: 'bypassPermissions',
+      output: () => {},
+      rawOutput: () => {},
+      ask: async () => 'y',
+      runtime: { hooks: {}, skills: new Map() },
+    })
+    await agent.init()
+    agent.client.setScenario([
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'e2e-dm', name: 'DataMap', input: { path: '.' } }] },
+      {
+        role: 'assistant',
+        content: [{
+          type: 'tool_use',
+          id: 'e2e-tq',
+          name: 'TableQuery',
+          input: {
+            file_path: 'orders.csv',
+            group_by: 'status',
+            aggregate: [{ op: 'sum', field: 'amount', as: 'sum_amount' }, { op: 'count', as: 'rows' }],
+          },
+        }],
+      },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'e2e-bash', name: 'Bash', input: { command: 'node emit-huge.mjs' } }] },
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'e2e-of', name: 'OutputFetch', input: { handle: 'o1', offset: 4000 } }] },
+      { role: 'assistant', content: [{ type: 'text', text: '统计完成。' }] },
+    ])
+    await agent.send('统计 orders.csv 每个状态的金额，并确认大输出能分页取回')
+    assert.equal(agent.lastTurn.status, 'completed')
+    const resultById = id => agent.messages
+      .flatMap(message => (Array.isArray(message.content) ? message.content : []))
+      .find(block => block && block.type === 'tool_result' && block.tool_use_id === id)
+    const dmResult: any = resultById('e2e-dm')
+    const tqResult: any = resultById('e2e-tq')
+    const bashResult: any = resultById('e2e-bash')
+    const ofResult: any = resultById('e2e-of')
+    assert.ok(dmResult && tqResult && bashResult && ofResult, '四步工具调用都必须有配对 tool_result')
+
+    // DataMap 只回地图（文件/列名），不回数据行；TableQuery 只回聚合表，上下文里没有 CSV 原文。
+    assert.ok(String(dmResult.content).startsWith('[数据地图 dm-'), `DataMap 应返回地图头，实际：${String(dmResult.content).slice(0, 80)}`)
+    assert.ok(String(dmResult.content).includes('orders.csv') && String(dmResult.content).includes('id,status,amount'), '地图必须列出文件与列名')
+    assert.ok(!String(dmResult.content).includes('10.5'), 'DataMap 不得把数据样例/数据行塞进上下文')
+    assert.ok(String(tqResult.content).includes('[table-query] matched=3 returned=2'))
+    assert.ok(String(tqResult.content).includes('paid') && String(tqResult.content).includes('31'), '分组聚合结果应含 paid 组与 sum_amount=31')
+    assert.ok(String(tqResult.content).includes('refund'), '分组聚合结果应含 refund 组')
+    assert.ok(!String(tqResult.content).includes('10.5'), 'TableQuery 只回聚合表，不回原始数据行')
+
+    // Bash 大输出被压缩并附 o1 句柄；OutputFetch 分页取回末尾，不重跑命令。
+    assert.ok(String(bashResult.content).includes('OutputFetch(handle="o1"'), '压缩后的 Bash 结果必须附句柄 o1')
+    assert.ok(String(ofResult.content).includes('HANDLE_TAIL_MARKER'), 'OutputFetch(offset=4000) 应取回大输出尾部标记')
+    assert.ok(String(ofResult.content).length < String(bashResult.content).length + 1000)
+
+    const events = (await readSessionFile(session.file)).filter(e => e.type === 'ledger')
+    const dataMapEvent = events.find(e => e.event === 'data_map')
+    assert.ok(dataMapEvent && /^dm-[0-9a-f]{8}$/.test(String(dataMapEvent.handle)), '账本必须记 data_map 与地图句柄')
+    assert.equal(dataMapEvent.cached, false)
+    assert.ok(dataMapEvent.files >= 2 && dataMapEvent.tokens > 0)
+    const tableQueryEvent = events.find(e => e.event === 'table_query')
+    assert.ok(tableQueryEvent && String(tableQueryEvent.file).endsWith('orders.csv'))
+    assert.equal(tableQueryEvent.matched, 3)
+    assert.equal(tableQueryEvent.returned, 2)
+    assert.equal(tableQueryEvent.complete, true)
+    const compressEvent = events.find(e => e.event === 'gateway_compress' && e.handle === 'o1')
+    assert.ok(compressEvent, '大 Bash 输出压缩必须记 gateway_compress 并分配 o1')
+    assert.equal(compressEvent.tool, 'Bash')
+    assert.equal(compressEvent.strategy, 'log')
+    const fetchEvent = events.find(e => e.event === 'gateway_output_fetch')
+    assert.ok(fetchEvent, 'OutputFetch 必须记 gateway_output_fetch')
+    assert.equal(fetchEvent.handle, 'o1')
+    assert.equal(fetchEvent.offset, 4000)
+    assert.ok(fetchEvent.chars > 0 && fetchEvent.totalChars > 5000)
+
+    const runtime = agent.workingMemoryRuntime
+    assert.ok(runtime.facts.some(fact => fact.kind === 'data_map' && String(fact.text).startsWith('数据地图 dm-')), 'DataMap 结果必须写进状态卡事实')
+    assert.equal(agent.turnEvidence.length, 4, '四个工具最终回给模型的文本都进 turnEvidence')
+    assert.ok(agent.turnEvidence.some(text => text.includes('HANDLE_TAIL_MARKER')), 'OutputFetch 取回的页面同样是本轮证据')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 })
+  }
+})
+
 await rm(verifyWorkspace, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
 
 await rm(TEST_HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })

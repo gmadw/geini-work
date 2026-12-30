@@ -165,6 +165,7 @@ function jsonCellText(value): string {
     try {
       return JSON.stringify(value)
     } catch {
+      // 循环引用等无法 JSON 化的值退回 String() 占位，画像采样不因单个单元格报错。
       return String(value)
     }
   }
