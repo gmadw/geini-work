@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [3.13.1] - 2026-12-30
+
 - 新增 F005 工作记忆协议（`workingMemoryMode`，默认 `"off"` 完全保持旧行为不变；可选 `auto` / `small` / `standard` / `large` / `xlarge`）：`dataMapTokens / queryRowLimit / toolOutputTokens / roundEvidenceTokens / stateCardTokens / historyRounds / actionSet / supportVerifier / maxSupportRetries` 按档位联动；`auto` 按窗口选档，本地/内网端点初始化时用 `checkTools` 探测工具调用能力（不支持原生工具调用时档位不低于 `standard`、收回 `core` 动作集并开启支撑核验，探测结果记 `working_memory_probe`）。CLI 支持 `--working-memory <mode>` / `geini config set workingMemoryMode=<mode>`；小窗口（≤32k）且关闭时 `providerCapabilityWarnings` 给出不阻断建议。
 - 新增三个只读工具：`DataMap`（确定性数据地图：文件清单、行数上限、CSV/TSV/JSONL 列名与类型、时间范围、日志级别，按 `(target,size,mtime)` 签名缓存，数据不读进上下文）、`TableQuery`（流式扫描 CSV/TSV/JSONL，支持 `where / group_by / aggregate(count,sum,avg,min,max,count_distinct) / sort / limit / offset / columns`，超扫描上限如实标 `complete=false`）、`OutputFetch`（按稳定句柄 `o<N>` 分页回取被压缩网关落盘的完整脱敏输出）。均登记 `BUILTIN_TOOL_POLICY`（`parallelRead + selfPaged`），0 命中附固定四步动作提示。
 - 新增工具结果压缩网关与滚动状态卡：按工具结构感知压缩（Read 行号续读、检索条数、Bash 先保错误行与 `[exit code: N]`、表头保留、外部内容边界保壳），超出单次/单轮预算时全文脱敏落 `artifactsDir/outputs/o<N>.txt` 并附句柄；状态卡固定四分区（任务规格/已确认事实/未解决问题/下一步）由宿主确定性重建并持久化 `state-card.json`，请求投影只发状态卡 + 最近工具轮组（保持 tool_use/tool_result 配对），压缩改为 `compaction mode:"state-card"` 且不调摘要模型（保留 evicted 供 Recall 回取），`off` 时全部走旧路径。
