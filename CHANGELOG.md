@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [3.15.0] - 2026-12-30
+
+- 版本号更新到 3.15.0
+
 ## [3.14.0] - 2026-12-30
 
 - 记忆跨进程事务与候选 CAS（P0-1）：新增 `src/file-lock.ts`（独占创建、心跳续期、本机死 PID 立即回收、安全破锁墓碑恢复、仅释放自身锁）与 `src/atomic-write.ts`（`EPERM`/`EBUSY`/`EACCES` 退避重试与临时文件清理）；`src/memory-io.ts` 重构为 `mutateMemoryTx` / `withMemoryLocks`（进程内多键同步 FIFO 批次占位防插队、规范化路径排序一次拿齐锁、AsyncLocalStorage `tx` 覆盖断言与防自死锁）。热冷层记忆、遗忘墓碑、证据计数与候选队列写入（`Memory` 工具 add/remove、CLI `memory add`、内置记忆钩子、历史压缩）统一进事务锁内重读与原子写回；新增纯策略 `core/insights/memory-write-policy.ts` 与命令层 `src/memory-write.ts`，CLI/钩子保留各自原墓碑规则。
