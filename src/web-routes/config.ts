@@ -1,11 +1,12 @@
 // Web 宿主 config 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
 import { THINKING_LEVELS, defaultOutputTokens, isLocalBaseUrl, modelLabel, thinkingLevel } from '../../core/model-registry.ts'
-import { parseLanguage, setLanguage } from '../../core/i18n.ts'
+import { getLanguage, parseLanguage, setLanguage } from '../../core/i18n.ts'
+import { defaultCurrencyForLanguage } from '../../core/ledger.ts'
 import { MODES } from '../../core/permissions.ts'
 import { effectiveSandboxStatus, sandboxReport } from '../../core/sandbox.ts'
 import { executionSummary } from '../../core/exec-backend.ts'
-import { CONFIG_FILE, DEFAULTS, DEFAULT_BASE_URLS, PROVIDERS, REASONING_EFFORTS, THINKING_MODES, saveConfig } from '../config.ts'
+import { CONFIG_FILE, DEFAULTS, DEFAULT_BASE_URLS, PROVIDERS, REASONING_EFFORTS, THINKING_MODES, saveConfig, detectSystemLanguage } from '../config.ts'
 import { resolveSandbox } from '../sandbox.ts'
 import { resolveExecution } from '../execution.ts'
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
@@ -22,7 +23,7 @@ export function createConfigRoutes(api) {
     advisorPayload, anyRunning, applyThinking, config, contextLimit, cwd, mergePricing, modelPricing,
     readTokenCount, ready, registrySnapshot, runningTasks, sessionTodos, state, usageMeter, viewTask,
   } = api
-  setLanguage(api.liveConfig?.language ?? 'zh')
+  setLanguage(api.liveConfig?.language ?? detectSystemLanguage())
   return [
     {
       method: 'GET',
@@ -81,7 +82,8 @@ export function createConfigRoutes(api) {
             missing: Boolean(api.liveConfig.advisorModel),
           })),
           mock: api.liveConfig.mock === true,
-          language: api.liveConfig.language ?? 'zh',
+          language: api.liveConfig.language ?? detectSystemLanguage(),
+          languageExplicit: api.languageExplicit === true,
           busy: Boolean(viewTask()),
           tasks: runningTasks().map(task => ({
             id: task.id,
@@ -140,7 +142,9 @@ export function createConfigRoutes(api) {
             maxContextTokens: DEFAULTS.maxContextTokens,
             maxTokens: DEFAULTS.maxTokens,
             thinkingMode: DEFAULTS.thinkingMode,
-            currency: api.liveConfig.currency ?? 'CNY',
+            // 默认计价币种随界面语言：中文人民币，英文美元；配置里显式写的币种优先。
+            currency: api.liveConfig.currency ?? defaultCurrencyForLanguage(api.liveConfig.language ?? getLanguage()),
+            configCurrency: api.liveConfig.currency ?? '',
           },
         })
         return
@@ -255,6 +259,7 @@ export function createConfigRoutes(api) {
         }
         const next = { ...api.liveConfig, language: saved.language ?? parsed }
         api.liveConfig = next
+        api.languageExplicit = true
         setLanguage(next.language)
         sendJson(res, 200, { ok: true, language: next.language })
         return

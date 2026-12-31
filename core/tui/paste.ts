@@ -1,4 +1,5 @@
 import { clipTuiLine } from '../text/width.ts'
+import { t } from '../i18n.ts'
 import { COLORS } from './palette.ts'
 
 export const PASTE_START = '\x1b[200~'
@@ -42,9 +43,9 @@ export function composeTuiMessage(input, docs = []) {
   docs.forEach((doc, index) => {
     const text = normalizePastedText(doc.text ?? '')
     const meta = [
-      `临时文档 ${index + 1}`,
+      t('临时文档 {n}', { n: index + 1 }),
       doc.name,
-      `${doc.lines ?? text.replace(/\n$/, '').split('\n').length} 行`,
+      t('{n} 行', { n: doc.lines ?? text.replace(/\n$/, '').split('\n').length }),
       doc.path,
     ].filter(Boolean).join(' · ')
     sections.push(`[${meta}]\n${text.replace(/\n+$/, '')}`)
@@ -62,18 +63,29 @@ export function renderTuiPendingRows(state, width) {
   const docOverflow = docs.length - shownDocs.length
   shownDocs.forEach((doc, index) => {
     const last = index === shownDocs.length - 1
-    const extra = last && docOverflow > 0 ? ` · 另有 ${docOverflow} 个` : ''
-    const hint = last && !media.length ? '  Enter 发送' : ''
-    const text = `临时文档 ${index + 1}（待发送）· ${doc.name ?? 'paste'} · ${doc.lines ?? 1} 行${extra}${hint}`
+    const extra = last && docOverflow > 0 ? t(' · 另有 {n} 个', { n: docOverflow }) : ''
+    const hint = last && !media.length ? t('  Enter 发送') : ''
+    const text = t('临时文档 {n}（待发送）· {name} · {lines} 行{extra}{hint}', {
+      n: index + 1,
+      name: doc.name ?? 'paste',
+      lines: doc.lines ?? 1,
+      extra,
+      hint,
+    })
     rows.push(`${COLORS.accent}${clipTuiLine(text, limit)}${COLORS.reset}`)
   })
   const shownMedia = media.slice(0, MAX_PENDING_DOC_ROWS)
   const mediaOverflow = media.length - shownMedia.length
   shownMedia.forEach((item, index) => {
     const last = index === shownMedia.length - 1
-    const extra = last && mediaOverflow > 0 ? ` · 另有 ${mediaOverflow} 张` : ''
-    const hint = last ? '  Enter 发送' : ''
-    const text = `图片 ${index + 1}（待发送）· ${item.name ?? 'pasted-image.png'}${extra}${hint}`
+    const extra = last && mediaOverflow > 0 ? t(' · 另有 {n} 张', { n: mediaOverflow }) : ''
+    const hint = last ? t('  Enter 发送') : ''
+    const text = t('图片 {n}（待发送）· {name}{extra}{hint}', {
+      n: index + 1,
+      name: item.name ?? 'pasted-image.png',
+      extra,
+      hint,
+    })
     rows.push(`${COLORS.accent}${clipTuiLine(text, limit)}${COLORS.reset}`)
   })
   return rows

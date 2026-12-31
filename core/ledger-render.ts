@@ -3,7 +3,8 @@
 // 纯字符串拼装，不读文件、不碰 node:*。
 
 import { patchFromToolCall } from './diff.ts'
-import { messageText, preview, sessionTotals, cacheHitRate, formatCacheHit, inputTotalOf, formatToolTimingSegments } from './ledger.ts'
+import { messageText, preview, sessionTotals, cacheHitRate, formatCacheHit, inputTotalOf, formatToolTimingSegments, defaultCurrencyForLanguage } from './ledger.ts'
+import { getLanguage } from './i18n.ts'
 
 const RULE = '─'.repeat(58)
 
@@ -26,7 +27,7 @@ const COST_SIGNS = { CNY: '¥', RMB: '¥', USD: '$', EUR: '€', GBP: '£', JPY:
 export function formatCost(cost) {
   if (!cost) return ''
   // 没写币种按人民币：与 core/ledger.ts 的计价默认值保持一致。
-  const currency = String(cost.currency || 'CNY').toUpperCase()
+  const currency = String(cost.currency || defaultCurrencyForLanguage(getLanguage())).toUpperCase()
   const symbol = COST_SIGNS[currency]
   const amount = cost.total >= 0.01 ? cost.total.toFixed(4) : cost.total.toFixed(6)
   return symbol ? `${symbol}${amount}` : `${amount} ${currency}`

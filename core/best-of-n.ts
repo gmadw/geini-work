@@ -1,4 +1,4 @@
-// AI生成
+
 import { isVerificationCommand, verificationCommandSegments } from './completion-gate.ts'
 
 export function acceptanceCommands(acceptance) {

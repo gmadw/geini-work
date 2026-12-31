@@ -8,6 +8,7 @@ import { connectMcpServer, disableMcpServer, refreshMcpTools as refreshMcpToolsO
 import { registerTool, TOOL_BY_NAME } from './tools.ts'
 import { mentionsSkill, mentionsMcp, extensionPromptBlock } from './extension-mentions.ts'
 import { createExtensionTool } from './extension-tool.ts'
+import { pathKey } from './path-identity.ts'
 
 const SKILL_FILE = 'SKILL.md'
 
@@ -24,7 +25,7 @@ export function extensionSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HO
   for (const item of raw) {
     if (typeof item !== 'string' || !item.trim()) continue
     const full = path.resolve(item.trim())
-    const key = process.platform === 'win32' ? full.toLowerCase() : full
+    const key = pathKey(full)
     if (seen.has(key)) continue
     seen.add(key)
     out.push(full)

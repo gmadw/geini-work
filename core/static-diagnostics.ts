@@ -1,4 +1,4 @@
-// AI生成
+
 const CODE_EXTENSIONS = new Set(['.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.mts', '.cts'])
 const IMPORT_PATTERN = /(?:\bimport\s*(?:[^'";]*?\sfrom\s*)?|\bexport\s+[^'";]*?\sfrom\s*|\brequire\s*\()\s*['"](\.[^'"]+)['"]/g
 

@@ -1,4 +1,6 @@
-// AI生成
+
+import { normalizeEol } from './eol.ts'
+
 const MAX_CANDIDATES = 3
 const MAX_SNIPPET_LINES = 10
 
@@ -44,8 +46,8 @@ function differenceReason(expected, actual) {
 }
 
 export function closestEditCandidates(content, oldString, { limit = MAX_CANDIDATES } = {}) {
-  const lines = String(content).split('\n')
-  const expectedLines = String(oldString).split('\n')
+  const lines = normalizeEol(content).split('\n')
+  const expectedLines = normalizeEol(oldString).split('\n')
   const widths = [...new Set([expectedLines.length - 1, expectedLines.length, expectedLines.length + 1]
     .filter(width => width > 0 && width <= lines.length && width <= expectedLines.length + 2))]
   const scored = []
@@ -87,7 +89,7 @@ export function editMismatchMessage(file, content, oldString) {
 
 export function unreadEditMessage(file, content, oldString) {
   const candidate = closestEditCandidates(content, oldString, { limit: 1 })[0]
-  const lines = String(content).split('\n')
+  const lines = normalizeEol(content).split('\n')
   const start = candidate ? Math.max(0, candidate.line - 3) : 0
   const snippet = lines.slice(start, start + MAX_SNIPPET_LINES)
     .map((text, index) => `${start + index + 1}\t${text}`).join('\n')

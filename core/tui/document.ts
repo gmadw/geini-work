@@ -5,6 +5,7 @@ import {
   renderStatusBar,
   renderStatusMeta,
   renderTuiDivider,
+  renderTuiHeader,
   stripTuiAnsi,
   tuiInputPrompt,
   tuiInputView,
@@ -43,7 +44,13 @@ function renderTuiFooter(state, info, now, width) {
   const hint = stripTuiAnsi(renderStatusBar(state, info, now, state.scroll, Math.max(1, hintBudget)))
   const gap = Math.max(1, width - displayWidth(hint) - metaWidth)
   const statusColor = state.permission ? COLORS.permission : COLORS.dim
-  const statusRow = `${statusColor}${clipTuiLine(metaWidth ? `${hint}${' '.repeat(gap)}${meta}` : hint, width)}${COLORS.reset}`
+  const statusText = clipTuiLine(metaWidth ? `${hint}${' '.repeat(gap)}${meta}` : hint, width)
+  // 文档模式没有独立页眉/页脚：空闲时把输入框下方那行换成全屏页眉的信息；
+  // 权限确认、选择器、忙碌等临时状态仍占用这一行，避免关键提示被顶掉。
+  const transient = Boolean(state.readText || state.picker || state.question || state.permission || state.busy || state.selectMode || state.status || !state.bottom)
+  const statusRow = transient
+    ? `${statusColor}${statusText}${COLORS.reset}`
+    : renderTuiHeader(info, width)
 
   const divider = renderTuiDivider(width)
   // 排队行放在输入框下方：文档模式靠“光标上移行数有界”保证流式重绘不抖动，

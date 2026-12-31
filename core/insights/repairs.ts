@@ -1,4 +1,4 @@
-// AI生成
+
 import { groupTurns } from '../ledger.ts'
 import { classifyError, errorSignature } from './signatures.ts'
 import { commandVerb, relativeTarget } from './util.ts'

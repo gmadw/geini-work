@@ -1,10 +1,12 @@
+import { t } from './i18n.ts'
+
 export const MODES = ['default', 'acceptEdits', 'bypassPermissions', 'plan']
 
 export const MODE_HELP = {
-  default: 'ask before writes and shell commands',
-  acceptEdits: 'auto-approve Write/Edit, still ask for shell',
-  plan: 'read-only, block every change',
-  bypassPermissions: 'never ask (dangerous)',
+  default: '写文件和执行命令前先询问',
+  acceptEdits: '自动批准 Write/Edit，执行 shell 命令仍询问',
+  plan: '只读，阻止所有改动',
+  bypassPermissions: '从不询问（危险）',
 }
 
 const WRITE_TOOLS = new Set(['Write', 'Edit'])
@@ -84,7 +86,7 @@ export async function authorize({ toolName, input, mode, ask, readOnly, isReadOn
   const answer = await ask({
     toolName,
     input,
-    question: `Allow ${verdict.prompt}? [y/N/a=always]`,
+    question: t('允许 {prompt} 吗？[y/N/a=always]', { prompt: verdict.prompt }),
   })
   const normalized = String(answer ?? '').trim().toLowerCase()
   if (normalized === 'a' || normalized === 'always') return { remember: true }

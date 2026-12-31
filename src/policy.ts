@@ -85,7 +85,7 @@ export function evaluatePreToolPolicy(cwd, { toolName, input, workspace = cwd, s
   if (!rules.some(rule => rule?.stage === 'pre_tool')) {
     return { stage: 'pre_tool', action: 'allow', hits: [], matched: false }
   }
-  return evaluatePreTool(rules, { toolName, input, cwd: workspace, secrets })
+  return evaluatePreTool(rules, { toolName, input, cwd: workspace, secrets, platform: process.platform })
 }
 
 // 输出侧存在自定义 block 规则时必须缓冲输出：增量帧一旦打印到终端/前端就撤不回，

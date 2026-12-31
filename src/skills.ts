@@ -1,8 +1,11 @@
-import { readdir, readFile, open } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { AGENTS_HOME, sharedSkillDir } from './shared-agents.ts'
 import { geiniPath } from './config.ts'
+import { normalizeEol } from '../core/eol.ts'
+import { decodeBufferText, readTextFile } from './text-file.ts'
+import { pathKey } from './path-identity.ts'
 
 // 随包/仓库内置技能目录（最低优先级）：排在项目、用户、共享与插件目录之后，先到先得。
 export function bundledSkillsDir() {
@@ -22,7 +25,7 @@ function orderedSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME, bundl
   for (const item of raw) {
     if (typeof item !== 'string' || !item.trim()) continue
     const full = path.resolve(item.trim())
-    const key = process.platform === 'win32' ? full.toLowerCase() : full
+    const key = pathKey(full)
     if (seen.has(key)) continue
     seen.add(key)
     out.push(full)
@@ -45,7 +48,7 @@ export function skillBaseDirs(skills) {
     const file = typeof item?.file === 'string' ? item.file.trim() : ''
     if (!file) continue
     const dir = path.dirname(path.resolve(file))
-    const key = process.platform === 'win32' ? dir.toLowerCase() : dir
+    const key = pathKey(dir)
     if (seen.has(key)) continue
     seen.add(key)
     dirs.push(dir)
@@ -106,7 +109,7 @@ export function parseFrontmatter(text) {
   if (!text.startsWith('---')) return { data: {}, body: text }
   const end = text.indexOf('\n---', 3)
   if (end === -1) return { data: {}, body: text }
-  const raw = text.slice(3, end).trim()
+  const raw = normalizeEol(text.slice(3, end)).trim()
   const bodyStart = text.indexOf('\n', end + 1)
   const body = bodyStart === -1 ? '' : text.slice(bodyStart + 1)
   const data: any = {}
@@ -127,21 +130,11 @@ export function parseFrontmatter(text) {
 }
 
 export async function readSkillMeta(file) {
-  const handle = await open(file, 'r')
-  const chunk = Buffer.alloc(64 * 1024)
-  let text = ''
-  try {
-    while (text.length < 1024 * 1024) {
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, null)
-      if (!bytesRead) break
-      text += chunk.subarray(0, bytesRead).toString('utf8')
-      if (!text.startsWith('---')) return {}
-      if (text.indexOf('\n---', 3) !== -1) return parseFrontmatter(text).data
-    }
-    return parseFrontmatter(text).data
-  } finally {
-    await handle.close()
-  }
+  const bytes = await readFile(file)
+  const limited = bytes.length > 1024 * 1024 ? bytes.subarray(0, 1024 * 1024) : bytes
+  const text = decodeBufferText(limited, { allowUtf16: true })
+  if (!text.startsWith('---')) return {}
+  return parseFrontmatter(text).data
 }
 
 // 没有 description 时的兜底：取正文第一段（跳过标题与代码块），截到 240 字符。
@@ -176,7 +169,7 @@ export async function readSkillDescription(file) {
   const description = String(data.description ?? '').replace(/\s+/g, ' ').trim()
   if (description) return { ...data, description }
   try {
-    return { ...data, description: deriveDescription(await readFile(file, 'utf8')) }
+    return { ...data, description: deriveDescription(await readTextFile(file, { allowUtf16: true })) }
   } catch {
     // 读不到正文时仍然保留 frontmatter 里的 name；没有描述不影响技能被启用。
     return data
@@ -252,7 +245,7 @@ export function createSkillTool(skills) {
         const available = [...skills.keys()].join(', ') || '(none)'
         throw new Error(`Unknown skill "${input.name}". Available: ${available}`)
       }
-      const { body } = parseFrontmatter(await readFile(skill.file, 'utf8'))
+      const { body } = parseFrontmatter(await readTextFile(skill.file, { allowUtf16: true }))
       return formatSkillOutput({ file: skill.file, body })
     },
   }

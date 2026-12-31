@@ -153,5 +153,9 @@ export function createStatusBar() {
       usage = { ...usage, maxContextTokens: limit }
       render()
     },
+    // 切换界面语言：未写明币种的费用按新语言的默认币种重画。
+    repaint() {
+      render()
+    },
   }
 }

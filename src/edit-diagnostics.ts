@@ -1,4 +1,4 @@
-// AI生成
+
 import { existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { formatDiagnostics, newDiagnostics, staticTextDiagnostics } from '../core/static-diagnostics.ts'

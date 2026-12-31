@@ -14,6 +14,7 @@ import {
   redactConfig,
 } from './config.ts'
 import { probeModel } from './model-probe.ts'
+import { t } from '../core/i18n.ts'
 import { registerConfigModel } from './model-registry.ts'
 import { localWindowPresetPatch, recommendLocalWindow, providerCapabilityWarnings } from '../core/aci-config.ts'
 
@@ -102,7 +103,7 @@ async function askText(question, defaultValue = '') {
 }
 
 async function askSecret(question, current = '') {
-  const hint = current ? ' (Enter keeps current key)' : ''
+  const hint = current ? t('（直接回车保留当前密钥）') : ''
   process.stdout.write(`${question}${hint} > `)
   const wasRaw = Boolean(process.stdin.isRaw)
   const wasPaused = process.stdin.isPaused()
@@ -151,45 +152,45 @@ async function choose(question, choices, defaultValue) {
   const byNumber = choices[Number(answer) - 1]
   if (byNumber) return byNumber
   if (choices.includes(answer)) return answer
-  throw new Error(`Choose one of: ${choices.join(', ')}`)
+  throw new Error(t('请选择以下之一：{choices}', { choices: choices.join(', ') }))
 }
 
 export async function runConfigWizard({ current, input = process.stdin, output = process.stdout }: any = {}) {
-  if (!input.isTTY || !output.isTTY) throw new Error('Interactive config requires a TTY; use config options instead.')
+  if (!input.isTTY || !output.isTTY) throw new Error(t('交互式配置需要 TTY；请改用 config 参数。'))
   const config = current ?? await loadConfig()
-  const provider = await choose('Protocol', PROVIDERS, config.provider)
+  const provider = await choose(t('协议'), PROVIDERS, config.provider)
   const sameProvider = provider === config.provider
-  const baseUrl = await askText('Base URL', sameProvider ? config.baseUrl : DEFAULT_BASE_URLS[provider])
-  const apiKey = await askSecret('API key', sameProvider ? config.apiKey : '')
-  const model = await askText('Model ID', sameProvider ? config.model : '')
+  const baseUrl = await askText(t('接口地址（Base URL）'), sameProvider ? config.baseUrl : DEFAULT_BASE_URLS[provider])
+  const apiKey = await askSecret(t('API 密钥'), sameProvider ? config.apiKey : '')
+  const model = await askText(t('模型 ID'), sameProvider ? config.model : '')
 
   const detected = await probeModel({ provider, baseUrl, apiKey, model })
   if (detected.maxContextTokens || detected.thinkingMode) {
     const facts = []
     if (detected.maxContextTokens) facts.push(`context=${detected.maxContextTokens}`)
     if (detected.thinkingMode) facts.push(`thinking=${detected.thinkingMode}`)
-    process.stdout.write(`Detected ${facts.join(', ')} from ${detected.source}.\n`)
+    process.stdout.write(`${t('已自动探测：{facts}（来源：{source}）。', { facts: facts.join(', '), source: detected.source })}\n`)
   } else {
-    process.stdout.write('Model metadata unavailable; context length and thinking mode can be set manually.\n')
+    process.stdout.write(`${t('无法获取模型元数据；可手动设置上下文长度与思考模式。')}\n`)
   }
 
   const contextDefault = detected.maxContextTokens ?? (sameProvider ? config.maxContextTokens : 128000)
-  const maxContextTokens = Number(await askText('Context length (tokens)', String(contextDefault)))
-  if (!Number.isInteger(maxContextTokens) || maxContextTokens <= 0) throw new Error('上下文长度必须是严格为正的整数')
+  const maxContextTokens = Number(await askText(t('上下文长度（tokens）'), String(contextDefault)))
+  if (!Number.isInteger(maxContextTokens) || maxContextTokens <= 0) throw new Error(t('上下文长度必须是严格为正的整数'))
   // 向导不问 maxTokens：小窗口必须同步收紧输出预留与压缩阈值，否则旧配置的 64k maxTokens 会把阈值/窗口关系搞坏。
   const smallWindow = maxContextTokens <= 32768 ? recommendLocalWindow(maxContextTokens) : null
   const thinkingDefault = detected.thinkingMode ?? (sameProvider ? config.thinkingMode : 'auto')
-  const thinkingMode = await choose('Thinking mode', THINKING_MODES, thinkingDefault)
+  const thinkingMode = await choose(t('思考模式'), THINKING_MODES, thinkingDefault)
   const reasoningEffort = thinkingMode === 'on'
-    ? await choose('Reasoning effort', REASONING_EFFORTS, sameProvider ? config.reasoningEffort : 'medium')
+    ? await choose(t('推理档位'), REASONING_EFFORTS, sameProvider ? config.reasoningEffort : 'medium')
     : sameProvider ? config.reasoningEffort : 'medium'
   const budgetDefault = sameProvider ? Number(config.thinkingBudgetTokens) || 0 : 0
   const budgetRaw = thinkingMode === 'on'
-    ? await askText('Thinking budget (tokens, optional; blank = model default)', budgetDefault > 0 ? String(budgetDefault) : '')
+    ? await askText(t('思考预算（tokens，可选；留空 = 模型默认）'), budgetDefault > 0 ? String(budgetDefault) : '')
     : budgetDefault > 0 ? String(budgetDefault) : ''
   const thinkingBudgetTokens = String(budgetRaw ?? '').trim() === '' ? 0 : Number(budgetRaw)
   if (!Number.isInteger(thinkingBudgetTokens) || thinkingBudgetTokens < 0) {
-    throw new Error('思考预算必须是非负整数（0 表示不指定固定预算）')
+    throw new Error(t('思考预算必须是非负整数（0 表示不指定固定预算）'))
   }
 
   const patch = {
@@ -209,9 +210,9 @@ export async function runConfigWizard({ current, input = process.stdin, output =
       toolProfile: smallWindow.patch.toolProfile,
     } : {}),
   }
-  const confirmed = await askText('Save configuration? (Y/n)', 'y')
+  const confirmed = await askText(t('保存配置吗？(Y/n)'), 'y')
   if (confirmed.toLowerCase() === 'n') {
-    process.stdout.write('Configuration unchanged.\n')
+    process.stdout.write(`${t('配置未修改。')}\n`)
     return null
   }
   return saveAndSync(patch)

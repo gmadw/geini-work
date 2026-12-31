@@ -18,6 +18,13 @@ import {
 
 export { speechText, voiceStatus, voiceMissingText, VOICE_PRESETS, VOICE_PROVIDERS }
 
+import { getLanguage, t } from '../core/i18n.ts'
+
+function missingText(missing) {
+  const sep = getLanguage() === 'en' ? ', ' : '、'
+  return String(voiceMissingText({ missing }) || '').replace(/、/g, sep)
+}
+
 const AUDIO_MIME = {
   wav: 'audio/wav',
   mp3: 'audio/mpeg',
@@ -42,14 +49,14 @@ function ensureReady(resolved, part) {
   if (part === 'asr') {
     if (!resolved.asr.model) missing.push('asrModel')
     if (missing.length) {
-      throw new Error(`语音识别未配置（缺少：${missing.join('、')}）。请到「模型设置 → 语音」或 config.json 的 voice 字段补全。`)
+      throw new Error(t('语音识别未配置（缺少：{missing}）。请到「模型设置 → 语音」或 config.json 的 voice 字段补全。', { missing: missingText(missing) }))
     }
     return
   }
   if (!resolved.tts.model) missing.push('ttsModel')
   if (!resolved.tts.voice) missing.push('ttsVoice')
   if (missing.length) {
-    throw new Error(`语音合成未配置（缺少：${missing.join('、')}）。请到「模型设置 → 语音」或 config.json 的 voice 字段补全。`)
+    throw new Error(t('语音合成未配置（缺少：{missing}）。请到「模型设置 → 语音」或 config.json 的 voice 字段补全。', { missing: missingText(missing) }))
   }
 }
 
@@ -106,7 +113,7 @@ function extractAssistantText(output) {
  */
 export async function transcribeAudio(audio, { config, format = 'wav' }: any = {}) {
   const buffer = Buffer.isBuffer(audio) ? audio : Buffer.from(audio ?? [])
-  if (!buffer.length) throw new Error('录音内容为空，无法识别')
+  if (!buffer.length) throw new Error(t('录音内容为空，无法识别'))
   const resolved = resolveVoice(config)
   ensureReady(resolved, 'asr')
   const inputFormat = normalizeFormat(format)
@@ -144,7 +151,7 @@ export async function transcribeAudio(audio, { config, format = 'wav' }: any = {
         signal: timeoutSignal(90_000),
       })
     } catch (error) {
-      throw new Error(`语音识别请求失败：${error.message}`)
+      throw new Error(t('语音识别请求失败：{error}', { error: error.message }))
     }
     let json = null
     try {
@@ -154,10 +161,10 @@ export async function transcribeAudio(audio, { config, format = 'wav' }: any = {
     }
     if (!response.ok || (json && json.code && !json.output)) {
       const detail = json ? readJsonError(json, `HTTP ${response.status}`) : await readErrorBody(response)
-      throw new Error(`语音识别失败（${detail}）`)
+      throw new Error(t('语音识别失败（{detail}）', { detail }))
     }
     const text = extractAssistantText(json?.output).trim()
-    if (!text) throw new Error('语音识别没有返回文字')
+    if (!text) throw new Error(t('语音识别没有返回文字'))
     return { text, model, provider: resolved.provider, protocol, ms: Date.now() - started }
   }
   // OpenAI 兼容：multipart/form-data，字段名 file + model。
@@ -174,20 +181,20 @@ export async function transcribeAudio(audio, { config, format = 'wav' }: any = {
       signal: timeoutSignal(90_000),
     })
   } catch (error) {
-    throw new Error(`语音识别请求失败：${error.message}`)
+    throw new Error(t('语音识别请求失败：{error}', { error: error.message }))
   }
   if (!response.ok) {
     const detail = await readErrorBody(response)
-    throw new Error(`语音识别失败（${detail}）`)
+    throw new Error(t('语音识别失败（{detail}）', { detail }))
   }
   let json
   try {
     json = await response.json()
   } catch {
-    throw new Error('语音识别返回的不是 JSON')
+    throw new Error(t('语音识别返回的不是 JSON'))
   }
   const text = typeof json?.text === 'string' ? json.text.trim() : ''
-  if (!text) throw new Error(json ? readJsonError(json, '语音识别没有返回文字') : '语音识别没有返回文字')
+  if (!text) throw new Error(json ? readJsonError(json, t('语音识别没有返回文字')) : t('语音识别没有返回文字'))
   return { text, model, provider: resolved.provider, protocol, ms: Date.now() - started }
 }
 
@@ -227,7 +234,7 @@ export function repairWavHeader(bytes) {
  */
 export async function synthesizeSpeech(text, { config, maxChars = 4000, format }: any = {}) {
   const spoken = speechText(text, { maxChars })
-  if (!spoken) throw new Error('没有可朗读的文本')
+  if (!spoken) throw new Error(t('没有可朗读的文本'))
   const resolved = resolveVoice(config)
   ensureReady(resolved, 'tts')
   const outputFormat = normalizeFormat(format ?? resolved.tts.format ?? 'wav')
@@ -248,7 +255,7 @@ export async function synthesizeSpeech(text, { config, maxChars = 4000, format }
         signal: timeoutSignal(90_000),
       })
     } catch (error) {
-      throw new Error(`语音合成请求失败：${error.message}`)
+      throw new Error(t('语音合成请求失败：{error}', { error: error.message }))
     }
     let json = null
     try {
@@ -258,7 +265,7 @@ export async function synthesizeSpeech(text, { config, maxChars = 4000, format }
     }
     if (!response.ok || (json && json.code && !json.output)) {
       const detail = json ? readJsonError(json, `HTTP ${response.status}`) : await readErrorBody(response)
-      throw new Error(`语音合成失败（${detail}）`)
+      throw new Error(t('语音合成失败（{detail}）', { detail }))
     }
     const audio = json?.output?.audio
     let bytes = null
@@ -267,16 +274,16 @@ export async function synthesizeSpeech(text, { config, maxChars = 4000, format }
       try {
         download = await fetch(audio.url, { signal: timeoutSignal(90_000) })
       } catch (error) {
-        throw new Error(`下载合成音频失败：${error.message}`)
+        throw new Error(t('下载合成音频失败：{error}', { error: error.message }))
       }
-      if (!download.ok) throw new Error(`下载合成音频失败（${await readErrorBody(download)}）`)
+      if (!download.ok) throw new Error(t('下载合成音频失败（{detail}）', { detail: await readErrorBody(download) }))
       bytes = Buffer.from(await download.arrayBuffer())
     } else if (typeof audio?.data === 'string' && audio.data.trim()) {
       bytes = Buffer.from(audio.data, 'base64')
     } else {
-      throw new Error('语音合成没有返回音频（output.audio 为空）')
+      throw new Error(t('语音合成没有返回音频（output.audio 为空）'))
     }
-    if (!bytes.length) throw new Error('语音合成返回了空音频')
+    if (!bytes.length) throw new Error(t('语音合成返回了空音频'))
     const finalFormat = outputFormat === 'mp3' ? 'mp3' : 'wav'
     return {
       audio: finalFormat === 'wav' ? repairWavHeader(bytes) : bytes,
@@ -306,11 +313,11 @@ export async function synthesizeSpeech(text, { config, maxChars = 4000, format }
       signal: timeoutSignal(90_000),
     })
   } catch (error) {
-    throw new Error(`语音合成请求失败：${error.message}`)
+    throw new Error(t('语音合成请求失败：{error}', { error: error.message }))
   }
   if (!response.ok) {
     const detail = await readErrorBody(response)
-    throw new Error(`语音合成失败（${detail}）`)
+    throw new Error(t('语音合成失败（{detail}）', { detail }))
   }
   const contentType = String(response.headers.get('content-type') ?? '').toLowerCase()
   const bytes = Buffer.from(await response.arrayBuffer())
@@ -321,9 +328,9 @@ export async function synthesizeSpeech(text, { config, maxChars = 4000, format }
     } catch {
       json = null
     }
-    throw new Error(`语音合成失败（${json ? readJsonError(json, '返回了 JSON') : '返回了 JSON'}）`)
+    throw new Error(t('语音合成失败（{detail}）', { detail: json ? readJsonError(json, t('返回了 JSON')) : t('返回了 JSON') }))
   }
-  if (!bytes.length) throw new Error('语音合成返回了空音频')
+  if (!bytes.length) throw new Error(t('语音合成返回了空音频'))
   const finalFormat = outputFormat === 'mp3' ? 'mp3' : 'wav'
   return {
     audio: finalFormat === 'wav' ? repairWavHeader(bytes) : bytes,
@@ -347,7 +354,7 @@ export { stopPlayback, playerSpec, playerMissingMessage, parseMediaPlayerInfo, p
 export async function recordAndTranscribe({ config, seconds, onStart }: any = {}) {
   const status = voiceStatus(config)
   if (!status.asrReady) {
-    throw new Error(`语音识别未配置（缺少：${voiceMissingText({ missing: status.missing.filter(key => key !== 'ttsModel' && key !== 'ttsVoice') }) || '配置'}）。请到「模型设置 → 语音」或 config.json 的 voice 字段补全。`)
+    throw new Error(t('语音识别未配置（缺少：{missing}）。请到「模型设置 → 语音」或 config.json 的 voice 字段补全。', { missing: missingText(status.missing.filter(key => key !== 'ttsModel' && key !== 'ttsVoice')) || '配置' }))
   }
   const recorder = startMicRecording({ seconds: seconds ?? status.recordSeconds ?? 10 })
   try {

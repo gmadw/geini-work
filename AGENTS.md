@@ -2,7 +2,7 @@
 
 ## 谁该读这份文件
 
-**读者**：任何在本仓库工作的编码智能体——包括 geini 自己（`src/system-prompt.ts` 的 `PROJECT_FILES = ['AGENTS.md', 'GEINI.md']` 会把本文件注入为 `# Project instructions`），以及其他按同名约定读取项目说明的宿主。
+**读者**：任何在本仓库工作的编码智能体——包括 `geini work` 自己（`src/system-prompt.ts` 的 `PROJECT_FILES = ['AGENTS.md', 'GEINI.md']` 会把本文件注入为 `# Project instructions`），以及其他按同名约定读取项目说明的宿主。
 
 **维护权**：本文件由维护者维护；智能体默认只读不写，只有维护者明确要求修改时才更新。修改结构守卫规则后运行 `node scripts/arch-check.ts` 校验（`--report` 可看逐项明细）。
 

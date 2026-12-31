@@ -44,6 +44,8 @@ export function spawnRunner(command, args, { cwd, env }) {
     env: mergedEnv,
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
+    // POSIX 上让 runner 成为独立进程组，超时清理时才能连同孙进程一起杀掉（Windows 走 taskkill /T）。
+    detached: process.platform !== 'win32',
   }
   if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved)) {
     // cmd /s /c 要求整段命令再包一层双引号：""path" "arg1" ..."；路径与参数各自已加引号，空格与 & 均不拆命令。
@@ -84,6 +86,14 @@ export async function killProcessTree(child) {
         done()
       }
     })
+  }
+  if (process.platform !== 'win32' && child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGKILL')
+      return
+    } catch {
+      // runner 可能不是进程组组长或已退出，退回只杀直接子进程
+    }
   }
   try {
     child.kill('SIGKILL')

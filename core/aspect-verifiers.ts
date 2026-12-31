@@ -1,4 +1,4 @@
-// AI生成
+
 export function changedFilesFromStatus(status) {
   return String(status ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
     const path = line.replace(/^[A-Z?!]{1,2}\s+/, '')

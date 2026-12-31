@@ -1,4 +1,4 @@
-// AI生成
+
 export const MAX_SYMBOLS_PER_FILE = 2000
 const MAX_SIGNATURE = 200
 

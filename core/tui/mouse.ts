@@ -1,4 +1,4 @@
-// AI生成
+
 // TUI 鼠标事件 reducer：滚轮滚动、弹窗滚轮、拖选、滚动条拖拽与标签点击；和键盘逻辑分开维护。
 import { tuiScrollbarLayout } from './frame.ts'
 import { tuiPopupHit, tuiTabHit } from './hit.ts'

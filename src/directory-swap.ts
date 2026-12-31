@@ -6,10 +6,10 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { lstat, mkdir, readdir, rename, rm, stat, unlink } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { canonicalLockPath, withFileLock } from './file-lock.ts'
 import { renameWithRetry } from './atomic-write.ts'
+import { assertPrivateDir, privateTempDir } from './private-fs.ts'
 
 async function pathExists(target) {
   try {
@@ -39,7 +39,7 @@ function pidAlive(pid) {
 
 function targetLockPath(dest) {
   const digest = createHash('sha256').update(canonicalLockPath(path.resolve(dest))).digest('hex').slice(0, 32)
-  return path.join(tmpdir(), 'geini-dir-swap-locks', `${digest}.lock`)
+  return privateTempDir('dir-swap-locks', `${digest}.lock`)
 }
 
 // 解析本模块与历史插件 swap 留下的旁路目录名，提取目标名与属主 pid（旧 incoming 不带目标名时 targetName 为 null）。
@@ -102,6 +102,7 @@ export async function recoverDirectorySwaps(destRoot, { lockOptions, renameImpl 
   const summary = { recovered: [], cleaned: [] }
   for (const targetName of targets) {
     const dest = path.join(destRoot, targetName)
+    await assertPrivateDir(privateTempDir('dir-swap-locks'))
     const result = await withFileLock(
       targetLockPath(dest),
       () => recoverTargetOrphans(dest, { renameImpl }),
@@ -126,6 +127,7 @@ export async function commitDirectorySwap({
   if (staged === target) throw new Error('暂存目录不能与目标目录相同')
 
   try {
+    await assertPrivateDir(privateTempDir('dir-swap-locks'))
     return await withFileLock(targetLockPath(target), async () => {
       await recoverTargetOrphans(target, { renameImpl })
       const existed = await pathExists(target)

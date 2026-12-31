@@ -50,7 +50,7 @@ export function createReplInterrupter({ interactive, getRl, getAgent, output }) 
   return {
     ask(question) {
       if (!interactive) {
-        output(`${question} > (non-interactive input: denied)`)
+        output(`${question} > (${t('非交互输入：已拒绝')})`)
         return Promise.resolve('n')
       }
       return runQuestion(`${COLORS.permission}${question}${COLORS.reset} > `, 'n')

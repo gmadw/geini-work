@@ -12,6 +12,7 @@ import { producedFromEvents, pruneProducedFiles } from './produced-files.ts'
 import { addCost, addUsage, buildTurnMeta } from '../core/ledger.ts'
 import { writeFileAtomic } from './fs-atomic.ts'
 import { appendSessionEvent, createWriteQueue } from './session-append.ts'
+import { ensurePrivateDir } from './private-fs.ts'
 import { maybeSealSession, readTranscriptText, sealThresholdBytes } from './session-segments.ts'
 
 const SAFE_ID = /^[A-Za-z0-9._-]+$/
@@ -113,7 +114,7 @@ export class Session {
     this.file = path.join(this.dir, `${this.id}.jsonl`)
     this.walFile = sessionWalFile(this.file)
     this.artifactsDir = sessionArtifactsDir(cwd, this.id)
-    this.ready = mkdir(this.dir, { recursive: true }).then(() => ensureWorkspaceFile(this.cwd))
+    this.ready = ensurePrivateDir(this.dir).then(() => ensureWorkspaceFile(this.cwd))
     this.enqueue = createWriteQueue(() => this.ready)
   }
 

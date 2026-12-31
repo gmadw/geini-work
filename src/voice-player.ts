@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { findOnPath, lastOutputLine, spawnCapture } from './voice-proc.ts'
+import { t } from '../core/i18n.ts'
 
 // ——— 本机播放 ———
 
@@ -77,14 +78,14 @@ export function playerSpec({ file, format, platform = process.platform, env = pr
 
 export function playerMissingMessage(platform = process.platform) {
   if (platform === 'android') {
-    return '找不到安卓音频播放器：请安装 Termux:API 应用和 termux-api 包（pkg install termux-api，提供 termux-media-player），或执行 pkg install play-audio 安装播放器。'
+    return t('找不到安卓音频播放器：请安装 Termux:API 应用和 termux-api 包（pkg install termux-api，提供 termux-media-player），或执行 pkg install play-audio 安装播放器。')
   }
-  return '当前系统找不到可用的音频播放器（Linux 需要 paplay / aplay / ffplay；非 WAV 格式建议把 voice.format 设为 wav）。'
+  return t('当前系统找不到可用的音频播放器（Linux 需要 paplay / aplay / ffplay；非 WAV 格式建议把 voice.format 设为 wav）。')
 }
 
 function termuxPlaybackError(reason) {
-  const detail = String(reason ?? '').trim().replace(/[。.!！]+$/, '') || '未知错误'
-  return new Error(`安卓播放失败：${detail}。请确认已安装 Termux:API 应用和 termux-api 包（pkg install termux-api），并允许 Termux:API 在后台运行；也可执行 pkg install play-audio 作为替代播放器。`)
+  const detail = String(reason ?? '').trim().replace(/[。.!！]+$/, '') || t('未知错误')
+  return new Error(t('安卓播放失败：{detail}。请确认已安装 Termux:API 应用和 termux-api 包（pkg install termux-api），并允许 Termux:API 在后台运行；也可执行 pkg install play-audio 作为替代播放器。', { detail }))
 }
 
 export function parseMediaPlayerInfo(text) {
@@ -178,10 +179,10 @@ async function startTermuxPlayback(spec, { file, format, spawnImpl }) {
   const started: any = await spawnCapture(spec.cmd, spec.args, { spawnImpl, timeoutMs: 8000 })
   if (started.error || started.timedOut || started.code !== 0) {
     const reason = started.error
-      ? `启动播放工具失败：${started.error.message}`
+      ? t('启动播放工具失败：{detail}', { detail: started.error.message })
       : started.timedOut
-        ? 'termux-media-player 8 秒内没有返回（Termux:API 可能未安装、被系统冻结或没有后台运行权限）'
-        : (lastOutputLine(started.output) || `退出码 ${started.code ?? '未知'}`)
+        ? t('termux-media-player 8 秒内没有返回（Termux:API 可能未安装、被系统冻结或没有后台运行权限）')
+        : (lastOutputLine(started.output) || t('退出码 {code}', { code: started.code ?? '未知' }))
     throw termuxPlaybackError(reason)
   }
   let settled = false
@@ -242,7 +243,7 @@ async function startCommandPlayback(spec, { spawnImpl, probeMs = 0 }) {
   try {
     child = spawnImpl(spec.cmd, spec.args, { stdio: 'ignore', windowsHide: true })
   } catch (error) {
-    throw new Error(`启动播放工具失败：${error.message}`)
+    throw new Error(t('启动播放工具失败：{detail}', { detail: error.message }))
   }
   const entry = {
     child,
@@ -268,11 +269,11 @@ async function startCommandPlayback(spec, { spawnImpl, probeMs = 0 }) {
     resolveFinished(ok)
   }
   child.once('error', error => {
-    failure = new Error(`启动播放工具失败：${error.message}`)
+    failure = new Error(t('启动播放工具失败：{detail}', { detail: error.message }))
     done(false)
   })
   child.once('close', code => {
-    if (code !== 0 && !failure) failure = new Error(`播放失败：${spec.cmd} 退出码 ${code ?? '未知'}`)
+    if (code !== 0 && !failure) failure = new Error(t('播放失败：{command} 退出码 {code}', { command: spec.cmd, code: code ?? '未知' }))
     done(code === 0)
   })
   const handle = {
@@ -291,7 +292,7 @@ async function startCommandPlayback(spec, { spawnImpl, probeMs = 0 }) {
   })
   if (early === 'failed') {
     if (currentPlayback === entry) currentPlayback = null
-    throw failure ?? new Error('播放失败')
+    throw failure ?? new Error(t('播放失败'))
   }
   return handle
 }

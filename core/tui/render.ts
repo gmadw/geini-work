@@ -8,6 +8,7 @@ import {
   wrapTuiLines,
 } from '../text/width.ts'
 import { createTuiSelection } from './select.ts'
+import { t } from '../i18n.ts'
 
 export * from './palette.ts'
 export * from './rows.ts'
@@ -94,7 +95,7 @@ const TOOL_HINTS = {
   Bash: input => input.command,
   Task: input => input.description,
   Skill: input => input.name,
-  TodoWrite: input => `(${input.todos?.length ?? 0} items)`,
+  TodoWrite: input => t('（{n} 项）', { n: input.todos?.length ?? 0 }),
   EnterWorktree: input => input.name,
 }
 

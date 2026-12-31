@@ -1,4 +1,4 @@
-// AI生成
+
 // Route 工具：默认同步等待全部派发完成；run_in_background=true 时交给会话级 RunBoard 后台执行并立即返回 run_id。
 
 import { currentProjectName, prepareDispatch } from './assistant-dispatch.ts'

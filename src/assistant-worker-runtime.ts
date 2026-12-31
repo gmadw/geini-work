@@ -4,12 +4,12 @@
 
 import path from 'node:path'
 import { createRuntime, shutdownRuntime } from './runtime.ts'
+import { pathKey } from './path-identity.ts'
 
 const pool = new Map()
 
 function poolKey(cwd) {
-  const resolved = path.resolve(cwd)
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  return pathKey(cwd)
 }
 
 async function connectInheritedMcp(router, runtime) {

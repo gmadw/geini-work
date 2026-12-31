@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { geiniPath } from './config.ts'
 import { collectProfileFacts } from './user-profile-facts.ts'
+import { readTextFile } from './text-file.ts'
 import {
   RECENT_AT,
   RECENT_BEGIN,
@@ -138,7 +139,7 @@ export function applyProfileBlock(existing, block) {
 
 async function readProfileFile(file) {
   try {
-    return await readFile(file, 'utf8')
+    return await readTextFile(file, { allowUtf16: true })
   } catch (error) {
     if (error?.code === 'ENOENT') return ''
     throw error

@@ -1,4 +1,4 @@
-// AI生成
+
 import { StringDecoder } from 'node:string_decoder'
 import { Agent } from './agent.ts'
 import { applyAdvisorOption } from './advisor.ts'
@@ -6,7 +6,7 @@ import { Session } from './session.ts'
 import { assertModeForHost } from './permissions.ts'
 import { isInteractiveHost } from './host-tty.ts'
 import { startInteractiveCron } from './cron-host.ts'
-import { saveConfig } from './config.ts'
+import { saveConfig, detectSystemLanguage } from './config.ts'
 import * as repl from './repl.ts'
 import { enterAssistant, sendTurn } from './assistant.ts'
 import { lastAssistantText, transcriptText } from './transcript.ts'
@@ -37,7 +37,10 @@ import {
   tuiSelectionTextFor,
 } from './tui-render.ts'
 import { applyAwaiting, applyToolEnd, applyToolStart, applyTodos, applyTurnStart, createProgressState, progressSnapshot } from '../core/progress.ts'
-import { usageBadge } from '../core/ledger.ts'
+import { modelLabel, thinkingLevel, THINKING_LABELS, findActiveEntry } from '../core/model-registry.ts'
+import { loadModelRegistry } from './model-registry.ts'
+import { readWorkspaceModel } from './workspace-model.ts'
+import { createUsageMeter } from './usage-meter.ts'
 import { APP_VERSION as VERSION } from './version.ts'
 import { setLanguage, t } from '../core/i18n.ts'
 import { createPastedDocumentStore, pasteImageIntoState, restoreTuiDraftOnFailure, tuiUserEcho } from './tui-paste.ts'
@@ -50,7 +53,7 @@ const DRAW_INTERVAL_MS = 16
 const RESIZE_SETTLE_MS = 150
 
 export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen = false, role, advisor, readClipboardImage: clipboardReader }: any) {
-  setLanguage(config.language ?? 'zh')
+  setLanguage(config.language ?? detectSystemLanguage())
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error(t('runTui 需要交互式 TTY；管道或 CI 请用 --no-tui 走 runRepl。'))
   }
@@ -155,11 +158,45 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     }, DRAW_INTERVAL_MS)
   }
 
+  const thinkingDisplay = (config: any = {}) => {
+    const level = thinkingLevel(config ?? {})
+    return t(THINKING_LABELS[level] ?? level ?? '')
+  }
+
+  async function refreshLaneModelName(lane) {
+    const liveConfig = lane.config ?? config
+    try {
+      const loaded = await loadModelRegistry()
+      const wsName = lane.unassigned ? '' : await readWorkspaceModel(lane.cwd).catch(() => '')
+      const active = findActiveEntry(loaded.models, liveConfig, { name: wsName })
+      lane.modelName = modelLabel(active, liveConfig.model)
+    } catch {
+      lane.modelName = modelLabel(null, liveConfig.model)
+    }
+    if (!lane.closed && !closed) requestDraw(lane)
+  }
+
+  async function syncLaneUsage(lane) {
+    const session = lane.session ?? lane.agent?.session
+    if (!session?.id || !session?.file) return
+    try {
+      const snapshot = await lane.meter.sync(session.id, session.file)
+      if (lane.closed || closed) return
+      lane.usage = snapshot
+      requestDraw(lane)
+    } catch {
+      // 账本读不出来只影响页脚数字，不打断这一轮。
+    }
+  }
+
   function laneInfo(lane) {
     const liveConfig = lane.config ?? config
     const unassigned = lane.unassigned === true
+    const maxContextTokens = Number(liveConfig.maxContextTokens) || 0
     return {
       model: liveConfig.model,
+      modelName: lane.modelName || modelLabel(null, liveConfig.model),
+      thinking: thinkingDisplay(liveConfig),
       provider: liveConfig.provider ?? 'anthropic',
       mode: lane.agent?.mode ?? lane.mode,
       // 跑着的一轮用 Agent 自己的 cwd（/cd 可能刚改过），空闲标签直接用共享 workspace。
@@ -167,7 +204,13 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       branch: unassigned ? '' : lane.branch ?? '', subDirs: unassigned ? [] : lane.agent?.subDirs ?? lane.subDirs ?? [],
       version: VERSION,
       progress: lane.state.progress,
-      usage: lane.state.usage,
+      maxContextTokens,
+      usage: {
+        last: lane.usage?.last ?? null,
+        totals: lane.usage?.totals ?? null,
+        cost: lane.usage?.cost ?? null,
+        maxContextTokens,
+      },
     }
   }
 
@@ -318,6 +361,9 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       flashTimer: null,
       toolNames: new Map(),
       lastTodoCall: null,
+      modelName: modelLabel(null, laneConfig.model),
+      meter: createUsageMeter(),
+      usage: { last: null, totals: null, cost: null },
     }
     bindWorkspace(lane, laneCwd, laneUnassigned)
 
@@ -384,10 +430,25 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
             requestDraw(lane, { force: true })
           }),
         events: {
-          onUsage: ({ turnUsage, advisorUsage }: any = {}) => {
-            // 状态栏右侧的 token / 缓存命中率摘要；本轮累计，下一轮开始时清空。
-            const badge = usageBadge(turnUsage ?? {})
-            state.usage = advisorUsage ? `${badge} · ${t('含顾问')}` : badge
+          onUsage: (payload: any = {}) => {
+            const session = lane.agent?.session ?? lane.session
+            if (!session?.id || !session?.file) return
+            const apply = async () => {
+              await lane.meter.sync(session.id, session.file)
+              const next = lane.meter.note(session.id, payload.usage, {
+                cost: payload.cost,
+                toolResultTokens: payload.toolResultTokens,
+                advisor: payload.advisor === true,
+                durationMs: payload.durationMs,
+              })
+              if (next && !closed && !lane.closed) {
+                lane.usage = next
+                requestDraw(lane)
+              }
+            }
+            void apply().catch(() => {
+              // 账本读取失败只影响页脚指标，不打断模型回合。
+            })
             requestDraw(lane)
           },
           onAdvisor: event => {
@@ -473,6 +534,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       lane.subDirs = unassigned ? [] : agent.subDirs ?? lane.subDirs
       bindWorkspace(lane, agent.cwd, unassigned)
       void lane.refreshBranch()
+      void refreshLaneModelName(lane)
+      void syncLaneUsage(lane)
     }
 
     lane.refreshBranch = createBranchRefresher(lane, { requestDraw, isActive: () => !closed })
@@ -495,7 +558,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       if (!text) return
       copyToClipboard(text).then(result => {
         if (closed || lane.closed) return
-        state.status = result.ok ? `copied ${text.length} chars` : `copy failed: ${result.reason}`
+        state.status = result.ok ? t('已复制 {n} 个字符', { n: text.length }) : t('复制失败：{error}', { error: result.reason })
         if (lane.flashTimer) clearTimeout(lane.flashTimer)
         lane.flashTimer = setTimeout(() => {
           lane.flashTimer = null
@@ -599,7 +662,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       if (closed || lane.closed) return false
       const doc = savePastedDocument(text)
       state.pendingDocs.push(doc)
-      state.status = '多行内容已转为临时文档待发送，按 Enter 发送'
+      state.status = t('多行内容已转为临时文档待发送，按 Enter 发送')
       requestDraw(lane)
       return true
     }
@@ -708,12 +771,16 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
                 onResume: (_, messages) => lane.replaceTranscript(messages),
               })
             }
-            if (keepAgent) lane.capture(agent)
+            if (keepAgent) {
+              // /lang 等命令会切换全局语言：刷新各标签的命令表，下一帧建议列表与帮助立即用新语言。
+              for (const item of lanes) item.state.commands = commandList(runtime)
+              lane.capture(agent)
+            }
           }
         })
         .catch(error => {
           // 取消（abort）不是错误；普通发送失败把草稿与附件回填，避免用户丢字丢图。
-          if (!closed && !lane.closed && !lane.dead) restoreTuiDraftOnFailure(state, { value, media, message: `error: ${error.message}`, onOutput: text => lane.output(text) })
+          if (!closed && !lane.closed && !lane.dead) restoreTuiDraftOnFailure(state, { value, media, message: t('错误：{error}', { error: error.message }), onOutput: text => lane.output(text) })
         })
         .then(() => {
           state.busy = false
@@ -739,7 +806,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       const targetCwd = explicit ? await ensureUnassignedWorkspaceDir() : lane.cwd
       if (fullscreen) {
         const tab: any = openNewTab(lane, { unassigned })
-        tab.append(`\n· ${t('新会话 {id} · cwd {cwd}', { id: tab.session.id, cwd: unassigned ? t('未指定项目') : tab.cwd })}\n`)
+        tab.append(`\n· ${t('新会话 {id} · 工作目录 {cwd}', { id: tab.session.id, cwd: unassigned ? t('未指定项目') : tab.cwd })}\n`)
         if (unassigned) tab.append(`\n[assistant] ${t('未指定项目会话：可直接读取附件并生成 outputs 文件，复杂任务再派发子 Agent。')}\n`)
         return false
       }
@@ -751,8 +818,10 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       lane.agent = null
       lane.dead = false
       lane.replaceTranscript([])
+      void syncLaneUsage(lane)
+      void refreshLaneModelName(lane)
       lane.append(
-        `\n· ${t('document 模式没有标签：/new 只在 --fullscreen 下新开标签；已按 /clear 语义新建会话 {id}（cwd {cwd}）', { id: fresh.id, cwd: unassigned ? t('未指定项目') : lane.cwd })}\n`,
+        `\n· ${t('文档模式没有标签：/new 只在 --fullscreen 下新开标签；已按 /clear 语义新建会话 {id}（工作目录 {cwd}）', { id: fresh.id, cwd: unassigned ? t('未指定项目') : lane.cwd })}\n`,
       )
       return true
     }
@@ -920,6 +989,8 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
       }
     }
 
+    void refreshLaneModelName(lane)
+    void syncLaneUsage(lane)
     return lane
   }
 
@@ -978,7 +1049,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     active = next.active
     lane.state.lastFrame = []
     // 新标签的 Agent 立刻初始化；失败时只在它自己的正文里报错。
-    lane.ensureAgent().catch(error => lane.output(`error: ${error.message}`))
+    lane.ensureAgent().catch(error => lane.output(t('错误：{error}', { error: error.message })))
     requestDraw(lane, { force: true })
     return lane
   }

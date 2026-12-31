@@ -1,4 +1,4 @@
-// AI生成
+
 export function createTuiSelection() {
   return { anchor: null, focus: null, dragging: false, dragged: false, viewportStart: null }
 }

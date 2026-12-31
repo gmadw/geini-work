@@ -3,6 +3,7 @@
 // Router 自己不写代码：工具白名单里只有编排类工具；执行 Agent 拿到的是按任务切片后的上下文。
 
 import { registerTool, TOOL_BY_NAME } from './tools.ts'
+import { t } from '../core/i18n.ts'
 import { Session } from './session.ts'
 import { loadAssistantRegistry } from './assistant-config.ts'
 import { readUserConfig } from './config.ts'
@@ -209,7 +210,7 @@ export async function enterAssistant(agent, { registry = null, maxCycles, onTime
     agent.workspaceBoundary = {
       workspaceRoot: unassignedOutputsDir(),
       readRoots: [agent.cwd, agent.artifactsDir].filter(Boolean),
-      writeHint: '未指定项目会话只能把交付文件写到 outputs/ 目录（例如 outputs/报告.md）。',
+      writeHint: t('未指定项目会话只能把交付文件写到 outputs/ 目录（例如 outputs/报告.md）。'),
     }
   }
   if (supervise !== undefined) state.supervise = supervise === true
@@ -285,8 +286,8 @@ export async function setAssistantAutonomy(agent, { enabled }: any = {}) {
   return {
     enabled: next,
     text: next
-      ? '全权代理已开启：我会自主选方案并做安全审查；工具权限与高危操作授权不变。'
-      : '全权代理已关闭：需求或方案不明确时，我会给你 2–3 个建议再选择。',
+      ? t('全权代理已开启：我会自主选方案并做安全审查；工具权限与高危操作授权不变。')
+      : t('全权代理已关闭：需求或方案不明确时，我会给你 2–3 个建议再选择。'),
   }
 }
 
@@ -294,7 +295,7 @@ export async function toggleAssistant(agent, { on }: any = {}) {
   const active = agent.role === 'router'
   const next = on === undefined ? !active : on === true
   if (next === active) {
-    return { on: active, changed: false, text: active ? '已经在助理模式。' : '当前是普通模式。' }
+    return { on: active, changed: false, text: active ? t('已经在助理模式。') : t('当前是普通模式。') }
   }
   if (next) {
     const state = await enterAssistant(agent)
@@ -303,11 +304,11 @@ export async function toggleAssistant(agent, { on }: any = {}) {
     return {
       on: true,
       changed: true,
-      text: `助理模式已开启：${projects} 个项目、${agents} 个画像可路由。我只做编排，写代码交给执行 Agent。`,
+      text: t('助理模式已开启：{projects} 个项目、{agents} 个画像可路由。我只做编排，写代码交给执行 Agent。', { projects, agents }),
     }
   }
   await leaveAssistant(agent)
-  return { on: false, changed: true, text: '已回到普通模式。' }
+  return { on: false, changed: true, text: t('已回到普通模式。') }
 }
 
 // Router 收到的媒体只在用户消息里可见；把路径整理成上下文，派给执行 Agent 时才能转交。

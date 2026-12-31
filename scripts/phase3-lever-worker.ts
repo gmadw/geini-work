@@ -1,4 +1,4 @@
-// AI生成
+
 // 逐杠杆 A/B worker：独立 GEINI_HOME / 工作区，真实 Agent、Route、Best-of-N 与 Verify 路径。
 // - 主轮次、Task 子代理、Route worker、wrap-up、摘要与 critic 模型调用统一经沿 Agent 树共享的 usageTracker 计量，不 monkey-patch client；
 // - 验证与返工指标由 core/ab-metrics.ts 从真实账本事件计算，绝不硬编码；

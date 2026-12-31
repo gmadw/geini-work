@@ -3,6 +3,7 @@
 
 import path from 'node:path'
 import { RunBoard } from './assistant-run-board.ts'
+import { pathKey } from './path-identity.ts'
 import { closeWorkerRuntimes } from './assistant-worker-runtime.ts'
 
 const byKey = new Map()
@@ -10,8 +11,7 @@ const ephemeralByAgent = new WeakMap()
 const ephemeralBoards = new Set<any>()
 
 function boardKey(cwd, sessionId) {
-  const resolved = path.resolve(cwd)
-  const dir = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  const dir = pathKey(cwd)
   return `${dir}\0${sessionId}`
 }
 

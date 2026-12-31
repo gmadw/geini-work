@@ -2113,6 +2113,7 @@ function repaintLanguageDependents() {
   paintAssistant()
   paintModel()
   paintMode()
+  statusBar.repaint?.()
   sidePanel.repaint?.()
   localizeDom(document.body)
   if (workspaceDialog?.isOpen()) workspaceDialog.paintLabels()
@@ -2212,10 +2213,15 @@ async function refreshState() {
     state.connected = true
     state.ready = info.ready === true
     state.mock = info.mock === true
-    state.language = info.language ?? state.language
-    if (parseLanguage(info.language) && info.language !== getLanguage()) {
-      applyWebLanguage(info.language)
-      paintLanguage()
+    const serverLanguage = parseLanguage(info.language)
+    // 只有用户显式选过语言（配置或 localStorage）才用服务端设置覆盖浏览器系统语言默认。
+    const followServer = serverLanguage && (info.languageExplicit === undefined || info.languageExplicit === true)
+    if (followServer) {
+      state.language = serverLanguage
+      if (serverLanguage !== getLanguage()) {
+        applyWebLanguage(serverLanguage)
+        paintLanguage()
+      }
     }
     state.mode = info.mode ?? 'default'
     state.modes = info.modes ?? state.modes
@@ -4939,9 +4945,10 @@ setInterval(async () => {
       const wasReady = state.ready
       state.ready = info.ready === true
       state.mock = info.mock === true
-      if (parseLanguage(info.language) && info.language !== getLanguage()) {
-        state.language = info.language
-        applyWebLanguage(info.language)
+      const serverLanguage = parseLanguage(info.language)
+      if (serverLanguage && (info.languageExplicit === undefined || info.languageExplicit === true) && serverLanguage !== getLanguage()) {
+        state.language = serverLanguage
+        applyWebLanguage(serverLanguage)
         repaintLanguageDependents()
       }
       syncTaskList(info.tasks)
@@ -4967,6 +4974,7 @@ function onViewportChange() {
 }
 
 initWebI18n()
+state.language = getLanguage()
 paintLanguage()
 if (els.languageToggle) els.languageToggle.addEventListener('click', () => { toggleLanguage() })
 initTheme(els.themeToggle)

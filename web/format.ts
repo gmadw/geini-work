@@ -2,6 +2,8 @@ import { highlight, languageFromLabel } from './highlight.ts'
 import { copyText } from './clipboard.ts'
 import { renderMermaid } from './mermaid.ts'
 import { isMermaidSource } from '../core/mermaid/index.ts'
+import { getLanguage } from '../core/i18n.ts'
+import { defaultCurrencyForLanguage } from '../core/ledger.ts'
 
 const INLINE = /(`[^`]+`|\*\*[^*]+\*\*)/
 
@@ -333,13 +335,13 @@ export function formatRate(rate) {
 }
 
 export const CURRENCY_SIGNS = { CNY: '¥', RMB: '¥', USD: '$', EUR: '€', GBP: '£', JPY: '¥', HKD: 'HK$' }
-// 没写币种时按人民币算：这套单价表默认是给国内模型填的。
+// 没写币种时随界面语言：中文按人民币显示，英文按美元显示。
 export const DEFAULT_CURRENCY = 'CNY'
 
 export function formatCost(cost) {
   const total = Number(cost?.total)
   if (!Number.isFinite(total)) return ''
-  const currency = String(cost?.currency ?? DEFAULT_CURRENCY).toUpperCase()
+  const currency = String(cost?.currency ?? defaultCurrencyForLanguage(getLanguage())).toUpperCase()
   const sign = CURRENCY_SIGNS[currency]
   const digits = total >= 1 ? 2 : total >= 0.01 ? 3 : 4
   // 只收掉末尾多余的 0，至少留两位：$0.500 → $0.50，$0.0123 → $0.012。

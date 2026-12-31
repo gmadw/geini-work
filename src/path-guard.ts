@@ -1,11 +1,9 @@
 import path from 'node:path'
 import { realpathSync } from 'node:fs'
+import { isPathInside } from './path-identity.ts'
 
-// Windows 路径比较不区分大小写：先折叠再算相对路径，避免 C:\Repo 与 c:\repo 被当成两个目录。
-function fold(value) {
-  return process.platform === 'win32' ? value.toLowerCase() : value
-}
-
+// 路径比较统一走 canonical：Windows 折叠大小写，POSIX 解析符号链接与真实大小写；
+// 目标尚不存在时向上找到最近的已存在祖先，避免“新建文件”绕过边界。
 function realPath(target) {
   try {
     // native 版本会把 Windows 8.3 短名展开成长名；普通 realpathSync 对目录会保留短名，
@@ -16,27 +14,10 @@ function realPath(target) {
   }
 }
 
-function realPair(base, full) {
-  const realBase = realPath(base)
-  const realFull = realPath(full)
-  return realBase && realFull ? { base: realBase, full: realFull } : null
-}
-
 export function isInside(root, target) {
   const base = path.resolve(String(root ?? ''))
   const full = path.resolve(base, String(target ?? ''))
-  const absoluteTarget = path.isAbsolute(String(target ?? ''))
-  const relative = path.relative(fold(base), fold(full))
-  const literal = relative === ''
-    || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-  // Windows 的临时目录常是 8.3 短名：绝对路径可能用长名指向短名根目录，
-  // 字面比较会说“不在里面”，但真实路径是同一个目录。真实路径能解析时以它为准。
-  const real = realPair(base, full)
-  if (!real) return literal
-  const realRelative = path.relative(fold(real.base), fold(real.full))
-  const realInside = realRelative === ''
-    || (realRelative !== '..' && !realRelative.startsWith(`..${path.sep}`) && !path.isAbsolute(realRelative))
-  return realInside && (literal || absoluteTarget)
+  return isPathInside(base, full, process.platform)
 }
 
 // 先按字面路径拦住 “../”，再用 realpath 拦住符号链接逃逸：

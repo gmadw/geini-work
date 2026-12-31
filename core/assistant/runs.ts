@@ -1,4 +1,4 @@
-// AI生成
+
 // 多工作区运行看板的纯状态模型：状态判定、序列化、重启中断标记与展示摘要。
 // 不碰文件、时钟或进程：RunBoard 与持久化层负责持有时间戳并调用这里的不变量。
 import { normalizeHandoff, specExtras, taskViewExtras } from './handoff.ts'

@@ -93,6 +93,6 @@ export function tuiUserEcho(value: any, media: any[] = []) {
   const caption = String(value ?? '').trim()
   if (!media?.length) return caption
   const names = media.map(item => item.name ?? 'image').join('、')
-  const note = `（已附加 ${media.length} 张图片：${names}）`
+  const note = t('（已附加 {n} 张图片：{names}）', { n: media.length, names })
   return caption ? `${caption}\n${note}` : note
 }

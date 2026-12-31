@@ -2,10 +2,12 @@
 // Windows 走 PowerShell + System.Windows.Forms；macOS 优先 pngpaste，再退回 osascript；
 // Linux 依次尝试 wl-paste（Wayland）与 xclip（X11）。全部只读取位图，不改剪贴板。
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { MAX_MEDIA_BYTES, mediaReferencesFromPaths } from './media.ts'
+import { t } from '../core/i18n.ts'
+import { assertPrivateDir, chmodPrivate, privateTempDir } from './private-fs.ts'
 
 export type ClipboardImageResult =
   | { ok: true; media: { path: string; name: string; size: number; kind: string; mediaType: string } }
@@ -126,20 +128,27 @@ async function hasContent(file: string) {
 
 async function pasteTarget(cwd: string, now: number) {
   const stamp = new Date(now).toISOString().replace(/\D/g, '').slice(0, 17)
-  const name = `pasted-image-${stamp}.png`
-  for (const dir of [path.join(cwd, '.geini', 'uploads'), path.join(tmpdir(), 'geini-paste-images')]) {
+  // 时间戳可预测：加随机后缀，避免同机其他用户按名字猜测/抢占临时截图。
+  const name = `pasted-image-${stamp}-${randomBytes(4).toString('hex')}.png`
+  const candidates = [
+    { dir: path.join(cwd, '.geini', 'uploads'), privateDir: false },
+    { dir: privateTempDir('paste-images'), privateDir: true },
+  ]
+  for (const { dir, privateDir } of candidates) {
     try {
-      await mkdir(dir, { recursive: true })
+      if (privateDir) await assertPrivateDir(dir)
+      else await mkdir(dir, { recursive: true })
       return { file: path.join(dir, name), name }
     } catch {
       // 工作区不可写时退到系统临时目录，至少让这条消息能把图片发出去。
     }
   }
-  throw new Error('找不到可保存剪贴板图片的目录')
+  throw new Error(t('找不到可保存剪贴板图片的目录'))
 }
 
 async function finish(file: string, cwd: string): Promise<ClipboardImageResult> {
-  if (!(await hasContent(file))) return { ok: false, reason: 'error', message: '剪贴板图片没有保存成功' }
+  if (!(await hasContent(file))) return { ok: false, reason: 'error', message: t('剪贴板图片没有保存成功') }
+  await chmodPrivate(file)
   try {
     const refs = await mediaReferencesFromPaths([file], cwd)
     return { ok: true, media: refs[0] }
@@ -149,10 +158,10 @@ async function finish(file: string, cwd: string): Promise<ClipboardImageResult> 
 }
 
 function failure(result: any, command: string): ClipboardImageResult {
-  if (result?.overflow) return { ok: false, reason: 'error', message: '剪贴板图片超过 25 MiB' }
-  if (result?.timedOut) return { ok: false, reason: 'error', message: `${command} 读取剪贴板超时` }
+  if (result?.overflow) return { ok: false, reason: 'error', message: t('剪贴板图片超过 25 MiB') }
+  if (result?.timedOut) return { ok: false, reason: 'error', message: t('{command} 读取剪贴板超时', { command }) }
   const detail = stderrText(result?.stderr)
-  return { ok: false, reason: 'error', message: detail || `${command} 退出码 ${result?.code ?? 'null'}` }
+  return { ok: false, reason: 'error', message: detail || t('{command} 退出码 {code}', { command, code: result?.code ?? 'null' }) }
 }
 
 // 读取剪贴板里的图片位图；没有图片时返回 reason: 'empty'，不抛错。
@@ -176,7 +185,7 @@ export async function readClipboardImage({
     const args = ['-NoProfile', '-NonInteractive', '-STA', '-Command', WINDOWS_SCRIPT]
     let result = await run('powershell', args, { ...options, env: { GEINI_CLIP_IMAGE_OUT: target.file } })
     if (result?.notFound) result = await run('pwsh', args, { ...options, env: { GEINI_CLIP_IMAGE_OUT: target.file } })
-    if (result?.notFound) return { ok: false, reason: 'error', message: 'Windows 需要 PowerShell 才能读取剪贴板图片' }
+    if (result?.notFound) return { ok: false, reason: 'error', message: t('Windows 需要 PowerShell 才能读取剪贴板图片') }
     if (result?.code === 3) return { ok: false, reason: 'empty' }
     if (result?.code !== 0) return failure(result, 'PowerShell')
     return finish(target.file, cwd)
@@ -190,7 +199,7 @@ export async function readClipboardImage({
       if (png?.overflow || png?.timedOut) return failure(png, 'pngpaste')
     }
     const osa = await run('osascript', ['-e', MAC_SCRIPT, target.file], options)
-    if (osa?.notFound) return { ok: false, reason: 'error', message: 'macOS 需要 osascript（或 pngpaste）才能读取剪贴板图片' }
+    if (osa?.notFound) return { ok: false, reason: 'error', message: t('macOS 需要 osascript（或 pngpaste）才能读取剪贴板图片') }
     if (osa?.code === 0 && (await hasContent(target.file))) return finish(target.file, cwd)
     if (osa?.code === 0 && bytesOf(osa.stdout).toString('utf8').includes('empty')) return { ok: false, reason: 'empty' }
     if (osa?.code === 0) return { ok: false, reason: 'empty' }
@@ -225,6 +234,6 @@ export async function readClipboardImage({
     // xclip 在剪贴板里没有图片时会以非零退出并打印 “target ... not available”，按空剪贴板处理。
     if (result?.code !== 0 && !EMPTY_HINTS.test(stderrText(result?.stderr))) lastFailure = failure(result, command)
   }
-  if (!sawCommand) return { ok: false, reason: 'error', message: '读取剪贴板图片需要安装 wl-paste 或 xclip' }
+  if (!sawCommand) return { ok: false, reason: 'error', message: t('读取剪贴板图片需要安装 wl-paste 或 xclip') }
   return lastFailure ?? { ok: false, reason: 'empty' }
 }

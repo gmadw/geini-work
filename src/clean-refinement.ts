@@ -1,4 +1,4 @@
-// AI生成
+
 import { readFile } from 'node:fs/promises'
 import { buildSupervisionFeedback } from '../core/assistant/supervision.ts'
 

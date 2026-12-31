@@ -1,4 +1,4 @@
-// AI生成
+
 import { mapWithLimit } from '../core/parallel.ts'
 import { acceptanceCommands, bestOfTaskError, candidateSummaries, selectBestCandidate } from '../core/best-of-n.ts'
 

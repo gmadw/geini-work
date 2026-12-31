@@ -11,7 +11,7 @@ export async function writeFileAtomic(file, content) {
   await mkdir(dir, { recursive: true })
   const temp = path.join(dir, `.atomic-${process.pid}-${randomUUID()}.tmp`)
   try {
-    await writeFile(temp, content, { encoding: 'utf8', flag: 'wx' })
+    await writeFile(temp, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
     await rename(temp, file)
   } catch (error) {
     await rm(temp, { force: true }).catch(() => {

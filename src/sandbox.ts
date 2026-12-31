@@ -1,6 +1,7 @@
 // 沙箱的适配层：探测本机有没有可用的隔离后端，把配置 + 探测结果合成一次运行的沙箱状态，
 // 并把要执行的命令包进那层隔离里（Linux: bwrap / macOS: sandbox-exec）。
 import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { formatSandboxNotice, formatSeatbeltProfile, normalizeSandbox } from '../core/sandbox.ts'
 
@@ -56,14 +57,16 @@ export function seatbeltTmpDirs() {
 
 // bwrap 的参数表：根只读，工作区与临时目录可写。
 // 顺序有意义——`--ro-bind / /` 之后再用 `--bind` 覆盖，才能得到"只读世界 + 可写一角"。
-export function bwrapArgv({ cwd, network = 'host' }: any = {}) {
+export function bwrapArgv({ cwd, network = 'host', tmpdir: tempDir = tmpdir() }: any = {}) {
+  // 临时目录必须可写：测试、编译器、下载缓存都往 TMPDIR 写；不能只绑 /tmp，否则自定义 TMPDIR 时全失败。
+  const tmpDirs = [...new Set([String(tempDir ?? ''), '/tmp'].filter(Boolean))]
+    .filter(dir => existsSync(dir))
   const args = [
     '--die-with-parent',
     '--ro-bind', '/', '/',
     '--dev', '/dev',
     '--proc', '/proc',
-    // 临时目录必须可写：测试、编译器、下载缓存都往这儿写；不放行会让沙箱寸步难行。
-    '--bind', '/tmp', '/tmp',
+    ...tmpDirs.flatMap(dir => ['--bind', dir, dir]),
     '--bind', String(cwd), String(cwd),
     '--chdir', String(cwd),
   ]

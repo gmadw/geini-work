@@ -304,6 +304,11 @@ function priceEntry(raw) {
 // config.pricing = { "model-id": { input: 2, output: 8, cacheRead: 0.2, cacheWrite: 2.5 }, default: { ... } }
 // 记录里带 offPeak 时，命中的那一段用谷时价，缺的档位仍然回落到正常价。
 // cacheRead / cacheWrite 缺省时按协议默认倍数折算（见 estimateCost）。
+// 默认计价币种随界面语言：中文人民币，英文美元。显式写了 currency 的地方仍以显式值为准。
+export function defaultCurrencyForLanguage(language = 'zh') {
+  return String(language ?? '').toLowerCase() === 'en' ? 'USD' : 'CNY'
+}
+
 export function resolvePricing(config: any = {}, model = '', env: any = {}, now = Date.now()) {
   const table = config?.pricing && typeof config.pricing === 'object' ? config.pricing : {}
   const entry: any = priceEntry(table[model] ?? table.default ?? {})
@@ -321,8 +326,8 @@ export function resolvePricing(config: any = {}, model = '', env: any = {}, now 
     cacheRead,
     cacheWrite,
     per: 1_000_000,
-    // 默认人民币：单价表是给国内模型填的，配置/env 里写明的币种优先。
-    currency: entry.currency ?? config.currency ?? env.GEINI_PRICE_CURRENCY ?? 'CNY',
+    // 配置/env 里写明的币种优先；未写时随界面语言（中文人民币、英文美元）。
+    currency: entry.currency ?? config.currency ?? env.GEINI_PRICE_CURRENCY ?? defaultCurrencyForLanguage(config.language),
     offPeak: Boolean(offPeak),
   }
 }

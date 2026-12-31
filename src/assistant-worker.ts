@@ -1,4 +1,4 @@
-// AI生成
+
 // Route 执行 Agent（Worker）的构造与生命周期：模型覆盖、权限继承、隔离 runtime、续用记录、验证闸门与台账。
 // 从 assistant.ts 拆出，让同步 Route 与后台 RunBoard 共用同一条执行路径。
 

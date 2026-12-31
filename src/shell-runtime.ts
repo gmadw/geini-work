@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 
+
 let cached = null
 
 function which(command) {
@@ -21,6 +22,21 @@ function pushUnique(list, value) {
   if (file && !list.some(item => item.toLowerCase() === file.toLowerCase())) list.push(file)
 }
 
+// POSIX 侧同样不能假定 /bin/sh 存在：Termux/Android 的 shell 在 $PREFIX/bin，
+// 优先顺序保持普通 Linux 仍用 /bin/sh（行为不变），Termux 用 $PREFIX/bin/sh。
+export function findPosixShell({ platform = process.platform, env = process.env, exists = existsSync }: any = {}) {
+  const termux = platform === 'android' || Boolean(env.TERMUX_VERSION) || String(env.PREFIX ?? '').includes('com.termux')
+  const candidates = []
+  if (termux) candidates.push(env.PREFIX ? path.join(env.PREFIX, 'bin', 'sh') : '')
+  candidates.push('/bin/sh', env.SHELL || '')
+  if (termux || platform === 'android') candidates.push('/system/bin/sh')
+  candidates.push('/usr/bin/sh')
+  for (const candidate of candidates) {
+    if (candidate && exists(candidate)) return candidate
+  }
+  return 'sh'
+}
+
 // 纯检测逻辑可注入 exists / which，测试不依赖本机安装状态。
 export function findGitBash({ env = process.env, exists = existsSync, locate = which }: any = {}) {
   const candidates = []
@@ -28,7 +44,7 @@ export function findGitBash({ env = process.env, exists = existsSync, locate = w
   for (const key of ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA']) {
     if (env[key]) {
       const suffix = key === 'LOCALAPPDATA' ? ['Programs', 'Git', 'bin', 'bash.exe'] : ['Git', 'bin', 'bash.exe']
-      pushUnique(candidates, path.join(env[key], ...suffix))
+      pushUnique(candidates, path.win32.join(env[key], ...suffix))
     }
   }
   // 标准安装路径已经命中时不必再 spawn where.exe 查 PATH（Windows 上一次约 150ms 同步阻塞）；
@@ -36,9 +52,9 @@ export function findGitBash({ env = process.env, exists = existsSync, locate = w
   const known = candidates.find(file => exists(file))
   if (known) return known
   for (const git of locate('git')) {
-    const dir = path.dirname(git)
-    pushUnique(candidates, path.join(dir, 'bash.exe'))
-    pushUnique(candidates, path.join(path.dirname(dir), 'bin', 'bash.exe'))
+    const dir = path.win32.dirname(git)
+    pushUnique(candidates, path.win32.join(dir, 'bash.exe'))
+    pushUnique(candidates, path.win32.join(path.win32.dirname(dir), 'bin', 'bash.exe'))
   }
   for (const bash of locate('bash')) {
     // System32\bash.exe 通常是 WSL；它不是 Git Bash，也不能把工作区语义混进 Linux 子系统。
@@ -51,7 +67,7 @@ export function findGitBash({ env = process.env, exists = existsSync, locate = w
 export function detectShell() {
   if (cached) return cached
   if (process.platform !== 'win32') {
-    cached = { kind: 'posix', command: '/bin/sh', gitBash: null }
+    cached = { kind: 'posix', command: findPosixShell(), gitBash: null }
     return cached
   }
   const gitBash = findGitBash()
@@ -83,7 +99,7 @@ export function selectShell(command, { requested = 'auto' }: any = {}) {
 
 export function shellEnvironmentDescription() {
   const detected = detectShell()
-  if (detected.kind === 'posix') return '/bin/sh'
+  if (detected.kind === 'posix') return detected.command
   if (detected.kind === 'git-bash') {
     return `auto（检测到 Git Bash: ${detected.command}；POSIX 命令用 Git Bash，Windows 命令用 cmd.exe）`
   }

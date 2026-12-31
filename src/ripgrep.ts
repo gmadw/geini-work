@@ -108,14 +108,16 @@ function buildArgs(input, searchPath) {
 }
 
 function normalizePath(line, mode) {
+  // 只有 Windows 的 rg 输出用反斜杠作分隔符；POSIX 文件名里的 \ 是合法字符，不能改写。
+  const slash = value => (process.platform === 'win32' ? value.replace(/\\/g, '/') : value)
   if (mode === 'content') {
     const match = line.match(/^(.*?):(\d+):([\s\S]*)$/)
-    if (match) return `${match[1].replace(/\\/g, '/')}:${match[2]}:${match[3]}`
+    if (match) return `${slash(match[1])}:${match[2]}:${match[3]}`
   } else if (mode === 'count') {
     const match = line.match(/^(.*?):(\d+)$/)
-    if (match) return `${match[1].replace(/\\/g, '/')}:${match[2]}`
+    if (match) return `${slash(match[1])}:${match[2]}`
   }
-  return line.replace(/\\/g, '/')
+  return slash(line)
 }
 
 export function runRipgrep(input, { cwd, rgPath }) {

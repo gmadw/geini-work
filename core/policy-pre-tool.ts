@@ -63,15 +63,36 @@ function compileGlob(pattern, { pathMode = false, caseInsensitive = false }: any
   return regex
 }
 
-// 平台无关的路径归一：统一斜杠、按 cwd 解析相对路径、折叠 . 与 ..，保留盘符/绝对路径前缀语义。
-export function normalizePolicyPath(cwd, raw) {
-  const value = String(raw ?? '').trim().replace(/\\/g, '/')
+// 按当前平台语义归一路径：只有 Windows 才把反斜杠当分隔符（POSIX 文件名合法含 \），
+// 并剥离 Windows 扩展路径前缀、按盘符规则解析盘符相对路径。
+export function normalizePolicyPath(cwd, raw, { platform = 'linux', windowsStyle = false }: any = {}) {
+  const windows = windowsStyle === true || platform === 'win32'
+  let value = String(raw ?? '').trim()
   if (!value) return ''
-  const base = String(cwd ?? '').replace(/\\/g, '/').replace(/\/+$/, '')
-  const hasDrive = /^[A-Za-z]:\//.test(value)
-  const isAbs = value.startsWith('/') || hasDrive
-  const joined = isAbs ? value : (base ? `${base}/${value}` : value)
-  const prefix = /^[A-Za-z]:/.exec(joined)?.[0] ?? (joined.startsWith('/') ? '/' : '')
+  let base = String(cwd ?? '').trim()
+  if (windows) {
+    value = value.replace(/\\/g, '/')
+    base = base.replace(/\\/g, '/').replace(/\/+$/, '')
+    if (value.startsWith('//?/')) value = value.slice(4)
+    else if (value.startsWith('//./')) value = value.slice(4)
+  } else {
+    base = base.replace(/\/+$/, '')
+  }
+  const hasDrive = windows && /^[A-Za-z]:\//.test(value)
+  const driveRelative = windows && !hasDrive && /^[A-Za-z]:/.test(value)
+  const isAbs = value.startsWith('/') || hasDrive || (windows && value.startsWith('//'))
+  let joined
+  if (driveRelative) {
+    const drive = value.slice(0, 1).toUpperCase()
+    const rest = value.slice(2)
+    const baseDrive = /^([A-Za-z]):/.exec(base)?.[1]?.toUpperCase()
+    joined = baseDrive === drive ? `${base}/${rest}` : `${drive}:/${rest}`
+  } else {
+    joined = isAbs ? value : (base ? `${base}/${value}` : value)
+  }
+  const prefix = windows && /^[A-Za-z]:/.exec(joined)?.[0]
+    ? /^[A-Za-z]:/.exec(joined)[0].toUpperCase()
+    : (joined.startsWith('/') ? '/' : '')
   const parts = []
   for (const segment of joined.slice(prefix.length).split('/')) {
     if (!segment || segment === '.') continue
@@ -86,13 +107,14 @@ export function normalizePolicyPath(cwd, raw) {
   return `${prefix}${body ? `/${body}` : ''}` || prefix
 }
 
-function collectPreToolCandidates(input, cwd) {
+function collectPreToolCandidates(input, cwd, options: any = {}) {
   const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {}
   const paths = []
   for (const field of PRE_TOOL_PATH_FIELDS) {
     for (const value of toList(source[field])) {
-      paths.push(value.replace(/\\/g, '/'))
-      const resolved = normalizePolicyPath(cwd, value)
+      const windows = options.windowsStyle === true || options.platform === 'win32'
+      paths.push(windows ? value.replace(/\\/g, '/') : value)
+      const resolved = normalizePolicyPath(cwd, value, options)
       if (resolved) paths.push(resolved)
     }
   }
@@ -151,6 +173,7 @@ function matchHostPattern(pattern, host) {
 }
 
 function matchPreToolRule(rule, context) {
+  const windows = context.windows === true
   const match = rule?.match ?? {}
   const facts = []
   if (match.tool !== undefined) {
@@ -159,7 +182,7 @@ function matchPreToolRule(rule, context) {
     facts.push(`tool=${context.toolName}`)
   }
   if (match.path !== undefined) {
-    const patterns = toList(match.path).map(pattern => compileGlob(pattern, { pathMode: true, caseInsensitive: true }))
+    const patterns = toList(match.path).map(pattern => compileGlob(windows ? String(pattern).replace(/\\/g, '/') : pattern, { pathMode: true, caseInsensitive: true }))
     const hit = context.paths.find(candidate => patterns.some(regex => regex.test(candidate)))
     if (hit === undefined) return null
     facts.push(`path=${hit}`)
@@ -280,8 +303,8 @@ export function compilePreToolMatch(raw, where, errors) {
 }
 
 // pre_tool 阶段执行：对预编译规则按上下文求值，返回 action + 命中列表（含脱敏后的匹配摘要）。
-export function evaluatePreTool(rules = [], { toolName = '', input = {}, cwd = '', secrets = [] }: any = {}) {
-  const context = { ...collectPreToolCandidates(input, cwd), toolName: String(toolName ?? '') }
+export function evaluatePreTool(rules = [], { toolName = '', input = {}, cwd = '', secrets = [], platform = 'linux', windowsStyle = false }: any = {}) {
+  const context = { ...collectPreToolCandidates(input, cwd, { platform, windowsStyle }), toolName: String(toolName ?? ''), windows: windowsStyle === true || platform === 'win32' }
   const active = rules.filter(rule => rule?.stage === 'pre_tool')
   const hits = []
   let action = 'allow'

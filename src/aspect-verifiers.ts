@@ -1,4 +1,4 @@
-// AI生成
+
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { aggregateAspects, changedFilesFromStatus, contractVerdict } from '../core/aspect-verifiers.ts'

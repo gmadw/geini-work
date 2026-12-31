@@ -1,4 +1,4 @@
-// AI生成
+
 import { thinkingLevel, thinkingPatch } from './thinking.ts'
 import { isVerificationCommand } from './completion-gate.ts'
 

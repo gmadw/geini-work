@@ -1,4 +1,4 @@
-// AI生成
+
 import {
   clipTuiLine,
   displayWidth,
@@ -13,6 +13,7 @@ import { GUTTER, screenRows } from './rows.ts'
 import { renderTuiProgressLine, renderTuiHeaderWithProgress, renderTuiQueueRows } from './progress.ts'
 import { formatDuration } from './duration.ts'
 import { t } from '../i18n.ts'
+import { formatTuiUsage } from './usage.ts'
 import { renderTuiPendingRows } from './paste.ts'
 import { questionListHint, questionTypingHint, renderTuiQuestionRows } from './question.ts'
 import { renderTuiTabBar, tuiTabBarRows, tuiTabSpans } from './tabs.ts'
@@ -41,21 +42,34 @@ export const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', 
 // 兼容旧导入：formatDuration 已下沉到 duration.ts，frame 继续转出同名函数。
 export { formatDuration }
 
+// 页眉只显示工作区目录名，不把整条路径挤进顶栏；根目录与盘符保留自身。
+export function workspaceBaseName(cwd) {
+  const raw = String(cwd ?? '').trim()
+  if (!raw) return ''
+  const trimmed = raw.replace(/[\\/]+$/, '')
+  if (!trimmed) return raw
+  const parts = trimmed.split(/[\\/]/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : trimmed
+}
+
 export function renderTuiHeader(info: any, width) {
+  const modelName = info.modelName ?? info.model ?? ''
   const segments = [
-    { text: 'geini', color: COLORS.accent },
+    { text: 'geini work', color: COLORS.accent },
     { text: '  ', color: COLORS.reset },
-    { text: info.model ?? '', color: COLORS.model },
+    { text: modelName, color: COLORS.model },
     { text: ' · ', color: COLORS.border },
-    { text: info.provider ?? '', color: COLORS.provider },
+    { text: info.thinking ?? '', color: COLORS.provider },
     { text: ' · ', color: COLORS.border },
     { text: info.mode ?? 'default', color: COLORS.mode },
     { text: ' · ', color: COLORS.border },
-    { text: info.cwd ?? '', color: COLORS.cwd },
+    { text: workspaceBaseName(info.cwd ?? ''), color: COLORS.cwd },
   ]
   if (info.branch) {
     segments.push({ text: ' · ', color: COLORS.border })
-    segments.push({ text: info.branch, color: COLORS.branch })
+    // ⎇ 符号用权限模式颜色，分支名本身用思考强度颜色。
+    segments.push({ text: '⎇ ', color: COLORS.mode })
+    segments.push({ text: info.branch, color: COLORS.provider })
   }
   if (info.subDirs?.length) {
     segments.push({ text: ' · ', color: COLORS.border })
@@ -99,7 +113,7 @@ export function renderStatusBar(state, info: any = {}, now = Date.now(), scroll 
     parts.push(`${COLORS.accent}${t(secret ? '输入不回显 · Enter 确认 · Esc 取消' : '输入 · Enter 确认 · Esc 取消')}${COLORS.reset}`)
   } else if (state.picker) {
     const title = state.picker.title ? `${state.picker.title} · ` : ''
-    parts.push(`${COLORS.accent}${title}↑↓ move · Enter confirm · Esc cancel${COLORS.reset}`)
+    parts.push(`${COLORS.accent}${title}${t('↑↓ 移动 · Enter 确认 · Esc 取消')}${COLORS.reset}`)
   } else if (state.question) {
     // 提问面板用 accent 而不是 permission 琥珀：状态栏不能和权限确认长得一样。
     parts.push(`${COLORS.accent}${state.question.typing ? questionTypingHint() : questionListHint()}${COLORS.reset}`)
@@ -107,7 +121,7 @@ export function renderStatusBar(state, info: any = {}, now = Date.now(), scroll 
     parts.push(`${COLORS.permission}${state.permission}${COLORS.reset}`)
   } else if (state.busy) {
     const frame = SPINNER[Math.floor((now - (state.startedAt || now)) / 80) % SPINNER.length]
-    parts.push(`${frame} working ${formatDuration(now - (state.startedAt || now))}`)
+    parts.push(`${frame} ${t('处理中 {elapsed}', { elapsed: formatDuration(now - (state.startedAt || now)) })}`)
     const active = state.activeTools?.[state.activeTools.length - 1]
     if (active) parts.push(state.toolDetail ? `${active} ${state.toolDetail}` : active)
     if (state.advisor) {
@@ -120,39 +134,22 @@ export function renderStatusBar(state, info: any = {}, now = Date.now(), scroll 
   } else if (state.selectMode) {
     const exit = state.touchHost ? 'Alt+←' : 'Ctrl+G'
     parts.push(state.touchMode
-      ? `${COLORS.accent}TOUCH: swipe scroll · tap for keyboard · Alt+← mouse mode${COLORS.reset}`
-      : `${COLORS.accent}SELECT: drag to select and copy · ${exit} to exit${COLORS.reset}`)
-  } else {
-    if (state.nativeScroll) {
-      const full = 'Enter send · wheel/scrollbar scroll · Ctrl+Shift+C copy'
-      const mid = 'Enter send · wheel scroll'
-      const pick = !maxWidth || displayWidth(full) <= maxWidth
-        ? full
-        : displayWidth(mid) <= maxWidth
-          ? mid
-          : 'Enter send'
-      parts.push(state.status || pick)
-    } else {
-      const scrollHint = state.mouseAvailable === false ? 'Ctrl+↑↓/PgUp/PgDn' : 'wheel/PgUp/PgDn'
-      const toggleName = state.touchHost ? 'Alt+←' : 'Ctrl+G'
-      const selectHint = state.mouseAvailable === false ? `${toggleName} select` : `drag select · ${toggleName} select`
-      const full = `Enter send · ${selectHint} · ${scrollHint} scroll`
-      const compact = `Enter send · ${toggleName} select · ${scrollHint} scroll`
-      const fits = !maxWidth || displayWidth(full) <= maxWidth
-      parts.push(state.status || (fits ? full : compact))
-    }
+      ? `${COLORS.accent}${t('触屏：滑动滚动 · 点击切换键盘 · Alt+← 鼠标模式')}${COLORS.reset}`
+      : `${COLORS.accent}${t('选择模式：拖动选择并复制 · {exit} 退出', { exit })}${COLORS.reset}`)
+  } else if (state.status) {
+    // 空闲时不再显示 Enter/选择/滚轮操作提示；只有命令反馈（如复制结果）临时占用左侧。
+    parts.push(state.status)
   }
-  if (!state.bottom) parts.push(`${COLORS.warn}scroll ${scroll}${COLORS.reset}`)
+  if (!state.bottom) parts.push(`${COLORS.warn}${t('滚动 {scroll}', { scroll })}${COLORS.reset}`)
   return parts.join(' · ')
 }
 
 export function renderStatusMeta(info: any = {}) {
-  const parts = []
-  if (info.mode) parts.push(info.mode)
-  if (info.model) parts.push(info.model)
-  // token 与缓存命中率摘要；宽度不够时由调用方整段隐藏。
-  if (info.usage) parts.push(info.usage)
-  return parts.join(' · ')
+  // 页脚右侧与 Web 底栏同口径：上下文占比、输入/输出词元、缓存命中率、总费用。
+  const usage = info.usage && typeof info.usage === 'object'
+    ? { ...info.usage, maxContextTokens: info.maxContextTokens ?? info.usage.maxContextTokens ?? 0 }
+    : { maxContextTokens: info.maxContextTokens ?? 0 }
+  return formatTuiUsage(usage)
 }
 
 export function tuiScrollGeometry(totalRows, viewportRows, offset, trackRows = viewportRows) {

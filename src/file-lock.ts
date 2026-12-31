@@ -9,6 +9,7 @@ import { link, mkdir, open, readFile, rename, rm, stat, unlink, utimes } from 'n
 import { randomBytes } from 'node:crypto'
 import { hostname } from 'node:os'
 import path from 'node:path'
+import { pathKey } from './path-identity.ts'
 
 export const DEFAULT_LOCK_STALE_MS = 20_000
 export const DEFAULT_LOCK_TIMEOUT_MS = 30_000
@@ -98,7 +99,7 @@ export async function withFileLock(lockPath, operation, { staleMs = DEFAULT_LOCK
   const target = path.resolve(String(lockPath))
   const safeStaleMs = Number.isFinite(Number(staleMs)) && Number(staleMs) >= 500 ? Number(staleMs) : DEFAULT_LOCK_STALE_MS
   const safeTimeoutMs = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : DEFAULT_LOCK_TIMEOUT_MS
-  await mkdir(path.dirname(target), { recursive: true })
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
 
   const tokenValue = randomBytes(16).toString('hex')
   const payload = JSON.stringify({ pid: process.pid, hostname: hostname(), token: tokenValue, startedAt: Date.now() })
@@ -107,7 +108,7 @@ export async function withFileLock(lockPath, operation, { staleMs = DEFAULT_LOCK
   for (;;) {
     let handle = null
     try {
-      handle = await open(target, 'wx')
+      handle = await open(target, 'wx', 0o600)
     } catch (error) {
       if (!isLockBusyError(error)) {
         throw new Error(`创建跨进程锁文件失败：${target}（${error.message}）。请确认目录可写。`, { cause: error })
@@ -183,8 +184,7 @@ export async function withFileLock(lockPath, operation, { staleMs = DEFAULT_LOCK
 
 // 规范化锁文件路径：多锁排序与去重的唯一口径，Windows 不区分大小写。
 export function canonicalLockPath(lockPath) {
-  const resolved = path.resolve(String(lockPath))
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+  return pathKey(lockPath)
 }
 
 export function lockFileFor(dataFile) {

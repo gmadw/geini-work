@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, open, readFile, readdir, rename, writeFile } from 'node:fs/promises'
+import { mkdir, open, readdir, rename, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { geiniPath } from './config.ts'
 import { McpClient } from './mcp-client.ts'
@@ -8,6 +8,7 @@ import { mcpOAuthConfig, mcpRootsFor } from './mcp-client-shared.ts'
 import { mcpToolDefinition } from '../core/mcp-tool.ts'
 import { mcpEnvConfig } from '../core/mcp-env.ts'
 import { nodeCommand } from './node-runtime.ts'
+import { readJsonText } from './text-file.ts'
 
 export { McpClient } from './mcp-client.ts'
 export { McpHttpClient } from './mcp-http-client.ts'
@@ -20,7 +21,7 @@ export async function loadMcpConfig() {
   const file = geiniPath('mcp.json')
   let raw
   try {
-    raw = await readFile(file, 'utf8')
+    raw = await readJsonText(file)
   } catch (error) {
     if (error.code === 'ENOENT') return {}
     throw error
@@ -39,7 +40,7 @@ const MCP_CATALOG_FILE = 'mcp-catalog.json'
 export async function loadMcpCatalog(file = geiniPath(MCP_CATALOG_FILE)) {
   let parsed
   try {
-    parsed = JSON.parse(await readFile(file, 'utf8'))
+    parsed = JSON.parse(await readJsonText(file))
   } catch {
     // 缺失或损坏都当空缓存：它只是列表增强，不能影响启动。
     return {}
@@ -106,7 +107,7 @@ function cacheableTool(tool) {
 export async function loadMcpToolCache(file = geiniPath(MCP_TOOLS_CACHE_FILE)) {
   let parsed
   try {
-    parsed = JSON.parse(await readFile(file, 'utf8'))
+    parsed = JSON.parse(await readJsonText(file))
   } catch {
     // 缺失或损坏都当空缓存：它只影响连接速度，不能影响启动。
     return {}
@@ -243,7 +244,7 @@ export async function loadProjectMcpServers(cwd = process.cwd()) {
   }
   let manifest = {}
   try {
-    manifest = parseManifest(await readFile(path.join(dir, PROJECT_MCP_MANIFEST), 'utf8'), `${PROJECT_MCP_DIR}/${PROJECT_MCP_MANIFEST}`)
+    manifest = parseManifest(await readJsonText(path.join(dir, PROJECT_MCP_MANIFEST)), `${PROJECT_MCP_DIR}/${PROJECT_MCP_MANIFEST}`)
   } catch (error) {
     if (error.code !== 'ENOENT') throw error
   }

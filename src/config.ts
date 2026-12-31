@@ -1,14 +1,18 @@
-// AI生成
 
-import { readFile, mkdir } from 'node:fs/promises'
+
+import { existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { normalizeAdvisorIdentity } from '../core/advisor.ts'
+import { languageFromEnv, languageFromLocaleTag } from '../core/i18n.ts'
 import { REASONING_EFFORT_VALUES } from '../core/thinking.ts'
 import { VOICE_DEFAULTS, mergeVoiceConfig } from '../core/voice.ts'
 import { mergeConfigPatch } from '../core/config-patch.ts'; import { ACI_DEFAULTS, validateAciConfig } from '../core/aci-config.ts'
 import { atomicWriteJson, atomicWriteText, queueFileOperation } from './atomic-json.ts'
+import { readJsonText } from './text-file.ts'
+import { canonicalPath, pathKey } from './path-identity.ts'
+import { ensurePrivateDir } from './private-fs.ts'
 
 const DEFAULT_CONFIG_DIR = path.join(homedir(), '.geini')
 export const CONFIG_DIR = process.env.GEINI_CONFIG_FILE
@@ -24,15 +28,25 @@ export function geiniPath(...parts) {
   return path.join(CONFIG_DIR, ...parts)
 }
 
-export function projectStateDir(cwd = process.cwd()) {
-  const resolved = path.resolve(cwd)
-  const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+function projectDirFor(dir, key) {
   const name = path
-    .basename(resolved)
+    .basename(dir)
     .replace(/[^A-Za-z0-9._-]+/g, '-')
     .replace(/^[.-]+|[.-]+$/g, '') || 'project'
   const hash = createHash('sha256').update(key).digest('hex').slice(0, 8)
   return path.join(CONFIG_DIR, 'projects', `${name}-${hash}`)
+}
+
+export function projectStateDir(cwd = process.cwd()) {
+  const resolved = path.resolve(cwd)
+  const canonical = canonicalPath(resolved)
+  const next = projectDirFor(canonical, pathKey(resolved))
+  // 只有符号链接/大小写/短名会让新旧 key 不同；旧目录已存在且新目录尚未建立时继续沿用，避免会话丢失。
+  if (canonical !== resolved) {
+    const legacy = projectDirFor(resolved, process.platform === 'win32' ? resolved.toLowerCase() : resolved)
+    if (legacy !== next && existsSync(legacy) && !existsSync(next)) return legacy
+  }
+  return next
 }
 
 export function sessionsDir(cwd = process.cwd()) {
@@ -59,6 +73,22 @@ export const SEARCH_PROVIDERS = ['bing', 'so360', 'sogou', 'baidu', 'shenma', 's
 export const THINKING_MODES = ['auto', 'off', 'on']
 export const REASONING_EFFORTS = REASONING_EFFORT_VALUES
 export const PROMPT_CACHING_MODES = ['auto', 'on', 'off']
+
+// 默认界面语言跟随系统：先看 POSIX locale 环境变量，再看 Intl 解析出的区域设置。
+// 中文/英文之外的区域回退中文（与历史默认一致）；C/POSIX 视为英文环境。
+export function detectSystemLanguage(env: any = process.env, locale = '') {
+  const fromEnv = languageFromEnv(env)
+  if (fromEnv) return fromEnv
+  let tag = String(locale ?? '').trim()
+  if (!tag) {
+    try {
+      tag = Intl.DateTimeFormat().resolvedOptions().locale
+    } catch {
+      // 极简运行时没有 Intl：只靠环境变量/兜底。
+    }
+  }
+  return languageFromLocaleTag(tag) ?? 'zh'
+}
 
 export const DEFAULTS = { ...ACI_DEFAULTS,
   provider: 'openai',
@@ -91,8 +121,8 @@ export const DEFAULTS = { ...ACI_DEFAULTS,
   streamUsage: true,
   tui: true,
   mock: false,
-  // 界面语言：zh（中文，默认）或 en（English）。TUI 与 Web 共用，由 /lang 或顶栏语言按钮写入。
-  language: 'zh',
+  // 界面语言：zh（中文）或 en（English）。默认随系统语言，由 /lang 或顶栏语言按钮写入后持久化。
+  language: detectSystemLanguage(),
   searchProvider: 'bing',
   searchBaseUrl: '',
   webAllowPrivateNetwork: false,
@@ -166,7 +196,7 @@ function envBool(raw, fallback) {
 export async function readUserConfig() {
   let raw
   try {
-    raw = await readFile(CONFIG_FILE, 'utf8')
+    raw = await readJsonText(CONFIG_FILE)
   } catch (error) {
     if (error.code === 'ENOENT') return {}
     throw new Error(`无法读取配置文件 ${CONFIG_FILE}：${error.message}`)
@@ -417,7 +447,7 @@ export async function loadConfig(overrides: any = {}) {
     permissionMode: overrides.permissionMode ?? file.permissionMode ?? DEFAULTS.permissionMode,
     tui: overrides.tui ?? file.tui ?? DEFAULTS.tui,
     mock: overrides.mock ?? file.mock ?? DEFAULTS.mock,
-    language: overrides.language ?? file.language ?? DEFAULTS.language,
+    language: overrides.language ?? file.language ?? detectSystemLanguage(),
     searchProvider:
       overrides.searchProvider ?? process.env.GEINI_SEARCH_PROVIDER ?? file.searchProvider ?? DEFAULTS.searchProvider,
     searchBaseUrl:
@@ -463,13 +493,25 @@ export async function loadConfig(overrides: any = {}) {
     turnTimeBudgetMs: overrides.turnTimeBudgetMs ?? file.turnTimeBudgetMs ?? DEFAULTS.turnTimeBudgetMs,
     voice: mergeVoiceConfig(file.voice, overrides.voice),
   }
-  return validate(merged)
+  const languageSource = overrides.language !== undefined && overrides.language !== null && overrides.language !== ''
+    ? 'override'
+    : file.language !== undefined && file.language !== null && file.language !== ''
+      ? 'file'
+      : 'default'
+  const validated = validate(merged)
+  // 非枚举元信息：Web 用它在用户没有显式选择过语言时，让浏览器按自己的系统语言默认。
+  try {
+    Object.defineProperty(validated, 'languageSource', { value: languageSource, enumerable: false, configurable: true })
+  } catch {
+    // 冻结对象等特殊返回形态下忽略元信息，不影响配置本身。
+  }
+  return validated
 }
 
 export function saveConfig(patch) {
   return queueFileOperation(CONFIG_FILE, async () => {
     const next = mergeConfigPatch(await readUserConfig(), patch, DEFAULTS, validate)
-    await mkdir(CONFIG_DIR, { recursive: true })
+    await ensurePrivateDir(CONFIG_DIR)
     await atomicWriteJson(CONFIG_FILE, next)
     return next
   })

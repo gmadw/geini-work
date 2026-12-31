@@ -1,4 +1,4 @@
-// AI生成
+
 import { mkdtemp, rm, readFile, readdir, readlink, symlink, unlink, writeFile, mkdir, truncate, utimes, appendFile, open, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { deflateRawSync } from 'node:zlib'
@@ -3822,13 +3822,13 @@ await check('extensions: catalog lists skills without reading them, everything o
       output: text => lines.push(text),
     }
     await handleReplCommand('/skills on alpha', base)
-    assert.match(lines.join('\n'), /Skill alpha enabled/)
+    assert.match(lines.join('\n'), /技能 alpha 已启用/)
     assert.ok(registry.skills.has('alpha'))
     assert.ok(toolDefinitions().some(entry => entry.name === 'Skill'), '开启后 Skill 工具出现')
     assert.match(registry.promptBlock(), /用户已通过斜杠命令或选择器明确指定：技能 alpha/, '斜杠开启后下一轮必须提醒模型调用')
     lines.length = 0
     await handleReplCommand('/skills off alpha', base)
-    assert.match(lines.join('\n'), /Skill alpha disabled/)
+    assert.match(lines.join('\n'), /技能 alpha 已禁用/)
     assert.equal(registry.skills.size, 0)
     assert.ok(!toolDefinitions().some(entry => entry.name === 'Skill'), '全部关闭后 Skill 工具移除')
   } finally {
@@ -3911,7 +3911,7 @@ await check('extensions: slash selections are explicit for the next model turn',
       output: text => lines.push(text),
     }
     await handleReplCommand('/mcp fixture', base)
-    assert.match(lines.join('\n'), /MCP fixture enabled/)
+    assert.match(lines.join('\n'), /MCP fixture 已启用/)
     assert.ok(registry.enabledMcp.has('fixture'), 'TUI 的 /mcp <名字> 直接开启并指定服务器')
 
     await registry.enableSkill('alpha', { selected: true })
@@ -5348,7 +5348,7 @@ await check('goal: /goal shows, resumes and clears the persistent goal across re
     }
     const first = build()
     await first.init()
-    assert.equal(await run(first, '/goal'), '(no goal)')
+    assert.equal(await run(first, '/goal'), '(无目标)')
     await first.setGoal({ objective: '需要人工恢复的目标', maxTurns: 5 })
     first.proposeGoalPatch({ status: 'paused', revision: first.goalObject.revision })
     await first.settleGoalTurn({ endReason: 'completed' })
@@ -7277,20 +7277,20 @@ await check('/branch: bare lists the current branch, /branch <name> creates and 
     // 裸 /cd 带上分支名；非仓库仍只报 cwd。
     lines.length = 0
     await handleReplCommand('/cd', base)
-    assert.equal(lines.pop(), `cwd: ${repo} · 分支 feat/tui`)
+    assert.equal(lines.pop(), `工作目录：${repo} · 分支 feat/tui`)
 
     const plain = path.join(home, 'plain')
     await mkdir(plain, { recursive: true })
     lines.length = 0
     await handleReplCommand('/cd', { agent: { cwd: plain, ctx: {} }, output: text => lines.push(text) })
-    assert.equal(lines.pop(), `cwd: ${plain}`)
+    assert.equal(lines.pop(), `工作目录：${plain}`)
     await handleReplCommand('/branch', { agent: { cwd: plain, ctx: {} }, output: text => lines.push(text) })
     assert.match(lines.pop(), /当前工作区不是 Git 仓库/)
 
     // 命令表里注册了 /branch（TUI 补全与 /help 都读这张表）。
     const branch = commandList().find(command => command.name === 'branch')
     assert.ok(branch, 'commandList 包含 branch')
-    assert.match(branch.description, /git branch/)
+    assert.match(branch.description, /Git 分支/)
   } finally {
     await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
@@ -10735,7 +10735,7 @@ await check('tui: dividers separate header, transcript and input with muted fiel
   state.width = 60
   state.height = 14
   appendTuiTranscript(state, 'user: hello\nassistant: 你好，正文保持朴素。\n')
-  const frame = renderTuiFrame(state, { model: 'model-a', provider: 'openai', mode: 'plan', cwd: '/work' })
+  const frame = renderTuiFrame(state, { model: 'model-a', provider: 'openai', thinking: '中', mode: 'plan', cwd: '/work' })
   const plain = frame.lines.map(stripAnsi)
 
   assert.equal(plain[1], '─'.repeat(60), 'header divider')
@@ -10824,7 +10824,7 @@ await check('tui: key handling edits at the cursor and walks history', () => {
 await check('tui: tool summaries avoid raw JSON', () => {
   assert.equal(summarizeToolInput('Read', { file_path: 'src/tui.js' }), 'src/tui.js')
   assert.equal(summarizeToolInput('Bash', { command: 'node test/verify.js' }), 'node test/verify.js')
-  assert.equal(summarizeToolInput('TodoWrite', { todos: [1, 2] }), '(2 items)')
+  assert.equal(summarizeToolInput('TodoWrite', { todos: [1, 2] }), '（2 项）')
   assert.equal(summarizeToolInput('Glob', { pattern: '**/*.js' }), '**/*.js')
   assert.equal(summarizeToolInput('Unknown', {}), '')
   assert.ok(summarizeToolInput('Bash', { command: 'x'.repeat(500) }).length <= 90, 'long input is truncated')
@@ -10832,12 +10832,12 @@ await check('tui: tool summaries avoid raw JSON', () => {
 
 await check('tui: status bar reflects busy state and active tool', () => {
   const idle = renderStatusBar({ busy: false, bottom: true, status: '', activeTools: [] }, { model: 'm', mode: 'default' })
-  assert.match(idle, /Enter send/)
+  assert.equal(idle, '', '空闲页脚左侧不显示操作提示')
   const busy = renderStatusBar(
     { busy: true, bottom: true, startedAt: Date.now() - 5000, activeTools: ['Edit'], toolDetail: 'a.js' },
     { model: 'm', mode: 'default' },
   )
-  assert.match(busy, /working 5s/)
+  assert.match(busy, /处理中 5s/)
   assert.match(busy, /Edit a\.js/)
   const now = Date.now()
   const advising = renderStatusBar(
@@ -10848,7 +10848,7 @@ await check('tui: status bar reflects busy state and active tool', () => {
   assert.match(advising, /顾问咨询中 · 12s/)
   assert.match(advising, /最长 2m，插话可中断/)
   const scrolled = renderStatusBar({ busy: false, bottom: false, scroll: 42, status: '', activeTools: [] }, {})
-  assert.match(scrolled, /scroll 42/)
+  assert.match(scrolled, /滚动 42/)
   assert.equal(formatDuration(65_000), '1m05s')
 })
 
@@ -11023,8 +11023,8 @@ await check('commands: one metadata source drives parsing and argument choices',
   }
   const mcpChoices = argumentChoices('mcp', mcpRuntime)
   assert.deepEqual(mcpChoices.map(choice => choice.value), ['fs', 'git', 'broken', 'all'], '连不上的服务器也进列表')
-  assert.match(mcpChoices[0].description, /1 tools/)
-  assert.match(mcpChoices[2].description, /FAILED: spawn ENOENT/)
+  assert.match(mcpChoices[0].description, /1 个工具/)
+  assert.match(mcpChoices[2].description, /失败：spawn ENOENT/)
   assert.equal(resolveArgument('mcp', '2', mcpRuntime), 'git', '服务器编号也能选')
   assert.deepEqual(argumentChoices('mcp', {}), [], '没有 MCP 时返回空表而不是抛错')
   assert.equal(resolveArgument('mode', '2'), 'acceptEdits', '编号可以选')
@@ -11037,7 +11037,7 @@ await check('commands: /cd shows up in help and the suggestion list', () => {
   const cd = list.find(command => command.name === 'cd')
   assert.ok(cd, '/cd 必须进内建命令表，否则 /help 和 TUI 弹窗都看不到它')
   assert.deepEqual(filterCommands(list, 'cd').map(command => command.name), ['cd'])
-  assert.match(formatCommandHelp(list), /\/cd \[dir\]\s+switch workspace and start a fresh session/)
+  assert.match(formatCommandHelp(list), /\/cd \[目录\]\s+切换工作区并新建会话/)
 })
 
 await check('commands: /model 与 /models 进命令表，精确命中不会互相抢', () => {
@@ -11048,7 +11048,7 @@ await check('commands: /model 与 /models 进命令表，精确命中不会互�
   assert.ok(models, '/models 必须进内建命令表')
   assert.deepEqual(filterCommands(list, 'model').slice(0, 2).map(command => command.name), ['model', 'models'])
   assert.deepEqual(filterCommands(list, 'models').map(command => command.name), ['models'])
-  assert.match(formatCommandHelp(list), /\/models\s+pick a registered model/)
+  assert.match(formatCommandHelp(list), /\/models\s+选择已登记的模型并切换运行配置/)
 })
 
 await check('commands: 精确命中的命令排在建议列表第一位', () => {
@@ -11106,7 +11106,7 @@ await check('/cd: switches to a new session and context in the target workspace'
   }
 
   await handleReplCommand('/cd', base)
-  assert.deepEqual(lines, [`cwd: ${start}`], '裸 /cd 只报当前目录')
+  assert.deepEqual(lines, [`工作目录：${start}`], '裸 /cd 只报当前目录')
 
   lines.length = 0
   await handleReplCommand('/cd ../b', base)
@@ -11119,24 +11119,24 @@ await check('/cd: switches to a new session and context in the target workspace'
   assert.doesNotMatch(agent.system, /A-ONLY workspace instructions/)
   assert.match(agent.contextMessage.content, new RegExp(`Working directory: ${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
   assert.deepEqual(lines, [
-    `cwd: ${target}`,
-    `new session: ${agent.session.id} (${agent.session.dir})`,
+    `工作目录：${target}`,
+    `新会话：${agent.session.id}（${agent.session.dir}）`,
   ])
 
   lines.length = 0
   await handleReplCommand('/cd .', base)
   assert.equal(agent.cwd, target)
-  assert.deepEqual(lines, [`cwd unchanged: ${target}`], '原地切换不该白跑一次 refreshContext')
+  assert.deepEqual(lines, [`工作目录未变：${target}`], '原地切换不该白跑一次 refreshContext')
 
   lines.length = 0
   await handleReplCommand('/cd ../missing', base)
   assert.equal(agent.cwd, target, '目标不存在时保持原目录')
-  assert.match(lines.join('\n'), /cd: no such directory: .*missing/)
+  assert.match(lines.join('\n'), /切换目录失败：目录不存在：.*missing/)
 
   lines.length = 0
   await handleReplCommand(`/cd ${path.join(home, 'note.txt')}`, base)
   assert.equal(agent.cwd, target, '文件不是目录')
-  assert.match(lines.join('\n'), /cd: not a directory: .*note\.txt/)
+  assert.match(lines.join('\n'), /切换目录失败：不是目录：.*note\.txt/)
 
   await rm(home, { recursive: true, force: true })
 })
@@ -11208,7 +11208,7 @@ await check('/cd: remembers a model per workspace and restores it when switching
     assert.equal(config.model, 'model-b', '进入 B 要恢复 B 上次用的模型')
     assert.equal(config.apiKey, 'sk-b')
     assert.equal(config.maxContextTokens, 333000)
-    assert.match(lines.join('\n'), /model: model-b \(openai · model-b\)/)
+    assert.match(lines.join('\n'), /模型：model-b（openai · model-b）/)
 
     lines.length = 0
     await handleReplCommand('/cd ../a', base)
@@ -11216,7 +11216,7 @@ await check('/cd: remembers a model per workspace and restores it when switching
     assert.equal(config.model, 'model-a', '切回 A 要恢复 A 上次用的模型')
     assert.equal(config.apiKey, 'sk-a')
     assert.equal(config.maxContextTokens, 111000)
-    assert.match(lines.join('\n'), /model: model-a \(openai · model-a\)/)
+    assert.match(lines.join('\n'), /模型：model-a（openai · model-a）/)
 
     // 下一次启动（甚至换了全局默认）也要按工作区记录恢复，而不是用最近一次全局模型。
     const { configForWorkspace } = await import('../src/workspace-model.ts')
@@ -11256,42 +11256,42 @@ await check('/mcp: bare command opens a picker and inspects the chosen server', 
   await handleReplCommand('/mcp', {
     ...base,
     choose: async (title, items) => {
-      assert.equal(title, 'mcp server')
+      assert.equal(title, 'MCP 服务器')
       assert.deepEqual(items.map(item => item.value), ['fs', 'git', 'broken', 'all'])
       return 'fs'
     },
   })
   let text = lines.join('\n')
-  assert.match(text, /- fs: 2 tools/)
+  assert.match(text, /- fs: 2 个工具/)
   assert.match(text, /mcp__fs__read_file {2}Read a file from disk/)
   assert.ok(!text.includes('mcp__git__'), '只打印选中的那个服务器')
   assert.ok(!text.includes('x'.repeat(80)), '长描述按宽度截断，不刷屏')
 
   lines.length = 0
   await handleReplCommand('/mcp 2', base)
-  assert.match(lines.join('\n'), /- git: 0 tools/)
+  assert.match(lines.join('\n'), /- git: 0 个工具/)
 
   lines.length = 0
   await handleReplCommand('/mcp broken', base)
-  assert.match(lines.join('\n'), /- broken: FAILED \(spawn ENOENT\)/)
+  assert.match(lines.join('\n'), /- broken: 失败（spawn ENOENT）/)
 
   lines.length = 0
   await handleReplCommand('/mcp all', base)
   text = lines.join('\n')
   assert.match(text, /mcp__fs__read_file/)
-  assert.match(text, /- broken: FAILED/)
+  assert.match(text, /- broken: 失败/)
 
   lines.length = 0
   await handleReplCommand('/mcp nope', base)
-  assert.match(lines.join('\n'), /Unknown MCP server "nope"/)
+  assert.match(lines.join('\n'), /未知 MCP 服务器「nope」/)
 
   lines.length = 0
   await handleReplCommand('/mcp', { ...base, choose: async () => null })
-  assert.match(lines.join('\n'), /- fs: 2 tools/, '取消时退回一屏清单，信息不减')
+  assert.match(lines.join('\n'), /- fs: 2 个工具/, '取消时退回一屏清单，信息不减')
 
   lines.length = 0
   await handleReplCommand('/mcp', { ...base, runtime: { mcp: { clients: [], errors: [] } } })
-  assert.match(lines.join('\n'), /\(no MCP servers\)/)
+  assert.match(lines.join('\n'), /\(无 MCP 服务器\)/)
 
   const state = createTuiState()
   state.commands = commandList()
@@ -11318,8 +11318,8 @@ await check('repl: /profile regenerates ~/.geini/USER.md and refreshes the promp
   try {
     await handleReplCommand('/profile', base)
     const text = lines.join('\n')
-    assert.match(text, /profile written to /)
-    assert.match(text, /tools: \d+ detected/)
+    assert.match(text, /已生成用户画像：/)
+    assert.match(text, /工具：检测到 \d+ 个/)
     assert.equal(refreshed, 1, '新档案要立刻进系统提示')
     const content = await readFile(file, 'utf8')
     assert.match(content, /geini:profile:begin/)
@@ -11501,7 +11501,7 @@ await check('clipboard-image: 跨平台读取剪贴板位图并写入工作区�
     })
     assert.equal(win.ok, true)
     assert.equal(commands[0], 'powershell')
-    assert.equal(win.media.name, 'pasted-image-20261226100000000.png')
+    assert.match(win.media.name, /^pasted-image-20261226100000000-[0-9a-f]{8}\.png$/, '临时截图文件名带随机后缀，不能只按时间戳可预测')
     assert.equal(win.media.kind, 'image')
     assert.equal(win.media.mediaType, 'image/png')
     assert.equal(win.media.path, savedPath)
@@ -11590,19 +11590,19 @@ await check('tui: picker renders as a selectable list in the popup area', () => 
   assert.ok(rows.some(row => row.includes('1. default *')), '当前值带标记')
   const selected = frame.lines.find(line => stripAnsi(line).includes('3. bypassPermissions'))
   assert.ok(selected.includes(COLORS.accent), '选中项高亮')
-  assert.match(rows[rows.length - 1], /Enter confirm/, '状态栏给出操作提示')
+  assert.match(rows[rows.length - 1], /Enter 确认/, '状态栏给出操作提示')
 })
 
 await check('tui: selection mode hands the mouse back to the terminal', () => {
   const state = createTuiState()
   assert.deepEqual(reduceTuiKey(state, '\x07'), { type: 'toggle-select' }, 'Ctrl+G 切换选择模式')
   const hint = renderStatusBar({ busy: false, bottom: true, selectMode: true, activeTools: [] }, {})
-  assert.match(hint, /SELECT/)
+  assert.match(hint, /选择模式/)
   assert.match(hint, /Ctrl\+G/)
   const idle = renderStatusBar({ busy: false, bottom: true, status: '', activeTools: [] }, {})
-  assert.match(idle, /Ctrl\+G select/, '空闲时也要能发现这个快捷键')
+  assert.equal(idle, '', '空闲时不再显示选择/发送操作提示')
   const pickerHint = renderStatusBar({ busy: true, bottom: true, picker: { items: [{}], index: 0 }, activeTools: [] }, {})
-  assert.match(pickerHint, /Enter confirm/, '选择器提示优先于 busy 状态')
+  assert.match(pickerHint, /Enter 确认/, '选择器提示优先于 busy 状态')
 })
 
 await check('clipboard: platform commands are ordered', () => {
@@ -11629,25 +11629,25 @@ await check('/mode: bare command opens a picker and applies the answer', async (
   await handleReplCommand('/mode', {
     ...base,
     choose: async (title, items, current) => {
-      assert.equal(title, 'permission mode')
+      assert.equal(title, '权限模式')
       assert.deepEqual(items.map(item => item.value), ['default', 'acceptEdits', 'bypassPermissions', 'plan'])
       assert.equal(current, 'default', '选择器要知道当前值')
       return 'plan'
     },
   })
   assert.equal(agent.mode, 'plan')
-  assert.match(lines.join('\n'), /Mode set to plan/)
+  assert.match(lines.join('\n'), /模式已设置为 plan/)
 
   await handleReplCommand('/mode 1', { ...base, choose: null })
   assert.equal(agent.mode, 'default', '编号也能选')
 
   await handleReplCommand('/mode', { ...base, choose: async () => null })
   assert.equal(agent.mode, 'default', '取消时保持原状')
-  assert.match(lines.join('\n'), /Mode unchanged/)
+  assert.match(lines.join('\n'), /模式未变/)
 
   await handleReplCommand('/mode nonsense', base)
   assert.equal(agent.mode, 'default')
-  assert.match(lines.join('\n'), /Mode must be one of/)
+  assert.match(lines.join('\n'), /模式必须是以下之一/)
 })
 
 await check('/skills: bare command opens a picker and loads only the selected skill', async () => {
@@ -11675,7 +11675,7 @@ await check('/skills: bare command opens a picker and loads only the selected sk
       runtime,
       output: text => lines.push(text),
       choose: async (title, items) => {
-        assert.equal(title, 'skill')
+        assert.equal(title, '技能')
         assert.deepEqual(items.map(item => item.value), ['alpha', 'beta'])
         assert.ok(items.every(item => !item.description), '候选只有名字')
         return 'beta'
@@ -11684,19 +11684,19 @@ await check('/skills: bare command opens a picker and loads only the selected sk
 
     await handleReplCommand('/skills', base)
     const text = lines.join('\n')
-    assert.match(text, /Skill beta loaded/)
+    assert.match(text, /技能 beta 已加载/)
     assert.match(text, /# Beta body/)
     assert.doesNotMatch(text, /这是不该在列表里刷屏的长描述/, '未选中的技能不应打印描述')
 
     lines.length = 0
     await handleReplCommand('/skills', { ...base, choose: async () => null })
-    assert.match(lines.join('\n'), /Use \/skills <name> to load a skill directly/)
+    assert.match(lines.join('\n'), /用 \/skills <名称> 直接加载技能/)
 
     lines.length = 0
     await handleReplCommand('/skills 1', { ...base, choose: null })
     assert.match(lines.join('\n'), /# Alpha body/, '编号与直接带名字一样可用')
     await handleReplCommand('/skills nope', { ...base, choose: null })
-    assert.match(lines.join('\n'), /Unknown skill "nope"/)
+    assert.match(lines.join('\n'), /未知技能「nope」/)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -11729,7 +11729,7 @@ await check('/resume: sessions are listed with time, preview and message count',
   assert.ok(displayWidth(clipped) <= 40, '标题按显示宽度截断，双宽字符不会撑爆列表')
   assert.ok(clipped.endsWith('…'))
   assert.equal(clipTitle('  多行\n标题  '), '多行 标题', '空白压成一行')
-  assert.equal(clipTitle(''), '(no messages)')
+  assert.equal(clipTitle(''), '(无消息)')
   assert.equal(clipTitle('短标题'), '短标题')
 })
 
@@ -11768,11 +11768,11 @@ await check('/resume: bare command opens a picker and switches the session', asy
   await handleReplCommand('/resume', {
     ...base,
     choose: async (title, items, current) => {
-      assert.equal(title, 'resume session')
+      assert.equal(title, '恢复会话')
       assert.deepEqual(items.map(item => item.value), [newer.id, older.id], '列表顺序与时间一致')
       assert.equal(current, 'live', '选择器要知道当前会话')
       assert.match(items[0].label, /^2026-01-0[12] \d{2}:\d{2} {2}新话题$/)
-      assert.match(items[0].description, /1 messages/)
+      assert.match(items[0].description, /1 条消息/)
       return older.id
     },
     onResume: (session, messages) => {
@@ -11783,7 +11783,7 @@ await check('/resume: bare command opens a picker and switches the session', asy
   assert.match(agent.session.file, /20260101-000000-olderold\.jsonl$/)
   assert.deepEqual(agent.messages.map(message => message.content), ['旧话题', '旧回答'])
   assert.deepEqual(swapped, { id: older.id, messages: 2 }, '宿主拿到通知才能重画窗口')
-  assert.match(lines.join('\n'), /Resumed session 20260101-000000-olderold \(2 messages\)/)
+  assert.match(lines.join('\n'), /已恢复会话 20260101-000000-olderold（2 条消息）/)
 
   await handleReplCommand('/resume 1', { ...base, onResume: () => {} })
   assert.equal(agent.session.id, newer.id)
@@ -11792,11 +11792,11 @@ await check('/resume: bare command opens a picker and switches the session', asy
 
   lines.length = 0
   await handleReplCommand('/resume', { ...base, choose: async () => null })
-  assert.match(lines.join('\n'), /Resume cancelled/)
+  assert.match(lines.join('\n'), /已取消恢复/)
   await handleReplCommand('/resume 9', base)
-  assert.match(lines.join('\n'), /No session #9/)
+  assert.match(lines.join('\n'), /没有编号 #9 的会话/)
   await handleReplCommand('/resume no-such-session', base)
-  assert.match(lines.join('\n'), /Cannot resume no-such-session/)
+  assert.match(lines.join('\n'), /无法恢复 no-such-session/)
   assert.equal(agent.session.id, older.id, '失败不影响当前会话')
 
   lines.length = 0
@@ -11806,7 +11806,7 @@ await check('/resume: bare command opens a picker and switches the session', asy
   const empty = await mkdtemp(path.join(tmpdir(), 'geini-resume-empty-'))
   lines.length = 0
   await handleReplCommand('/resume', { ...base, agent: { ...agent, cwd: empty } })
-  assert.match(lines.join('\n'), /\(no saved sessions\)/)
+  assert.match(lines.join('\n'), /\(无已保存会话\)/)
 })
 
 await check('/resume: transcript text keeps roles, tools and the omission marker', () => {
@@ -11914,7 +11914,7 @@ async function withFakeTui(fn, options: any = {}) {
 
 await check('tui: 真实输入循环把多行粘贴存成临时文档，Enter 后完整发送', async () => {
   await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     assert.ok(textFrom(0).includes('\x1b[?2004h'), '启动时开启括号粘贴')
 
     const beforeDirs = new Set(await readdir(tmpdir()))
@@ -11959,7 +11959,7 @@ await check('tui: Ctrl+V 与 /paste 把剪贴板图片挂成待发送附件并�
   }
   try {
     await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
       stdin.emit('data', Buffer.from('\x16'))
       await waitFor(() => textFrom(0).includes('图片 1（待发送）· shot.png'), 'Ctrl+V 后的待发送图片')
       const beforeSend = writes.length
@@ -11975,7 +11975,7 @@ await check('tui: Ctrl+V 与 /paste 把剪贴板图片挂成待发送附件并�
     // 在干净输入框上独立验证 /paste：上一步的失败回填刻意保留草稿与附件，不复用脏编辑器。
     reads = 0
     await withFakeTui(async ({ stdin, textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar before /paste')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar before /paste')
       const beforeCommand = 0
       stdin.emit('data', Buffer.from('/paste\r'))
       await waitFor(() => textFrom(beforeCommand).includes('图片 1（待发送）· shot.png'), '/paste 命令附加图片')
@@ -11990,7 +11990,7 @@ await check('tui: /exit and /quit stop reading stdin so the process can exit', a
   for (const command of ['/exit', '/quit']) {
     await withFakeTui(async ({ stdin, stdinCalls, textFrom, waitFor, run }) => {
       stdin.emit('data', Buffer.from(`${command}\r`))
-      await waitFor(() => textFrom(0).includes('Session saved'), `${command} 的退出提示`)
+      await waitFor(() => textFrom(0).includes('会话已保存'), `${command} 的退出提示`)
 
       const code = await Promise.race([
         run,
@@ -12015,8 +12015,8 @@ await check('tui: header and welcome show the git branch, and /branch creates an
   const initial = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: dir }).toString().trim()
   try {
     await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
-      await waitFor(() => textFrom(0).includes(dir) && textFrom(0).includes(initial), 'workspace and branch in the header')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
+      await waitFor(() => stripAnsi(textFrom(0)).includes(path.basename(dir)) && stripAnsi(textFrom(0)).includes(`⎇ ${initial}`), 'workspace basename and branch in the header')
       const from = writes.length
       stdin.emit('data', Buffer.from('/branch feat/tui\r'))
       await waitFor(() => textFrom(from).includes('已创建并切换到分支：feat/tui'), '/branch output')
@@ -12037,19 +12037,19 @@ await check('tui: header and welcome show the git branch, and /branch creates an
 
 await check('tui: clicking a picker row applies the choice end to end', async () => {
   await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     stdin.emit('data', Buffer.from('/mode\r'))
-    await waitFor(() => textFrom(0).includes('Enter confirm'), 'the mode picker')
+    await waitFor(() => textFrom(0).includes('Enter 确认'), 'the mode picker')
     const from = writes.length
     // 80x24 的终端里 picker 第一行在终端第 17 行；第 18 行是 acceptEdits。
     stdin.emit('data', Buffer.from('\x1b[<0;5;18M'))
-    await waitFor(() => textFrom(from).includes('Mode set to acceptEdits'), 'clicking the second row')
+    await waitFor(() => textFrom(from).includes('模式已设置为 acceptEdits'), 'clicking the second row')
   }, { fullscreen: true })
 })
 
 await check('tui: clicking a tab in the tab bar switches to it', async () => {
   await withFakeTui(async ({ dir, stdin, writes, textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     stdin.emit('data', Buffer.from('alpha'))
     await waitFor(() => textFrom(0).includes('alpha'), 'the first tab draft')
     stdin.emit('data', Buffer.from('\x14'))
@@ -12069,13 +12069,13 @@ await check('tui: clicking a tab in the tab bar switches to it', async () => {
 await check('tui: /mode picker applies the choice end to end', async () => {
   await withFakeTui(async ({ stdin, textFrom, waitFor }) => {
     stdin.emit('data', Buffer.from('/mode\r'))
-    await waitFor(() => textFrom(0).includes('Enter confirm'), 'the mode picker')
-    assert.match(textFrom(0), /permission mode/, '状态栏要说明这是在选什么')
+    await waitFor(() => textFrom(0).includes('Enter 确认'), 'the mode picker')
+    assert.match(textFrom(0), /权限模式/, '状态栏要说明这是在选什么')
     assert.match(textFrom(0), /4\. plan/, '四个模式都在列表里')
 
     stdin.emit('data', Buffer.from('\x1b[B\r'))
-    await waitFor(() => textFrom(0).includes('Mode set to acceptEdits'), 'the mode switch')
-    assert.match(textFrom(0), /Mode set to acceptEdits/)
+    await waitFor(() => textFrom(0).includes('模式已设置为 acceptEdits'), 'the mode switch')
+    assert.match(textFrom(0), /模式已设置为 acceptEdits/)
   })
 })
 
@@ -12179,14 +12179,14 @@ await check('tui: /skills opens a selectable skill list and loads the chosen ski
     await withFakeTui(
       async ({ stdin, textFrom, waitFor }) => {
         stdin.emit('data', Buffer.from('/skills\r'))
-        await waitFor(() => textFrom(0).includes('Enter confirm'), 'the skill picker')
-        assert.match(textFrom(0), /skill · /, '状态栏说明正在选技能')
+        await waitFor(() => textFrom(0).includes('Enter 确认'), 'the skill picker')
+        assert.match(textFrom(0), /技能 · /, '状态栏说明正在选技能')
         assert.match(textFrom(0), /1\. alpha/, '弹窗列出技能')
         assert.match(textFrom(0), /2\. beta/)
         assert.doesNotMatch(textFrom(0), /不该刷屏的/, '弹窗不塞技能描述')
 
         stdin.emit('data', Buffer.from('\x1b[B\r'))
-        await waitFor(() => textFrom(0).includes('Skill beta loaded'), 'the skill load')
+        await waitFor(() => textFrom(0).includes('技能 beta 已加载'), 'the skill load')
         assert.match(textFrom(0), /# Beta body/, '只展开选中的技能正文')
       },
       {
@@ -12209,12 +12209,12 @@ await check('tui: /resume picker switches sessions and redraws the transcript', 
     await utimes(newer.file, new Date('2026-01-02T00:00:00Z'), new Date('2026-01-02T00:00:00Z'))
 
     stdin.emit('data', Buffer.from('/resume\r'))
-    await waitFor(() => textFrom(0).includes('Enter confirm'), 'the resume picker')
-    assert.match(textFrom(0), /resume session/, '状态栏要说明这是在选会话')
+    await waitFor(() => textFrom(0).includes('Enter 确认'), 'the resume picker')
+    assert.match(textFrom(0), /恢复会话/, '状态栏要说明这是在选会话')
     assert.match(textFrom(0), /更新的会话/, '列表里能看到会话预览')
 
     stdin.emit('data', Buffer.from('\x1b[B\r'))
-    await waitFor(() => textFrom(0).includes('Resumed session 20260101-000000-tuiolder'), 'the session switch')
+    await waitFor(() => textFrom(0).includes('已恢复会话 20260101-000000-tuiolder'), 'the session switch')
     await waitFor(() => textFrom(0).includes('被恢复的旧话题'), 'the rebuilt transcript')
     assert.match(textFrom(0), /旧会话的结论/, '恢复后的历史整块重建')
   })
@@ -12229,12 +12229,13 @@ await check('tui: Ctrl+G hands the mouse back to the terminal', async () => {
         const start = writes.length
         stdin.emit('data', Buffer.from('\x07'))
         await waitFor(() => textFrom(start).includes('\x1b[?1006l'), 'mouse reporting off')
-        assert.match(textFrom(start), /SELECT: drag to select and copy/)
+        assert.match(textFrom(start), /选择模式：拖动选择并复制/)
 
         const resumed = writes.length
         stdin.emit('data', Buffer.from('\x07'))
         await waitFor(() => textFrom(resumed).includes('\x1b[?1006h'), 'mouse reporting back')
-        assert.match(textFrom(resumed), /Enter send · .*Ctrl\+G select/)
+        assert.doesNotMatch(stripAnsi(textFrom(resumed)), /选择模式：/)
+        assert.match(stripAnsi(textFrom(resumed)), /上下文占比：/)
       },
       { fullscreen: true },
     )
@@ -12254,7 +12255,7 @@ await check('tui: Termux fullscreen uses mouse mode by default and Alt+← enter
   try {
     await withFakeTui(
       async ({ stdin, writes, textFrom, waitFor }) => {
-        await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+        await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
         const bytes = textFrom(0)
         assert.ok(bytes.includes('\x1b[?1049h'), 'fullscreen still uses the alt screen')
         assert.ok(bytes.includes('\x1b[?1000h'), 'mouse mode reports taps by default')
@@ -12264,12 +12265,12 @@ await check('tui: Termux fullscreen uses mouse mode by default and Alt+← enter
         const toggled = writes.length
         stdin.emit('data', Buffer.from('\x1b[1;3D'))
         await waitFor(() => textFrom(toggled).includes('\x1b[?1006l'), 'touch mode turns mouse reporting off')
-        assert.match(textFrom(toggled), /TOUCH: swipe scroll · tap for keyboard · Alt\+← mouse mode/)
+        assert.match(textFrom(toggled), /触屏：滑动滚动 · 点击切换键盘 · Alt\+← 鼠标模式/)
 
         const resumed = writes.length
         stdin.emit('data', Buffer.from('\x1b[1;3D'))
         await waitFor(() => textFrom(resumed).includes('\x1b[?1006h'), 'Alt+← returns to mouse mode')
-        assert.match(textFrom(resumed), /Enter send · .*Alt\+← select/)
+        assert.doesNotMatch(stripAnsi(textFrom(resumed)), /触屏：滑动滚动/)
       },
       { fullscreen: true },
     )
@@ -12300,7 +12301,7 @@ await check('tui: touch mode maps arrow swipes to scrolling instead of input his
   reduceTuiKey(state, '\x1b[B')
   assert.equal(state.scroll, Math.floor(first.scroll / 2), 'swipe down scrolls down one row')
   assert.equal(state.input, '', 'swipe does not walk input history')
-  assert.match(stripAnsi(renderStatusBar(state, { model: 'm' })), /TOUCH: swipe scroll/)
+  assert.match(stripAnsi(renderStatusBar(state, { model: 'm' })), /触屏：滑动滚动/)
 })
 
 await check('tui: Termux touch mode keeps swipes, typing and permission prompts in touch mode', async () => {
@@ -12335,14 +12336,14 @@ await check('tui: Termux touch mode keeps swipes, typing and permission prompts 
   try {
     await withFakeTui(
       async ({ stdin, writes, textFrom, waitFor, dir }) => {
-        await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+        await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
         stdin.emit('data', Buffer.from('unique-prompt\r'))
         await waitFor(() => textFrom(0).includes('line-79'), 'the long answer')
-        await waitFor(() => stripAnsi(textFrom(0)).slice(-2500).includes('Enter send'), 'the idle status bar')
+        await waitFor(() => stripAnsi(textFrom(0)).slice(-2500).includes('上下文占比'), 'the idle status bar')
 
         stdin.emit('data', Buffer.from('\x1b[1;3D'))
         await waitFor(() => textFrom(0).includes('\x1b[?1006l'), 'touch mode turns mouse reporting off')
-        assert.match(stripAnsi(textFrom(0)), /TOUCH: swipe scroll/)
+        assert.match(stripAnsi(textFrom(0)), /触屏：滑动滚动/)
 
         const swiped = writes.length
         stdin.emit('data', Buffer.from('\x1b[A'.repeat(90)))
@@ -12362,22 +12363,23 @@ await check('tui: Termux touch mode keeps swipes, typing and permission prompts 
 
         const submitted = writes.length
         stdin.emit('data', Buffer.from('\r'))
-        await waitFor(() => stripAnsi(textFrom(submitted)).includes('Allow Write'), 'the permission prompt')
+        await waitFor(() => stripAnsi(textFrom(submitted)).includes('允许 Write'), 'the permission prompt')
         assert.ok(!textFrom(submitted).includes('\x1b[?1006h'), 'the permission prompt must keep mouse reporting off')
         const approved = writes.length
         stdin.emit('data', Buffer.from('y\r'))
-        await waitFor(() => stripAnsi(textFrom(approved)).includes('Allow Bash'), 'the verification Bash permission prompt')
+        await waitFor(() => stripAnsi(textFrom(approved)).includes('允许 Bash'), 'the verification Bash permission prompt')
         const approvedBash = writes.length
         stdin.emit('data', Buffer.from('y\r'))
         await waitFor(() => textFrom(approvedBash).includes('文件已写入完成'), 'the turn to finish after approval and verification')
-        await waitFor(() => stripAnsi(textFrom(approvedBash)).includes('TOUCH:'), 'touch idle status bar after turn settles')
+        await waitFor(() => stripAnsi(textFrom(approvedBash)).includes('触屏：'), 'touch idle status bar after turn settles')
         assert.equal(await readFile(path.join(dir, 'touch-made.txt'), 'utf8'), 'ok', 'the approved write lands')
         assert.ok(!textFrom(approved).includes('\x1b[?1006h'), 'answering in touch mode must not flip to mouse mode')
 
         const exited = writes.length
         stdin.emit('data', Buffer.from('\x1b[1;3D'))
         await waitFor(() => textFrom(exited).includes('\x1b[?1006h'), 'Alt+← returns to mouse mode')
-        assert.match(stripAnsi(textFrom(exited)), /Enter send · .*Alt\+← select/)
+        assert.doesNotMatch(stripAnsi(textFrom(exited)), /触屏：滑动滚动/)
+        assert.match(stripAnsi(textFrom(exited)), /上下文占比：/)
       },
       { fullscreen: true },
     )
@@ -12401,7 +12403,7 @@ await check('tui: mouse reporting is offered on every host, selection happens in
   try {
     await withFakeTui(
       async ({ textFrom, waitFor }) => {
-        await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+        await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
         assert.ok(textFrom(0).includes('\x1b[?1000h'), 'mouse reporting is offered here too')
         assert.match(textFrom(0), /Ctrl\+↑↓\/PgUp\/PgDn scroll/, 'keyboard scrolling is advertised where the mouse cannot reach us')
       },
@@ -12415,12 +12417,13 @@ await check('tui: mouse reporting is offered on every host, selection happens in
   }
 })
 
-await check('tui: document mode leaves the mouse and the scrollbar to the terminal', async () => {
+await check('tui: 文档模式 leaves the mouse and the scrollbar to the terminal', async () => {
   await withFakeTui(async ({ textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     assert.ok(!textFrom(0).includes('\x1b[?1049h'), 'the alt screen is not entered')
     assert.ok(!textFrom(0).includes('\x1b[?1000h'), 'mouse reporting is not enabled')
-    assert.match(textFrom(0), /wheel\/scrollbar scroll/, 'the status bar points at the terminal scrollbar')
+    assert.match(stripAnsi(textFrom(0)), /geini  mock · 默认 · default · /, '文档模式空闲时在底部显示页眉信息')
+    assert.doesNotMatch(stripAnsi(textFrom(0)), /滚轮\/滚动条滚动|Enter 发送 · /, '空闲时不再显示操作快捷键')
   })
 })
 
@@ -12557,7 +12560,7 @@ await check('tui: the scrollbar sits in the last column, right against the termi
 await check('tui: rows are cleared before they are written, so the scrollbar column survives', async () => {
   await withFakeTui(
     async ({ textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
       const bytes = textFrom(0)
       assert.match(bytes, /\x1b\[\d+;1H\x1b\[2K/, 'each row is positioned and cleared, then written')
       assert.ok(!bytes.includes('\x1b[K'), 'no ESC[K may follow row content')
@@ -12571,7 +12574,7 @@ await check('tui: tab helpers add, close, cycle and cap parallel work', () => {
   const b = { title: tabTitle('/work/geini', 2), busy: false }
   assert.equal(tabTitle('/work/geini', 3), 'geini 3', '工作区名 + 会话序号')
   assert.equal(tabTitle('C:\\work\\geini\\', 1), 'geini 1', 'Windows 分隔符与尾部分隔符')
-  assert.equal(tabTitle('', 0), 'workspace 1', '空路径有兜底名')
+  assert.equal(tabTitle('', 0), '工作区 1', '空路径有兜底名')
   assert.equal(MAX_PARALLEL_TASKS, 4, '并行上限与 web 的 MAX_RUNNING_TASKS 一致')
   assert.equal(tuiTabBarRows([a]), 0, '单个标签不占标签栏行')
   assert.equal(tuiTabBarRows([a, b]), 1)
@@ -12633,7 +12636,7 @@ await check('tui: Ctrl+T opens a tab and Ctrl+N/P/W switch and close it', async 
   await withFakeTui(
     async ({ dir, stdin, writes, textFrom, waitFor }) => {
       const name = path.basename(dir)
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
       assert.ok(!textFrom(0).includes(`${name} 1`), '单标签不画标签栏')
 
       stdin.emit('data', Buffer.from('alpha'))
@@ -12669,7 +12672,7 @@ await check('tui: /cd only changes the current tab and new tabs inherit it', asy
       const name = path.basename(dir)
       const nested = path.join(dir, 'nested-dir')
       await mkdir(nested, { recursive: true })
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
 
       // 先建标签 2：它继承此刻标签 1 的 cwd（原目录）。
       stdin.emit('data', Buffer.from('\x14'))
@@ -12682,12 +12685,12 @@ await check('tui: /cd only changes the current tab and new tabs inherit it', asy
       const moved = writes.length
       stdin.emit('data', Buffer.from('/cd nested-dir\r'))
       await waitFor(
-        () => textFrom(moved).includes(`cwd: ${nested}`) && textFrom(moved).includes('new session:'),
+        () => textFrom(moved).includes(`工作目录：${nested}`) && textFrom(moved).includes('新会话：'),
         '标签 1 的 /cd 生效并新建目标工作区会话',
       )
       assert.match(
         textFrom(moved),
-        new RegExp(`new session: .*${path.basename(path.dirname(sessionsDir(nested)))}.*sessions`),
+        new RegExp(`新会话：.*${path.basename(path.dirname(sessionsDir(nested)))}.*sessions`),
       )
       assert.ok(existsSync(sessionsDir(nested)), '新会话记录目录应落在 nested-dir 的工作区存储里')
 
@@ -12697,7 +12700,7 @@ await check('tui: /cd only changes the current tab and new tabs inherit it', asy
       await waitFor(() => textFrom(peek).includes(`${name} 2`), '切到标签 2')
       const probe = writes.length
       stdin.emit('data', Buffer.from('/cd\r'))
-      await waitFor(() => textFrom(probe).includes(`cwd: ${dir}`), '标签 2 的 cwd 没有被标签 1 的 /cd 改掉')
+      await waitFor(() => textFrom(probe).includes(`工作目录：${dir}`), '标签 2 的 cwd 没有被标签 1 的 /cd 改掉')
 
       // 新标签继承“创建它的那个标签”的 cwd：从标签 1 新开的标签落在 nested-dir。
       const toFirst = writes.length
@@ -12707,7 +12710,7 @@ await check('tui: /cd only changes the current tab and new tabs inherit it', asy
       await waitFor(() => textFrom(0).includes('nested-dir 2'), '从标签 1 新建标签 3')
       const inherit = writes.length
       stdin.emit('data', Buffer.from('/cd\r'))
-      await waitFor(() => textFrom(inherit).includes(`cwd: ${nested}`), '标签 3 继承标签 1 的 cwd')
+      await waitFor(() => textFrom(inherit).includes(`工作目录：${nested}`), '标签 3 继承标签 1 的 cwd')
     },
     { fullscreen: true },
   )
@@ -12738,12 +12741,12 @@ await check('tui: /cd restores the target workspace model and the new tab inheri
           thinking: 'high',
         }, { file: registryFile })
         await setWorkspaceModel(nested, 'model-b')
-        await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+        await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
 
         const moved = writes.length
         stdin.emit('data', Buffer.from('/cd nested-model\r'))
         await waitFor(
-          () => textFrom(moved).includes('model: model-b') && textFrom(moved).includes('new session:'),
+          () => textFrom(moved).includes('模型：model-b') && textFrom(moved).includes('新会话：'),
           '工作区模型与会话一起切换',
         )
 
@@ -12760,7 +12763,7 @@ await check('tui: /cd restores the target workspace model and the new tab inheri
         const returned = writes.length
         stdin.emit('data', Buffer.from('/cd ..\r'))
         await waitFor(
-          () => textFrom(returned).includes(`cwd: ${dir}`) && textFrom(returned).includes('model: model-a'),
+          () => textFrom(returned).includes(`工作目录：${dir}`) && textFrom(returned).includes('模型：model-a'),
           '切回原工作区时恢复它上次用的模型',
         )
       },
@@ -12799,7 +12802,7 @@ await check('tui: /new opens a fresh session in a new tab without resetting the 
     await withFakeTui(
       async ({ dir, stdin, writes, textFrom, waitFor }) => {
         const name = path.basename(dir)
-        await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+        await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
         stdin.emit('data', Buffer.from('第一句话\r'))
         await waitFor(() => textFrom(0).includes('第一个会话的回答'), '标签 1 产生了正文')
 
@@ -12823,10 +12826,10 @@ await check('tui: /new opens a fresh session in a new tab without resetting the 
   }
 })
 
-await check('tui: /new in document mode falls back to /clear and says tabs need fullscreen', async () => {
+await check('tui: /new in 文档模式 falls back to /clear and says tabs need fullscreen', async () => {
   await withFakeTui(async ({ dir, stdin, writes, textFrom, waitFor }) => {
     const name = path.basename(dir)
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     const mark = writes.length
     stdin.emit('data', Buffer.from('/new\r'))
     await waitFor(
@@ -12839,7 +12842,7 @@ await check('tui: /new in document mode falls back to /clear and says tabs need 
 
 await check('tui: /new unassigned 打开未指定项目的助理标签', async () => {
   await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     const mark = writes.length
     stdin.emit('data', Buffer.from('/new unassigned\r'))
     await waitFor(
@@ -12853,9 +12856,9 @@ await check('tui: /new unassigned 打开未指定项目的助理标签', async (
   }, { fullscreen: true })
 })
 
-await check('tui: /new unassigned in document mode restores the conversation', async () => {
+await check('tui: /new unassigned in 文档模式 restores the conversation', async () => {
   await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     const mark = writes.length
     stdin.emit('data', Buffer.from('/new unassigned\r'))
     await waitFor(
@@ -12899,13 +12902,13 @@ await check('repl: /new unassigned 建立全局助理会话，/cd 后回到项�
     assert.equal(agent.ctx.assistant.globalMode, true)
     assert.ok(agent.session.id)
     assert.ok(!agent.ctx.assistant.registry.projects.some(project => path.resolve(project.path) === path.resolve(dir)))
-    assert.match(await run('/cd'), /cwd: 未指定项目/)
+    assert.match(await run('/cd'), /工作目录：未指定项目/)
 
     assert.match(await run('/assistant off'), /固定使用助理模式/)
     assert.equal(agent.role, 'router')
 
     const moved = await run(`/cd ${dir}`)
-    assert.match(moved, /new session:/)
+    assert.match(moved, /新会话：/)
     assert.equal(path.resolve(agent.cwd), path.resolve(dir))
     assert.equal(agent.role, 'router')
     assert.equal(agent.ctx.assistant.globalMode, false, '离开未指定项目后不再使用全局模式')
@@ -12923,7 +12926,7 @@ await check('tui: /resume switches the tab to the session workspace', async () =
     const session = new Session(other)
     await session.appendMessage({ role: 'user', content: '来自另一个工作区的会话' })
     await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
       const mark = writes.length
       stdin.emit('data', Buffer.from(`/resume ${session.id}\r`))
       await waitFor(() => textFrom(mark).includes('来自另一个工作区的会话'), '恢复会话正文')
@@ -12992,23 +12995,23 @@ await check('tui: closing another tab never aborts the running tab', async () =>
   }
 })
 
-await check('tui: document mode never moves the cursor far, so streaming cannot jerk the view', async () => {
+await check('tui: 文档模式 never moves the cursor far, so streaming cannot jerk the view', async () => {
   await withFakeTui(async ({ stdin, textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     for (let i = 0; i < 60; i++) {
       stdin.emit('data', Buffer.from(`streamed line ${i}\n`))
       await waitFor(() => textFrom(0).includes(`streamed line ${i}`), `line ${i}`)
     }
     const bytes = textFrom(0)
     const moves = [...bytes.matchAll(/\x1b\[(\d+)A/g)].map(m => Number(m[1]))
-    assert.ok(moves.length > 0, 'the document mode does move the cursor up before repainting')
+    assert.ok(moves.length > 0, 'the 文档模式 does move the cursor up before repainting')
     assert.ok(Math.max(...moves) <= 4, `the cursor never jumps more than a few lines (max ${Math.max(...moves)})`)
   })
 })
 
-await check('tui: document mode returns to column zero before repainting', async () => {
+await check('tui: 文档模式 returns to column zero before repainting', async () => {
   await withFakeTui(async ({ stdin, textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     stdin.emit('data', Buffer.from('hello\r'))
     await waitFor(() => textFrom(0).includes('Offline run complete'), 'the reply')
     const bytes = textFrom(0)
@@ -13034,26 +13037,26 @@ function replayFullscreenScreen(bytes, rows) {
   return { screen: Array.from({ length: rows }, (_, i) => screen.get(i + 1) ?? ''), maxRow }
 }
 
-await check('tui: document mode does not paint before the terminal is ready', async () => {
+await check('tui: 文档模式 does not paint before the terminal is ready', async () => {
   const dir = await mkdtemp(path.join(tmpdir(), 'geini-tui-doc-ready-'))
   execFileSync('git', ['init'], { cwd: dir })
   try {
     await withFakeTui(async ({ stdout, writes, textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
       const bytes = textFrom(0)
       const initAt = bytes.indexOf('\x1b[?2004h')
       assert.ok(initAt >= 0, 'raw-mode init marker exists')
       const before = stripAnsi(bytes.slice(0, initAt))
-      assert.ok(!before.includes('Tips for getting started'), '启动完成前不把欢迎横幅写到主屏')
+      assert.ok(!before.includes('开始使用提示'), '启动完成前不把欢迎横幅写到主屏')
       assert.ok(!before.includes('▌'), '启动完成前不把输入框写到主屏')
       const after = stripAnsi(bytes.slice(initAt))
-      assert.equal(after.match(/Tips for getting started/g)?.length, 1, '清屏后的首帧打印一次欢迎横幅')
-      assert.equal(after.match(/document mode/g)?.length, 1, '提示卡写明 document mode')
+      assert.equal(after.match(/开始使用提示/g)?.length, 1, '清屏后的首帧打印一次欢迎横幅')
+      assert.equal(after.match(/文档模式/g)?.length, 1, '提示卡写明 文档模式')
       assert.equal(after.match(/▌ ›/g)?.length, 1, '清屏后的首帧只有一份输入框')
 
       const sameSize = writes.length
       stdout.emit('resize')
-      assert.ok(!stripAnsi(textFrom(sameSize)).includes('Tips for getting started'), '尺寸没变的 resize 不重印横幅')
+      assert.ok(!stripAnsi(textFrom(sameSize)).includes('开始使用提示'), '尺寸没变的 resize 不重印横幅')
     }, { dir })
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
@@ -13065,16 +13068,16 @@ await check('tui: fullscreen opens with the welcome banner and a complete input 
   execFileSync('git', ['init'], { cwd: dir })
   try {
     await withFakeTui(async ({ textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
       const bytes = textFrom(0)
       const altAt = bytes.indexOf('\x1b[?1049h')
       assert.ok(altAt >= 0, 'fullscreen enters the alt screen')
-      assert.ok(!stripAnsi(bytes.slice(0, altAt)).includes('Tips for getting started'), '进入 alt screen 前不把整帧画到主屏')
+      assert.ok(!stripAnsi(bytes.slice(0, altAt)).includes('开始使用提示'), '进入 alt screen 前不把整帧画到主屏')
       const { screen, maxRow } = replayFullscreenScreen(bytes.slice(altAt), 33)
       assert.ok(maxRow <= 33, `整帧写入不越过终端高度（最高写到第 ${maxRow} 行）`)
       const text = screen.join('\n')
-      assert.ok(text.includes('Tips for getting started'), '首帧就有欢迎横幅')
-      assert.ok(text.includes('fullscreen mode'), '提示卡写明 fullscreen mode')
+      assert.ok(text.includes('开始使用提示'), '首帧就有欢迎横幅')
+      assert.ok(text.includes('全屏模式'), '提示卡写明 全屏模式')
       assert.ok(screen.some(line => line.includes('█')), '33 行终端显示完整的 GEINI WORK 字标')
       assert.ok(screen.some(line => line.trim() === '›'), '输入行在画面里')
       assert.equal(screen.filter(line => /^─+$/.test(line.trim())).length, 3, '头栏分隔线和输入框上下两条线都在')
@@ -13086,15 +13089,15 @@ await check('tui: fullscreen opens with the welcome banner and a complete input 
 
 await check('tui: fullscreen resize keeps the banner and input box, and keys or wheel never drop them', async () => {
   await withFakeTui(async ({ stdin, stdout, writes, textFrom, waitFor }) => {
-    await waitFor(() => textFrom(0).includes('Enter send'), 'the status bar')
+    await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     const beforeResize = writes.length
     stdout.columns = 84
     stdout.rows = 30
     stdout.emit('resize')
-    await waitFor(() => textFrom(beforeResize).includes('fullscreen mode'), 'the resized frame')
+    await waitFor(() => textFrom(beforeResize).includes('全屏模式'), 'the resized frame')
     const resized = replayFullscreenScreen(textFrom(beforeResize), 30)
     assert.ok(resized.maxRow <= 30, `resize 后整帧不超过 30 行（最高写到第 ${resized.maxRow} 行）`)
-    assert.ok(resized.screen.join('\n').includes('Tips for getting started'), 'resize 后显示欢迎横幅')
+    assert.ok(resized.screen.join('\n').includes('开始使用提示'), 'resize 后显示欢迎横幅')
     assert.ok(resized.screen.some(line => line.trim() === '›'), 'resize 后输入行还在')
     assert.equal(resized.screen.filter(line => /^─+$/.test(line.trim())).length, 3, 'resize 后输入框上下两条线都在')
 
@@ -13109,7 +13112,7 @@ await check('tui: fullscreen resize keeps the banner and input box, and keys or 
       await new Promise(resolve => setTimeout(resolve, 30))
       const current = allFromAlt()
       assert.ok(current.maxRow <= 30, `${label} 后不写超过终端高度的行`)
-      assert.ok(current.screen.join('\n').includes('Tips for getting started'), `${label} 后欢迎横幅不消失`)
+      assert.ok(current.screen.join('\n').includes('开始使用提示'), `${label} 后欢迎横幅不消失`)
       assert.ok(current.screen.some(line => line.trim() === '›'), `${label} 后输入行还在`)
       assert.equal(current.screen.filter(line => /^─+$/.test(line.trim())).length, 3, `${label} 后输入框两条线都在`)
     }
@@ -13126,15 +13129,15 @@ await check('tui: fullscreen welcome sails away as the first scrollable block of
   assert.equal(first.lines.length, 24, 'frame stays exactly terminal height')
   assert.ok(first.lines.every(line => displayWidth(stripAnsi(line)) === 80), 'every row keeps terminal width')
   const firstText = first.lines.map(stripAnsi).join('\n')
-  assert.ok(firstText.includes('Tips for getting started'), '24 行终端至少展示提示卡')
-  assert.ok(firstText.includes('fullscreen mode'))
+  assert.ok(firstText.includes('开始使用提示'), '24 行终端至少展示提示卡')
+  assert.ok(firstText.includes('全屏模式'))
   assert.ok(first.lines.map(stripAnsi).some(line => line.trim() === '›'), '输入框行还在')
   assert.equal(first.lines.map(stripAnsi).filter(line => /^─+$/.test(line.trim())).length, 3, '输入框上下两条横线都在')
 
   appendTuiTranscript(state, 'assistant: short reply\n')
   const shortText = renderTuiFrame(state, info).lines.map(stripAnsi).join('\n')
   assert.ok(shortText.includes('short reply'), '短内容仍可见')
-  assert.ok(shortText.includes('Tips for getting started'), '短内容时横幅还在顶部')
+  assert.ok(shortText.includes('开始使用提示'), '短内容时横幅还在顶部')
 
   appendTuiTranscript(state, Array.from({ length: 60 }, (_, i) => `line-${i}`).join('\n'))
   state.bottom = true
@@ -13143,18 +13146,18 @@ await check('tui: fullscreen welcome sails away as the first scrollable block of
   assert.ok(layout.geometry.maxScroll > 0, '转录超出一屏后可滚动')
   const bottomText = renderTuiFrame(state, info).lines.map(stripAnsi).join('\n')
   assert.ok(bottomText.includes('line-59'), '贴底看到最新内容')
-  assert.ok(!bottomText.includes('Tips for getting started'), '横幅已经随内容上滚')
+  assert.ok(!bottomText.includes('开始使用提示'), '横幅已经随内容上滚')
 
   state.bottom = false
   state.scroll = 0
   const topText = renderTuiFrame(state, info).lines.map(stripAnsi).join('\n')
-  assert.ok(topText.includes('Tips for getting started'), '滚到顶部能再看欢迎横幅')
+  assert.ok(topText.includes('开始使用提示'), '滚到顶部能再看欢迎横幅')
   reduceTuiKey(state, '\x1b[<65;10;10M')
   assert.equal(state.scroll, 3, '滚轮下滚 3 行')
   assert.equal(state.bottom, false)
 })
 
-await check('tui: document mode appends settled rows and repaints the tail in place', () => {
+await check('tui: 文档模式 appends settled rows and repaints the tail in place', () => {
   const state = createTuiState()
   state.width = 60
   state.height = 20
@@ -13171,7 +13174,7 @@ await check('tui: document mode appends settled rows and repaints the tail in pl
   assert.ok(empty.footer[0].includes('─'), 'the footer opens with a rule')
   assert.ok(empty.footer[1].includes('▌') && empty.footer[1].includes('›'), 'the composer sits under the rule')
   assert.ok(empty.footer[2].includes('─'), 'the composer is closed by a rule')
-  assert.ok(empty.footer[3].includes('Enter send'), 'the status line closes the footer')
+  assert.ok(empty.footer[3].includes('geini') && empty.footer[3].includes('m'), '文档模式空闲时页脚行显示页眉信息')
 
   appendTuiTranscript(state, 'user: hello\n')
   const first = step()
@@ -13194,7 +13197,7 @@ await check('tui: document mode appends settled rows and repaints the tail in pl
   assert.ok(after.cursorColumn > 0, 'the cursor lands inside the input row')
 })
 
-await check('tui: document mode gives each speaker its own gutter', () => {
+await check('tui: 文档模式 gives each speaker its own gutter', () => {
   const state = createTuiState()
   state.width = 60
   const info = { model: 'm', provider: 'p', mode: 'default', cwd: '/w' }
@@ -13209,7 +13212,7 @@ await check('tui: document mode gives each speaker its own gutter', () => {
   assert.ok(rows.every(row => displayWidth(row) <= 60), 'no row spills past the terminal')
 })
 
-await check('tui: fenced code blocks get syntax colours in document and fullscreen modes', () => {
+await check('tui: fenced code blocks get syntax colours in document and 全屏模式s', () => {
   const state = createTuiState()
   state.width = 60
   state.height = 20
@@ -13222,11 +13225,11 @@ await check('tui: fenced code blocks get syntax colours in document and fullscre
   const doc = renderTuiDocument(state, info)
   const docRows = [...doc.newStable, ...doc.body]
   const docText = docRows.map(stripAnsi).join('\n')
-  assert.match(docText, /const answer = 42/, 'document mode keeps the code text')
-  assert.match(docText, /function greet\(name\)/, 'document mode keeps the whole block')
-  assert.ok(docRows.some(row => row.includes(`${COLORS.code.keyword}const`)), 'document mode paints keywords')
-  assert.ok(docRows.some(row => row.includes(`${COLORS.code.number}42`)), 'document mode paints numbers')
-  assert.ok(docRows.some(row => row.includes(`${COLORS.code.comment}// note`)), 'document mode paints comments')
+  assert.match(docText, /const answer = 42/, '文档模式 keeps the code text')
+  assert.match(docText, /function greet\(name\)/, '文档模式 keeps the whole block')
+  assert.ok(docRows.some(row => row.includes(`${COLORS.code.keyword}const`)), '文档模式 paints keywords')
+  assert.ok(docRows.some(row => row.includes(`${COLORS.code.number}42`)), '文档模式 paints numbers')
+  assert.ok(docRows.some(row => row.includes(`${COLORS.code.comment}// note`)), '文档模式 paints comments')
   assert.ok(docRows.every(row => displayWidth(row) <= 60), 'highlighted rows still fit the terminal')
 
   const frame = renderTuiFrame(state, info)
@@ -13287,34 +13290,99 @@ await check('tui: the welcome card stays inside the terminal and shrinks when na
     100,
     '0.1.0',
   ).map(stripAnsi)
-  assert.ok(withBranch.some(row => row.includes('/w/project') && row.includes('main')), 'the card shows the workspace and branch')
+  assert.ok(withBranch.some(row => row.includes('project') && row.includes('⎇ main')), 'the card shows the workspace basename and branch with ⎇ ')
   const wide = renderTuiWelcome({ model: 'm', provider: 'p' }, 100, '0.1.0').map(stripAnsi)
   assert.ok(wide.some(row => row.includes('█')), 'the wordmark is drawn on a wide terminal')
-  assert.ok(wide.some(row => row.includes('Tips for getting started')), 'the card carries startup tips')
+  assert.ok(wide.some(row => row.includes('开始使用提示')), 'the card carries startup tips')
   assert.ok(wide.some(row => /^\s*╭─+╮\s*$/.test(row) || /^\s*╭─+╮$/.test(row)), 'the card has a top border')
   const narrow = renderTuiWelcome({ model: 'm' }, 20, '0.1.0').map(stripAnsi)
   assert.ok(!narrow.some(row => row.includes('█')), 'narrow terminals skip the block letters')
 })
 
 await check('tui: the header shows the workspace directory and git branch', () => {
-  const withBranch = stripAnsi(renderTuiHeader({ model: 'm', provider: 'p', mode: 'default', cwd: '/w/project', branch: 'main' }, 160))
-  assert.match(withBranch, /\/w\/project · main/)
-  const withoutBranch = stripAnsi(renderTuiHeader({ model: 'm', provider: 'p', mode: 'default', cwd: '/w/project' }, 160))
-  assert.match(withoutBranch, /\/w\/project\s*$/, 'non-git workspaces keep the directory only')
+  const headerInfo = { model: 'model-id', modelName: '保存的模型名', thinking: '中', mode: 'default', cwd: '/w/project', branch: 'main' }
+  const withBranch = stripAnsi(renderTuiHeader(headerInfo, 160))
+  assert.match(withBranch, /保存的模型名 · 中 · default · project · ⎇ main/)
+  assert.doesNotMatch(withBranch, /model-id/, '页眉显示保存的模型名称而不是模型 ID')
+  assert.doesNotMatch(withBranch, /anthropic|openai/, '页眉不再显示接口协议')
+  const rawHeader = renderTuiHeader(headerInfo, 160)
+  assert.ok(rawHeader.includes(`${COLORS.mode}⎇ ${COLORS.reset}`), '⎇ 符号用权限模式颜色')
+  assert.ok(rawHeader.includes(`${COLORS.provider}main`), '分支名用思考强度颜色')
+  assert.doesNotMatch(withBranch, /\/w\/project/, '页眉只显示目录名')
+  const withoutBranch = stripAnsi(renderTuiHeader({ ...headerInfo, branch: '' }, 160))
+  assert.match(withoutBranch, /project\s*$/, 'non-git workspaces keep the directory name only')
   // 窄终端裁切后不超过宽度，也不留下半截转义。
   for (const width of [80, 40, 16]) {
-    const line = renderTuiHeader({ model: 'model-name', provider: 'provider', mode: 'default', cwd: '/w/a-very-long-project-name', branch: 'feat/branch' }, width)
+    const line = renderTuiHeader({ model: 'model-name', modelName: 'model-name', thinking: '高', provider: 'provider', mode: 'default', cwd: '/w/a-very-long-project-name', branch: 'feat/branch' }, width)
     assert.equal(displayWidth(stripAnsi(line)), width, `header stays exactly ${width} columns`)
   }
 })
 
+await check('tui: 页眉显示保存模型名/思考强度/目录名/⎇ 分支，页脚显示同款用量指标', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-tui-header-'))
+  const previousRegistry = process.env.GEINI_MODEL_REGISTRY
+  try {
+    const registryFile = path.join(dir, 'models.json')
+    process.env.GEINI_MODEL_REGISTRY = registryFile
+    const { upsertModelEntry } = await import('../src/model-registry.ts')
+    await upsertModelEntry({
+      name: '保存的模型',
+      provider: 'openai',
+      baseUrl: 'https://demo.example/v1',
+      apiKey: 'sk-demo',
+      model: 'model-id',
+      thinking: 'high',
+    }, { file: registryFile })
+    const config = {
+      mock: true,
+      provider: 'openai',
+      baseUrl: 'https://demo.example/v1',
+      apiKey: 'sk-demo',
+      model: 'model-id',
+      thinkingMode: 'on',
+      reasoningEffort: 'high',
+      maxContextTokens: 1000,
+    }
+    await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
+      await waitFor(() => stripAnsi(textFrom(0)).includes('开始使用提示'), 'initial frame')
+      await waitFor(() => stripAnsi(textFrom(0)).includes('保存的模型 · 高'), 'saved model name and thinking strength in header')
+      const plain = stripAnsi(textFrom(0))
+      assert.match(plain, /geini  保存的模型 · 高 · default · /)
+      assert.doesNotMatch(plain, /model-id · /, '页眉不显示模型 ID')
+      assert.match(plain, /上下文占比：— · 输入词元：— · 输出词元：— · 缓存命中率：— · 总费用：—/, '初始页脚显示 Web 底栏同款指标')
+
+      const before = writes.length
+      stdin.emit('data', Buffer.from('hello\r'))
+      await waitFor(() => stripAnsi(textFrom(before)).includes('Offline run complete'), 'mock reply')
+      await waitFor(() => stripAnsi(textFrom(before)).includes('上下文占比：1.0%'), 'context share updated')
+      const after = stripAnsi(textFrom(before))
+      assert.match(after, /输入词元：30/)
+      assert.match(after, /输出词元：30/)
+      assert.match(after, /缓存命中率：0\.0%/)
+      assert.doesNotMatch(after, /Enter 发送 · |拖动选择 · |滚轮\/PgUp\/PgDn/, '空闲页脚不显示操作提示')
+    }, { fullscreen: true, dir, columns: 160, config })
+  } finally {
+    if (previousRegistry === undefined) delete process.env.GEINI_MODEL_REGISTRY
+    else process.env.GEINI_MODEL_REGISTRY = previousRegistry
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+
+  // 文档模式空闲时，输入框下方那行就是全屏页眉内容。
+  const state = createTuiState()
+  state.width = 80
+  state.height = 20
+  const info = { model: 'model-id', modelName: '保存的模型', thinking: '高', mode: 'plan', cwd: '/w/proj', branch: 'feat/x' }
+  const plan = renderTuiDocument(state, info)
+  assert.equal(stripAnsi(plan.footer[plan.footer.length - 1]), stripAnsi(renderTuiHeader(info, 80)), '文档模式底部显示全屏页眉内容')
+})
+
 await check('tui: the welcome card labels the mode it is running in', () => {
   const doc = renderTuiWelcome({ model: 'm' }, 80, '0.1.0', 'document').map(stripAnsi)
-  assert.ok(doc.some(row => row.includes('document mode')), 'the card says document mode')
-  assert.ok(doc.some(row => row.includes('terminal owns scrolling')), 'the card explains who scrolls')
+  assert.ok(doc.some(row => row.includes('文档模式')), 'the card says 文档模式')
+  assert.ok(doc.some(row => row.includes('终端自己负责滚动')), 'the card explains who scrolls')
   const full = renderTuiWelcome({ model: 'm' }, 80, '0.1.0', 'fullscreen').map(stripAnsi)
-  assert.ok(full.some(row => row.includes('fullscreen mode')), 'the card says fullscreen mode')
-  assert.ok(full.some(row => row.includes('Drag to select')), 'the card explains fullscreen selection')
+  assert.ok(full.some(row => row.includes('全屏模式')), 'the card says 全屏模式')
+  assert.ok(full.some(row => row.includes('拖动选择并复制')), 'the card explains fullscreen selection')
   // 两种模式的提示卡行数一致，只有文案不同
   assert.equal(doc.length, full.length, 'both modes print the same card height')
 })
@@ -13661,9 +13729,7 @@ await check('tui: keyboard scrolling works when the console cannot report mouse 
   assert.equal(state.bottom, true)
 
   state.mouseAvailable = false
-  assert.match(stripAnsi(renderStatusBar(state, { model: 'm' })), /Ctrl\+↑↓\/PgUp\/PgDn/, 'legacy console shows keyboard scrolling help')
-  state.mouseAvailable = true
-  assert.match(stripAnsi(renderStatusBar(state, { model: 'm' })), /wheel\/PgUp\/PgDn/, 'mouse-capable terminals show wheel help')
+  assert.doesNotMatch(stripAnsi(renderStatusBar(state, { model: 'm' })), /Ctrl\+↑↓\/PgUp\/PgDn|滚轮\/PgUp\/PgDn/, '空闲页脚不显示滚动快捷键提示')
 })
 
 await check('tui: clicking a picker row selects and confirms it like Enter', () => {
@@ -15118,6 +15184,27 @@ await check('web ui: provider settings read, save and probe models', async () =>
     assert.deepEqual(reread.pricing, tuned.pricing, 'a reload shows the same entry')
     assert.equal(reread.defaults.maxTokens > 0, true, 'the panel needs the fallback numbers for its placeholders')
     assert.equal(reread.defaults.currency, 'CNY', '单价默认按人民币填')
+
+    // 默认币种与语言联动：切英文后单价默认美元，切回中文恢复人民币。
+    const en = await (await fetch(`${server.url}/api/language`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ language: 'en' }),
+    })).json()
+    assert.equal(en.language, 'en')
+    const enConfig = await (await fetch(`${server.url}/api/config`)).json()
+    assert.equal(enConfig.defaults.currency, 'USD', '英文界面单价默认美元')
+    const enState = await (await fetch(`${server.url}/api/state`)).json()
+    assert.equal(enState.language, 'en')
+    assert.equal(enState.languageExplicit, true, '语言按钮写入后标记为显式选择')
+    assert.equal(formatCost({ total: 0.0123 }), '$0.012', '英文界面未写币种的费用默认美元')
+    await fetch(`${server.url}/api/language`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ language: 'zh' }),
+    })
+    const zhConfig = await (await fetch(`${server.url}/api/config`)).json()
+    assert.equal(zhConfig.defaults.currency, 'CNY', '切回中文后单价默认人民币')
 
     // 终端里手写的单段对象仍然认，落盘统一成一段的数组。
     const legacy = await (await fetch(`${server.url}/api/config`, {
@@ -20911,8 +20998,26 @@ await check('tui: status meta carries the token and cache hit summary', async ()
   assert.match(badge, /in 30\.0k/)
   assert.match(badge, /out 1\.5k/)
   assert.match(badge, /hit 60\.0%/)
-  assert.match(renderStatusMeta({ mode: 'default', model: 'm', usage: badge }), /default · m · in 30\.0k/)
-  assert.equal(renderStatusMeta({ mode: 'default', model: 'm' }), 'default · m', '没有 usage 时状态栏不变')
+  const meta = renderStatusMeta({
+    mode: 'default',
+    model: 'm',
+    usage: {
+      last: normalizeUsage({ input_tokens: 12_000, output_tokens: 1_500, cache_read_input_tokens: 18_000 }),
+      totals: { input: 12_000, output: 1_500, total: 13_500, cacheRead: 18_000, cacheWrite: 0, inputTotal: 30_000, known: true },
+      cost: { total: 0.0123, currency: 'CNY' },
+      maxContextTokens: 100_000,
+    },
+  })
+  assert.match(meta, /上下文占比：30\.0%/)
+  assert.match(meta, /输入词元：30\.0k/)
+  assert.match(meta, /输出词元：1\.5k/)
+  assert.match(meta, /缓存命中率：60\.0%/)
+  assert.match(meta, /总费用：¥0\.012/)
+  assert.doesNotMatch(meta, /default · m/, '页脚右侧不再显示权限模式和模型 ID')
+  const unknown = renderStatusMeta({ mode: 'default', model: 'm' })
+  assert.match(unknown, /上下文占比：—/)
+  assert.match(unknown, /输入词元：—/)
+  assert.match(unknown, /总费用：—/)
 })
 
 await check('insights: cache hit rate is aggregated over total input', async () => {
@@ -22572,8 +22677,8 @@ await check('repl: /memory shows both scopes and compresses by name', async () =
 
     await handleReplCommand('/memory', base)
     const listed = lines.join('\n')
-    assert.match(listed, /Project \(1\):\n1\. .*project note/)
-    assert.match(listed, /Global \(1\):\n1\. .*global note/)
+    assert.match(listed, /项目（1）：\n1\. .*project note/)
+    assert.match(listed, /全局（1）：\n1\. .*global note/)
 
     await addMemory(dir, 'global note', { scope: 'global' })
     lines.length = 0
@@ -33178,6 +33283,206 @@ await check('otel: 默认关闭不静默外发、不导出 prompt/input 原文�
   }
 })
 
+await check('i18n: 默认语言跟随系统 locale，费用与单价默认币种随界面语言（中文 CNY / 英文 USD）', async () => {
+  const i18n = await import('../core/i18n.ts')
+  const { detectSystemLanguage } = await import('../src/config.ts')
+  const webI18n = await import('../web/i18n.ts')
+  const { formatCost, defaultCurrencyForLanguage } = await import('../web/format.ts').then(async webFormat => ({
+    ...webFormat,
+    defaultCurrencyForLanguage: (await import('../core/ledger.ts')).defaultCurrencyForLanguage,
+  }))
+  const { money } = await import('../web/timeline-view.ts')
+  const { formatTuiCost } = await import('../core/tui/usage.ts')
+  const { renderStatusMeta } = await import('../core/tui/frame.ts')
+  const { resolvePricing, estimateCost } = await import('../core/ledger.ts')
+  const prev = i18n.getLanguage()
+  try {
+    assert.equal(i18n.languageFromLocaleTag('zh_CN.UTF-8'), 'zh')
+    assert.equal(i18n.languageFromLocaleTag('zh-Hans-CN'), 'zh')
+    assert.equal(i18n.languageFromLocaleTag('en_US.UTF-8'), 'en')
+    assert.equal(i18n.languageFromLocaleTag('C'), 'en')
+    assert.equal(i18n.languageFromLocaleTag('POSIX'), 'en')
+    assert.equal(i18n.languageFromLocaleTag('fr_FR.UTF-8'), null)
+    assert.equal(i18n.languageFromEnv({ LANG: 'zh_CN.UTF-8' }), 'zh')
+    assert.equal(i18n.languageFromEnv({ LC_ALL: 'en_US.UTF-8', LANG: 'zh_CN.UTF-8' }), 'en')
+    assert.equal(detectSystemLanguage({ LANG: 'en_US.UTF-8' }, 'zh-CN'), 'en')
+    assert.equal(detectSystemLanguage({}, 'en-US'), 'en')
+    assert.equal(detectSystemLanguage({}, 'zh-CN'), 'zh')
+    assert.equal(detectSystemLanguage({ LANG: 'fr_FR.UTF-8' }, 'en-GB'), 'en', '未知 locale 继续看 Intl 区域')
+    assert.equal(detectSystemLanguage({ LANG: 'fr_FR.UTF-8' }, 'fr-FR'), 'zh', '都认不出时回退中文')
+    assert.equal(webI18n.detectBrowserLanguage({ language: 'en-US', languages: ['en-US', 'zh-CN'] }), 'en')
+    assert.equal(webI18n.detectBrowserLanguage({ language: 'zh-CN', languages: ['zh-CN'] }), 'zh')
+    assert.equal(webI18n.detectBrowserLanguage({ language: 'fr-FR', languages: ['fr-FR'] }), null)
+
+    assert.equal(defaultCurrencyForLanguage('zh'), 'CNY')
+    assert.equal(defaultCurrencyForLanguage('en'), 'USD')
+
+    const sampleCost = { input: 0, output: 0, cache: 0, total: 0.0123 }
+    i18n.setLanguage('zh')
+    assert.equal(formatCost(sampleCost), '¥0.012', '中文界面缺省币种按人民币显示')
+    assert.equal(money(sampleCost), '¥0.0123')
+    assert.equal(formatTuiCost(sampleCost), '¥0.012')
+    assert.match(stripAnsi(renderStatusMeta({ usage: { cost: sampleCost } })), /总费用：¥0\.012/)
+    assert.equal(resolvePricing({ pricing: { m: { input: 2, output: 8 } } }, 'm', {}, 0).currency, 'CNY')
+    assert.equal(resolvePricing({ pricing: { m: { input: 2, output: 8 } }, language: 'zh' }, 'm', {}, 0).currency, 'CNY')
+
+    i18n.setLanguage('en')
+    assert.equal(formatCost(sampleCost), '$0.012', '英文界面缺省币种按美元显示')
+    assert.equal(money(sampleCost), '$0.0123')
+    assert.equal(formatTuiCost(sampleCost), '$0.012')
+    assert.match(stripAnsi(renderStatusMeta({ usage: { cost: sampleCost } })), /Total cost: \$0\.012/)
+    const usdPricing = resolvePricing({ pricing: { m: { input: 2, output: 8 } }, language: 'en' }, 'm', {}, 0)
+    assert.equal(usdPricing.currency, 'USD', '英文配置下未写币种默认美元')
+    assert.equal(estimateCost({ input: 1_000_000, output: 0 }, usdPricing).currency, 'USD')
+    assert.equal(formatCost({ total: 3, currency: 'CNY' }), '¥3.00', '显式写明币种的费用保持原币种')
+    assert.equal(resolvePricing({ pricing: { m: { input: 2, output: 8, currency: 'CNY' } }, language: 'en' }, 'm', {}, 0).currency, 'CNY', '显式单价币种不被语言覆盖')
+    assert.equal(resolvePricing({ pricing: { m: { input: 2, output: 8 } }, language: 'en', currency: 'CNY' }, 'm', {}, 0).currency, 'CNY', '全局显式币种优先')
+  } finally {
+    i18n.setLanguage(prev)
+  }
+
+  // 子进程验证 loadConfig 在英文系统 locale 下自动回落 en，且无配置文件时不会写死 zh。
+  const home = await mkdtemp(path.join(tmpdir(), 'geini-lang-env-'))
+  try {
+    const code = `const { pathToFileURL } = await import('node:url'); const path = await import('node:path'); const { loadConfig } = await import(pathToFileURL(path.resolve('src/config.ts')).href); const cfg = await loadConfig(); console.log(JSON.stringify({ language: cfg.language, source: cfg.languageSource }))`
+    const env = { ...process.env, GEINI_HOME: home, LANG: 'en_US.UTF-8', LANGUAGE: 'en_US', LC_ALL: '', LC_MESSAGES: '' }
+    delete env.GEINI_CONFIG_FILE
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: path.resolve(fileURLToPath(import.meta.url), '../..'), env, encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    const parsed = JSON.parse(result.stdout.trim())
+    assert.equal(parsed.language, 'en', '英文系统下 TUI/Web 默认语言应为 en')
+    assert.equal(parsed.source, 'default', '未写入配置时语言来源是系统默认')
+  } finally {
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('i18n: TUI 文案、斜杠命令说明与模型/语音/剪贴板提示在中文和英文模式下都完整', async () => {
+  const i18n = await import('../core/i18n.ts')
+  const { commandList, formatCommandHelp } = await import('../core/commands.ts')
+  const { renderTuiWelcome } = await import('../core/tui/welcome.ts')
+  const { renderStatusBar } = await import('../core/tui/frame.ts')
+  const { createTuiState } = await import('../core/tui/render.ts')
+  const prev = i18n.getLanguage()
+  try {
+    i18n.setLanguage('zh')
+    const zhHelp = formatCommandHelp(commandList())
+    assert.match(zhHelp, /\/mic \[秒数\]\s+从麦克风录音/)
+    assert.match(zhHelp, /\/review \[--staged \| 路径\]\s+只读审查当前改动/)
+    assert.match(zhHelp, /\/commit \[说明\]\s+暂存相关改动/)
+    assert.match(zhHelp, /\/advisor \[on\|off\|model <名称>\|问题\]\s+开启\/关闭只读顾问协作/)
+    assert.match(zhHelp, /\/session \[路径\|目录\]\s+读取其他智能体的会话文件/)
+    assert.match(zhHelp, /\/help\s+显示命令列表/)
+    assert.match(zhHelp, /\/models\s+选择已登记的模型/)
+    const zhWelcome = renderTuiWelcome({ model: 'm', provider: 'p', cwd: '/w' }, 100, '0.1.0').map(line => String(line).replace(/\x1b\[[0-9;]*m/g, '')).join('\n')
+    assert.match(zhWelcome, /开始使用提示/)
+    assert.match(zhWelcome, /文档模式/)
+    assert.match(zhWelcome, /终端自己负责滚动/)
+    assert.doesNotMatch(zhWelcome, /Tips for getting started|document mode|Type \/help for commands/)
+    const state = createTuiState()
+    assert.equal(renderStatusBar(state, { model: 'm' }), '', '空闲页脚左侧不显示操作提示')
+    const { renderTuiHeader, renderStatusMeta } = await import('../core/tui/frame.ts')
+    assert.match(stripAnsi(renderTuiHeader({ modelName: '模型名', thinking: i18n.t('中'), mode: 'default', cwd: '/w/proj' })), /模型名 · 中 · default · proj/)
+    assert.match(stripAnsi(renderStatusMeta({})), /上下文占比：—.*输入词元：—.*输出词元：—.*缓存命中率：—.*总费用：—/)
+    assert.equal(i18n.t('API 协议'), 'API 协议')
+    assert.equal(i18n.t('Claude 与 Anthropic 兼容端点'), 'Claude 与 Anthropic 兼容端点')
+    assert.equal(i18n.t('大多数兼容网关（DeepSeek、SiliconFlow 等）'), '大多数兼容网关（DeepSeek、SiliconFlow 等）')
+    assert.equal(i18n.t('已取消添加模型。'), '已取消添加模型。')
+    assert.match(i18n.t('已切换模型「{name}」：{provider} · {model}。配置已保存为默认，下一轮开始生效。', { name: 'm', provider: 'p', model: 'x' }), /配置已保存为默认/)
+    assert.equal(i18n.t('读取剪贴板图片需要安装 wl-paste 或 xclip'), '读取剪贴板图片需要安装 wl-paste 或 xclip')
+    assert.equal(i18n.t('语音识别没有返回文字'), '语音识别没有返回文字')
+
+    i18n.setLanguage('en')
+    const enHelp = formatCommandHelp(commandList())
+    assert.match(enHelp, /\/mic \[seconds\]\s+record from the microphone and transcribe it into the input/)
+    assert.match(enHelp, /\/review \[--staged \| path\]\s+review current changes without modifying files/)
+    assert.match(enHelp, /\/commit \[message\]\s+stage related changes and create a git commit/)
+    assert.match(enHelp, /\/advisor \[on\|off\|model <name>\|question\]\s+toggle read-only advisor collaboration/)
+    assert.match(enHelp, /\/session \[path\|directory\]\s+read another agent session \.jsonl/)
+    assert.match(enHelp, /\/help\s+show commands/)
+    assert.match(enHelp, /\/models\s+pick a registered model/)
+    for (const leftover of ['秒数', '路径', '说明', '名称', '问题', '显示命令列表', '只读审查']) {
+      assert.equal(enHelp.includes(leftover), false, `英文帮助不应残留中文占位/说明：${leftover}\n${enHelp}`)
+    }
+    const enWelcome = renderTuiWelcome({ model: 'm', provider: 'p', cwd: '/w' }, 100, '0.1.0').map(line => String(line).replace(/\x1b\[[0-9;]*m/g, '')).join('\n')
+    assert.match(enWelcome, /Tips for getting started/)
+    assert.match(enWelcome, /document mode/)
+    assert.match(enWelcome, /The terminal owns scrolling/)
+    assert.doesNotMatch(enWelcome, /开始使用提示|文档模式|输入 \/help 查看命令/)
+    assert.match(stripAnsi(renderTuiHeader({ modelName: 'MyModel', thinking: i18n.t('中'), mode: 'default', cwd: '/w/proj' })), /MyModel · Medium · default · proj/)
+    assert.match(stripAnsi(renderStatusMeta({})), /Context usage: —.*Input tokens: —.*Output tokens: —.*Cache hit rate: —.*Total cost: —/)
+    assert.equal(i18n.t('API 协议'), 'API protocol')
+    assert.equal(i18n.t('Claude 与 Anthropic 兼容端点'), 'Claude and Anthropic-compatible endpoints')
+    assert.equal(i18n.t('大多数兼容网关（DeepSeek、SiliconFlow 等）'), 'Most compatible gateways (DeepSeek, SiliconFlow, etc.)')
+    assert.equal(i18n.t('已取消添加模型。'), 'Model setup cancelled.')
+    assert.equal(i18n.t('已切换模型「{name}」：{provider} · {model}。配置已保存为默认，下一轮开始生效。', { name: 'm', provider: 'p', model: 'x' }), 'Switched to model "m": p · x. Saved as the default; takes effect on the next turn.')
+    assert.equal(i18n.t('读取剪贴板图片需要安装 wl-paste 或 xclip'), 'Reading images from the clipboard requires wl-paste or xclip')
+    assert.equal(i18n.t('语音识别没有返回文字'), 'Speech recognition returned no text')
+    assert.equal(i18n.t('写文件和执行命令前先询问'), 'ask before writes and shell commands')
+    assert.equal(i18n.t('允许 {prompt} 吗？[y/N/a=always]', { prompt: 'Bash: ls' }), 'Allow Bash: ls? [y/N/a=always]')
+  } finally {
+    i18n.setLanguage(prev)
+  }
+})
+
+await check('i18n: 英文模式下模型向导/模型切换/剪贴板/语音错误实际输出英文', async () => {
+  const i18n = await import('../core/i18n.ts')
+  const { addModelInteractive, switchModelInteractive } = await import('../src/model-commands.ts')
+  const { readClipboardImage } = await import('../src/clipboard-image.ts')
+  const { transcribeAudio } = await import('../src/voice.ts')
+  const { upsertModelEntry } = await import('../src/model-registry.ts')
+  const prev = i18n.getLanguage()
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-i18n-model-'))
+  try {
+    i18n.setLanguage('en')
+    const lines = []
+    let providerTitle = ''
+    let hints = []
+    await addModelInteractive({
+      choose: async (title, items) => {
+        providerTitle = title
+        hints = items.map(item => item.description)
+        return 'openai'
+      },
+      readText: async () => null,
+      output: text => lines.push(String(text)),
+    })
+    assert.equal(providerTitle, 'API protocol')
+    assert.ok(hints.includes('Claude and Anthropic-compatible endpoints'))
+    assert.ok(hints.includes('Most compatible gateways (DeepSeek, SiliconFlow, etc.)'))
+    assert.match(lines.join('\n'), /Model setup cancelled\./)
+
+    lines.length = 0
+    const registryFile = path.join(dir, 'models.json')
+    await upsertModelEntry({
+      name: 'Demo', provider: 'openai', baseUrl: 'https://demo.example/v1', apiKey: 'k', model: 'demo-model',
+    }, { file: registryFile })
+    let chooseTitle = ''
+    const switched = await switchModelInteractive({
+      choose: async title => { chooseTitle = title; return 'Demo' },
+      output: text => lines.push(String(text)),
+      config: { mock: true, model: 'mock' },
+      applyConfig: async () => {},
+      file: registryFile,
+    })
+    assert.equal(switched?.changed, true)
+    assert.equal(chooseTitle, 'Choose model')
+    assert.match(lines.join('\n'), /Switched to model "Demo": openai · demo-model\. Saved as the default; takes effect on the next turn\./)
+
+    const clip = await readClipboardImage({
+      cwd: dir,
+      platform: 'linux',
+      run: async () => ({ code: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), notFound: true }),
+    })
+    assert.equal(clip.ok, false)
+    assert.equal(clip.message, 'Reading images from the clipboard requires wl-paste or xclip')
+    await assert.rejects(() => transcribeAudio(Buffer.alloc(0), { config: {} }), /Recording is empty; cannot transcribe/)
+  } finally {
+    i18n.setLanguage(prev)
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
 await check('i18n: 中英词典、变量插值、配置校验与 Web 动态翻译', async () => {
   const i18n = await import('../core/i18n.ts')
   const webI18n = await import('../web/i18n.ts')
@@ -35054,7 +35359,7 @@ await check('tui subdirs: 真实 TUI 循环内斜杠命令、选择器、页头�
     await saveWorkspaceSubDirs(primary, [subA])
 
     await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'status bar ready')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'status bar ready')
       await waitFor(() => textFrom(0).includes('子目录 1'), 'startup header shows restored subdirs badge')
 
       let mark = writes.length
@@ -38411,7 +38716,7 @@ await (async () => {
       const bashResults = toolResultsFromFile(bashFiles[0])
       const tailText = bashResults.map(r => r.text).join('\n')
       assert.ok(bashResults.length > 0 && /two\s+three/.test(tailText), `tail 工具结果应包含相邻的 two/three 行：${JSON.stringify(bashResults)}`)
-      assert.ok(!tailText.includes('Type /help for commands') && !tailText.includes('请按任意键'), `tail 工具结果不应是 geini 自身 REPL 输出：${tailText.slice(0, 600)}`)
+      assert.ok(!tailText.includes('输入 /help 查看命令') && !tailText.includes('Type /help for commands') && !tailText.includes('请按任意键'), `tail 工具结果不应是 geini 自身 REPL 输出：${tailText.slice(0, 600)}`)
 
       // 2) 项目内置 .mts MCP 在编译产物里必须用真实 Node 运行，不能拿 Bun exe 当 node 执行 .mts。
       const ghMcp = path.join(base, 'gh-mcp')
@@ -38931,18 +39236,18 @@ await check('B19 /clear creates a fresh session, resets goal, prevents disk revi
   }
 })
 
-await check('B19 TUI /clear clears on-screen transcript in document mode (VT screen matrix)', async () => {
+await check('B19 TUI /clear clears on-screen transcript in 文档模式 (VT screen matrix)', async () => {
   await withFakeTui(async ({ stdin, writes, waitFor }) => {
     const screen = b19MiniScreen(80, 24)
     let fed = 0
     const sync = () => { for (; fed < writes.length; fed++) screen.feed(writes[fed]) }
-    await waitFor(() => writes.join('').includes('Enter send'), 'the status bar')
+    await waitFor(() => writes.join('').includes('开始使用提示'), 'the status bar')
     stdin.emit('data', Buffer.from('alpha before clear\r'))
     await waitFor(() => writes.join('').includes('Offline run complete'), 'mock reply before clear')
     sync()
     assert.ok(screen.allText().includes('alpha before clear'), '发送后屏幕出现提问回显')
     stdin.emit('data', Buffer.from('/clear\r'))
-    await waitFor(() => writes.join('').includes('Conversation cleared.'), 'clear confirmation')
+    await waitFor(() => writes.join('').includes('对话已清空。'), 'clear confirmation')
     sync()
     assert.ok(!screen.allText().includes('alpha before clear'), 'B19-01 /clear 后屏幕上的旧提问必须清掉')
     assert.equal(screen.findRow('alpha before clear'), -1)
@@ -39238,7 +39543,7 @@ await check('B19 failed TUI send restores images and draft text (unit and real H
   const baseUrl = 'http://127.0.0.1:' + (httpServer.address() as any).port + '/v1'
   try {
     await withFakeTui(async ({ stdin, writes, textFrom, waitFor }) => {
-      await waitFor(() => textFrom(0).includes('Enter send'), 'status bar')
+      await waitFor(() => textFrom(0).includes('开始使用提示'), 'status bar')
       stdin.emit('data', Buffer.from('\x16'))
       await waitFor(() => textFrom(0).includes('图片 1（待发送）· b19.png'), 'pending image chip before send')
       stdin.emit('data', Buffer.from('b19 caption\r'))
@@ -39267,7 +39572,7 @@ await check('B19 minimal VT screen matrix verifies footer rules, CJK cursor colu
     const screen = b19MiniScreen(60, 20)
     let fed = 0
     const sync = () => { for (; fed < writes.length; fed++) screen.feed(writes[fed]) }
-    await waitFor(() => writes.join('').includes('Enter send'), 'initial status bar')
+    await waitFor(() => writes.join('').includes('开始使用提示'), 'initial status bar')
     sync()
     assert.ok(stdinCalls.some(c => c[0] === 'setRawMode' && c[1] === true), 'TUI 期间开启 raw mode')
     const ruleRows = () => {
@@ -39282,14 +39587,20 @@ await check('B19 minimal VT screen matrix verifies footer rules, CJK cursor colu
     stdin.emit('data', Buffer.from('你好世界'))
     await waitFor(() => writes.join('').includes('你好世界'), 'CJK input drawn')
     sync()
-    let found = screen.findCharCol('你')
+    const inputRow = screen.findInputRow()
+    const findInInput = ch => {
+      const text = screen.rowText(inputRow)
+      const col = [...text].indexOf(ch) // placeholder replaced below
+      return { row: inputRow, col: text.indexOf(ch) }
+    }
+    let found = findInInput('你')
     assert.ok(found.col > 0, '屏幕矩阵定位到中文首字符')
     assert.equal(screen.cursor().col, found.col + 8, '4 个汉字（各 2 列宽）后光标在首字后 8 列')
     stdin.emit('data', Buffer.from('\x1b[D'))
     stdin.emit('data', Buffer.from('\x1b[D'))
     await new Promise(r => setTimeout(r, 80))
     sync()
-    found = screen.findCharCol('你')
+    found = findInInput('你')
     assert.equal(screen.cursor().col, found.col + 4, '左移两格后光标停在 2 个汉字宽的位置')
 
     stdout.columns = 40
@@ -39298,7 +39609,9 @@ await check('B19 minimal VT screen matrix verifies footer rules, CJK cursor colu
     const resized = b19MiniScreen(40, 20)
     resized.feed(writes.join(''))
     const resLines = Array.from({ length: 20 }, (_, i) => resized.rowText(i))
-    const bannerLines = resLines.filter(l => l.includes('geini'))
+    // 不能按子串 "geini" 统计横幅：临时工作区路径 /tmp/geini-tui-xxxx 本身也包含 geini。
+    // 用欢迎卡片独有的引导文案判断是否叠加了多张卡片（重复横幅会重复出现这段文字）。
+    const bannerLines = resLines.filter(l => l.includes('开始使用提示'))
     assert.ok(resized.allText().includes('你好世界'), 'resize 回放后草稿内容保留在屏幕上')
     const qInput = resized.findInputRow()
     const above2 = qInput > 0 ? resized.rowText(qInput - 1) : ''
@@ -48372,6 +48685,191 @@ await check('wave3: 记忆来源信任/双时间/取代血缘与防投毒冲突�
     assert.ok(evidence && Array.isArray(evidence.refs))
     assert.equal(evidence.refs.length, 20)
     assert.equal(evidence.refs[evidence.refs.length - 1].ref, 'r29')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+
+await check('platform: CRLF/BOM 文件可多行 Edit 且保留原行尾与 BOM', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-crlf-'))
+  try {
+    const file = path.join(dir, 'crlf.txt')
+    await writeFile(file, '\uFEFFline1\r\nline2\r\nline3\r\n', 'utf8')
+    const ctx = { cwd: dir }
+    const read = await executeTool('Read', { file_path: 'crlf.txt' }, ctx)
+    assert.match(read, /line2/)
+    await executeTool('Edit', { file_path: 'crlf.txt', old_string: 'line1\nline2', new_string: 'line1\nCHANGED\nline2' }, ctx)
+    assert.equal(await readFile(file, 'utf8'), '\uFEFFline1\r\nCHANGED\r\nline2\r\nline3\r\n')
+    // 混合行尾：未改动的行保持各自原始 EOL，新行跟随被替换行。
+    await writeFile(file, 'a\nb\r\nc\nd\r\n', 'utf8')
+    await executeTool('Edit', { file_path: 'crlf.txt', old_string: 'b', new_string: 'B1\nB2' }, ctx)
+    assert.equal(await readFile(file, 'utf8'), 'a\nB1\r\nB2\r\nc\nd\r\n')
+    await writeFile(file, 'foo\r\nbar\r\n', 'utf8')
+    const out = String(await executeTool('Grep', { pattern: 'foo$', path: 'crlf.txt', output_mode: 'content' }, ctx))
+    assert.match(out, /foo/, 'CRLF 文件的行尾不能破坏 $ 锚定匹配')
+    assert.equal(out.includes('\r'), false, 'Grep 输出不应带残留 CR')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('platform: 带 BOM/UTF-16 的用户配置与技能可读', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-bom-'))
+  try {
+    const { readJsonText } = await import('../src/text-file.ts')
+    const utf8Bom = path.join(dir, 'a.json')
+    await writeFile(utf8Bom, '\uFEFF{"ok":true}')
+    assert.deepEqual(JSON.parse(await readJsonText(utf8Bom)), { ok: true })
+    const utf16 = path.join(dir, 'b.json')
+    const body = '{"mcpServers":{"x":{"command":"node"}}}'
+    await writeFile(utf16, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(body, 'utf16le')]))
+    assert.deepEqual(JSON.parse(await readJsonText(utf16)), JSON.parse(body))
+
+    const home = path.join(dir, 'home')
+    await mkdir(path.join(home, 'hooks'), { recursive: true })
+    await writeFile(path.join(home, 'hooks.json'), '\uFEFF' + JSON.stringify({ PreToolUse: [{ command: 'echo bom' }] }))
+    const hooks = await loadSharedHooks({ home })
+    assert.equal(hooks.PreToolUse.map(item => item.command).includes('echo bom'), true)
+    const home2 = path.join(dir, 'home2')
+    await mkdir(path.join(home2, 'hooks'), { recursive: true })
+    await writeFile(path.join(home2, 'hooks', 'guard.py'), '\uFEFF"""PreToolUse hook"""\nprint("{}")\n')
+    const discovered = await loadSharedHooks({ home: home2 })
+    assert.ok(discovered.PreToolUse.some(item => /guard\.py/.test(item.command)))
+    const { readSkillDescription } = await import('../src/skills.ts')
+    const skillFile = path.join(dir, 'SKILL.md')
+    await writeFile(skillFile, '\uFEFF---\nname: bom-skill\ndescription: 描述\n---\n\n正文\n')
+    const meta = await readSkillDescription(skillFile)
+    assert.equal(meta.name, 'bom-skill')
+    assert.equal(meta.description, '描述')
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('platform: 策略路径在 POSIX 保留反斜杠语义，Windows 扩展路径不能绕过 deny', async () => {
+  const { compilePolicyRules, evaluatePreTool } = await import('../core/policy.ts')
+  const compiled = compilePolicyRules({
+    version: 2,
+    rules: [
+      { id: 'allow-allowed', stage: 'pre_tool', action: 'allow', reason: 'r', match: { tool: 'Write', path: ['allowed/**'] } },
+      { id: 'deny-secret', stage: 'pre_tool', action: 'deny', reason: 'r', match: { tool: 'Write', path: ['C:/secret/**'] } },
+    ],
+  })
+  assert.deepEqual(compiled.errors, [])
+  const posix = evaluatePreTool(compiled.rules, { toolName: 'Write', input: { file_path: 'allowed\\x' }, cwd: '/work', platform: 'linux' })
+  assert.equal(posix.matched, false, 'POSIX 文件名 allowed\\x 是工作区根下普通文件，不属于 allowed/ 目录')
+  assert.equal(evaluatePreTool(compiled.rules, { toolName: 'Write', input: { file_path: 'allowed/x' }, cwd: '/work', platform: 'linux' }).action, 'allow')
+  const win = evaluatePreTool(compiled.rules, { toolName: 'Write', input: { file_path: '\\\\?\\C:\\secret\\a.txt' }, cwd: 'C:/work', platform: 'win32' })
+  assert.equal(win.action, 'deny', '扩展路径前缀必须归并到同一盘符路径')
+  const driveRel = evaluatePreTool(compiled.rules, { toolName: 'Write', input: { file_path: 'C:secret\\a.txt' }, cwd: 'C:/', platform: 'win32' })
+  assert.equal(driveRel.action, 'deny', '盘符相对路径按同盘当前目录解析')
+})
+
+await check('platform: 符号链接工作区路径身份一致，越界新文件被拒绝，锁与状态键统一', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-path-identity-'))
+  try {
+    const real = path.join(dir, 'real')
+    const outside = path.join(dir, 'outside')
+    await mkdir(real, { recursive: true })
+    await mkdir(outside, { recursive: true })
+    const link = path.join(dir, 'link')
+    let linked = true
+    try {
+      await symlink(real, link, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      linked = false
+    }
+    if (linked) {
+      const { pathKey, sameFilePath, isPathInside } = await import('../src/path-identity.ts')
+      assert.equal(sameFilePath(link, real), true, '符号链接与真实路径必须是同一身份')
+      assert.equal(pathKey(link), pathKey(real))
+      const { projectStateDir } = await import('../src/config.ts')
+      assert.equal(projectStateDir(link), projectStateDir(real), '同一工作区不应因符号链接分裂出两套会话/记忆状态')
+      const { canonicalLockPath } = await import('../src/file-lock.ts')
+      assert.equal(canonicalLockPath(path.join(link, 'x.lock')), canonicalLockPath(path.join(real, 'x.lock')))
+      assert.equal(isPathInside(real, path.join(link, 'new.txt')), true)
+    }
+    const escapeLink = path.join(real, 'escape')
+    let escaped = true
+    try {
+      await symlink(outside, escapeLink, process.platform === 'win32' ? 'junction' : 'dir')
+    } catch {
+      escaped = false
+    }
+    if (escaped) {
+      const { resolveInside } = await import('../src/path-guard.ts')
+      await assert.rejects(() => resolveInside(real, 'escape/new-file.txt'), /不在工作区|符号链接/, '不存在的目标也必须沿最近存在祖先拦截符号链接逃逸')
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('platform: POSIX 新建私有目录/文件权限收紧，临时暂存不再用共享固定名', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-private-fs-'))
+  try {
+    const { ensurePrivateDir, appendPrivateFile, privateTempDir } = await import('../src/private-fs.ts')
+    const priv = path.join(dir, 'private')
+    await ensurePrivateDir(priv)
+    const file = path.join(priv, 'data.txt')
+    await appendPrivateFile(file, 'secret\n')
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(priv)).mode & 0o777, 0o700)
+      assert.equal((await stat(file)).mode & 0o777, 0o600)
+    }
+    const { STAGE_ROOT } = await import('../src/skill-stage.ts')
+    assert.notEqual(STAGE_ROOT, path.join(tmpdir(), 'geini-skill-stage'), '技能暂存必须落在每用户私有根目录')
+    assert.equal(STAGE_ROOT, privateTempDir('skill-stage'))
+    const { withFileLock } = await import('../src/file-lock.ts')
+    const lockPath = path.join(dir, 'locks', 'x.lock')
+    await withFileLock(lockPath, async () => {
+      if (process.platform !== 'win32') assert.equal((await stat(lockPath)).mode & 0o777, 0o600)
+    })
+    const { Session } = await import('../src/session.ts')
+    const session = new Session(path.join(dir, 'workspace'))
+    await session.append({ type: 'message', message: { role: 'user', content: 'hi' } })
+    if (process.platform !== 'win32') {
+      assert.equal((await stat(session.dir)).mode & 0o777, 0o700)
+      assert.equal((await stat(session.file)).mode & 0o777, 0o600)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('platform: 共享钩子命令按平台/解释器生成，缺解释器跳过而不是生成必败命令', async () => {
+  const { hookScriptCommand } = await import('../src/shared-agents.ts')
+  assert.equal(hookScriptCommand('/a b/guard.py', { platform: 'linux', env: {}, exists: () => true }), "python '/a b/guard.py'")
+  assert.equal(hookScriptCommand("/tmp/it's.js", { platform: 'linux', env: {}, node: '/usr/bin/node' }), "'/usr/bin/node' '/tmp/it'\\''s.js'")
+  assert.equal(hookScriptCommand('C:\\h\\a.cmd', { platform: 'win32', env: {} }), '"C:\\h\\a.cmd"')
+  assert.equal(hookScriptCommand('/h/a.ps1', { platform: 'linux', env: {}, locate: () => [] }), null)
+  assert.equal(hookScriptCommand('C:\\h\\a.sh', { platform: 'win32', env: {}, exists: () => false, locate: () => [] }), null)
+  assert.match(hookScriptCommand('/h/a.ps1', { platform: 'linux', env: {}, exists: () => true, locate: name => (name === 'pwsh' ? ['/usr/bin/pwsh'] : []) }), /pwsh.*-File/)
+})
+
+await check('platform: bwrap 绑定实际 TMPDIR，Termux 找到 $PREFIX/bin/sh，PATH 跳过不可执行文件', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'geini-platform-misc-'))
+  try {
+    const args = bwrapArgv({ cwd: '/work', network: 'host', tmpdir: dir })
+    const joined = args.join(' ')
+    assert.match(joined, /--bind \/tmp \/tmp/)
+    assert.ok(args.includes(dir), '自定义 TMPDIR 必须绑定进沙箱')
+    const { findPosixShell } = await import('../src/shell-runtime.ts')
+    const prefix = '/data/data/com.termux/files/usr'
+    assert.equal(findPosixShell({ platform: 'android', env: { PREFIX: prefix }, exists: p => p === path.join(prefix, 'bin', 'sh') }), path.join(prefix, 'bin', 'sh'))
+    assert.equal(findPosixShell({ platform: 'android', env: {}, exists: p => p === '/system/bin/sh' }), '/system/bin/sh')
+    const { findOnPath } = await import('../src/voice-proc.ts')
+    const bin = path.join(dir, 'bin')
+    await mkdir(bin)
+    await writeFile(path.join(bin, 'fake-tool'), '#!/bin/sh\n')
+    const env = { PATH: bin }
+    assert.equal(findOnPath('fake-tool', { platform: 'linux', env }), null, 'POSIX 上不可执行文件不能当作命令命中')
+    if (process.platform !== 'win32') {
+      const fs = await import('node:fs/promises')
+      await fs.chmod(path.join(bin, 'fake-tool'), 0o755)
+      assert.equal(findOnPath('fake-tool', { platform: 'linux', env }), path.join(bin, 'fake-tool'))
+    }
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }

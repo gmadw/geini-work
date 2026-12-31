@@ -1,6 +1,7 @@
-import { appendFile, readFile, unlink } from 'node:fs/promises'
+import { readFile, unlink } from 'node:fs/promises'
 import { stampSessionEvent } from '../core/session/format.ts'
 import { repairPartialLineTail, writeFileAtomic } from './fs-atomic.ts'
+import { appendPrivateFile } from './private-fs.ts'
 
 export function sessionWalFile(sessionFile) {
   return `${sessionFile.replace(/\.jsonl$/, '')}.wal`
@@ -31,10 +32,9 @@ export async function readSessionWal(file) {
 export async function appendSessionWal(file, event) {
   // WAL 与主会话一样是 JSONL 追加：崩溃留下的残缺尾行必须先修掉，否则新检查点会拼在半行后面。
   await repairPartialLineTail(file)
-  await appendFile(
+  await appendPrivateFile(
     file,
     JSON.stringify(stampSessionEvent({ ts: new Date().toISOString(), ...event })) + '\n',
-    'utf8',
   )
 }
 

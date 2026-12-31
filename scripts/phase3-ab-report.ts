@@ -1,4 +1,4 @@
-// AI生成
+
 // Phase 3 配对 A/B 报告生成器：从结果目录 results.json / summary.json 计算按 seed 配对统计、置信区间与多重比较校正。
 // 诚实性契约：
 // - 基础设施失败、sendError、setupValid=false 的记录一律不进入成功率/token/验证/返工指标池，并在报告顶部显著列出；

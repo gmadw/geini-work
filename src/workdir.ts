@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { t } from '../core/i18n.ts'
 
 export function expandHome(input, home = os.homedir()) {
   const text = String(input ?? '').trim()
@@ -18,11 +19,11 @@ export function resolveDirectory(cwd, input, home?) {
 export async function checkDirectory(dir) {
   try {
     const info = await stat(dir)
-    return info.isDirectory() ? null : `not a directory: ${dir}`
+    return info.isDirectory() ? null : t('不是目录：{dir}', { dir })
   } catch (error) {
-    if (error.code === 'ENOENT') return `no such directory: ${dir}`
-    if (error.code === 'EACCES' || error.code === 'EPERM') return `permission denied: ${dir}`
-    return `cannot open ${dir}: ${error.message}`
+    if (error.code === 'ENOENT') return t('目录不存在：{dir}', { dir })
+    if (error.code === 'EACCES' || error.code === 'EPERM') return t('无权限访问：{dir}', { dir })
+    return t('无法打开 {dir}：{error}', { dir, error: error.message })
   }
 }
 

@@ -15,6 +15,7 @@ import { bearerToken } from './web-auth.ts'
 import { DEFAULTS, saveConfig } from './config.ts'
 import { loadTodos, todoFile } from './todos.ts'
 import { openFile } from './browser.ts'
+import { isPathInside, sameFilePath } from './path-identity.ts'
 import { ensureConfigModelRegistered, loadModelRegistry, upsertModelEntry } from './model-registry.ts'
 import {
   defaultOutputTokens,
@@ -519,17 +520,11 @@ function validSessionId(id) {
 }
 
 function samePath(a, b) {
-  const left = path.resolve(String(a ?? ''))
-  const right = path.resolve(String(b ?? ''))
-  return process.platform === 'win32'
-    ? left.toLowerCase() === right.toLowerCase()
-    : left === right
+  return sameFilePath(a, b)
 }
 
 function isInside(child, parent) {
-  const left = process.platform === 'win32' ? path.resolve(child).toLowerCase() : path.resolve(child)
-  const right = process.platform === 'win32' ? path.resolve(parent).toLowerCase() : path.resolve(parent)
-  return left === right || left.startsWith(right.endsWith(path.sep) ? right : right + path.sep)
+  return isPathInside(parent, child)
 }
 
 function sanitizeUploadName(raw) {
@@ -699,6 +694,11 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
   state.interactiveHost = interactiveHost
   // 浏览器能在运行中改提供商与模型：写回配置文件后替换这个对象，已经在跑的任务仍持有旧配置。
   let liveConfig = { ...config }
+  // 语言是否由用户显式选择过：只有显式选择才覆盖浏览器自己的系统语言默认。
+  const languageSource = config?.languageSource
+  let languageExplicit = languageSource
+    ? languageSource !== 'default'
+    : Object.prototype.hasOwnProperty.call(config ?? {}, 'language')
   // 当前激活的登记名：同一个 provider/端点/模型 ID 可能有多个名字（如 flash 与 flash-hr），
   // 只按配置三件套查会拿到登记表里排在前面的那条，改思考档位就会误改另一条、顶栏名字也跟着跳。
   let activeModelName = null
@@ -1525,6 +1525,8 @@ export async function startWebServer({ maxTaskFrames = MAX_TASK_FRAMES,
     get activeRuntime() { return activeRuntime },
     get activeModelName() { return activeModelName },
     set activeModelName(value) { activeModelName = value },
+    get languageExplicit() { return languageExplicit },
+    set languageExplicit(value) { languageExplicit = Boolean(value) },
     get readyDone() { return readyDone },
     get readyError() { return readyError },
     set readyError(value) { readyError = value },

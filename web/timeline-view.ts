@@ -1,7 +1,9 @@
 
 import { formatToolTimingSegments, inputTotalOf } from '../core/ledger.ts'
 import { translateWebText } from './i18n.ts'
-import { CURRENCY_SIGNS, DEFAULT_CURRENCY } from './format.ts'
+import { CURRENCY_SIGNS } from './format.ts'
+import { defaultCurrencyForLanguage } from '../core/ledger.ts'
+import { getLanguage } from '../core/i18n.ts'
 
 export function el(tag, className?, text?) {
   const node = document.createElement(tag)
@@ -30,7 +32,7 @@ export function duration(ms) {
 
 export function money(cost) {
   if (!cost) return ''
-  const currency = String(cost.currency || DEFAULT_CURRENCY).toUpperCase()
+  const currency = String(cost.currency || defaultCurrencyForLanguage(getLanguage())).toUpperCase()
   const sign = CURRENCY_SIGNS[currency]
   const value = `${cost.total >= 0.01 ? cost.total.toFixed(4) : cost.total.toFixed(6)}`
   return sign ? `${sign}${value}` : `${value} ${currency}`

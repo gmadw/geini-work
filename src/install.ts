@@ -42,12 +42,17 @@ export function binDirCandidates({ platform = process.platform, env = process.en
       { dir: path.join(env.SystemRoot || 'C:\\Windows', 'System32'), source: '系统目录' },
     ]
   }
-  return [
+  const posix = [
     { dir: '/usr/local/bin', source: '系统 bin' },
     { dir: '/usr/bin', source: '系统 bin' },
     { dir: path.join(home, '.local', 'bin'), source: '用户 bin', create: true },
     { dir: path.join(home, 'bin'), source: '用户 bin', create: true },
   ]
+  if (isTermuxEnv(platform, env)) {
+    const prefix = env.PREFIX || '/data/data/com.termux/files/usr'
+    return [{ dir: path.join(prefix, 'bin'), source: 'Termux bin' }, ...posix]
+  }
+  return posix
 }
 
 export function pathDirs(env = process.env) {
@@ -207,12 +212,18 @@ export async function installLauncher({
   return { ...plan, action: 'created' }
 }
 
-export function manualHint(result, platform = process.platform) {
+export function manualHint(result, platform = process.platform, env = process.env) {
   const launcher = result.launcher ?? 'geini'
   if (platform === 'win32') {
     return '用管理员身份重跑一次，或先把某个 bin 目录加进 PATH。'
   }
-  return `用管理员权限执行：sudo ln -s "${launcher}" /usr/local/bin/geini`
+  if (isTermuxEnv(platform, env)) {
+    return `把 ${launcher} 所在目录加入 PATH，或复制/软链到 ${path.join(env.PREFIX || '/data/data/com.termux/files/usr', 'bin', 'geini')}。`
+  }
+  if (platform === 'darwin') {
+    return `把它软链到 PATH 中的可写目录（如 ~/.local/bin/geini，或 Homebrew 的 /opt/homebrew/bin/geini）：ln -s "${launcher}" ~/.local/bin/geini`
+  }
+  return `把它软链到 PATH 中的可写目录（如 ~/.local/bin/geini）；没有权限时再执行：sudo ln -s "${launcher}" /usr/local/bin/geini`
 }
 
 export async function installGeiniCommand({

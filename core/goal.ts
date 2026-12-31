@@ -1,6 +1,8 @@
 // 轻量目标对象：一个会话最多一个目标。模型只能"提议"终态，状态迁移由宿主结算；
 // revision 是决策 epoch，写入用 CAS，用户/宿主的并发修改永远优先。
 
+import { t } from './i18n.ts'
+
 export const GOAL_STATUSES = ['active', 'paused', 'blocked', 'complete', 'budget_limited', 'usage_limited']
 // 模型可以提议的状态：complete / blocked / paused。active 与两个 limited 态归宿主管。
 export const MODEL_PROPOSABLE = new Set(['complete', 'blocked', 'paused'])
@@ -324,17 +326,25 @@ export function resumeGoal(goal, { now = Date.now() }: any = {}) {
 // 账本与提示共用的单行视图：状态、轮次预算、最近一次备注。
 export function goalSummary(goal) {
   if (!goal) return ''
-  const turns = goal.maxTurns > 0 ? `${goal.turns}/${goal.maxTurns} 轮` : `${goal.turns} 轮`
-  const budget = goal.maxTokens > 0 ? `，${goal.tokens}/${goal.maxTokens} tokens` : ''
-  const note = goal.note ? `；备注：${goal.note}` : ''
+  const count = goal.maxTurns > 0 ? `${goal.turns}/${goal.maxTurns}` : String(goal.turns)
+  const turns = t('{turns} 轮', { turns: count })
+  const budget = goal.maxTokens > 0 ? t('，{tokens}/{max} tokens', { tokens: goal.tokens, max: goal.maxTokens }) : ''
+  const note = goal.note ? t('；备注：{note}', { note: goal.note }) : ''
   // 健康度只在非零时出现：正常目标不该被一串 0/3 噪音淹没。
   const health = [
-    goal.emptyTurns > 0 ? `空转 ${goal.emptyTurns}/${GOAL_EMPTY_BLOCK_AT}` : '',
-    goal.failedTurns > 0 ? `失败 ${goal.failedTurns}/${GOAL_FAILED_BLOCK_AT}` : '',
-    goal.blockedStreak > 0 ? `阻塞审计 ${goal.blockedStreak}/${GOAL_BLOCKED_AUDIT_AT}` : '',
-  ].filter(Boolean).join('，')
-  const healthText = health ? `；${health}` : ''
-  return `目标 [${goal.status}，${turns}${budget}${healthText}]：${goal.objective}${note}`
+    goal.emptyTurns > 0 ? t('空转 {n}/{max}', { n: goal.emptyTurns, max: GOAL_EMPTY_BLOCK_AT }) : '',
+    goal.failedTurns > 0 ? t('失败 {n}/{max}', { n: goal.failedTurns, max: GOAL_FAILED_BLOCK_AT }) : '',
+    goal.blockedStreak > 0 ? t('阻塞审计 {n}/{max}', { n: goal.blockedStreak, max: GOAL_BLOCKED_AUDIT_AT }) : '',
+  ].filter(Boolean).join(t('，'))
+  const healthText = health ? t('；{text}', { text: health }) : ''
+  return t('目标 [{status}，{turns}{budget}{health}]：{objective}{note}', {
+    status: goal.status,
+    turns,
+    budget,
+    health: healthText,
+    objective: goal.objective,
+    note,
+  })
 }
 
 export function goalView(goal) {

@@ -1,4 +1,4 @@
-// AI生成
+
 // Route 派发计划校验与执行引擎：同步 Route、后台 RunBoard、重试与续做共用。
 // 执行入口默认走 state.spawnWorker，因此测试与宿主仍可覆写它拦截 Worker。
 

@@ -1,4 +1,4 @@
-// AI生成
+
 import { readFile, readdir, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { extractSymbols, familyOf, SUPPORTED_EXTENSIONS, toPosix } from '../core/symbols.ts'

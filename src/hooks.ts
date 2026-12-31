@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { createBoundedOutput, terminateProcessTree } from './process-utils.ts'
 import { geiniPath } from './config.ts'
+import { readJsonText } from './text-file.ts'
+import { detectShell } from './shell-runtime.ts'
 
 export const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']
 
@@ -17,7 +18,7 @@ function runOne(entry, payload, cwd, timeout) {
     const isWin = process.platform === 'win32'
     const child = isWin
       ? spawn(entry.command, { cwd: entry.cwd ?? cwd, env: process.env, windowsHide: true, shell: true })
-      : spawn('/bin/sh', ['-c', entry.command], { cwd: entry.cwd ?? cwd, env: process.env, windowsHide: true, detached: true })
+      : spawn(detectShell().command, ['-c', entry.command], { cwd: entry.cwd ?? cwd, env: process.env, windowsHide: true, detached: true })
 
     const stdout = createBoundedOutput()
     const stderr = createBoundedOutput()
@@ -142,7 +143,7 @@ export async function loadHooks() {
   const file = geiniPath('hooks.json')
   let raw
   try {
-    raw = await readFile(file, 'utf8')
+    raw = await readJsonText(file)
   } catch (error) {
     if (error.code === 'ENOENT') return {}
     throw error

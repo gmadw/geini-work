@@ -5,6 +5,7 @@
 import { spawn } from 'node:child_process'
 import { access, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { pathKey } from './path-identity.ts'
 
 const GIT_MAX_BUFFER = 64 * 1024 * 1024
 const repoLocks = new Map()
@@ -44,7 +45,7 @@ export async function gitTry(cwd, args) {
 }
 
 export async function withRepoLock(root, fn) {
-  const key = process.platform === 'win32' ? path.resolve(root).toLowerCase() : path.resolve(root)
+  const key = pathKey(root)
   const previous = repoLocks.get(key) ?? Promise.resolve()
   const next = previous.then(fn, fn)
   const guard = next.catch(() => {})

@@ -1,4 +1,4 @@
-// AI生成
+
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { readFile, stat } from 'node:fs/promises'

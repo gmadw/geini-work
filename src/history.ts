@@ -5,6 +5,7 @@ import { CONFIG_DIR, projectStateDir } from './config.ts'
 import { Session } from './session.ts'
 import { removeSubagents } from './subagent-store.ts'
 import { UNASSIGNED_LABEL, isUnassignedWorkspace } from './unassigned-workspace.ts'
+import { sameFilePath } from './path-identity.ts'
 import {
   assertSessionId,
   deleteProject,
@@ -23,9 +24,7 @@ const LIMIT = 40
 
 function samePath(left, right) {
   if (!left || !right) return false
-  const a = process.platform === 'win32' ? path.resolve(left).toLowerCase() : path.resolve(left)
-  const b = process.platform === 'win32' ? path.resolve(right).toLowerCase() : path.resolve(right)
-  return a === b
+  return sameFilePath(left, right)
 }
 
 function workspaceName(workspace, projectDir) {

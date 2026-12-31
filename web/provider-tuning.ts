@@ -6,6 +6,8 @@ import { defaultOutputTokens, isLocalBaseUrl, thinkingLevel } from '/core/model-
 import { createThinkingControls } from './provider-thinking.ts'
 import { icon } from './view.ts'
 import { createTimeField, shiftClock } from './time-menu.ts'
+import { getLanguage } from '../core/i18n.ts'
+import { defaultCurrencyForLanguage } from '../core/ledger.ts'
 
 const $ = selector => document.querySelector(selector)
 
@@ -313,7 +315,8 @@ export function createTuning() {
     els.priceInput.value = entry.input ?? ''
     els.priceOutput.value = entry.output ?? ''
     els.priceCache.value = entry.cacheRead ?? ''
-    const currency = String(entry.currency || info.defaults?.currency || 'CNY').toUpperCase()
+    // 配置里有全局币种就沿用；否则按界面语言默认：中文人民币、英文美元。
+    const currency = String(entry.currency || info.defaults?.configCurrency || defaultCurrencyForLanguage(getLanguage())).toUpperCase()
     ensureOption(currency)
     els.currency.value = currency
 

@@ -1,4 +1,4 @@
-// AI生成
+
 
 import { spawn } from 'node:child_process'
 import { createReadStream } from 'node:fs'
@@ -31,6 +31,7 @@ import { normalizeShellCommand } from './shell-command.ts'
 import { selectShell } from './shell-runtime.ts'
 import { mediaReferencesFromPaths } from './media.ts'
 import { headTailPreview } from '../core/tool-output.ts'
+import { normalizeEol } from '../core/eol.ts'
 import { formatLongBashOutput } from './bash-output.ts'
 import { initToolRegistry, TOOL_BY_NAME, registerTool, createToolRegistry, toolDefinitions } from './tool-registry.ts'
 import { resolveWorkspaceReadPath, displayToolPath } from './workspace-roots.ts'
@@ -155,21 +156,22 @@ async function grepBuiltin(input, ctx) {
       return
     }
     if (text.includes('\0')) return
+    const source = normalizeEol(text)
 
     let fileCount = 0
     if (input.multiline) {
       const multiRe = new RegExp(input.pattern, `${flags}gs`)
-      for (const match of text.matchAll(multiRe)) {
+      for (const match of source.matchAll(multiRe)) {
         fileCount++
         if (mode === 'content' && hits.length < headLimit) {
-          const startLine = text.slice(0, match.index).split('\n').length
+          const startLine = source.slice(0, match.index).split('\n').length
           const snippet = match[0].replace(/\s+/g, ' ').trim().slice(0, 200)
           hits.push(`${rel}:${startLine}:${snippet}`)
         }
         if (mode === 'content' && hits.length >= headLimit) break
       }
     } else {
-      const lines = text.split('\n')
+      const lines = source.split('\n')
       for (let i = 0; i < lines.length; i++) {
         if (!re.test(lines[i])) continue
         fileCount++
@@ -324,7 +326,7 @@ function runBash(command, { cwd, timeout, shell: requestedShell = 'auto', allowB
       if (killed) parts.push(`[killed after ${timeoutMs}ms]`)
       // 沙箱里的失败常长成 EROFS / EACCES：不说清是被沙箱挡的，模型会当成环境坏了去瞎猜。
       if (wrapped.sandboxed && code !== 0) {
-        parts.push(`[sandbox] 该命令在 bwrap 内执行：根只读，只有工作区与 /tmp 可写${sandbox?.network !== 'host' ? '，且无网络' : ''}`)
+        parts.push(`[sandbox] 该命令在 bwrap 内执行：根只读，只有工作区与临时目录可写${sandbox?.network !== 'host' ? '，且无网络' : ''}`)
       }
       // 容器/远端进程超时被终止后，清理是否真正完成必须如实回报，不能默认它已经没了。
       if (cleanupInfo) {

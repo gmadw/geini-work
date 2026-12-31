@@ -1,55 +1,68 @@
 
 import { MODE_HELP, MODES } from './permissions.ts'
+import { t } from './i18n.ts'
 
 export const BUILTIN_COMMANDS = [
-  { name: 'help', args: '', description: 'show commands' },
-  { name: 'mode', args: '<name>', description: 'set permission mode; bare /mode opens a picker' },
-  { name: 'model', args: '', description: 'register a model step by step: protocol, base URL, API key, model ID, display name' },
-  { name: 'models', args: '', description: 'pick a registered model and switch the runtime config to it' },
-  { name: 'copy', args: '[last]', description: 'copy the conversation to the clipboard' },
-  { name: 'paste', args: '', description: 'attach a clipboard image to the next message' },
-  { name: 'mic', args: '[秒数]', description: 'record from the microphone and transcribe it into the input (ASR)' },
-  { name: 'read', args: '[on|off]', description: 'toggle reading assistant replies aloud (TTS)' },
-  { name: 'todos', args: '', description: 'show the task list' },
-  { name: 'goal', args: '[resume|clear]', description: 'show the persistent goal; resume or clear it' },
-  { name: 'compact', args: '', description: 'compact context now' },
-  { name: 'review', args: '[--staged|路径]', description: 'review current changes without modifying files' },
-  { name: 'commit', args: '[说明]', description: 'stage related changes and create a git commit (no push)' },
-  { name: 'why', args: '[turn]', description: 'explain a turn: injected context, why each tool ran, tokens and cost' },
-  { name: 'replay', args: '[turn]', description: 'replay the ledger frame by frame, including compacted messages' },
-  { name: 'cd', args: '[dir]', description: 'switch workspace and start a fresh session; bare /cd prints the current one' },
-  { name: 'subdirs', args: '[add <dir...>|remove <dir...>|clear]', description: 'manage workspace subdirectories (readable/writable secondary roots; primary stays default output)' },
-  { name: 'branch', args: '[name]', description: 'show the current git branch, or create and switch to a new branch' },
-  { name: 'worktree', args: '[name]', description: 'enter a worktree, /worktree exit to leave' },
-  { name: 'skills', args: '[on|off <name>]', description: 'list skills and their switch; bare /skills opens a picker' },
-  { name: 'memory', args: '[review]', description: 'list long-term memory; review shows derived lessons awaiting a decision' },
-  { name: 'insights', args: '[days]', description: 'cross-session metrics, trends and derived lessons' },
-  { name: 'profile', args: '[show]', description: 'regenerate ~/.geini/USER.md from this machine; show prints it' },
-  { name: 'plugins', args: '', description: 'list loaded plugins' },
-  { name: 'mcp', args: '[on|off <name|all> | trust <name> on|off]', description: 'list MCP servers, toggle switch or readOnlyHint trust; bare /mcp opens a picker' },
-  { name: 'clear', args: '', description: 'clear conversation history' },
-  { name: 'new', args: '[unassigned]', description: 'open a fresh session in a new tab; /new unassigned starts an assistant session without a project' },
-  { name: 'assistant', args: '[on|off|auto on|off]', description: 'toggle assistant mode or delegated planning and safety review' },
-  { name: 'advisor', args: '[on|off|model <名称>|问题]', description: 'toggle read-only advisor collaboration or ask the advisor once' },
-  { name: 'sessions', args: '', description: 'list saved sessions' },
-  { name: 'session', args: '[路径|目录]', description: 'read another agent session .jsonl into context; bare /session picks from recent files' },
-  { name: 'resume', args: '[id|index]', description: 'pick a saved session and continue it' },
-  { name: 'lang', args: '[zh|en]', description: 'switch interface language (zh/en)' },
-  { name: 'exit', args: '', description: 'quit' },
+  { name: 'help', args: '', description: '显示命令列表' },
+  { name: 'mode', args: '<名称>', description: '设置权限模式；单独 /mode 打开选择器' },
+  { name: 'model', args: '', description: '分步登记模型：协议、Base URL、API Key、模型 ID、显示名称' },
+  { name: 'models', args: '', description: '选择已登记的模型并切换运行配置' },
+  { name: 'copy', args: '[last]', description: '复制对话到剪贴板' },
+  { name: 'paste', args: '', description: '把剪贴板图片附加到下一条消息' },
+  { name: 'mic', args: '[秒数]', description: '从麦克风录音并转写成输入内容（ASR）' },
+  { name: 'read', args: '[on|off]', description: '切换是否自动朗读助手回复（TTS）' },
+  { name: 'todos', args: '', description: '显示任务列表' },
+  { name: 'goal', args: '[resume|clear]', description: '显示持久目标；resume 或 clear 可恢复/清理' },
+  { name: 'compact', args: '', description: '立即压缩上下文' },
+  { name: 'review', args: '[--staged | 路径]', description: '只读审查当前改动，不修改文件' },
+  { name: 'commit', args: '[说明]', description: '暂存相关改动并创建 Git 提交（不 push）' },
+  { name: 'why', args: '[轮次]', description: '解释某一轮：注入的上下文、每个工具为何执行、token 与费用' },
+  { name: 'replay', args: '[轮次]', description: '逐帧回放账本，含被压缩的消息' },
+  { name: 'cd', args: '[目录]', description: '切换工作区并新建会话；单独 /cd 打印当前工作区' },
+  { name: 'subdirs', args: '[add <目录...>|remove <序号或目录...>|clear]', description: '管理附加的读写子目录；主目录仍为默认产出位置' },
+  { name: 'branch', args: '[名称]', description: '查看当前 Git 分支，或创建并切换到新分支' },
+  { name: 'worktree', args: '[名称]', description: '进入 worktree，/worktree exit 离开' },
+  { name: 'skills', args: '[on|off <名称>]', description: '列出技能及其开关；单独 /skills 打开选择器' },
+  { name: 'memory', args: '[review]', description: '列出长期记忆；review 显示待决定的沉淀经验' },
+  { name: 'insights', args: '[天数]', description: '跨会话指标、趋势与沉淀经验' },
+  { name: 'profile', args: '[show]', description: '从本机重新生成 ~/.geini/USER.md；show 打印内容' },
+  { name: 'plugins', args: '', description: '列出已加载插件' },
+  { name: 'mcp', args: '[on|off <名称|all> | trust <名称> on|off]', description: '列出 MCP 服务器、开关或只读提示信任；单独 /mcp 打开选择器' },
+  { name: 'clear', args: '', description: '清空对话历史' },
+  { name: 'new', args: '[unassigned]', description: '在新标签打开会话；/new unassigned 新建无项目助理会话' },
+  { name: 'assistant', args: '[on|off|auto on|off]', description: '切换助理模式或委派规划与安全审查' },
+  { name: 'advisor', args: '[on|off|model <名称>|问题]', description: '开启/关闭只读顾问协作，或向顾问提问一次' },
+  { name: 'sessions', args: '', description: '列出保存的会话' },
+  { name: 'session', args: '[路径|目录]', description: '读取其他智能体的会话文件到上下文；单独 /session 从最近文件中选择' },
+  { name: 'resume', args: '[id|index]', description: '选择已保存的会话继续' },
+  { name: 'lang', args: '[zh|en]', description: '切换界面语言（zh/en）' },
+  { name: 'exit', args: '', description: '退出' },
 ]
+
+function localizedCommand(command) {
+  return {
+    ...command,
+    args: command.args ? t(command.args) : '',
+    description: t(command.description),
+  }
+}
 
 export function commandList(runtime?) {
   const custom = Object.entries((runtime?.commands ?? {}) as Record<string, any>).map(([name, command]) => ({
     name,
     args: '',
-    description: command.plugin ? `custom command (${command.plugin})` : 'custom command',
+    description: t(command.plugin ? '自定义命令（{plugin}）' : '自定义命令', { plugin: command.plugin }),
   }))
-  return [...BUILTIN_COMMANDS, ...custom]
+  return [...BUILTIN_COMMANDS.map(localizedCommand), ...custom]
 }
 
 export function formatCommandHelp(list = BUILTIN_COMMANDS) {
   return list
-    .map(command => `/${command.name}${command.args ? ` ${command.args}` : ''}`.padEnd(22) + command.description)
+    .map(localizedCommand)
+    .map(command => {
+      const head = `/${command.name}${command.args ? ` ${command.args}` : ''}`
+      return (head.length >= 22 ? `${head} ` : head.padEnd(22)) + command.description
+    })
     .join('\n')
 }
 
@@ -103,28 +116,28 @@ export function commandPrompt(name, arg = '') {
 
 export function argumentChoices(name, runtime?) {
   if (name === 'mode') {
-    return MODES.map(mode => ({ value: mode, label: mode, description: MODE_HELP[mode] ?? '' }))
+    return MODES.map(mode => ({ value: mode, label: mode, description: t(MODE_HELP[mode] ?? '') }))
   }
   if (name === 'goal') {
     return [
-      { value: 'resume', label: 'resume', description: 'return a paused, blocked or limited goal to active' },
-      { value: 'clear', label: 'clear', description: 'remove the goal so a new one can be created' },
+      { value: 'resume', label: 'resume', description: t('把暂停、受阻或受限的目标恢复为活动状态') },
+      { value: 'clear', label: 'clear', description: t('清除目标，以便重新创建') },
     ]
   }
   if (name === 'worktree') {
-    return [{ value: 'exit', label: 'exit', description: 'leave the current worktree' }]
+    return [{ value: 'exit', label: 'exit', description: t('离开当前 worktree') }]
   }
   if (name === 'subdirs') {
     return [
-      { value: 'add', label: 'add', description: 'add one or more subdirectories to this workspace' },
-      { value: 'remove', label: 'remove', description: 'remove subdirectories by number or path' },
-      { value: 'clear', label: 'clear', description: 'remove all subdirectories (keep files and primary)' },
+      { value: 'add', label: 'add', description: t('向当前工作区添加一个或多个子目录') },
+      { value: 'remove', label: 'remove', description: t('按序号或路径移除子目录') },
+      { value: 'clear', label: 'clear', description: t('移除全部子目录（保留文件与主目录）') },
     ]
   }
   if (name === 'read') {
     return [
-      { value: 'on', label: 'on', description: 'read new assistant replies aloud' },
-      { value: 'off', label: 'off', description: 'stop reading replies aloud' },
+      { value: 'on', label: 'on', description: t('自动朗读新的助手回复') },
+      { value: 'off', label: 'off', description: t('停止自动朗读回复') },
     ]
   }
   if (name === 'skills') {
@@ -140,14 +153,14 @@ export function argumentChoices(name, runtime?) {
       const choices = registry.listMcp().map(server => ({
         value: server.name,
         label: server.name,
-        description: server.enabled ? `${server.tools.length} tools` : 'off',
+        description: server.enabled ? t('{n} 个工具', { n: server.tools.length }) : t('关闭'),
       }))
       for (const error of runtime?.mcp?.errors ?? []) {
         if (choices.some(choice => choice.value === error.name)) continue
-        choices.push({ value: error.name, label: error.name, description: `FAILED: ${error.error}` })
+        choices.push({ value: error.name, label: error.name, description: t('失败：{error}', { error: error.error }) })
       }
       if (choices.length > 0 && !choices.some(choice => choice.value === 'all')) {
-        choices.push({ value: 'all', label: 'all', description: 'list every server and tool' })
+        choices.push({ value: 'all', label: 'all', description: t('列出全部服务器与工具（all）') })
       }
       return choices
     }
@@ -156,13 +169,13 @@ export function argumentChoices(name, runtime?) {
     const choices = clients.map(client => ({
       value: client.name,
       label: client.name,
-      description: `${client.tools?.length ?? 0} tools`,
+      description: t('{n} 个工具', { n: client.tools?.length ?? 0 }),
     }))
     for (const error of errors) {
-      choices.push({ value: error.name, label: error.name, description: `FAILED: ${error.error}` })
+      choices.push({ value: error.name, label: error.name, description: t('失败：{error}', { error: error.error }) })
     }
     if (choices.length > 0 && !choices.some(choice => choice.value === 'all')) {
-      choices.push({ value: 'all', label: 'all', description: 'list every server and tool' })
+      choices.push({ value: 'all', label: 'all', description: t('列出全部服务器与工具（all）') })
     }
     return choices
   }

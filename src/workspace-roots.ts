@@ -6,18 +6,18 @@ import {
   MAX_SUB_DIRS,
   MAX_SUBDIR_INSTRUCTION_CHARS,
   buildWorkspacePromptBlocks,
-  pathKeyOf,
 } from '../core/workspace-roots.ts'
 import { projectStateDir } from './config.ts'
 import { HttpError } from './http-utils.ts'
 import { readState, setWorkspaceMeta } from './workspace-state.ts'
 import { expandHome } from './workdir.ts'
+import { readTextFile } from './text-file.ts'
+import { pathKey } from './path-identity.ts'
 
-const FOLD_CASE = process.platform === 'win32'
 const SUBDIR_FILE = ['AGENTS.md', 'GEINI.md']
 
 function localKey(target) {
-  return pathKeyOf(path.resolve(String(target)), FOLD_CASE)
+  return pathKey(target)
 }
 
 export function sameLocalPath(a, b) {
@@ -172,7 +172,7 @@ export function displayToolPath(cwd, file) {
 async function readFirstInstruction(dir) {
   for (const fileName of SUBDIR_FILE) {
     try {
-      const text = (await readFile(path.join(dir, fileName), 'utf8')).trim()
+      const text = (await readTextFile(path.join(dir, fileName), { allowUtf16: true })).trim()
       if (!text) continue
       return {
         dir,

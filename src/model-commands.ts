@@ -2,6 +2,7 @@
 // /model 与 /models 的宿主无关实现：TUI 提供 choose / readText，REPL 复用同一段流程。
 // 只读写既有的模型登记表与配置文件，不另建存储，也不在这里输出密钥原文。
 import { DEFAULTS, PROVIDERS, saveConfig } from './config.ts'
+import { t } from '../core/i18n.ts'
 import { ensureConfigModelRegistered, loadModelRegistry, upsertModelEntry } from './model-registry.ts'
 import { defaultOutputTokens, entryConfigPatch, findActiveEntry, isLocalBaseUrl, normalizeModelEntry } from '../core/model-registry.ts'
 
@@ -21,7 +22,7 @@ function providerChoices() {
   return PROVIDERS.map(provider => ({
     value: provider,
     label: `${provider} · ${PROVIDER_LABELS[provider]}`,
-    description: PROVIDER_HINTS[provider],
+    description: t(PROVIDER_HINTS[provider]),
   }))
 }
 
@@ -42,27 +43,27 @@ async function askText(readText, prompt, options = {}) {
 }
 
 function cancelled(output) {
-  output?.('已取消添加模型。')
+  output?.(t('已取消添加模型。'))
   return null
 }
 
 export async function addModelInteractive({ choose, readText, output, file }: any = {}) {
   if (typeof choose !== 'function' || typeof readText !== 'function') {
-    output?.('分步添加模型需要交互式输入：请在 TUI 里输入 /model，或打开 geini web 的「模型设置」→「添加模型」。')
+    output?.(t('分步添加模型需要交互式输入：请在 TUI 里输入 /model，或打开 geini web 的「模型设置」→「添加模型」。'))
     return null
   }
 
-  const provider = await choose('API 协议', providerChoices(), null)
+  const provider = await choose(t('API 协议'), providerChoices(), null)
   if (!provider) return cancelled(output)
 
   const baseUrl = await askText(readText, 'BASE URL')
   if (baseUrl === null) return cancelled(output)
   if (!baseUrl) {
-    output?.('添加模型失败：BASE URL 不能为空。')
+    output?.(t('添加模型失败：BASE URL 不能为空。'))
     return null
   }
   if (!isValidBaseUrl(baseUrl)) {
-    output?.('添加模型失败：BASE URL 必须是合法的 HTTP/HTTPS 地址。')
+    output?.(t('添加模型失败：BASE URL 必须是合法的 HTTP/HTTPS 地址。'))
     return null
   }
 
@@ -70,17 +71,17 @@ export async function addModelInteractive({ choose, readText, output, file }: an
   const apiKey = await askText(readText, 'API Key', { secret: true })
   if (apiKey === null) return cancelled(output)
 
-  const model = await askText(readText, '模型 ID')
+  const model = await askText(readText, t('模型 ID'))
   if (model === null) return cancelled(output)
   if (!model) {
-    output?.('添加模型失败：模型 ID 不能为空。')
+    output?.(t('添加模型失败：模型 ID 不能为空。'))
     return null
   }
 
-  const name = await askText(readText, '模型显示名称')
+  const name = await askText(readText, t('模型显示名称'))
   if (name === null) return cancelled(output)
   if (!name) {
-    output?.('添加模型失败：模型显示名称不能为空。')
+    output?.(t('添加模型失败：模型显示名称不能为空。'))
     return null
   }
 
@@ -94,7 +95,7 @@ export async function addModelInteractive({ choose, readText, output, file }: an
       thinking: 'auto',
     })
   } catch (error) {
-    output?.(`添加模型失败：${error.message}`)
+    output?.(t('添加模型失败：{error}', { error: error.message }))
     return null
   }
 
@@ -102,13 +103,17 @@ export async function addModelInteractive({ choose, readText, output, file }: an
     const loaded = await loadModelRegistry({ file })
     const overwritten = loaded.models.some(item => item.name === entry.name)
     const saved = await upsertModelEntry(entry, { file })
-    output?.(
-      `已添加模型「${entry.name}」：${entry.provider} · ${entry.model}（${saved.file}）${overwritten ? '，同名条目已覆盖' : ''}`,
-    )
-    output?.('没有自动启用；用 /models 选择要使用的模型。')
+    output?.(t('已添加模型「{name}」：{provider} · {model}（{file}）{overwritten}', {
+      name: entry.name,
+      provider: entry.provider,
+      model: entry.model,
+      file: saved.file,
+      overwritten: overwritten ? t('，同名条目已覆盖') : '',
+    }))
+    output?.(t('没有自动启用；用 /models 选择要使用的模型。'))
     return saved
   } catch (error) {
-    output?.(`添加模型失败：${error.message}`)
+    output?.(t('添加模型失败：{error}', { error: error.message }))
     return null
   }
 }
@@ -127,12 +132,12 @@ export function activationPatch(entry, config: any = {}) {
 
 function describeModels(models, active) {
   return [
-    '模型登记表：',
+    t('模型登记表：'),
     ...models.map(entry => {
       const mark = entry.name === active?.name ? '*' : ' '
       return `${mark} ${entry.name}  ${entry.provider} · ${entry.model}`
     }),
-    '用 /models 选择要切换的模型。',
+    t('用 /models 选择要切换的模型。'),
   ].join('\n')
 }
 
@@ -143,7 +148,7 @@ export async function switchModelInteractive({ choose, output, config, applyConf
   try {
     registry = await loadModelRegistry({ file })
   } catch (error) {
-    output?.(`读取模型登记表失败：${error.message}`)
+    output?.(t('读取模型登记表失败：{error}', { error: error.message }))
     return null
   }
   // 旧版本只在 config.json 里存过模型：先补登到 models.json，否则切走就会把
@@ -154,15 +159,15 @@ export async function switchModelInteractive({ choose, output, config, applyConf
       registry = { ...registry, models: registered.models }
       if (registered.added) adopted = registered
     } catch (error) {
-      output?.(`补登当前模型失败，已取消切换以免丢失配置：${error.message}`)
+      output?.(t('补登当前模型失败，已取消切换以免丢失配置：{error}', { error: error.message }))
       return null
     }
   }
   if (adopted) {
-    output?.(`当前模型不在登记表里，已补登为「${adopted.entry.name}」（${adopted.file}）。`)
+    output?.(t('当前模型不在登记表里，已补登为「{name}」（{file}）。', { name: adopted.entry.name, file: adopted.file }))
   }
   if (registry.models.length === 0) {
-    output?.('模型登记表为空：先在 TUI 输入 /model 添加一条，或打开 geini web 的「模型设置」→「添加模型」。')
+    output?.(t('模型登记表为空：先在 TUI 输入 /model 添加一条，或打开 geini web 的「模型设置」→「添加模型」。'))
     return null
   }
 
@@ -177,16 +182,16 @@ export async function switchModelInteractive({ choose, output, config, applyConf
     label: entry.name,
     description: `${entry.provider} · ${entry.model}`,
   }))
-  const picked = await choose('选择模型', items, active?.name ?? null)
+  const picked = await choose(t('选择模型'), items, active?.name ?? null)
   if (!picked) {
-    output?.('切换已取消。')
+    output?.(t('切换已取消。'))
     output?.(describeModels(registry.models, active))
     return null
   }
 
   const entry = registry.models.find(item => item.name === picked)
   if (!entry) {
-    output?.(`模型登记表里没有「${picked}」。`)
+    output?.(t('模型登记表里没有「{picked}」。', { picked }))
     return null
   }
 
@@ -200,10 +205,10 @@ export async function switchModelInteractive({ choose, output, config, applyConf
       for (const key of Object.keys(patch)) live[key] = saved[key] ?? patch[key]
     }
   } catch (error) {
-    output?.(`切换模型失败：${error.message}`)
+    output?.(t('切换模型失败：{error}', { error: error.message }))
     return null
   }
 
-  output?.(`已切换模型「${entry.name}」：${entry.provider} · ${entry.model}。配置已保存为默认，下一轮开始生效。`)
+  output?.(t('已切换模型「{name}」：{provider} · {model}。配置已保存为默认，下一轮开始生效。', { name: entry.name, provider: entry.provider, model: entry.model }))
   return { entry, patch, changed: true }
 }

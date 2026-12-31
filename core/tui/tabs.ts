@@ -1,4 +1,5 @@
 import { displayWidth, fitTuiText } from '../text/width.ts'
+import { t } from '../i18n.ts'
 import { COLORS } from './palette.ts'
 
 // 多标签页的纯逻辑。约束（见 AGENTS.md）：不 import node:*、不读宿主全局、
@@ -58,7 +59,7 @@ function formatTabElapsed(ms) {
 // 纯函数：不碰 node:path，Windows 与 POSIX 分隔符都认。
 export function tabTitle(cwd, ordinal) {
   const clean = String(cwd ?? '').replace(/[\\/]+$/, '')
-  const name = clean.split(/[\\/]/).pop() || clean || 'workspace'
+  const name = clean.split(/[\\/]/).pop() || clean || t('工作区')
   const n = Math.max(1, Math.floor(Number(ordinal)) || 1)
   return `${name} ${n}`
 }
@@ -67,7 +68,7 @@ function tabToken(tab, index, now) {
   const busy = tab?.busy === true
   const elapsed = busy && tab?.startedAt ? ` ${formatTabElapsed(now - tab.startedAt)}` : ''
   // 宿主都会给 title；没有 title 的调用方（纯渲染测试/嵌入方）退回序号标签。
-  const label = tab?.title || `tab ${index + 1}`
+  const label = tab?.title || t('标签 {n}', { n: index + 1 })
   return `${index === 0 ? ' ' : ' │ '}${busy ? '●' : '·'} ${label}${elapsed} `
 }
 

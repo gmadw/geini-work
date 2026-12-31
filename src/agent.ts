@@ -1,4 +1,4 @@
-// AI生成
+
 import { toolDefinitions, executeTool, TOOL_BY_NAME, toolIndexForm, isBackgroundToolResult, isMediaToolResult, backgroundToolResult } from './tools.ts'; import { prepareToolInput, resolveSchemaMode } from '../core/tool-schema.ts'; import { buildMissingToolMessage } from '../core/tool-aci.ts'; import { finishSelfCorrectionTurn } from './self-correction.ts'
 import { isToolResultEnvelope, sanitizeStructuredContent } from '../core/tool-result.ts'
 import { withToolContextFlags } from './tool-context-proxy.ts'

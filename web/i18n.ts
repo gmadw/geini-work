@@ -5,6 +5,7 @@
 import {
   getLanguage,
   hasPhrase,
+  languageFromLocaleTag,
   parseLanguage,
   registerPhrases,
   setLanguage,
@@ -180,9 +181,38 @@ function handleRecords(records) {
   }
 }
 
-export function initWebI18n({ root = document.body }: any = {}) {
+export function hasStoredLanguage() {
+  try {
+    return Boolean(parseLanguage(localStorage.getItem(STORAGE_KEY)))
+  } catch {
+    return false
+  }
+}
+
+export function detectBrowserLanguage(navigatorLike: any = null) {
+  try {
+    const nav = navigatorLike ?? (globalThis as any).navigator
+    const candidates = [nav?.language, ...(Array.isArray(nav?.languages) ? nav.languages : [])]
+    for (const item of candidates) {
+      const hit = languageFromLocaleTag(item)
+      if (hit) return hit
+    }
+  } catch {
+    // 没有 navigator 的环境（测试 / SSR）继续走兜底。
+  }
+  return null
+}
+
+export function initWebI18n({ root = document.body, navigatorLanguage = null }: any = {}) {
   const stored = parseLanguage(localStorage.getItem(STORAGE_KEY))
   if (stored) setLanguage(stored)
+  else {
+    // 用户没显式选过语言：跟随浏览器/系统语言，而不是固定中文。
+    const detected = navigatorLanguage
+      ? languageFromLocaleTag(navigatorLanguage)
+      : detectBrowserLanguage()
+    if (detected) setLanguage(detected)
+  }
   localizeDom(root)
   if (!observer && typeof MutationObserver === 'function') {
     observer = new MutationObserver(handleRecords)

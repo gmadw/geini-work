@@ -1,6 +1,8 @@
 // 界面语言（i18n）内核：TUI、Web 服务端与浏览器共用同一套语言状态与短语表。
 // 约定：t('中文原文', vars) 的原文就是查表键；中文模式原样返回，英文模式查表替换。
 
+import { UI_PHRASES } from './i18n-ui.ts'
+
 export const LANGUAGES = ['zh', 'en']
 
 const ALIASES = new Map([
@@ -25,6 +27,30 @@ export function parseLanguage(value) {
 
 export function normalizeLanguage(value, fallback = 'zh') {
   return parseLanguage(value) ?? fallback
+}
+
+// 把系统 locale / LANG 值归到界面语言：zh_CN.UTF-8、zh-Hans、en_US:en、C/POSIX 等。
+// 认不出返回 null，让调用方继续看下一个候选（Intl / 浏览器语言 / 兜底）。
+export function languageFromLocaleTag(value) {
+  const raw = String(value ?? '').trim().toLowerCase()
+  if (!raw) return null
+  const first = raw.split(':')[0].split('.')[0].split('@')[0].replace(/-/g, '_')
+  if (/^zh(?:$|_)/.test(first) || first.includes('chinese') || first.includes('中文')) return 'zh'
+  if (/^en(?:$|_)/.test(first) || first.includes('english')) return 'en'
+  if (first === 'c' || first === 'posix') return 'en'
+  return null
+}
+
+export function languageFromEnv(env: any = {}) {
+  for (const key of ['LC_ALL', 'LC_MESSAGES', 'LANG', 'LANGUAGE']) {
+    const raw = String(env?.[key] ?? '').trim()
+    if (!raw) continue
+    for (const part of raw.split(':')) {
+      const hit = languageFromLocaleTag(part)
+      if (hit) return hit
+    }
+  }
+  return null
 }
 
 export function getLanguage() {
@@ -67,6 +93,8 @@ export function t(zh, vars?) {
   }
   return out
 }
+
+registerPhrases(UI_PHRASES)
 
 registerPhrases({
   // TUI / REPL 提问与权限确认
@@ -117,8 +145,8 @@ registerPhrases({
   '第 {n} 项': 'Option {n}',
   'runTui 需要交互式 TTY；管道或 CI 请用 --no-tui 走 runRepl。':
     'runTui requires an interactive TTY; for pipes or CI use --no-tui to run the REPL.',
-  '新会话 {id} · cwd {cwd}': 'New session {id} · cwd {cwd}',
-  'document 模式没有标签：/new 只在 --fullscreen 下新开标签；已按 /clear 语义新建会话 {id}（cwd {cwd}）':
+  '新会话 {id} · 工作目录 {cwd}': 'New session {id} · cwd {cwd}',
+  '文档模式没有标签：/new 只在 --fullscreen 下新开标签；已按 /clear 语义新建会话 {id}（工作目录 {cwd}）':
     'Document mode has no tabs: /new only opens tabs under --fullscreen; created a new session with /clear semantics: {id} (cwd {cwd})',
   '已取消（仅影响当前标签）': 'Cancelled (this tab only)',
   '助理模式：只做编排，任务派发给项目与子 Agent。':

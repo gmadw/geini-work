@@ -3,6 +3,7 @@ import { readFile, readdir, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { CONFIG_DIR, CONFIG_FILE, geiniPath } from './config.ts'
+import { readJsonText } from './text-file.ts'
 import { loadSkills } from './skills.ts'
 import { topEntries, usageFacts } from './user-profile-usage.ts'
 import { collectRecentActivity } from './user-profile-recent.ts'
@@ -65,7 +66,7 @@ function versionLine(text) {
 
 async function readJson(file) {
   try {
-    return JSON.parse(await readFile(file, 'utf8'))
+    return JSON.parse(await readJsonText(file))
   } catch {
     return null
   }

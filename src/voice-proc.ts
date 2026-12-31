@@ -1,19 +1,28 @@
 // 本机录音/播放共用的子进程与 PATH 工具，平台相关但不依赖网络或语音配置。
 
 import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { accessSync, constants, statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 
-export function findOnPath(name) {
-  const pathEnv = process.env.PATH ?? process.env.Path ?? ''
-  const exts = process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
+export function findOnPath(name, { platform = process.platform, env = process.env, checkExecutable = null }: any = {}) {
+  const pathEnv = env.PATH ?? env.Path ?? ''
+  const exts = platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
+  const executable = checkExecutable ?? (file => {
+    if (platform === 'win32') return true
+    try {
+      accessSync(file, constants.X_OK)
+      return true
+    } catch {
+      return false
+    }
+  })
   for (const dir of pathEnv.split(path.delimiter)) {
     if (!dir) continue
     for (const ext of exts) {
       const full = path.join(dir, name + ext)
       try {
-        if (statSync(full).isFile()) return full
+        if (statSync(full).isFile() && executable(full)) return full
       } catch {
         // 继续找
       }

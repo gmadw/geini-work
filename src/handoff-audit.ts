@@ -1,4 +1,4 @@
-// AI生成
+
 import { readFile } from 'node:fs/promises'
 import { auditHandoff } from '../core/assistant/handoff-audit.ts'
 

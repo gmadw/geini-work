@@ -1,5 +1,5 @@
 // 会话文件写入的串行队列与“追加前修复半行”逻辑，独立成模块便于单测与复用。
-import { appendFile } from 'node:fs/promises'
+import { appendPrivateFile } from './private-fs.ts'
 import { stampSessionEvent } from '../core/session/format.ts'
 import { repairPartialLineTail } from './fs-atomic.ts'
 
@@ -29,5 +29,5 @@ export async function appendSessionEvent(file, event) {
     })))
   }
   lines.push(JSON.stringify(stampSessionEvent({ ts: now, ...event })))
-  await appendFile(file, `${lines.join('\n')}\n`, 'utf8')
+  await appendPrivateFile(file, `${lines.join('\n')}\n`)
 }

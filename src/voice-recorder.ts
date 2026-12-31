@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { findOnPath, lastOutputLine, spawnCapture, waitForStableSize } from './voice-proc.ts'
+import { t } from '../core/i18n.ts'
 
 const WINDOWS_RECORD_SCRIPT = `param([string]$OutFile, [string]$StopFile, [int]$MaxMs = 10000)
 $ErrorActionPreference = 'Stop'
@@ -117,14 +118,14 @@ export function recorderSpec({ platform = process.platform, seconds = 10, env = 
 
 export function recorderMissingMessage(platform = process.platform) {
   if (platform === 'android') {
-    return '找不到安卓录音工具：请安装 Termux:API 应用和 termux-api 包（pkg install termux-api，提供 termux-microphone-record），并在系统设置中给 Termux:API 授予麦克风权限；也可用 GEINI_MIC_CMD 指定录音命令（{file}、{seconds} 占位）。'
+    return t('找不到安卓录音工具：请安装 Termux:API 应用和 termux-api 包（pkg install termux-api，提供 termux-microphone-record），并在系统设置中给 Termux:API 授予麦克风权限；也可用 GEINI_MIC_CMD 指定录音命令（{file}、{seconds} 占位）。')
   }
-  return '找不到录音工具：Windows 用系统自带录音，Linux 需要 arecord 或 ffmpeg，macOS 需要 ffmpeg；也可用 GEINI_MIC_CMD 指定录音命令（{file}、{seconds} 占位）。'
+  return t('找不到录音工具：Windows 用系统自带录音，Linux 需要 arecord 或 ffmpeg，macOS 需要 ffmpeg；也可用 GEINI_MIC_CMD 指定录音命令（{file}、{seconds} 占位）。')
 }
 
 function termuxError(reason) {
-  const detail = String(reason ?? '').trim().replace(/[。.!！]+$/, '') || '未知错误'
-  return new Error(`安卓录音失败：${detail}。请确认已安装 Termux:API 应用和 termux-api 包（pkg install termux-api），并在系统设置中给 Termux:API 授予麦克风权限；也可用 GEINI_MIC_CMD 指定录音命令。`)
+  const detail = String(reason ?? '').trim().replace(/[。.!！]+$/, '') || t('未知错误')
+  return new Error(t('安卓录音失败：{detail}。请确认已安装 Termux:API 应用和 termux-api 包（pkg install termux-api），并在系统设置中给 Termux:API 授予麦克风权限；也可用 GEINI_MIC_CMD 指定录音命令。', { detail }))
 }
 
 /**
@@ -155,10 +156,10 @@ export function startMicRecording({ seconds, dir, platform = process.platform, e
       if (started.error || started.timedOut || started.code !== 0) {
         await cleanup()
         const reason = started.error
-          ? `启动录音工具失败：${started.error.message}`
+          ? t('启动录音工具失败：{detail}', { detail: started.error.message })
           : started.timedOut
-            ? 'termux-microphone-record 8 秒内没有返回（Termux:API 可能未安装、被系统冻结或未授予麦克风权限）'
-            : (lastOutputLine(started.output) || `退出码 ${started.code ?? '未知'}`)
+            ? t('termux-microphone-record 8 秒内没有返回（Termux:API 可能未安装、被系统冻结或未授予麦克风权限）')
+            : (lastOutputLine(started.output) || t('退出码 {code}', { code: started.code ?? '未知' }))
         throw termuxError(reason)
       }
       await new Promise<void>(resolve => {
@@ -175,11 +176,11 @@ export function startMicRecording({ seconds, dir, platform = process.platform, e
       const quit: any = await spawnCapture(spec.cmd, ['-q'], { spawnImpl, timeoutMs: 3000 })
       if (cancelRequested) {
         await cleanup()
-        throw new Error('已取消录音')
+        throw new Error(t('已取消录音'))
       }
       const bytes = await waitForStableSize(outFile, 3000)
       if (bytes <= 128) {
-        const reason = lastOutputLine(quit.output) || lastOutputLine(started.output) || (quit.code ? `退出码 ${quit.code}` : '没有录到声音')
+        const reason = lastOutputLine(quit.output) || lastOutputLine(started.output) || (quit.code ? t('退出码 {code}', { code: quit.code }) : t('没有录到声音'))
         await cleanup()
         throw termuxError(reason)
       }
@@ -229,14 +230,14 @@ export function startMicRecording({ seconds, dir, platform = process.platform, e
         } catch {
           // 忽略
         }
-        resolve({ error: new Error(`录音超时（${limitSeconds + 8} 秒仍未结束）`) })
+        resolve({ error: new Error(t('录音超时（{seconds} 秒仍未结束）', { seconds: limitSeconds + 8 })) })
       }, limitSeconds * 1000 + 8000)
       timer.unref?.()
       child.once('error', error => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        resolve({ error: new Error(`启动录音工具失败：${error.message}`) })
+        resolve({ error: new Error(t('启动录音工具失败：{detail}', { detail: error.message })) })
       })
       child.once('close', (code, signal) => {
         if (settled) return
@@ -247,7 +248,7 @@ export function startMicRecording({ seconds, dir, platform = process.platform, e
     })
     if (cancelRequested) {
       await cleanup()
-      throw new Error('已取消录音')
+      throw new Error(t('已取消录音'))
     }
     if (outcome.error) {
       await cleanup()
@@ -261,9 +262,9 @@ export function startMicRecording({ seconds, dir, platform = process.platform, e
       bytes = 0
     }
     if (bytes <= 128) {
-      const reason = lastOutputLine(stderr) || (outcome.code ? `退出码 ${outcome.code}` : '没有录到声音')
+      const reason = lastOutputLine(stderr) || (outcome.code ? t('退出码 {code}', { code: outcome.code }) : t('没有录到声音'))
       await cleanup()
-      throw new Error(`录音失败：${reason}`)
+      throw new Error(t('录音失败：{detail}', { detail: reason }))
     }
     return { file: outFile, bytes, format: 'wav', cleanup }
   })()

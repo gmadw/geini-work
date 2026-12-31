@@ -1,10 +1,10 @@
 // 浏览器拖进来的文件夹只能以「文件内容」形式到达：把相对路径与字节落到临时目录，
 // 后续安装仍走 installSkill 的同一条路径（找 SKILL.md、装完删除），不另开一套逻辑。
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import os from 'node:os'
 import path from 'node:path'
+import { assertPrivateDir, privateTempDir } from './private-fs.ts'
 
-export const STAGE_ROOT = path.join(os.tmpdir(), 'geini-skill-stage')
+export const STAGE_ROOT = privateTempDir('skill-stage')
 const MAX_FILES = 800
 const MAX_BYTES = 20 * 1024 * 1024
 const TTL_MS = 2 * 60 * 60 * 1000
@@ -26,7 +26,7 @@ export async function stageSkillUpload(body: any = {}) {
   if (!list.length) throw new Error('没有收到文件，拖入文件夹或 .zip 再试。')
   if (list.length > MAX_FILES) throw new Error(`文件太多（${list.length} 个），上限 ${MAX_FILES} 个。`)
 
-  await mkdir(STAGE_ROOT, { recursive: true })
+  await assertPrivateDir(STAGE_ROOT)
   const root = await mkdtemp(path.join(STAGE_ROOT, 'incoming-'))
   let bytes = 0
   let first = ''

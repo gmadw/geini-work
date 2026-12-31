@@ -27,25 +27,34 @@ function boxEdge(boxWidth, left, right) {
   return `${COLORS.border}${left}${'─'.repeat(Math.max(0, boxWidth - 2))}${right}${COLORS.reset}`
 }
 
+function workspaceBaseName(cwd) {
+  const raw = String(cwd ?? '').trim()
+  if (!raw) return ''
+  const trimmed = raw.replace(/[\\/]+$/, '')
+  if (!trimmed) return raw
+  const parts = trimmed.split(/[\\/]/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : trimmed
+}
+
 function plain(text, color = COLORS.dim) {
   return [{ text, color }]
 }
 
 function tipsFor(inner) {
   const all = [
-    'Say what you want and how to verify it.',
-    'Type /help for commands, /mode to pick a permission mode.',
-    'Ctrl+G hands the mouse back to the terminal for selection.',
-    'Ctrl+V or /paste attaches a clipboard image to the next message.',
+    t('说清你想要什么，以及怎样算验证通过。'),
+    t('输入 /help 查看命令，/mode 选择权限模式。'),
+    t('Ctrl+G 把鼠标还给终端用于选择文本。'),
+    t('Ctrl+V 或 /paste 把剪贴板图片附到下一条消息。'),
   ]
   if (inner >= 60) return all
-  if (inner >= 40) return [all[0], 'Ctrl+V pastes a clipboard image.', 'Type /help for commands.']
-  return ['Type /help for commands.']
+  if (inner >= 40) return [all[0], t('Ctrl+V 粘贴剪贴板图片。'), t('输入 /help 查看命令。')]
+  return [t('输入 /help 查看命令。')]
 }
 
 export function renderTuiWelcome(info: any = {}, width = 80, version = '', mode = 'document') {
   const cols = Math.max(1, width)
-  if (cols < 12) return ['', `${COLORS.accent}geini${COLORS.reset}`, '']
+  if (cols < 12) return ['', `${COLORS.accent}geini work${COLORS.reset}`, '']
   const boxWidth = cols
   const inner = Math.max(1, boxWidth - 4)
   const rows = []
@@ -53,21 +62,22 @@ export function renderTuiWelcome(info: any = {}, width = 80, version = '', mode 
   const wordmark = renderTuiWordmark(cols)
   rows.push('')
   if (wordmark.length) rows.push(...wordmark)
-  else rows.push(`${COLORS.accent}geini${COLORS.reset}`)
+  else rows.push(`${COLORS.accent}geini work${COLORS.reset}`)
   rows.push('')
 
   rows.push(boxEdge(boxWidth, '╭', '╮'))
   rows.push(boxRow([
-    { text: 'geini', color: COLORS.accent },
+    { text: 'geini work', color: COLORS.accent },
     { text: version ? ` v${version}` : '', color: COLORS.accent },
-    { text: info.model ? ` · ${info.model}` : '', color: COLORS.model },
+    { text: info.modelName || info.model ? ` · ${info.modelName ?? info.model}` : '', color: COLORS.model },
     { text: info.provider ? ` · ${info.provider}` : '', color: COLORS.provider },
   ], boxWidth))
   if (info.cwd || info.branch || info.subDirs?.length) {
-    const workspace = [{ text: info.cwd ?? '', color: COLORS.cwd }]
+    const workspace = [{ text: workspaceBaseName(info.cwd ?? ''), color: COLORS.cwd }]
     if (info.branch) {
       workspace.push({ text: ' · ', color: COLORS.border })
-      workspace.push({ text: info.branch, color: COLORS.branch })
+      workspace.push({ text: '⎇ ', color: COLORS.mode })
+      workspace.push({ text: info.branch, color: COLORS.provider })
     }
     if (info.subDirs?.length) {
       workspace.push({ text: ` · ${t('子目录 {count}', { count: info.subDirs.length })}`, color: COLORS.branch })
@@ -75,7 +85,7 @@ export function renderTuiWelcome(info: any = {}, width = 80, version = '', mode 
     rows.push(boxRow(workspace, boxWidth))
   }
   rows.push(boxRow(plain(''), boxWidth))
-  rows.push(boxRow(plain('Tips for getting started', COLORS.accent), boxWidth))
+  rows.push(boxRow(plain(t('开始使用提示'), COLORS.accent), boxWidth))
   for (const tip of tipsFor(inner)) {
     rows.push(boxRow([
       { text: '› ', color: COLORS.accent },
@@ -83,13 +93,13 @@ export function renderTuiWelcome(info: any = {}, width = 80, version = '', mode 
     ], boxWidth))
   }
   rows.push(boxEdge(boxWidth, '├', '┤'))
-  rows.push(boxRow(plain(mode === 'fullscreen' ? 'fullscreen mode' : 'document mode', COLORS.accent), boxWidth))
+  rows.push(boxRow(plain(t(mode === 'fullscreen' ? '全屏模式' : '文档模式'), COLORS.accent), boxWidth))
   rows.push(boxRow([
     { text: '› ', color: COLORS.accent },
     {
-      text: mode === 'fullscreen'
-        ? 'Drag to select and copy; the app owns its own scrollbar.'
-        : 'The terminal owns scrolling, so its own scrollbar has a thumb.',
+      text: t(mode === 'fullscreen'
+        ? '拖动选择并复制；应用自己管理滚动条。'
+        : '终端自己负责滚动，保留终端原生滚动条滑块。'),
       color: COLORS.dim,
     },
   ], boxWidth))

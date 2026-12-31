@@ -1,6 +1,7 @@
 
 import readline from 'node:readline'
 import { Agent } from './agent.ts'
+import { detectSystemLanguage } from './config.ts'
 import { applyAdvisorOption } from './advisor.ts'
 import { MODE_HELP, MODES, assertModeForHost } from './permissions.ts'
 import { applyHostModeChange } from './agent/mode-control.ts'
@@ -31,17 +32,17 @@ const BANNER = (config, mode, runtime) => {
   const extensions = runtime?.extensions
   if (extensions?.listMcp) {
     const skillTotal = extensions.catalog?.size ?? 0
-    if (skillTotal) counts.push(`${extensions.skills.size}/${skillTotal} skills`)
+    if (skillTotal) counts.push(t('{n} 个技能', { n: `${extensions.skills.size}/${skillTotal}` }))
     const serverTotal = extensions.listMcp().length
-    if (serverTotal) counts.push(`${extensions.mcp.clients.length}/${serverTotal} mcp`)
-    if (counts.length) counts.push('off by default')
+    if (serverTotal) counts.push(t('{n} 个 MCP', { n: `${extensions.mcp.clients.length}/${serverTotal}` }))
+    if (counts.length) counts.push(t('默认关闭'))
   } else {
-    if (runtime?.skills?.size) counts.push(`${runtime.skills.size} skills`)
-    if (runtime?.mcp?.clients?.length) counts.push(`${runtime.mcp.clients.length} mcp`)
+    if (runtime?.skills?.size) counts.push(t('{n} 个技能', { n: runtime.skills.size }))
+    if (runtime?.mcp?.clients?.length) counts.push(t('{n} 个 MCP', { n: runtime.mcp.clients.length }))
   }
-  if (runtime?.plugins?.length) counts.push(`${runtime.plugins.length} plugins`)
+  if (runtime?.plugins?.length) counts.push(t('{n} 个插件', { n: runtime.plugins.length }))
   const suffix = counts.length ? ` · ${counts.join(' · ')}` : ''
-  return `\x1b[1mgeini\x1b[0m ${config.model} · mode ${mode} · ${config.mock ? 'mock' : config.baseUrl}${suffix}\nType /help for commands, /exit to quit.\n`
+  return `\x1b[1mgeini\x1b[0m ${config.model} · ${t('模式 {mode}', { mode })} · ${config.mock ? 'mock' : config.baseUrl}${suffix}\n${t('输入 /help 查看命令，/exit 退出。')}\n`
 }
 
 // 纯渲染：把归一化后的提问变成要打印的几行，宿主只负责写出去，方便单独测。
@@ -87,7 +88,7 @@ export function createReplAskChoice({ interactive, output, readLine }) {
 }
 
 export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessionId, role, advisor }: any) {
-  setLanguage(config.language ?? 'zh')
+  setLanguage(config.language ?? detectSystemLanguage())
   let rl
   try {
     const { configForWorkspace } = await import('./workspace-model.ts')
@@ -169,7 +170,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
   const choose = async (title, items, current) => {
     const list = items ?? []
     if (!interactive || list.length === 0) {
-      output(`${title} options: ${list.map(item => item.value).join(', ')}`)
+      output(t('{title} 可选：{options}', { title, options: list.map(item => item.value).join(', ') }))
       return null
     }
     output(`${title}:`)
@@ -177,7 +178,9 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
       const mark = item.value === current ? ' *' : ''
       output(`  ${index + 1}) ${item.label}${mark}${item.description ? `  ${item.description}` : ''}`)
     }
-    const answer: any = await interrupter.lineQuestion(`choose 1-${list.length}${current ? ` (Enter keeps ${current})` : ''} > `)
+    const answer: any = await interrupter.lineQuestion(current
+      ? t('选择 1-{count}（直接回车保留 {current}） > ', { count: list.length, current })
+      : t('选择 1-{count} > ', { count: list.length }))
     const text = answer.trim()
     if (!text) return null
     const byValue = list.find(item => item.value.toLowerCase() === text.toLowerCase())
@@ -215,7 +218,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
       })
       if (config.voice?.autoRead) void readAloud(config, lastAssistantText(agent), output)
     } catch (error) {
-      if (!agent.aborted) output(`\x1b[31merror: ${error.message}\x1b[0m`)
+      if (!agent.aborted) output(`\x1b[31m${t('错误：{error}', { error: error.message })}\x1b[0m`)
     }
   }
 
@@ -235,7 +238,7 @@ export async function runRepl({ config, cwd, runtime, initialPrompt, resumeSessi
         return runLine(input)
       })
       .catch(error => {
-        output(`\x1b[31merror: ${error.message}\x1b[0m`)
+        output(`\x1b[31m${t('错误：{error}', { error: error.message })}\x1b[0m`)
       })
       .then(nextPrompt)
   }
@@ -270,13 +273,13 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
   switch (name) {
     case 'exit':
     case 'quit':
-      output(`Session saved: ${agent.session?.id ?? session.id}`)
+      output(t('会话已保存：{id}', { id: agent.session?.id ?? session.id }))
       rl.close()
       return true
 
     case 'help':
       output(formatCommandHelp(commandList(runtime)))
-      output(`Modes: ${MODES.map(mode => `${mode} (${MODE_HELP[mode] ?? ''})`).join(' · ')}`)
+      output(t('权限模式：{list}', { list: MODES.map(mode => `${mode} (${t(MODE_HELP[mode] ?? '')})`).join(' · ') }))
       return false
 
     case 'lang': {
@@ -309,16 +312,16 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       let value = arg
       if (!value) {
         const choices = argumentChoices('mode')
-        const picked = choose ? await choose('permission mode', choices, agent.mode) : null
+        const picked = choose ? await choose(t('权限模式'), choices, agent.mode) : null
         if (!picked) {
-          output(`Mode unchanged (${agent.mode}). Choices: ${MODES.join(', ')}`)
+          output(t('模式未变（{mode}）。可选：{choices}', { mode: agent.mode, choices: MODES.join(', ') }))
           return false
         }
         value = picked
       }
       const mode = resolveArgument('mode', value)
       if (!MODES.includes(mode)) {
-        output(`Mode must be one of: ${MODES.join(', ')}`)
+        output(t('模式必须是以下之一：{modes}', { modes: MODES.join(', ') }))
         return false
       }
       try {
@@ -327,7 +330,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         output(error.message)
         return false
       }
-      output(`Mode set to ${mode} (${MODE_HELP[mode] ?? ''})`)
+      output(t('模式已设置为 {mode}（{help}）', { mode, help: t(MODE_HELP[mode] ?? '') }))
       return false
     }
 
@@ -369,11 +372,11 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const { copyToClipboard } = await import('./clipboard.ts')
       const text = arg === 'last' ? lastAssistantText(agent) : conversationText(agent)
       if (!text) {
-        output('nothing to copy yet')
+        output(t('暂无可复制内容'))
         return false
       }
       const result: any = await copyToClipboard(text)
-      output(result.ok ? `copied ${text.length} chars to the clipboard (${result.command})` : `copy failed: ${result.reason}`)
+      output(result.ok ? t('已复制 {n} 个字符到剪贴板（{command}）', { n: text.length, command: result.command }) : t('复制失败：{error}', { error: result.reason }))
       return false
     }
 
@@ -463,7 +466,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
     case 'goal': {
       const action = String(arg ?? '').trim().toLowerCase()
       if (!action) {
-        output(agent.goalObject ? goalSummary(agent.goalObject) : '(no goal)')
+        output(agent.goalObject ? goalSummary(agent.goalObject) : t('(无目标)'))
         return false
       }
       if (action === 'resume') {
@@ -478,7 +481,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
             : ''
           output(t('已恢复目标：{goal}{hint}', { goal: goalSummary(result.goal), hint }))
         } else if (result.reason === 'missing') {
-          output('(no goal)')
+          output(t('(无目标)'))
         } else {
           output(t('未恢复目标（当前状态 {reason}）', { reason: result.reason }))
         }
@@ -492,7 +495,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         const result = await agent.clearGoal({ source: 'host_command' })
         output(result.cleared
           ? t('已清理目标（原状态 {previous}），可以重新创建', { previous: result.previous?.status ?? 'unknown' })
-          : '(no goal)')
+          : t('(无目标)'))
         return false
       }
       output(t('用法：/goal [resume|clear]'))
@@ -501,7 +504,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
 
     case 'todos': {
       const list = agent.ctx.todos ?? []
-      output(list.length === 0 ? '(no todos)' : list.map(t => `[${t.status}] ${t.content}`).join('\n'))
+      output(list.length === 0 ? t('(无待办)') : list.map(t => `[${t.status}] ${t.content}`).join('\n'))
       return false
     }
 
@@ -509,8 +512,8 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const result = await agent.maybeCompact({ force: true })
       output(
         result.compacted
-          ? `compacted ~${result.before} → ~${result.after} tokens (${result.removed} messages summarized)`
-          : `nothing to compact (~${result.before ?? 0} tokens)`,
+          ? t('已压缩：约 {before} → {after} tokens（摘要了 {removed} 条消息）', { before: result.before, after: result.after, removed: result.removed })
+          : t('无需压缩（约 {n} tokens）', { n: result.before ?? 0 }),
       )
       return false
     }
@@ -519,7 +522,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
     case 'commit': {
       const prompt = commandPrompt(name, arg)
       if (!prompt) {
-        output(`Unknown command: /${name}`)
+        output(t('未知命令：/{name}', { name }))
         return false
       }
       await agent.send(prompt)
@@ -540,38 +543,38 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         })
         output(report.text.trimEnd())
       } catch (error) {
-        output(`\x1b[31m${error.message}\x1b[0m`)
+        output(`\x1b[31m${t('错误：{error}', { error: error.message })}\x1b[0m`)
       }
       return false
     }
 
     case 'cd': {
       if (!arg) {
-        const suffix = agent.ctx.worktree ? ` (worktree ${agent.ctx.worktree.name})` : ''
-        output(`cwd: ${workspaceDisplayLabel(agent.cwd)}${suffix}${await branchSuffix(agent.cwd)}`)
+        const suffix = agent.ctx.worktree ? ` (${t('worktree {name}', { name: agent.ctx.worktree.name })})` : ''
+        output(t('工作目录：{cwd}{suffix}', { cwd: workspaceDisplayLabel(agent.cwd), suffix }) + await branchSuffix(agent.cwd))
         return false
       }
       let dir
       try {
         dir = resolveDirectory(cdBaseDirectory(agent.cwd), arg)
       } catch (error) {
-        output(`cd: ${error.message}`)
+        output(t('切换目录失败：{error}', { error: error.message }))
         return false
       }
       const problem = await checkDirectory(dir)
       if (problem) {
-        output(`cd: ${problem}`)
+        output(t('切换目录失败：{error}', { error: problem }))
         return false
       }
       if (dir === agent.cwd) {
-        output(`cwd unchanged: ${dir}`)
+        output(t('工作目录未变：{dir}', { dir }))
         return false
       }
       const previous = agent.cwd
       try {
         await agent.switchWorkspace(dir)
       } catch (error) {
-        output(`cd: ${error.message}`)
+        output(t('切换目录失败：{error}', { error: error.message }))
         return false
       }
       await refreshAssistantAfterCd(agent, previous)
@@ -589,18 +592,18 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
           agent.config = liveConfig
           agent.reloadClient?.()
           applied = found.entry
-          modelNote = `model: ${found.entry.name} (${found.entry.provider} · ${found.entry.model})`
+          modelNote = t('模型：{name}（{provider} · {model}）', { name: found.entry.name, provider: found.entry.provider, model: found.entry.model })
         } else {
           await rememberWorkspaceModel(dir, liveConfig)
         }
       } catch (error) {
-        modelNote = `model memory: ${error.message}`
+        modelNote = t('模型记忆：{error}', { error: error.message })
       }
       if (typeof onWorkspaceSwitch === 'function') {
         await onWorkspaceSwitch({ from: previous, to: dir, session: agent.session, model: applied })
       }
-      output(`cwd: ${dir}${agent.subDirs?.length ? ` · ${t('子目录 {count}', { count: agent.subDirs.length })}` : ''}`)
-      output(`new session: ${agent.session.id} (${agent.session.dir})`)
+      output(t('工作目录：{cwd}', { cwd: dir }) + (agent.subDirs?.length ? ` · ${t('子目录 {count}', { count: agent.subDirs.length })}` : ''))
+      output(t('新会话：{id}（{dir}）', { id: agent.session.id, dir: agent.session.dir }))
       if (modelNote) output(modelNote)
       return false
     }
@@ -612,14 +615,14 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const { createWorktree, removeWorktree } = await import('./worktree.ts')
       if (arg === 'exit') {
         if (!agent.ctx.worktree) {
-          output('no active worktree')
+          output(t('当前没有活动 worktree'))
           return false
         }
         const active = agent.ctx.worktree
         await removeWorktree({ cwd: active.root, name: active.name })
         await agent.ctx.setCwd(active.root)
         agent.ctx.worktree = null
-        output(`left worktree, cwd=${active.root}`)
+        output(t('已离开 worktree，工作目录：{root}', { root: active.root }))
         return false
       }
       if (arg) {
@@ -627,11 +630,11 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         if (!agent.ctx.worktreeRoot) agent.ctx.worktreeRoot = worktree.root
         agent.ctx.worktree = worktree
         await agent.ctx.setCwd(worktree.path)
-        output(`entered ${worktree.path} (branch ${worktree.branch})`)
+        output(t('已进入 {path}（分支 {branch}）', { path: worktree.path, branch: worktree.branch }))
         return false
       }
-      const suffix = agent.ctx.worktree ? ` (worktree ${agent.ctx.worktree.name})` : ''
-      output(`cwd: ${agent.cwd}${suffix}`)
+      const suffix = agent.ctx.worktree ? ` (${t('worktree {name}', { name: agent.ctx.worktree.name })})` : ''
+      output(t('工作目录：{cwd}', { cwd: agent.cwd }) + suffix)
       return false
     }
 
@@ -643,24 +646,24 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
 
       if (verb === 'on' || verb === 'off') {
         if (!registry?.enableSkill) {
-          output(`/skills ${verb} needs the extension registry (not available in this runtime).`)
+          output(t('/skills {verb} 需要扩展注册表（当前运行时不可用）。', { verb }))
           return false
         }
         if (!operand) {
-          output(`Usage: /skills ${verb} <name|all>`)
+          output(t('用法：/skills {verb} <名称|all>', { verb }))
           return false
         }
         try {
           if (verb === 'on') {
             const skill = await registry.enableSkill(operand, { selected: true })
-            output(`Skill ${skill.name} enabled.`)
+            output(t('技能 {name} 已启用。', { name: skill.name }))
           } else if (operand.toLowerCase() === 'all') {
             const names = [...registry.skills.keys()]
             for (const name of names) registry.disableSkill(name)
-            output(names.length ? `Disabled ${names.length} skill(s).` : '(no skills enabled)')
+            output(names.length ? t('已禁用 {n} 个技能。', { n: names.length }) : t('(没有已启用的技能)'))
           } else {
             const skill = registry.disableSkill(operand)
-            output(`Skill ${skill.name} disabled.`)
+            output(t('技能 {name} 已禁用。', { name: skill.name }))
           }
         } catch (error) {
           output(error.message)
@@ -672,20 +675,21 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         ? await registry.listSkills({ describe: true })
         : [...(runtime?.skills?.values() ?? [])]
       if (entries.length === 0) {
-        output('(no skills)')
+        output(t('(无技能)'))
         return false
       }
       let name = arg
       if (!name) {
         const items = entries.map(entry => ({ value: entry.name, label: entry.name, description: '' }))
-        const picked = choose ? await choose('skill', items) : null
+        const picked = choose ? await choose(t('技能'), items) : null
         if (!picked) {
           output(
             registry?.listSkills
-              ? `Skills (${entries.length}, off by default):\n${entries
-                .map(entry => `- ${entry.name} [${entry.enabled ? 'on' : 'off'}]`)
-                .join('\n')}\nUse /skills on|off <name>.`
-              : 'Use /skills <name> to load a skill directly.',
+              ? t('技能（{count} 个，默认关闭）：\n{list}\n用 /skills on|off <名称> 开关。', {
+                count: entries.length,
+                list: entries.map(entry => `- ${entry.name} [${entry.enabled ? 'on' : 'off'}]`).join('\n'),
+              })
+              : t('用 /skills <名称> 直接加载技能。'),
           )
           return false
         }
@@ -694,7 +698,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       name = resolveArgument('skills', name, runtime)
       const known = registry?.resolveSkill ? registry.resolveSkill(name) : runtime.skills.has(name)
       if (!known) {
-        output(`Unknown skill "${name}". Use /skills to pick one of ${entries.length}.`)
+        output(t('未知技能「{name}」。用 /skills 从 {count} 个技能中选择。', { name, count: entries.length }))
         return false
       }
       let canonical = name
@@ -707,7 +711,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         }
       }
       const body = await createSkillTool(runtime.skills).run({ name: canonical })
-      output(`Skill ${canonical} loaded:\n${body}`)
+      output(t('技能 {name} 已加载：\n{body}', { name: canonical, body }))
       return false
     }
 
@@ -719,7 +723,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         const state = await loadCandidates(agent.cwd)
         const pending = state.candidates.filter(item => item.status === 'pending')
         if (pending.length === 0) {
-          output('(no pending candidates)')
+          output(t('(没有待处理的候选)'))
           return false
         }
         output(renderCandidateList(state).trimEnd())
@@ -768,16 +772,16 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const project = activeEntries(await loadProjectMemory(agent.cwd))
       const global = activeEntries(await loadGlobalMemory())
       if (project.length === 0 && global.length === 0) {
-        output('(no memory entries)')
+        output(t('(无记忆条目)'))
         return false
       }
       const render = entries =>
         entries.map((entry, index) => `${index + 1}. ${entry.date ? `[${entry.date}] ` : ''}${entry.text}`)
       output(
         [
-          `Project (${project.length}):`,
+          t('项目（{n}）：', { n: project.length }),
           ...render(project),
-          `Global (${global.length}):`,
+          t('全局（{n}）：', { n: global.length }),
           ...render(global),
         ].join('\n'),
       )
@@ -805,7 +809,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const file = userProfilePath()
       if (arg.trim().toLowerCase() === 'show') {
         const content = await loadUserProfile(file)
-        output(content || `(no user profile at ${file}; run /profile to generate one)`)
+        output(content || t('未找到用户画像（{file}）；运行 /profile 生成一份', { file }))
         return false
       }
       const result = await regenerateUserProfile({ cwd: agent.cwd, runtime })
@@ -813,12 +817,12 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const facts = result.facts
       output(
         [
-          `profile written to ${result.file}`,
-          `tools: ${facts.toolchain.found.length} detected, ${facts.toolchain.missing.length} missing`,
-          `workspaces: ${facts.workspaces.length}, sessions: ${facts.totalSessions}`,
-          `skills: ${facts.geini.skills.length}, mcp: ${facts.geini.servers.length}, plugins: ${facts.geini.plugins.length}`,
-          result.keptManual ? 'hand-written text outside the auto block was kept' : '',
-          'the new profile is already in the system prompt for this turn',
+          t('已生成用户画像：{file}', { file: result.file }),
+          t('工具：检测到 {found} 个，缺少 {missing} 个', { found: facts.toolchain.found.length, missing: facts.toolchain.missing.length }),
+          t('工作区：{workspaces}，会话：{sessions}', { workspaces: facts.workspaces.length, sessions: facts.totalSessions }),
+          t('技能：{skills}，MCP：{mcp}，插件：{plugins}', { skills: facts.geini.skills.length, mcp: facts.geini.servers.length, plugins: facts.geini.plugins.length }),
+          result.keptManual ? t('保留了自动区块外的手写内容') : '',
+          t('新画像已进入本轮系统提示'),
         ]
           .filter(Boolean)
           .join('\n'),
@@ -830,7 +834,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const plugins = runtime?.plugins ?? []
       output(
         plugins.length === 0
-          ? '(no plugins)'
+          ? t('(无插件)')
           : plugins.map(p => `- ${p.name}@${p.version}${p.description ? `: ${p.description}` : ''}`).join('\n'),
       )
       return false
@@ -848,24 +852,24 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
 
       if (verb === 'on' || verb === 'off') {
         if (!registry?.enableMcp) {
-          output(`/mcp ${verb} needs the extension registry (not available in this runtime).`)
+          output(t('/mcp {verb} 需要扩展注册表（当前运行时不可用）。', { verb }))
           return false
         }
         if (!operand) {
-          output(`Usage: /mcp ${verb} <name|all>`)
+          output(t('用法：/mcp {verb} <名称|all>', { verb }))
           return false
         }
         try {
           if (verb === 'on') {
             const result = await registry.enableMcp(operand, { selected: true })
-            output(`MCP ${result.name} enabled: ${result.tools.length} tool(s)`)
+            output(t('MCP {name} 已启用：{n} 个工具', { name: result.name, n: result.tools.length }))
           } else if (operand.toLowerCase() === 'all') {
             const names = [...registry.enabledMcp.keys()]
             for (const name of names) await registry.disableMcp(name)
-            output(names.length ? `Disabled ${names.length} MCP server(s).` : '(no MCP servers enabled)')
+            output(names.length ? t('已禁用 {n} 个 MCP 服务器。', { n: names.length }) : t('(没有已启用的 MCP 服务器)'))
           } else {
             const result = await registry.disableMcp(operand)
-            output(`MCP ${result.name} disabled.`)
+            output(t('MCP {name} 已禁用。', { name: result.name }))
           }
         } catch (error) {
           output(error.message)
@@ -878,13 +882,13 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         const errors = runtime?.mcp?.errors ?? []
         const servers = registry.listMcp()
         if (servers.length === 0) {
-          output('(no MCP servers)')
+          output(t('(无 MCP 服务器)'))
           return false
         }
         const describeServer = server => {
           const client = clients.find(item => item.name === server.name)
-          if (!client) return `- ${server.name}: OFF  (enable with /mcp on ${server.name})`
-          const lines = [`- ${client.name}: ${client.tools.length} tools`]
+          if (!client) return t('- {name}: OFF（用 /mcp on {name} 启用）', { name: server.name })
+          const lines = [t('- {name}: {n} 个工具', { name: client.name, n: client.tools.length })]
           for (const tool of client.tools) {
             const hint = clipText(tool.description, MCP_TOOL_HINT_WIDTH)
             lines.push(`    mcp__${client.name}__${tool.name}${hint ? `  ${hint}` : ''}`)
@@ -894,7 +898,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         const describeAll = () =>
           [
             ...servers.map(describeServer),
-            ...errors.map(error => `- ${error.name}: FAILED (${error.error})`),
+            ...errors.map(error => t('- {name}: 失败（{error}）', { name: error.name, error: error.error })),
           ].join('\n')
 
         let target = arg
@@ -902,10 +906,10 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
           const choices = servers.map(server => ({
             value: server.name,
             label: server.name,
-            description: server.enabled ? `${server.tools.length} tools` : 'off',
+            description: server.enabled ? t('{n} 个工具', { n: server.tools.length }) : t('关闭'),
           }))
-          choices.push({ value: 'all', label: 'all', description: 'list every server and tool' })
-          const picked = choose ? await choose('mcp server', choices) : null
+          choices.push({ value: 'all', label: 'all', description: t('列出全部服务器与工具（all）') })
+          const picked = choose ? await choose(t('MCP 服务器'), choices) : null
           if (!picked) {
             output(describeAll())
             return false
@@ -919,12 +923,12 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         }
         const server = servers.find(item => item.name === target)
         if (!server) {
-          output(`Unknown MCP server "${target}". Use /mcp to pick one of ${servers.length}.`)
+          output(t('未知 MCP 服务器「{target}」。用 /mcp 从 {count} 个中选择。', { target, count: servers.length }))
           return false
         }
         try {
           const result = await registry.enableMcp(server.name, { selected: true })
-          output(`MCP ${result.name} enabled: ${result.tools.length} tool(s)`)
+          output(t('MCP {name} 已启用：{n} 个工具', { name: result.name, n: result.tools.length }))
         } catch (error) {
           output(error.message)
           return false
@@ -937,12 +941,12 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const errors = runtime?.mcp?.errors ?? []
       const choices = argumentChoices('mcp', runtime) ?? []
       if (choices.length === 0) {
-        output('(no MCP servers)')
+        output(t('(无 MCP 服务器)'))
         return false
       }
 
       const describeServer = client => {
-        const lines = [`- ${client.name}: ${client.tools.length} tools`]
+        const lines = [t('- {name}: {n} 个工具', { name: client.name, n: client.tools.length })]
         for (const tool of client.tools) {
           const hint = clipText(tool.description, MCP_TOOL_HINT_WIDTH)
           lines.push(`    mcp__${client.name}__${tool.name}${hint ? `  ${hint}` : ''}`)
@@ -952,12 +956,12 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       const describeAll = () =>
         [
           ...clients.map(describeServer),
-          ...errors.map(error => `- ${error.name}: FAILED (${error.error})`),
+          ...errors.map(error => t('- {name}: 失败（{error}）', { name: error.name, error: error.error })),
         ].join('\n')
 
       let target = arg
       if (!target) {
-        const picked = choose ? await choose('mcp server', choices) : null
+        const picked = choose ? await choose(t('MCP 服务器'), choices) : null
         if (!picked) {
           output(describeAll())
           return false
@@ -977,17 +981,17 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       }
       const failed = errors.find(item => item.name === target)
       if (failed) {
-        output(`- ${failed.name}: FAILED (${failed.error})`)
+        output(t('- {name}: 失败（{error}）', { name: failed.name, error: failed.error }))
         return false
       }
-      output(`Unknown MCP server "${target}". Use /mcp to pick one of ${clients.length + errors.length}.`)
+      output(t('未知 MCP 服务器「{target}」。用 /mcp 从 {count} 个中选择。', { target, count: clients.length + errors.length }))
       return false
     }
 
     case 'clear':
       await agent.switchWorkspace(agent.cwd)
       await onWorkspaceSwitch?.({ from: agent.cwd, to: agent.cwd, session: agent.session })
-      output('Conversation cleared.')
+      output(t('对话已清空。'))
       return false
 
     case 'new': {
@@ -1087,7 +1091,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
 
     case 'sessions': {
       const files = await Session.list(agent.cwd)
-      output(files.length ? files.join('\n') : '(no sessions)')
+      output(files.length ? files.join('\n') : t('(无会话)'))
       return false
     }
 
@@ -1108,10 +1112,10 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
             output(t('没有可读的会话文件。允许的目录：\n{roots}', { roots: source.recallRoots().map(root => `  - ${root}`).join('\n') }))
             return false
           }
-          const picked = choose ? await choose('session file', recent.map(item => fileItem(item, `${item.count ?? '?'} msgs · ${item.file}`))) : null
+          const picked = choose ? await choose(t('会话文件'), recent.map(item => fileItem(item, t('{n} 条消息 · {file}', { n: item.count ?? '?', file: item.file })))) : null
           if (!picked) {
             output(t('可读的会话（/session <路径> 读入上下文）：\n{recent}', {
-              recent: recent.map(item => `  ${item.file}  ${item.count ?? '?'} msgs`).join('\n'),
+              recent: recent.map(item => t('  {file}  {n} 条消息', { file: item.file, n: item.count ?? '?' })).join('\n'),
             }))
             return false
           }
@@ -1125,10 +1129,10 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
             output(t('这个目录没有可读的会话文件（.jsonl / .md / .jsonl.zstd）：{path}', { path: listing.path }))
             return false
           }
-          const picked = choose ? await choose('session file', listing.files.map(item => fileItem(item, `${item.count ?? '?'} msgs`))) : null
+          const picked = choose ? await choose(t('会话文件'), listing.files.map(item => fileItem(item, t('{n} 条消息', { n: item.count ?? '?' })))) : null
           if (!picked) {
             output(t('这个目录里的会话（/session <路径> 读入上下文）：\n{files}', {
-              files: listing.files.map(item => `  ${item.file}  ${item.count ?? '?'} msgs`).join('\n'),
+              files: listing.files.map(item => t('  {file}  {n} 条消息', { file: item.file, n: item.count ?? '?' })).join('\n'),
             }))
             return false
           }
@@ -1166,26 +1170,24 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       let id = arg
       if (!id) {
         if (summaries.length === 0) {
-          output('(no saved sessions)')
+          output(t('(无已保存会话)'))
           return false
         }
         const items = summaries.map(item => ({
           value: item.id,
           label: `${formatSessionTime(item.updatedAt)}  ${clipTitle(item.title)}`,
-          description: `${item.messages} messages`,
+          description: t('{n} 条消息', { n: item.messages }),
         }))
-        const picked = choose ? await choose('resume session', items, agent.session?.id) : null
+        const picked = choose ? await choose(t('恢复会话'), items, agent.session?.id) : null
         if (!picked) {
-          output(
-            `Resume cancelled. Use /resume <id> to pick one of:\n${summaries.map(item => item.id).join('\n')}`,
-          )
+          output(t('已取消恢复。用 /resume <id> 从以下会话中选择：\n{ids}', { ids: summaries.map(item => item.id).join('\n') }))
           return false
         }
         id = picked
       } else if (/^\d+$/.test(id)) {
         const index = Number(id)
         if (summaries.length === 0 || index < 1 || index > summaries.length) {
-          output(`No session #${id}; /resume lists ${summaries.length} session(s).`)
+          output(t('没有编号 #{id} 的会话；/resume 列出 {n} 个会话。', { id, n: summaries.length }))
           return false
         }
         id = summaries[index - 1].id
@@ -1203,11 +1205,11 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
         }
         messages = await Session.resumeMessages(target, id)
       } catch (error) {
-        output(`Cannot resume ${id}: ${error.message}`)
+        output(t('无法恢复 {id}：{error}', { id, error: error.message }))
         return false
       }
       if (messages.length === 0) {
-        output(`Session ${id} has no messages`)
+        output(t('会话 {id} 没有消息', { id }))
         return false
       }
 
@@ -1222,7 +1224,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       agent.goalRestatedAt = 0
       agent.restoreMessages(messages)
       if (onResume) onResume(agent.session, messages)
-      output(`Resumed session ${id} (${messages.length} messages)`)
+      output(t('已恢复会话 {id}（{n} 条消息）', { id, n: messages.length }))
       if (!onResume) output(transcriptText(messages, { limit: 12 }))
       return false
     }
@@ -1235,11 +1237,11 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
           const text = (await readFile(command.file, 'utf8')).trim()
           await agent.send(arg ? `${text}\n\nArguments: ${arg}` : text)
         } catch (error) {
-          output(`\x1b[31mcommand /${name} failed: ${error.message}\x1b[0m`)
+          output(`\x1b[31m${t('运行 /{name} 失败：{error}', { name, error: error.message })}\x1b[0m`)
         }
         return false
       }
-      output(`Unknown command: /${name}`)
+      output(t('未知命令：/{name}', { name }))
       return false
     }
   }
@@ -1265,5 +1267,5 @@ export function clipText(text, width) {
 }
 
 export function clipTitle(text) {
-  return clipText(text, SESSION_TITLE_WIDTH) || '(no messages)'
+  return clipText(text, SESSION_TITLE_WIDTH) || t('(无消息)')
 }

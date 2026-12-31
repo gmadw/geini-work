@@ -1,4 +1,4 @@
-// AI生成
+
 import { isVerificationCommand } from '../completion-gate.ts'
 
 // normalizeHandoff 对 files 的截断上限：达到上限时清单本身不完整，不做 patch → files 的反向误杀。

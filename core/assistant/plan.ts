@@ -1,4 +1,4 @@
-// AI生成
+
 
 import { mapWithLimit } from '../parallel.ts'
 import { specExtras } from './handoff.ts'

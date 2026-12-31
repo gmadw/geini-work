@@ -1,10 +1,11 @@
-// AI生成
+
 // Route 结构化交接的落盘、读取与任务级范围准备。
 // 存储约定：<原项目>/.geini/assistant/handoffs/<安全 id>/{handoff.json,patch.diff}。
 // 始终写在原项目（不是 worktree 内）：合并后清理 worktree 不会把交接补丁一起删掉。
 
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { sameFilePath } from './path-identity.ts'
 import { resolveProject } from '../core/assistant/registry.ts'
 import { normalizeHandoff, parseHandoffBlock } from '../core/assistant/handoff.ts'
 import { isVerificationCommand } from '../core/completion-gate.ts'
@@ -115,9 +116,7 @@ export async function loadHandoffByRef(searchBases = [], ref) {
 }
 
 function samePath(a, b) {
-  const left = path.resolve(String(a ?? ''))
-  const right = path.resolve(String(b ?? ''))
-  return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
+  return sameFilePath(a, b)
 }
 
 export async function validateTaskScopes(tasks, targets, state) {

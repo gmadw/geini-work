@@ -1,4 +1,4 @@
-# geini 依赖体检报告
+# geini work 依赖体检报告
 
 生成时间：2026-12-30T15:02:34.482Z
 扫描范围：556 个 JS 文件（bin / src / core / scripts / web / mcp / start.ts / start.ts）

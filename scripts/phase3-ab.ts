@@ -1,4 +1,4 @@
-// AI生成
+
 // Phase 3 A/B 调度父进程（classic 场景 + 12 个设计杠杆）。
 // 诚实性契约：
 // - worker 非零退出、超时、结果 JSON 不可读、sendError 非空、setupValid=false 都不算有效样本；

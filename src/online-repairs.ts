@@ -1,4 +1,4 @@
-// AI生成
+
 import { repairHintFor } from '../core/insights/repairs.ts'
 import { loadRepairs } from './insights.ts'
 

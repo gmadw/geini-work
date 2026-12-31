@@ -6,6 +6,7 @@ import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { CONFIG_DIR } from './config.ts'
 import { loadWorkspaceSubDirs } from './workspace-roots.ts'
+import { sameFilePath } from './path-identity.ts'
 
 export const UNASSIGNED_LABEL = '未指定项目'
 
@@ -21,11 +22,7 @@ export function unassignedOutputsDir() {
 
 export function isUnassignedWorkspace(dir) {
   if (!dir) return false
-  const resolved = path.resolve(String(dir))
-  const anchor = path.resolve(unassignedWorkspaceDir())
-  return process.platform === 'win32'
-    ? resolved.toLowerCase() === anchor.toLowerCase()
-    : resolved === anchor
+  return sameFilePath(dir, unassignedWorkspaceDir())
 }
 
 export async function ensureUnassignedOutputsDir() {
