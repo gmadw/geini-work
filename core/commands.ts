@@ -28,6 +28,7 @@ export const BUILTIN_COMMANDS = [
   { name: 'profile', args: '[show]', description: '从本机重新生成 ~/.geini/USER.md；show 打印内容' },
   { name: 'plugins', args: '', description: '列出已加载插件' },
   { name: 'mcp', args: '[on|off <名称|all> | trust <名称> on|off]', description: '列出 MCP 服务器、开关或只读提示信任；单独 /mcp 打开选择器' },
+  { name: 'mcp-prompt', args: '<server>:<prompt> [key=value ...]', description: '按需拉取外部 MCP prompt 模板：先确认参数与预览，再插入输入框（不自动发送）' },
   { name: 'clear', args: '', description: '清空对话历史' },
   { name: 'new', args: '[unassigned]', description: '在新标签打开会话；/new unassigned 新建无项目助理会话' },
   { name: 'assistant', args: '[on|off|auto on|off]', description: '切换助理模式或委派规划与安全审查' },

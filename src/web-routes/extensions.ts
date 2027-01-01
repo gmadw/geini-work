@@ -1,6 +1,7 @@
 // Web 宿主 extensions 域路由：路由描述为 { method, path, handler }（动态路径用 pattern 正则）
 
 import { addMcpServer, installSkill, reviewSkillSource } from '../extension-add.ts'
+import { loadSkillOutputForUser } from '../skills.ts'
 import { applyMcpTrustChange } from '../mcp-trust-command.ts'
 import { HttpError, readJson, sendJson } from '../http-utils.ts'
 import { SkillReviewBlocked } from '../skill-review.ts'
@@ -55,6 +56,9 @@ export function createExtensionsRoutes(api) {
               name: skill.name,
               description: skill.description ?? '',
               enabled: skill.enabled,
+              invocation: skill.invocation ?? 'both',
+              userInvocable: skill.userInvocable !== false,
+              modelInvocable: skill.modelInvocable !== false,
             })),
             plugins: plugins.map(plugin => ({
               name: plugin.name,
@@ -86,7 +90,14 @@ export function createExtensionsRoutes(api) {
           ready: api.readyDone,
           warming,
           error: api.readyError ? api.readyError.message : null,
-          skills: skills.map(skill => ({ name: skill.name, description: skill.description ?? '', enabled: true })),
+          skills: skills.map(skill => ({
+            name: skill.name,
+            description: skill.description ?? '',
+            enabled: true,
+            invocation: skill.invocation ?? 'both',
+            userInvocable: skill.userInvocable !== false,
+            modelInvocable: skill.modelInvocable !== false,
+          })),
           plugins: plugins.map(plugin => ({
             name: plugin.name,
             version: plugin.version ?? '',
@@ -125,6 +136,7 @@ export function createExtensionsRoutes(api) {
         if (!name) throw new HttpError(400, 'name is required')
         try {
           if (type === 'skill') {
+            // enableSkill 默认 source:'user'：Web 端点击/斜杠命令都是用户显式操作，model-only 技能会被拒绝。
             if (enabled) await registry.enableSkill(name, { selected })
             else registry.disableSkill(name)
           } else if (enabled) {
@@ -170,6 +182,43 @@ export function createExtensionsRoutes(api) {
     },
     {
       method: 'POST',
+      path: '/api/extensions/mcp/prompt',
+      handler: async (req, res, url, method) => {
+        const body = await readJson(req)
+        const turnRuntime = await ready
+        const registry = turnRuntime?.extensions
+        if (!registry?.enabledMcp) throw new HttpError(400, 'MCP is not available in this runtime')
+        const { runMcpPromptCommand } = await import('../mcp-prompt-command.ts')
+        const lines: string[] = []
+        // 不传 choose/insertInput：这里只做目录浏览与草稿预览，绝不自动写入或发送；插入由浏览器端用户确认后完成。
+        const result = await runMcpPromptCommand(registry, String(body.arg ?? ''), { output: line => lines.push(String(line)) })
+        sendJson(res, 200, { ok: true, result, output: lines.join('\n') })
+        return
+      },
+    },
+    {
+      method: 'POST',
+      path: '/api/extensions/skill/load',
+      handler: async (req, res, url, method) => {
+        const body = await readJson(req)
+        const name = String(body.name ?? '').trim()
+        if (!name) throw new HttpError(400, 'name is required')
+        const turnRuntime = await ready
+        const registry = turnRuntime?.extensions
+        const skillsMap = turnRuntime?.skills instanceof Map && turnRuntime.skills.size > 0
+          ? turnRuntime.skills
+          : registry?.skills instanceof Map ? registry.skills : new Map()
+        try {
+          const prompt = await loadSkillOutputForUser(skillsMap, name)
+          sendJson(res, 200, { ok: true, name, prompt })
+        } catch (error) {
+          throw new HttpError(400, error.message)
+        }
+        return
+      },
+    },
+    {
+      method: 'POST',
       path: '/api/extensions/skill',
       handler: async (req, res, url, method) => {
         const body = await readJson(req)
@@ -185,6 +234,7 @@ export function createExtensionsRoutes(api) {
             target: body.target === 'project' ? 'project' : 'user',
             overwrite: body.overwrite === true,
             skipReview: body.review === false,
+            frozen: body.frozen === true,
           })
         } catch (error) {
           if (error instanceof SkillReviewBlocked) {
@@ -198,14 +248,14 @@ export function createExtensionsRoutes(api) {
         await removeStaged(body.source)
         await registry.rescan({ cwd: state.cwd })
         let enabled = true
-        let warning = ''
+        let warning = result.warning ?? ''
         try {
-          const skill = await registry.enableSkill(result.name)
+          const skill = await registry.enableSkill(result.name, { source: 'user' })
           result.name = skill?.name || result.name
         } catch (error) {
           // 装是装上了，只是没能开启：列表里仍然能看到，原因照实回给用户。
           enabled = false
-          warning = error.message
+          warning = [warning, error.message].filter(Boolean).join('；')
         }
         sendJson(res, 200, { ok: true, type: 'skill', ...result, enabled, warning })
         return

@@ -837,6 +837,10 @@ geini web --host 0.0.0.0 --token s3cret
 
 开启技能后可用 `Skill` 工具按名加载完整指令：返回头部带 `Location:` 与 `Base directory:`，随后是技能正文（`Skill` 工具本身标为 `readOnly: true`）。只读工作区边界（含 Worker `readOnly` scope 与 plan 模式）放行读取技能目录内的 `references/`、`scripts/` 等资源文件，但**技能目录始终只读不可写**，技能禁用后边界立即收回。Worker 默认工具白名单包含 `Skill`，池化 Worker runtime 创建时会继承 Router 已开启的技能（跨工作区也能读到源技能目录下的 `references/`），Router 会话中途新写或新开启的技能无需手动 rescan 即可生效。技能目录优先级从高到低为：工作区 `skills/` > 用户 `~/.geini/skills` > `~/.agents/skills` > 插件附加目录 > **包内内置技能（`bundled skills`，最低优先级，同名工作区技能覆盖内置版本）**；npm 安装包通过 `files` 携带 `skills/`（不含运行时工作区目录 `.workspace`）。
 
+**双类技能调用治理**：技能 frontmatter 支持 `invocation: both | user | model`（别名 `user-only` / `model-only` / `manual` / `auto` / `none`），以及 `disable-model-invocation: true`（等价 `user`）与 `user-invocable: false`（等价 `model`）。`user` 类（人显式调用的编排/发布技能）只进斜杠菜单、`/skills` 与 Web 扩展面板，**不进入模型技能目录与系统提示技能索引**，且模型通过 `Skill` 工具调用会被双重拒绝（目录过滤 + `createSkillTool` 运行时校验）；`model` 类拒绝用户显式调用，但模型可在技能已启用且来源允许时加载。`/skills` 与 Web 面板会展示调用分类，user 类技能在 Web 走 `/api/extensions/skill/load` 载入正文到输入框（不冒充模型调用）。
+
+**来源与完整性锁**：技能/插件安装会把来源 URL、解析后的 commit / 归档 SHA-256 与目录内容树哈希记录到 `extensions-lock.json`（用户级技能与插件写入 `~/.geini/extensions-lock.json`，工作区技能与插件写入工作区根 `extensions-lock.json`）。`geini plugin install/update --frozen`、`geini skill install --frozen` 强制来源摘要与锁文件一致；`geini plugin verify [name]`、`geini skill verify [name]` 校验已安装目录树哈希，篡改文件或来源变化时退出码非 0 并列出期望/实际摘要差异；移除扩展会同步清理对应锁定条目。Web 安装技能同样支持 frozen 选项。
+
 MCP 配置位于 `~/.geini/mcp.json`：
 
 ```json
@@ -856,6 +860,10 @@ MCP 配置位于 `~/.geini/mcp.json`：
 - `ping` 回 `{}`；`roots/list` 只返回当前工作区 realpath 的 `file://` 根（不暴露宿主用户目录等其它目录）。
 - `elicitation/create` 先校验扁平基础字段 schema（只允许 string/boolean/number/integer，可带 enum；嵌套对象、数组、组合 schema 与超限字段一律 `-32602`）。交互宿主会在权限卡片里询问用户（显式标注服务器文案属于不可信第三方文案、不代表授权本地操作），回答按 `key=value` 行解析校验；无人值守宿主、没有活跃调用上下文或用户拒绝时直接回 `decline` / `cancel`。
 - `sampling/createMessage` 默认拒绝（`-32601`，明确说明不允许第三方 MCP 服务器消费宿主模型额度）；其它未知方法一律回 `-32601 method not found`。`notifications/tools/list_changed` 照常触发工具列表刷新。
+
+**resources / prompts 按需接入**：只有服务端在初始化时声明 `resources` 能力，才会动态暴露只读工具 `McpResourceList`（列出 URI 目录，不读正文）与 `McpResourceRead`（按 `server` + `uri` 读取文本）。读取前强制 URI scheme 白名单（默认放行 file/http/https/memory/repo/resource/mcp/note/docs/doc/knowledge，拒绝 javascript:/data: 等危险 scheme；可用服务器配置 `resources.schemes`/`uriPrefixes`/`mimeTypes`/`maxBytes`/`allowFileRoots` 覆盖）、文本 MIME 白名单、默认 256 KiB 单资源上限与 4 MiB 硬上限，拒绝二进制 blob；`file://` 资源必须落在当前工作区或 `allowFileRoots` 允许根内（存在时用 realpath 防符号链接逃逸）。资源正文只随工具结果按需返回并附“不可信第三方文本”边界，不预塞系统提示；`notifications/resources/list_changed` 或 `resources/updated` 会触发目录刷新。
+
+外部 MCP `prompts` 只作为**用户显式选择的模板**：TUI/REPL 用 `/mcp-prompt` 列出目录，`/mcp-prompt <server>:<prompt> [key=value ...]` 校验必填参数并生成预览，必须经用户确认后才插入输入框（不自动发送），绝不进入系统提示或注册成模型工具；Web 扩展面板提供同等的目录/预览接口（`/api/extensions/mcp/prompt`），确认后才写入输入框。
 
 **OAuth 2.1 / PKCE**：HTTP 服务器可在配置里显式开启（未开启保持旧行为，直接按 401 报错，不会偷偷走授权流程）：
 
@@ -946,7 +954,7 @@ geini plugin remove <name>
 
 跨会话蒸馏出的经验先进候选队列，只有 `geini memory review --accept <id>` 才会写进 `memory.md`。写入前做确定性冲突检测（同一主题、极性相反）：命中时新条目不写，冲突的另一方镜像进待审队列——`--reject` 镜像候选就是裁决旧条目作废，之后新条目才写得进去。作废不删行：旧条目改写行尾 `invalidAt` / `supersededBy` 元数据，记忆注入、冲突检测与搜索只看有效条目，`geini memory history [--at <ISO>] [--axis business|system]` 可查看“过去什么为真”及取代关系（双向可查 `supersedes`），`geini memory remove` 才是物理删除。
 
-**来源信任、双时间与防投毒**：记忆行尾 `geini-meta` 新增 `validFrom` / `recordedAt` / `expiredAt` / `source` / `sourceRef` / `trust` / `supersedes` 并原样保留未知元数据字段。用户明确指令（`Memory` 之外的显式“记住”钩子、CLI）写 `source: user` / `trust: trusted-user`，模型经 `Memory add` 或外部网页/MCP 来源固定为 `agent`/`web`/`mcp` → `unverified-external`。冲突策略按来源统一：`user_direct` 冲突取代旧条目并写双向血缘（旧条 `supersededBy`/`invalidAt`/`expiredAt`，新条 `supersedes`），非用户来源冲突只进候选队列、不覆盖热层。注入时 `unverified-external` 条目单独放进「未核实的外部/模型来源参考记忆（不可信）」隔离段并附警示语，绝不混入权威记忆区。双时间查询 `memoryEntriesAt(entries, { at, axis })` 区分业务有效时间（`validFrom..invalidAt`）与系统记录时间（`recordedAt..expiredAt`），失败抛 ISO 时间错误。
+**来源信任、双时间与防投毒**：记忆行尾 `geini-meta` 新增 `validFrom` / `recordedAt` / `expiredAt` / `source` / `sourceRef` / `trust` / `supersedes` 并原样保留未知元数据字段。用户明确指令（`Memory` 之外的显式“记住”钩子、CLI）写 `source: user` / `trust: trusted-user`，模型经 `Memory add` 或外部网页/MCP 来源固定为 `agent`/`web`/`mcp` → `unverified-external`。冲突策略按来源统一：`user_direct` 冲突取代旧条目并写双向血缘（旧条 `supersededBy`/`invalidAt`/`expiredAt`，新条 `supersedes`），非用户来源冲突只进候选队列、不覆盖热层。注入时 `unverified-external` 条目单独放进「未核实的外部/模型来源参考记忆（不可信）」隔离段并附警示语，绝不混入权威记忆区。双时间查询 `memoryEntriesAt(entries, { at, axis })` 区分业务有效时间（`validFrom..invalidAt`）与系统记录时间（`recordedAt..expiredAt`），失败抛 ISO 时间错误。`npm run memory:eval` 的 `conflict-time-source-poison` 场景覆盖冲突取代、未来 `validFrom`、已过期 `expiredAt`、外部投毒隔离与交叉印证查询，除 `invalidLeaks` 外还统计 `poisonLeaks`（未核实外部/投毒条目出现在隔离段之前或缺少隔离段即为泄漏，legacy 与 bm25 都必须为 0）；`trustPenalty` 下调到 -2.5，避免新抓取的外部高 importance 文本压过用户确认的权威规则。
 
 **记忆跨进程事务锁与候选 CAS**：热/冷层记忆、遗忘墓碑、证据计数与候选队列的所有写入（含 `Memory` 工具 add/remove、`geini memory add`、内置记忆钩子、压缩整理与 `memory review`）统一走 `<数据文件>.lock` 跨进程文件锁（独占创建、心跳续期、本机死 PID 立即回收、安全破锁与仅释放自身锁），并在锁内重读最新状态后原子替换写回（Windows `EPERM`/`EBUSY` 有界退避重试）；同一进程内多文件事务按规范化路径排序一次拿齐锁，进程内批次队列按同步调用顺序 FIFO 占位，杜绝并发插队与嵌套自死锁。`Memory` 工具的跨域查重与遗忘墓碑检查在锁内重算；CLI 与自动记忆钩子保留其历史不查墓碑语义但也纳入同一事务锁。候选条目带递增 `revision`（新建 1，合并更新或状态裁决 +1），`reviewCandidates` 支持 `expectedRevisions` / `expectedRevision` 乐观锁：在锁内、**任何副作用之前**比对版本，过期抛 `STALE_CANDIDATE_REVISION` 且整批零写入（既不写候选文件也不写 `memory.md`）。CLI 对应 `geini memory review --accept <id> --expect <revision>` 或 `--expect <id>:<rev>[,<id2>:<rev2>]`（各候选当前版本见 `geini memory review --json`）；不传 `--expect` 保持原幂等跳过行为。
 

@@ -2,9 +2,11 @@
 // 让 list_changed 刷新只操作扩展实例绑定的 runtime registry，不碰全局工具表。
 import { connectServers, refreshMcpToolCache, rememberMcpCatalog, mcpToolDefinition } from './mcp.ts'
 import { TOOL_BY_NAME } from './tools.ts'
+import { refreshMcpResources, scheduleMcpResourceRefresh, syncMcpResourceTools } from './mcp-resource-tools.ts'
 
 const refreshChains = new WeakMap()
 const changeHandlers = new WeakMap()
+const resourceHandlers = new WeakMap()
 const toolOf = (ext, name) => (ext.registry ? ext.registry.get(name) : TOOL_BY_NAME.get(name))
 
 export async function connectMcpServer(ext, name, config) {
@@ -41,6 +43,28 @@ export async function connectMcpServer(ext, name, config) {
   let handlers = changeHandlers.get(ext)
   if (!handlers) changeHandlers.set(ext, handlers = new Map())
   handlers.set(name, onListChanged)
+  // resources 能力：目录只在启用/通知刷新时拉取，正文由 McpResourceRead 按需读取，不进系统提示。
+  const onResourcesChanged = () => {
+    void scheduleMcpResourceRefresh(ext, name)
+      .then(() => syncMcpResourceTools(ext))
+      .catch(() => {
+        // 刷新错误已记录在 entry.resourceError，不打断连接主流程。
+      })
+  }
+  client.on?.('resources_changed', onResourcesChanged)
+  client.on?.('resource_updated', onResourcesChanged)
+  let resHandlers = resourceHandlers.get(ext)
+  if (!resHandlers) resourceHandlers.set(ext, resHandlers = new Map())
+  resHandlers.set(name, onResourcesChanged)
+  if (client?.capabilities?.resources) {
+    try {
+      await refreshMcpResources(ext, name)
+    } catch (error) {
+      const entry = ext.enabledMcp.get(name)
+      if (entry) entry.resourceError = `资源目录刷新失败：${error.message}`
+    }
+  }
+  syncMcpResourceTools(ext)
   ext.version++
   ext.clearMcpError(name)
   const note = {
@@ -130,10 +154,17 @@ export async function disableMcpServer(ext, name) {
     entry.client.off?.('list_changed', changeHandler)
     changeHandlers.get(ext)?.delete(name)
   }
+  const resourceHandler = resourceHandlers.get(ext)?.get(name)
+  if (resourceHandler) {
+    entry.client.off?.('resources_changed', resourceHandler)
+    entry.client.off?.('resource_updated', resourceHandler)
+    resourceHandlers.get(ext)?.delete(name)
+  }
   ext.enabledMcp.delete(name)
   ext.clearSelected('mcp', name)
   ext.version++
   for (const tool of entry.tools) ext.removeTool(tool)
+  syncMcpResourceTools(ext)
   const toolSet = new Set(entry.tools)
   for (let index = ext.mcp.tools.length - 1; index >= 0; index--) {
     if (toolSet.has(ext.mcp.tools[index])) ext.mcp.tools.splice(index, 1)

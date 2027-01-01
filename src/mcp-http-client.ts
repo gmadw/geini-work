@@ -7,7 +7,11 @@ import {
   abortReasonError,
   beginMcpCallContext,
   cancellationReasonText,
+  listAllPrompts,
+  listAllResourceTemplates,
+  listAllResources,
   listAllTools,
+  mcpCapabilityError,
   readJsonRpcFromSse,
   resolveMcpElicitation,
   validRpcResponse,
@@ -26,6 +30,9 @@ export class McpHttpClient extends EventEmitter {
   declare sessionId: any
   declare nextId: any
   declare tools: any
+  declare resources: any
+  declare resourceTemplates: any
+  declare prompts: any
   declare serverInfo: any
   declare transport: any
   declare closed: any
@@ -46,6 +53,9 @@ export class McpHttpClient extends EventEmitter {
     this.sessionId = null
     this.nextId = 1
     this.tools = []
+    this.resources = []
+    this.resourceTemplates = []
+    this.prompts = []
     this.serverInfo = null
     this.capabilities = {}
     this.protocolVersion = null
@@ -66,6 +76,9 @@ export class McpHttpClient extends EventEmitter {
       elicit: request => resolveMcpElicitation(this, request),
       samplingEnabled: this.samplingEnabled,
       onToolsListChanged: () => this.emit('list_changed', { client: this, server: this.name }),
+      onResourcesListChanged: () => this.emit('resources_changed', { client: this, server: this.name }),
+      onPromptsListChanged: () => this.emit('prompts_changed', { client: this, server: this.name }),
+      onResourceUpdated: uri => this.emit('resource_updated', { client: this, server: this.name, uri }),
     })
   }
 
@@ -226,10 +239,13 @@ export class McpHttpClient extends EventEmitter {
     // 版本协商：服务端返回不支持的版本时握手即失败，不带未知协议语义继续跑。
     this.protocolVersion = negotiateMcpProtocolVersion(init?.protocolVersion)
     await this.notify('notifications/initialized', {})
-    // 仅当服务端在 initialize 声明 tools.listChanged 时才开 GET SSE 流；返回 405 属于规范允许，静默回退。
-    if (this.capabilities?.tools?.listChanged === true) {
+    // 当服务端声明 tools/resources/prompts 任一 listChanged 时才开 GET SSE 流；返回 405 属于规范允许，静默回退。
+    const wantsStream = this.capabilities?.tools?.listChanged === true
+      || this.capabilities?.resources?.listChanged === true
+      || this.capabilities?.prompts?.listChanged === true
+    if (wantsStream) {
       void this.startEventStream().catch(() => {
-        // 通知长连接受阻时请求-响应通道仍可用，工具列表变更可由显式刷新补齐。
+        // 通知长连接受阻时请求-响应通道仍可用，目录变更可由显式刷新补齐。
       })
     }
     return this
@@ -269,6 +285,41 @@ export class McpHttpClient extends EventEmitter {
   async listTools() {
     this.tools = await listAllTools(this)
     return this.tools
+  }
+
+  async listResources() {
+    const missing = mcpCapabilityError(this, 'resources', 'resources')
+    if (missing) throw missing
+    this.resources = await listAllResources(this)
+    this.resourceTemplates = await listAllResourceTemplates(this).catch(() => [])
+    return this.resources
+  }
+
+  async readResource(uri, options = {}) {
+    const missing = mcpCapabilityError(this, 'resources', 'resources')
+    if (missing) throw missing
+    const target = typeof uri === 'string' ? uri.trim() : ''
+    if (!target) throw new Error(`${this.name}: readResource 需要 uri`)
+    return await this.request('resources/read', { uri: target }, options)
+  }
+
+  async listPrompts() {
+    const missing = mcpCapabilityError(this, 'prompts', 'prompts')
+    if (missing) throw missing
+    this.prompts = await listAllPrompts(this)
+    return this.prompts
+  }
+
+  async getPrompt(promptName, args = {}, options = {}) {
+    const missing = mcpCapabilityError(this, 'prompts', 'prompts')
+    if (missing) throw missing
+    const name = typeof promptName === 'string' ? promptName.trim() : ''
+    if (!name) throw new Error(`${this.name}: getPrompt 需要 prompt 名称`)
+    const cleanArgs: Record<string, string> = {}
+    for (const [key, value] of Object.entries(args ?? {})) {
+      if (typeof value === 'string') cleanArgs[key] = value
+    }
+    return await this.request('prompts/get', { name, arguments: cleanArgs }, options)
   }
 
   async callToolEnvelope(toolName, args, options = {}, { outputSchema }: any = {}): Promise<any> {

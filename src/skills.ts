@@ -6,6 +6,17 @@ import { geiniPath } from './config.ts'
 import { normalizeEol } from '../core/eol.ts'
 import { decodeBufferText, readTextFile } from './text-file.ts'
 import { pathKey } from './path-identity.ts'
+import { normalizeSkillInvocation } from '../core/skill-invocation.ts'
+
+// 把 frontmatter 的调用分类写到技能条目上：旧技能没有这些字段时默认 both（保持旧行为）。
+export function skillInvocationOf(data) {
+  const normalized = normalizeSkillInvocation(data)
+  return {
+    invocation: normalized.mode,
+    userInvocable: normalized.userInvocable,
+    modelInvocable: normalized.modelInvocable,
+  }
+}
 
 // 随包/仓库内置技能目录（最低优先级）：排在项目、用户、共享与插件目录之后，先到先得。
 export function bundledSkillsDir() {
@@ -207,6 +218,7 @@ export async function loadSkills({ cwd, extraDirs = [], agentsHome = AGENTS_HOME
         name,
         description: data.description || '',
         file,
+        ...skillInvocationOf(data),
       })
     }
   }
@@ -216,7 +228,9 @@ export async function loadSkills({ cwd, extraDirs = [], agentsHome = AGENTS_HOME
 
 export function skillsIndex(skills) {
   if (!skills || skills.size === 0) return ''
-  const lines = [...skills.values()].map(s => `- ${s.name}${s.description ? `: ${s.description}` : ''}`)
+  const visible = [...skills.values()].filter(skill => skill?.modelInvocable !== false && skill?.invocation !== 'user' && skill?.invocation !== 'none')
+  if (visible.length === 0) return ''
+  const lines = visible.map(s => `- ${s.name}${s.description ? `: ${s.description}` : ''}`)
   return [
     '# Skills',
     'When a skill below matches the task, call the Skill tool with its name to load the full instructions before acting.',
@@ -245,8 +259,31 @@ export function createSkillTool(skills) {
         const available = [...skills.keys()].join(', ') || '(none)'
         throw new Error(`Unknown skill "${input.name}". Available: ${available}`)
       }
-      const { body } = parseFrontmatter(await readTextFile(skill.file, { allowUtf16: true }))
+      if (skill.modelInvocable === false || skill.invocation === 'user' || skill.invocation === 'none') {
+        throw new Error(`技能 "${skill.name}" 禁止模型调用（disable-model-invocation / invocation=user）；请用户用 /skills ${skill.name} 显式调用。`)
+      }
+      const { data, body } = parseFrontmatter(await readTextFile(skill.file, { allowUtf16: true }))
+      const invocation = skillInvocationOf(data)
+      if (!invocation.modelInvocable) {
+        throw new Error(`技能 "${skill.name}" 禁止模型调用（disable-model-invocation / invocation=user）；请用户用 /skills ${skill.name} 显式调用。`)
+      }
       return formatSkillOutput({ file: skill.file, body })
     },
   }
+}
+
+// 用户显式调用（/skills <name>、选择器）：user-only 技能照常加载，model-only 技能拒绝并说明原因。
+export async function loadSkillOutputForUser(skills, name) {
+  const key = String(name ?? '').trim()
+  const skill = skills?.get?.(key)
+  if (!skill) {
+    const available = [...(skills?.keys?.() ?? [])].join(', ') || '(none)'
+    throw new Error(`Unknown skill "${key}". Available: ${available}`)
+  }
+  const { data, body } = parseFrontmatter(await readTextFile(skill.file, { allowUtf16: true }))
+  const invocation = skillInvocationOf(data)
+  if (!invocation.userInvocable || skill.userInvocable === false) {
+    throw new Error(`技能 "${skill.name}" 禁止用户显式调用（user-invocable: false / invocation=model），只允许模型按需触发。`)
+  }
+  return formatSkillOutput({ file: skill.file, body })
 }

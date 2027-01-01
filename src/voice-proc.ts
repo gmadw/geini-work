@@ -1,7 +1,7 @@
 // 本机录音/播放共用的子进程与 PATH 工具，平台相关但不依赖网络或语音配置。
 
 import { spawn } from 'node:child_process'
-import { accessSync, constants, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -10,9 +10,9 @@ export function findOnPath(name, { platform = process.platform, env = process.en
   const exts = platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']
   const executable = checkExecutable ?? (file => {
     if (platform === 'win32') return true
+    // 不能用本机 accessSync(X_OK)：在 Windows 上探测 linux 规则时它始终放行；按 POSIX 权限位判断可跨平台一致。
     try {
-      accessSync(file, constants.X_OK)
-      return true
+      return (statSync(file).mode & 0o111) !== 0
     } catch {
       return false
     }

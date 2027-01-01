@@ -5,6 +5,16 @@ import { copyFolder } from './folder-import.ts'
 import { parsePluginManifest } from './plugins.ts'
 import { commitDirectorySwap, recoverDirectorySwaps } from './directory-swap.ts'
 import {
+  extensionLockFileForRoot,
+  hashDirectoryTree,
+  lockDigestDifferences,
+  lockMismatchError,
+  readExtensionLock,
+  recordExtensionLock,
+  removeExtensionLock,
+  verifyDirectoryAgainstLock,
+} from './extension-lock.ts'
+import {
   derivePluginName,
   exists,
   findPluginRoot,
@@ -96,6 +106,10 @@ async function stagePlugin(source, stage, { cwd, root, fetchImpl }) {
   const dest = path.join(stage, 'plugin')
   await copyFolder({ source: pluginRoot, dest })
   const manifest = await readManifest(dest)
+  const resolved = {
+    ...(materialized.resolved ?? {}),
+    treeHash: await hashDirectoryTree(dest, { excludeTop: [META_FILE] }),
+  }
   return {
     name: derivePluginName(manifest, path.basename(pluginRoot)),
     version: manifest.version || '0.0.0',
@@ -104,6 +118,7 @@ async function stagePlugin(source, stage, { cwd, root, fetchImpl }) {
     pluginRoot: dest,
     source: materialized.recordedSource,
     type: materialized.type,
+    resolved,
   }
 }
 
@@ -128,13 +143,45 @@ function buildPlan(staged, target, previous) {
     source: staged.source,
     type: staged.type,
     previousVersion: previous?.version ?? '',
+    resolved: staged.resolved,
   }
+}
+
+// frozen 校验：锁条目必须存在、来源摘要必须一致；非 frozen 摘要变化只作为强提醒随结果返回。
+function checkStagedAgainstLock({ name, staged, lock, frozen }) {
+  const locked = lock.plugins?.[name]
+  if (frozen && !locked) {
+    throw new Error(
+      `--frozen 校验失败：锁文件里没有插件 ${name} 的锁定条目。\n`
+        + '请先不带 --frozen 安装/更新一次以生成来源摘要，或检查是否用错了锁文件/插件目录。',
+    )
+  }
+  if (!locked) return { locked: null, warning: '' }
+  const diffs = lockDigestDifferences(locked, staged)
+  if (diffs.length > 0) {
+    if (frozen) throw lockMismatchError('plugins', name, locked, staged, diffs)
+    return {
+      locked,
+      warning: `插件 ${name} 的来源摘要与锁文件不一致（已更新锁文件；CI 可加 --frozen 强制校验）：\n- ${diffs.join('\n- ')}`,
+    }
+  }
+  return { locked, warning: '' }
+}
+
+async function checkInstalledAgainstLock({ name, target, locked, frozen }) {
+  if (!locked?.resolved?.treeHash) return ''
+  const verified = await verifyDirectoryAgainstLock('plugins', name, target, locked)
+  if (verified.ok) return ''
+  if (frozen) throw new Error(verified.error)
+  return `已安装插件 ${name} 的目录与锁文件摘要不一致（本次安装/更新将覆盖它）：\n- 目录树哈希 期望 ${verified.expected}，实际 ${verified.actual}`
 }
 
 export async function installPlugin(source, {
   cwd = process.cwd(),
   root = pluginsRoot(),
   force = false,
+  frozen = false,
+  lockFile = extensionLockFileForRoot(root),
   fetchImpl = fetch,
   onPlan,
   approve,
@@ -151,21 +198,38 @@ export async function installPlugin(source, {
         `插件 ${staged.name} 已安装（${target}）。\n升级用 geini plugin update ${staged.name}，覆盖安装加 --force。`,
       )
     }
+    const lock = await readExtensionLock(lockFile)
+    const { locked, warning: sourceWarning } = checkStagedAgainstLock({ name: staged.name, staged, lock, frozen })
+    let warning = sourceWarning
+    if (existed && locked) {
+      const installedWarning = await checkInstalledAgainstLock({ name: staged.name, target, locked, frozen })
+      if (installedWarning) warning = [warning, installedWarning].filter(Boolean).join('\n')
+    }
     const previous = existed ? await readInstalledInfo(target) : null
-    const plan = buildPlan(staged, target, previous)
+    const plan = { ...buildPlan(staged, target, previous), ...(warning ? { warning } : {}) }
     await onPlan?.(plan)
     if (dryRun) return { ...plan, action: 'dry-run' }
     if (approve && !(await approve(plan))) throw new Error(`已取消安装 ${plan.name}。`)
+    const installedAt = new Date().toISOString()
     await writeMeta(staged.pluginRoot, {
       source: staged.source,
       type: staged.type,
-      installedAt: new Date().toISOString(),
+      installedAt,
       version: staged.version,
+      resolved: staged.resolved,
     })
     await recoverDirectorySwaps(root).catch(() => {
       // 其它插件的残留备份清理失败不阻断当前安装；本目标在 swap 锁内还会再做一次定向恢复。
     })
     await swapInto(staged.pluginRoot, target, { overwrite: force, renameImpl, lockOptions })
+    await recordExtensionLock('plugins', staged.name, {
+      source: staged.source,
+      type: staged.type,
+      version: staged.version,
+      resolved: staged.resolved,
+      installedAt,
+      dir: target,
+    }, { file: lockFile })
     return plan
   })
 }
@@ -173,6 +237,8 @@ export async function installPlugin(source, {
 export async function updatePlugin(name, {
   cwd = process.cwd(),
   root = pluginsRoot(),
+  frozen = false,
+  lockFile = extensionLockFileForRoot(root),
   fetchImpl = fetch,
   onPlan,
   approve,
@@ -187,6 +253,18 @@ export async function updatePlugin(name, {
   if (!meta?.source) {
     throw new Error(`插件 ${name} 没有记录安装来源，无法更新。\n请用 geini plugin install <来源> 重新安装。`)
   }
+  const lock = await readExtensionLock(lockFile)
+  const locked = lock.plugins?.[name]
+  if (frozen && !locked) {
+    throw new Error(
+      `--frozen 校验失败：锁文件里没有插件 ${name} 的锁定条目。\n`
+        + '请先不带 --frozen 更新一次生成来源摘要，或确认锁文件位置正确。',
+    )
+  }
+  // 更新前先校验已安装目录：被篡改的版本即使来源干净也不能在 --frozen 下静默“修好”。
+  const installedWarning = locked
+    ? await checkInstalledAgainstLock({ name, target, locked, frozen })
+    : ''
   return withStage(root, async stage => {
     const staged = await stagePlugin(meta.source, stage, { cwd, root, fetchImpl })
     if (staged.name !== name) {
@@ -195,23 +273,41 @@ export async function updatePlugin(name, {
           + `确认要改名的话，先 geini plugin remove ${name} 再重新安装。`,
       )
     }
+    const { warning: sourceWarning } = checkStagedAgainstLock({ name, staged, lock, frozen })
+    const warning = [installedWarning, sourceWarning].filter(Boolean).join('\n')
     const previous = await readInstalledInfo(target)
-    const plan = { ...buildPlan(staged, target, previous), name, source: meta.source, action: 'updated' }
+    const plan = {
+      ...buildPlan(staged, target, previous),
+      name,
+      source: meta.source,
+      action: 'updated',
+      ...(warning ? { warning } : {}),
+    }
     await onPlan?.(plan)
     if (dryRun) return { ...plan, action: 'dry-run' }
     if (approve && !(await approve(plan))) throw new Error(`已取消更新 ${name}。`)
+    const installedAt = new Date().toISOString()
     await writeMeta(staged.pluginRoot, {
       source: meta.source,
       type: staged.type,
-      installedAt: new Date().toISOString(),
+      installedAt,
       version: staged.version,
+      resolved: staged.resolved,
     })
     await swapInto(staged.pluginRoot, target, { overwrite: true, renameImpl, lockOptions })
+    await recordExtensionLock('plugins', name, {
+      source: meta.source,
+      type: staged.type,
+      version: staged.version,
+      resolved: staged.resolved,
+      installedAt,
+      dir: target,
+    }, { file: lockFile })
     return plan
   })
 }
 
-export async function updateAllPlugins({ cwd = process.cwd(), root = pluginsRoot(), fetchImpl = fetch, onResult, approve, dryRun = false }: any = {}) {
+export async function updateAllPlugins({ cwd = process.cwd(), root = pluginsRoot(), frozen = false, lockFile = extensionLockFileForRoot(root), fetchImpl = fetch, onResult, approve, dryRun = false }: any = {}) {
   const updated = []
   const failed = []
   const skipped = []
@@ -227,7 +323,7 @@ export async function updateAllPlugins({ cwd = process.cwd(), root = pluginsRoot
       continue
     }
     try {
-      const result = await updatePlugin(item.id, { cwd, root, fetchImpl, approve, dryRun })
+      const result = await updatePlugin(item.id, { cwd, root, frozen, lockFile, fetchImpl, approve, dryRun })
       updated.push(result)
       onResult?.(result)
     } catch (error) {
@@ -239,12 +335,55 @@ export async function updateAllPlugins({ cwd = process.cwd(), root = pluginsRoot
   return { updated, failed, skipped }
 }
 
-export async function removePlugin(name, { root = pluginsRoot() }: any = {}) {
+export async function removePlugin(name, { root = pluginsRoot(), lockFile = extensionLockFileForRoot(root) }: any = {}) {
   if (!isPluginName(name)) throw new Error(`插件名不合法：${name}（只能是单层插件目录名）`)
   const target = path.join(root, name)
   if (!(await exists(target))) throw new Error(`没有安装插件 ${name}（${target}）`)
   await removeEntry(target)
+  await removeExtensionLock('plugins', name, { file: lockFile }).catch(() => {
+    // 锁文件损坏/不可写不影响删除插件本身；下次安装会重新生成锁条目。
+  })
   return { name, dir: target }
+}
+
+// 校验已安装插件与锁文件：CI 可跑 geini plugin verify 或 geini plugin install/update --frozen。
+export async function verifyPlugins({ name = '', root = pluginsRoot(), lockFile = extensionLockFileForRoot(root) }: any = {}) {
+  const lock = await readExtensionLock(lockFile)
+  const items = await listPlugins({ root })
+  const targets = name
+    ? [{ id: name, dir: path.join(root, name), valid: await exists(path.join(root, name)) }]
+    : items.map(item => ({ id: item.id, dir: item.dir, valid: item.valid }))
+  const results = []
+  for (const item of targets) {
+    const locked = lock.plugins?.[item.id]
+    if (!item.valid && !locked) {
+      results.push({ name: item.id, ok: false, error: `插件 ${item.id} 未安装且不在锁文件中` })
+      continue
+    }
+    if (!locked) {
+      results.push({ name: item.id, ok: false, error: `插件 ${item.id} 没有锁条目（无法校验来源摘要）；请重新安装一次生成锁记录` })
+      continue
+    }
+    if (!(await exists(item.dir))) {
+      results.push({ name: item.id, ok: false, error: `插件 ${item.id} 已锁定但目录不存在：${item.dir}` })
+      continue
+    }
+    const verified = await verifyDirectoryAgainstLock('plugins', item.id, item.dir, locked)
+    if (!verified.ok) {
+      results.push({ name: item.id, ok: false, expected: verified.expected, actual: verified.actual, error: verified.error })
+    } else {
+      results.push({ name: item.id, ok: true, expected: verified.expected, actual: verified.actual })
+    }
+  }
+  // 锁文件里记录但本地没安装的插件：verify --all 时提示，不算篡改。
+  if (!name) {
+    for (const lockedName of Object.keys(lock.plugins ?? {})) {
+      if (!items.some(item => item.id === lockedName)) {
+        results.push({ name: lockedName, ok: false, error: `锁文件记录了插件 ${lockedName}，但本地未安装` })
+      }
+    }
+  }
+  return { ok: results.length > 0 && results.every(item => item.ok), results, lockFile }
 }
 
 export async function listPlugins({ root = pluginsRoot() }: any = {}) {

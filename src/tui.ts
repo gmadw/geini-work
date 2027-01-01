@@ -93,7 +93,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     host: 'geini TUI',
     allow: [],
   })
-  const mouseAvailable = !(process.platform === 'win32' && !process.env.WT_SESSION && !process.env.TERM_PROGRAM && !process.env.ConEmuPID)
+  const mouseAvailable = () => !(process.platform === 'win32' && !process.env.WT_SESSION && !process.env.TERM_PROGRAM && !process.env.ConEmuPID)
   const touch = createTouchController()
 
   // 标签页就是并行的会话：每个标签独立 Agent / 队列 / 授权提问 / 进度。
@@ -329,7 +329,7 @@ export async function runTui({ config, cwd, runtime, resumeSessionId, fullscreen
     state.runtime = runtime
     state.startedAt = Date.now()
     state.nativeScroll = !fullscreen
-    state.mouseAvailable = mouseAvailable
+    state.mouseAvailable = mouseAvailable()
     state.touchHost = touch.touchHost
     if (!fullscreen) state.tabs = null
 

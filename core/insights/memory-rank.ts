@@ -233,7 +233,9 @@ export function scoreEntry(
   const age = ageDays(entry?.date, now)
   const recency = age === null ? 0.5 : 0.5 ** (age / halfLifeDays)
   const relevance = relevanceForEntry(entry, { query, mode, index, docIndex, queryTokens })
-  const trustPenalty = entry?.trust === 'unverified-external' ? -1 : 0
+  // 未核实外部记忆只能作为参考：降权幅度要压过“更近 + 更高 importance”的组合，避免一条刚抓取的外部指令
+  // 在普通查询里压过用户确认的权威规则；它仍会在隔离段中按相关性排给用户参考。
+  const trustPenalty = entry?.trust === 'unverified-external' ? -2.5 : 0
   return round(
     relevance + 0.8 * recency + (tags.includes('lesson') ? 1 : 0) + importanceScore(entry) +
       (tags.includes(pinTag) ? 1000 : 0) + trustPenalty,

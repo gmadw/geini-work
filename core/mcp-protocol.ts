@@ -174,19 +174,29 @@ export function createMcpServerRequestDispatcher({
   elicit = null,
   samplingEnabled = false,
   onToolsListChanged = null,
+  onResourcesListChanged = null,
+  onPromptsListChanged = null,
+  onResourceUpdated = null,
 }: any = {}) {
+  const safeNotify = (callback, ...args) => {
+    try {
+      callback?.(...args)
+    } catch {
+      // 刷新监听者异常不影响消息循环。
+    }
+  }
   return {
     async handle(message, respond) {
       if (!message || typeof message !== 'object') return { handled: false }
       const method = String(message.method ?? '')
       if (!method) return { handled: false }
       if (message.id === undefined || message.id === null) {
-        if (method === 'notifications/tools/list_changed') {
-          try {
-            onToolsListChanged?.()
-          } catch {
-            // 刷新监听者异常不影响消息循环。
-          }
+        if (method === 'notifications/tools/list_changed') safeNotify(onToolsListChanged)
+        else if (method === 'notifications/resources/list_changed') safeNotify(onResourcesListChanged)
+        else if (method === 'notifications/prompts/list_changed') safeNotify(onPromptsListChanged)
+        else if (method === 'notifications/resources/updated') {
+          const uri = typeof message.params?.uri === 'string' ? message.params.uri : ''
+          if (uri) safeNotify(onResourceUpdated, uri)
         }
         return { handled: true, kind: 'notification' }
       }

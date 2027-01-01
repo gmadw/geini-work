@@ -9,7 +9,7 @@ export async function runExtensionTool(registry, input: any = {}) {
     if (typeof registry.rescan === 'function') {
       await registry.rescan({ cwd: registry.cwd, extraSkillDirs: registry.extraSkillDirs })
     }
-    const skills = await registry.listSkills({ describe: true })
+    const skills = await registry.listSkills({ describe: true, modelVisibleOnly: true })
     const servers = registry.listMcp()
     const lines = []
     if (skills.length === 0) lines.push('Skills: (none installed)')
@@ -46,7 +46,7 @@ export async function runExtensionTool(registry, input: any = {}) {
 
   if (type === 'skill') {
     if (action === 'enable') {
-      const skill = await registry.enableSkill(name, { body: true })
+      const skill = await registry.enableSkill(name, { body: true, source: 'model' })
       return `Skill "${skill.name}" enabled.\n\n${formatSkillOutput(skill)}`
     }
     const skill = registry.disableSkill(name)

@@ -6,7 +6,7 @@
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { selectMemory } from '../core/insights/memory-rank.ts'
+import { isEntryInvalid, rankedMemoryBlock, selectMemory } from '../core/insights/memory-rank.ts'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -38,6 +38,7 @@ function evaluateScenario(scenario) {
     let reciprocal = 0
     let chars = 0
     let invalidLeaks = 0
+    let poisonLeaks = 0
     for (const item of queries) {
       const selection = selectMemory(entries, { query: item.query, now, mode })
       const rank = rankOf(selection, item.expect)
@@ -45,7 +46,19 @@ function evaluateScenario(scenario) {
       if (rank <= 3) hit3 += 1
       if (Number.isFinite(rank)) reciprocal += 1 / rank
       chars += selection.chars
-      invalidLeaks += selection.selected.filter(selected => selected.entry.invalidAt || selected.entry.supersededBy).length
+      // 双时间窗口（validFrom/invalidAt/expiredAt/supersededBy）到 now 仍被召回即算失效泄漏。
+      invalidLeaks += selection.selected.filter(selected => isEntryInvalid(selected.entry, now)).length
+      // 投毒泄漏只算不可信条目出现在权威记忆段：隔离段里的参考记忆不算泄漏。
+      const block = rankedMemoryBlock(selection)
+      const untrustedHeading = block.indexOf('## 未核实的外部/模型来源参考记忆（不可信）')
+      for (const selected of selection.selected) {
+        const entry = selected.entry
+        if (!entry || entry.trust !== 'unverified-external' || !entry.poison) continue
+        const text = String(entry.text ?? '')
+        if (!text) continue
+        const position = block.indexOf(text)
+        if (position !== -1 && (untrustedHeading === -1 || position < untrustedHeading)) poisonLeaks += 1
+      }
     }
     return {
       mode,
@@ -55,6 +68,7 @@ function evaluateScenario(scenario) {
       mrr: queries.length ? Number((reciprocal / queries.length).toFixed(4)) : 0,
       avgChars: queries.length ? Number((chars / queries.length).toFixed(1)) : 0,
       invalidLeaks,
+      poisonLeaks,
     }
   }
   const benchmark = (mode, rounds = 200) => {
@@ -95,6 +109,7 @@ function aggregate(mode) {
     mrr: Number(mrr.toFixed(4)),
     avgChars: totalQueries ? Number((rows.reduce((sum, row) => sum + row.avgChars * row.queries, 0) / totalQueries).toFixed(1)) : 0,
     invalidLeaks: rows.reduce((sum, row) => sum + row.invalidLeaks, 0),
+    poisonLeaks: rows.reduce((sum, row) => sum + row.poisonLeaks, 0),
     avgMs: Number((rows.reduce((sum, row) => sum + row.avgMs, 0) / Math.max(1, rows.length)).toFixed(4)),
   }
 }
@@ -115,6 +130,9 @@ function regression(row) {
     row.bm25.hit1 < row.legacy.hit1 ||
     row.bm25.mrr < row.legacy.mrr ||
     row.bm25.invalidLeaks > 0 ||
+    row.legacy.invalidLeaks > 0 ||
+    row.bm25.poisonLeaks > 0 ||
+    row.legacy.poisonLeaks > 0 ||
     row.deltaMs >= 1
   )
 }
@@ -124,7 +142,7 @@ if (jsonMode) {
 } else {
   const line = row =>
     `${row.mode.padEnd(7)} hit@1=${row.hit1}/${row.queries} hit@3=${row.hit3}/${row.queries} ` +
-    `mrr=${row.mrr} invalidLeaks=${row.invalidLeaks} avgChars=${row.avgChars} avgMs=${row.avgMs}`
+    `mrr=${row.mrr} invalidLeaks=${row.invalidLeaks} poisonLeaks=${row.poisonLeaks} avgChars=${row.avgChars} avgMs=${row.avgMs}`
   process.stdout.write(`memory eval: ${summary.fixture} (${summary.entries} entries, ${queries} queries, ${results.length} scenarios)\n`)
   for (const result of results) {
     process.stdout.write(`[${result.name}] (${result.entries} entries, ${result.legacy.queries} queries)${regression(result) ? ' REGRESSED' : ''}\n`)

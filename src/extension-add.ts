@@ -9,6 +9,16 @@ import { extractZip } from './plugin-zip.ts'
 import { readSkillMeta } from './skills.ts'
 import { SkillReviewBlocked, reviewSkillDir } from './skill-review.ts'
 import { installDirectoryAtomic, recoverDirectorySwaps } from './directory-swap.ts'
+import {
+  extensionLockFileForRoot,
+  hashDirectoryTree,
+  lockDigestDifferences,
+  lockMismatchError,
+  readExtensionLock,
+  recordExtensionLock,
+  sha256File,
+  verifyDirectoryAgainstLock,
+} from './extension-lock.ts'
 
 const SKILL_FILE = 'SKILL.md'
 const MCP_NAME = /^[a-z0-9][a-z0-9-]*$/
@@ -83,8 +93,10 @@ async function resolveSource(source, { cwd, unzip }) {
 
   let stage = ''
   let dir = abs
+  let archiveSha256 = ''
   if (info.isFile()) {
     if (!/\.zip$/i.test(abs)) throw new Error(`只支持目录或 .zip 压缩包：${abs}`)
+    archiveSha256 = await sha256File(abs)
     stage = await mkdtemp(path.join(os.tmpdir(), 'geini-skill-'))
     try {
       await unzip(abs, stage)
@@ -99,8 +111,17 @@ async function resolveSource(source, { cwd, unzip }) {
     throw new Error(`技能来源既不是目录也不是文件：${abs}`)
   }
 
+  let treeHash = ''
+  try {
+    treeHash = await hashDirectoryTree(dir, { copyRules: true })
+  } catch (error) {
+    await (stage ? rm(stage, { recursive: true, force: true }) : Promise.resolve()).catch(() => {})
+    throw error
+  }
   return {
     dir,
+    recordedSource: abs,
+    resolved: { treeHash, ...(archiveSha256 ? { archiveSha256 } : {}) },
     cleanup: stage ? () => rm(stage, { recursive: true, force: true }).catch(() => {}) : async () => {},
   }
 }
@@ -125,10 +146,13 @@ export async function installSkill(source, {
   skipReview = false,
   renameImpl = rename,
   lockOptions,
+  frozen = false,
+  lockFile = '',
 }: any = {}) {
   const resolved = await resolveSource(source, { cwd, unzip })
   const sourceDir = resolved.dir
   const destRoot = path.resolve(root || (target === 'project' ? path.join(cwd, 'skills') : userDir))
+  const lockPath = lockFile || extensionLockFileForRoot(destRoot)
   try {
     // 快照先审后写：风险技能不该在磁盘上留下副本，哪怕随后就会被覆盖。
     const review = skipReview
@@ -147,6 +171,34 @@ export async function installSkill(source, {
     const existed = await exists(dest)
     if (existed && !overwrite) throw new Error(`同名技能已存在：${dest}\n勾选「覆盖同名」再添加，或先在列表里删掉旧的。`)
 
+    const lock = await readExtensionLock(lockPath)
+    const locked = lock.skills?.[name]
+    const actual = { source: resolved.recordedSource, resolved: resolved.resolved }
+    if (frozen && !locked) {
+      throw new Error(
+        `--frozen 校验失败：锁文件里没有技能 ${name} 的锁定条目。\n`
+          + '请先不带 --frozen 安装一次以生成来源摘要，或检查锁文件位置是否正确。',
+      )
+    }
+    if (frozen && existed) {
+      const verified = await verifyDirectoryAgainstLock('skills', name, dest, locked)
+      if (!verified.ok) throw new Error(verified.error)
+    }
+    let warning = ''
+    if (locked) {
+      const diffs = lockDigestDifferences(locked, actual)
+      if (diffs.length > 0) {
+        if (frozen) throw lockMismatchError('skills', name, locked, actual, diffs)
+        warning = `技能 ${name} 的来源摘要与锁文件不一致（已更新锁文件；CI 可加 --frozen 强制校验）：\n- ${diffs.join('\n- ')}`
+      } else if (existed) {
+        const verified = await verifyDirectoryAgainstLock('skills', name, dest, locked)
+        if (!verified.ok) {
+          if (frozen) throw new Error(verified.error)
+          warning = `已安装技能 ${name} 的目录与锁文件摘要不一致（本次安装将覆盖它）：\n- 目录树哈希 期望 ${verified.expected}，实际 ${verified.actual}`
+        }
+      }
+    }
+
     // 三段改名原子覆盖（dest → .prev、incoming → dest、失败回滚）+ 跨进程目标锁内复查 overwrite，
     // 绝不先 rm(dest)：进程在任一步骤崩溃，旧技能目录要么原位未动、要么完整留在 .prev 可被恢复。
     await mkdir(destRoot, { recursive: true })
@@ -162,6 +214,15 @@ export async function installSkill(source, {
       renameImpl,
       lockOptions,
     })
+    const installedAt = new Date().toISOString()
+    const installedTree = await hashDirectoryTree(dest)
+    await recordExtensionLock('skills', name, {
+      source: resolved.recordedSource,
+      target: target === 'project' ? 'project' : 'user',
+      resolved: { ...resolved.resolved, treeHash: installedTree },
+      installedAt,
+      dir: dest,
+    }, { file: lockPath })
 
     return {
       name,
@@ -169,10 +230,42 @@ export async function installSkill(source, {
       description: String(data.description ?? '').replace(/\s+/g, ' ').trim(),
       target: target === 'project' ? 'project' : 'user',
       review,
+      resolved: { ...resolved.resolved, treeHash: installedTree },
+      ...(warning ? { warning } : {}),
     }
   } finally {
     await resolved.cleanup()
   }
+}
+
+// 校验已安装技能与锁文件：CI 可跑 geini skill verify 或安装时加 --frozen。
+export async function verifySkills({ root = '', target = 'user', cwd = process.cwd(), userDir = geiniPath('skills'), lockFile = '', name = '' }: any = {}) {
+  const destRoot = path.resolve(root || (target === 'project' ? path.join(cwd, 'skills') : userDir))
+  const file = lockFile || extensionLockFileForRoot(destRoot)
+  const lock = await readExtensionLock(file)
+  const installed = (await readdir(destRoot, { withFileTypes: true }).catch(() => []))
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.'))
+    .map(entry => entry.name)
+  const names = name
+    ? [name]
+    : [...new Set([...Object.keys(lock.skills ?? {}), ...installed])].sort()
+  const results = []
+  for (const itemName of names) {
+    const dir = path.join(destRoot, itemName)
+    const locked = lock.skills?.[itemName]
+    if (!(await exists(dir))) {
+      results.push({ name: itemName, ok: false, error: locked ? `技能 ${itemName} 已锁定但目录不存在：${dir}` : `技能 ${itemName} 未安装` })
+      continue
+    }
+    if (!locked) {
+      results.push({ name: itemName, ok: false, error: `技能 ${itemName} 没有锁条目（无法校验来源摘要）；请重新安装一次生成锁记录` })
+      continue
+    }
+    const verified = await verifyDirectoryAgainstLock('skills', itemName, dir, locked)
+    if (!verified.ok) results.push({ name: itemName, ok: false, expected: verified.expected, actual: verified.actual, error: verified.error })
+    else results.push({ name: itemName, ok: true, expected: verified.expected, actual: verified.actual })
+  }
+  return { ok: results.length > 0 && results.every(item => item.ok), results, lockFile: file }
 }
 
 function toLines(value) {

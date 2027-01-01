@@ -1,37 +1,15 @@
-import { readdir, readFile, access } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { AGENTS_HOME, sharedSkillDir } from './shared-agents.ts'
-import { geiniPath } from './config.ts'
-import { parseFrontmatter, readSkillDescription, createSkillTool, bundledSkillsDir } from './skills.ts'
+import { parseFrontmatter, readSkillDescription, createSkillTool, bundledSkillsDir, skillInvocationOf } from './skills.ts'
 import { enrichMcpServers, loadMcpCatalog } from './mcp.ts'
 import { connectMcpServer, disableMcpServer, refreshMcpTools as refreshMcpToolsOn, scheduleMcpToolRefresh as scheduleMcpRefreshOn } from './mcp-extensions.ts'
 import { registerTool, TOOL_BY_NAME } from './tools.ts'
 import { mentionsSkill, mentionsMcp, extensionPromptBlock } from './extension-mentions.ts'
 import { createExtensionTool } from './extension-tool.ts'
-import { pathKey } from './path-identity.ts'
+import { AGENTS_HOME } from './shared-agents.ts'
+import { carriedSkillEntry, extensionSkillDirs, scanSkillCatalog, skillInvocationFlags } from './extension-skill-catalog.ts'
 
-const SKILL_FILE = 'SKILL.md'
-
-export function extensionSkillDirs({ cwd, extraDirs = [], agentsHome = AGENTS_HOME, bundledDir = bundledSkillsDir() }) {
-  const raw = [
-    path.join(cwd, 'skills'),
-    geiniPath('skills'),
-    sharedSkillDir(agentsHome),
-    ...(Array.isArray(extraDirs) ? extraDirs : []),
-    ...(bundledDir ? [bundledDir] : []),
-  ]
-  const out = []
-  const seen = new Set()
-  for (const item of raw) {
-    if (typeof item !== 'string' || !item.trim()) continue
-    const full = path.resolve(item.trim())
-    const key = pathKey(full)
-    if (seen.has(key)) continue
-    seen.add(key)
-    out.push(full)
-  }
-  return out
-}
+export { extensionSkillDirs } from './extension-skill-catalog.ts'
 
 export class ExtensionRegistry {
   declare enabledSkills: any
@@ -126,40 +104,12 @@ export class ExtensionRegistry {
     this.cwd = cwd
     this.extraSkillDirs = extraSkillDirs
     const dirs = extensionSkillDirs({ cwd, extraDirs: extraSkillDirs, agentsHome: this.agentsHome, bundledDir: this.bundledDir })
-    const next = new Map()
-
-    for (const dir of dirs) {
-      let entries = []
-      try {
-        entries = await readdir(dir, { withFileTypes: true })
-      } catch {
-        continue
-      }
-      for (const entry of entries) {
-        // 跳过点开头的隐藏目录：安装覆盖中的 .incoming-*/.prev-* 目录不能被误识别成可启用技能。
-        if (!entry.isDirectory() || entry.name.startsWith('.') || next.has(entry.name)) continue
-        const file = path.join(dir, entry.name, SKILL_FILE)
-        try {
-          await access(file)
-        } catch {
-          continue
-        }
-        const prior = this.catalog.get(entry.name)
-        next.set(entry.name, {
-          dir: entry.name,
-          name: prior?.name ?? entry.name,
-          file,
-          description: prior?.description,
-        })
-      }
-    }
+    const next = await scanSkillCatalog(dirs, this.catalog)
 
     // 目录消失的技能如果仍处于开启状态，保留其条目，避免切换工作区时被静默关掉。
     for (const [name, skill] of this.enabledSkills) {
       const known = [...next.values()].some(entry => entry.name.toLowerCase() === name.toLowerCase())
-      if (!known && !next.has(name)) {
-        next.set(name, { dir: name, name, file: skill.file, description: skill.description })
-      }
+      if (!known && !next.has(name)) next.set(name, carriedSkillEntry(name, skill))
     }
 
     this.catalog = next
@@ -176,37 +126,53 @@ export class ExtensionRegistry {
   }
 
   async describe(entry) {
-    if (entry.description !== undefined) return entry
+    if (entry.description !== undefined && entry.invocation !== undefined) return entry
     try {
       const data: any = await readSkillDescription(entry.file)
-      entry.description = data.description || ''
-      if (data.name) entry.name = data.name
+      if (entry.description === undefined) entry.description = String(data.description ?? '').replace(/\s+/g, ' ').trim()
+      if (data.name && !entry.name) entry.name = data.name
+      const invocation = skillInvocationOf(data)
+      entry.invocation = invocation.invocation
+      entry.userInvocable = invocation.userInvocable
+      entry.modelInvocable = invocation.modelInvocable
     } catch {
-      entry.description = ''
+      if (entry.description === undefined) entry.description = ''
+      if (entry.invocation === undefined) entry.invocation = 'both'
+      if (entry.userInvocable === undefined) entry.userInvocable = true
+      if (entry.modelInvocable === undefined) entry.modelInvocable = true
     }
     return entry
   }
 
-  async listSkills({ describe = false }: any = {}) {
+  async listSkills({ describe = false, modelVisibleOnly = false, userVisibleOnly = false }: any = {}) {
     const list = []
     for (const entry of this.catalog.values()) {
       if (describe) await this.describe(entry)
+      const modelInvocable = entry.modelInvocable !== false
+      const userInvocable = entry.userInvocable !== false
+      if (modelVisibleOnly && !modelInvocable) continue
+      if (userVisibleOnly && !userInvocable) continue
       list.push({
         name: entry.name,
         dir: entry.dir,
         description: entry.description ?? '',
         enabled: this.enabledSkills.has(entry.name),
+        invocation: entry.invocation ?? 'both',
+        userInvocable,
+        modelInvocable,
       })
     }
     return list
   }
 
   skillChoices() {
-    return [...this.catalog.values()].map(entry => ({
-      value: entry.name,
-      label: entry.name,
-      description: '',
-    }))
+    return [...this.catalog.values()]
+      .filter(entry => entry.userInvocable !== false && entry.invocation !== 'model' && entry.invocation !== 'none')
+      .map(entry => ({
+        value: entry.name,
+        label: entry.name,
+        description: '',
+      }))
   }
 
   listMcp() {
@@ -228,7 +194,7 @@ export class ExtensionRegistry {
     })
   }
 
-  async enableSkill(name, { body = false, selected = false }: any = {}) {
+  async enableSkill(name, { body = false, selected = false, source = 'user' }: any = {}) {
     let entry = this.resolveSkill(name)
     if (!entry) {
       // 会话内刚写到磁盘的技能还没进 catalog：启用前先重扫一次目录再判 Unknown，不要求用户重启会话。
@@ -240,9 +206,24 @@ export class ExtensionRegistry {
       throw new Error(`Unknown skill "${name}". Available: ${available}`)
     }
     await this.describe(entry)
-    const skill = { name: entry.name, description: entry.description ?? '', file: entry.file }
+    const { modelInvocable, userInvocable } = skillInvocationFlags(entry)
+    if (source === 'model' && !modelInvocable) {
+      throw new Error(`技能 "${entry.name}" 禁止模型调用（disable-model-invocation / invocation=user）；请用户用 /skills ${entry.name} 显式调用。`)
+    }
+    if (source !== 'model' && !userInvocable) {
+      throw new Error(`技能 "${entry.name}" 禁止用户显式调用（user-invocable: false / invocation=model），只允许模型按需触发。`)
+    }
+    const skill = {
+      name: entry.name,
+      description: entry.description ?? '',
+      file: entry.file,
+      invocation: entry.invocation ?? 'both',
+      userInvocable,
+      modelInvocable,
+    }
     this.enabledSkills.set(skill.name, skill)
-    if (selected) this.markSelected('skills', skill.name)
+    // 只有模型可见技能才进入“已指定给模型”的清单；user-only 技能由用户斜杠命令直接消费。
+    if (selected && modelInvocable) this.markSelected('skills', skill.name)
     this.version++
     this.syncSkillTool()
     if (!body) return skill
@@ -350,6 +331,8 @@ export class ExtensionRegistry {
     if (!raw.trim()) return result
 
     for (const entry of [...this.catalog.values()]) {
+      // user-only / 禁用模型调用的技能不会被用户自然语言点名自动带进模型上下文；只能走 /skills 显式调用。
+      if (entry.modelInvocable === false || entry.invocation === 'user' || entry.invocation === 'none') continue
       const named =
         mentionsSkill(raw, entry.name) || (entry.dir !== entry.name && mentionsSkill(raw, entry.dir))
       if (!named) continue
@@ -379,19 +362,27 @@ export class ExtensionRegistry {
   }
 
   promptBlock() {
+    const modelSkills = [...this.catalog.values()]
+      .filter(entry => entry.modelInvocable !== false && entry.invocation !== 'user' && entry.invocation !== 'none')
+    const modelSkillNames = new Set(modelSkills.map(entry => entry.name))
     const selectedSkills = [...new Set([...this.selected.skills, ...this.pendingSelected.skills])]
       .map(name => this.enabledSkills.get(name))
-      .filter(Boolean)
+      .filter(skill => skill && modelSkillNames.has(skill.name) && skill.modelInvocable !== false && skill.invocation !== 'user' && skill.invocation !== 'none')
     const selectedServers = [...new Set([...this.selected.mcp, ...this.pendingSelected.mcp])]
       .map(name => this.enabledMcp.get(name))
       .filter(Boolean)
       .map(({ client, tools }) => ({ name: client.name, tools: tools.map(tool => tool.name) }))
     return extensionPromptBlock({
-      skills: [...this.catalog.values()].map(entry => entry.name),
+      skills: modelSkills.map(entry => entry.name),
       servers: [...this.mcpCatalog.keys()],
-      enabledSkills: [...this.enabledSkills.keys()],
+      enabledSkills: [...this.enabledSkills.values()]
+        .filter(skill => modelSkillNames.has(skill.name) && skill.modelInvocable !== false && skill.invocation !== 'user' && skill.invocation !== 'none')
+        .map(skill => skill.name),
       enabledServers: [...this.enabledMcp.keys()],
-      mentioned: this.mentioned,
+      mentioned: {
+        skills: (this.mentioned.skills ?? []).filter(name => modelSkillNames.has(name)),
+        mcp: this.mentioned.mcp ?? [],
+      },
       selectedSkills,
       selectedServers,
     })

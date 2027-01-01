@@ -277,7 +277,7 @@ function mergePricing(body, config, model) {
   return table
 }
 
-const WEB_COMMANDS = new Set(['help', 'cd', 'branch', 'mode', 'clear', 'sessions', 'session', 'resume', 'copy', 'mic', 'read', 'mcp', 'skills', 'plugins', 'assistant', 'advisor', 'review', 'commit', 'lang'])
+const WEB_COMMANDS = new Set(['help', 'cd', 'branch', 'mode', 'clear', 'sessions', 'session', 'resume', 'copy', 'mic', 'read', 'mcp', 'mcp-prompt', 'skills', 'plugins', 'assistant', 'advisor', 'review', 'commit', 'lang'])
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',

@@ -5,6 +5,7 @@ import {
   removePlugin,
   updateAllPlugins,
   updatePlugin,
+  verifyPlugins,
 } from './plugin-manager.ts'
 
 const USAGE = [
@@ -13,7 +14,10 @@ const USAGE = [
   '  geini plugin install <来源>    目录 / .tar(.gz) / .tgz / .zip / git 地址',
   '                                 安装前展示 plugin.json 摘要并要求确认；--yes 跳过确认',
   '                                 --dry-run 只看不装；--force 覆盖已有插件',
+  '                                 --frozen 校验来源/已安装目录摘要必须与锁文件一致',
   '  geini plugin update <name>     按安装时记录的来源重装（同样需要确认）；--all 更新全部',
+  '                                 --frozen 锁定模式：来源或已安装文件被改动时报错并列出摘要差异',
+  '  geini plugin verify [name]     校验已安装插件与锁文件的目录树哈希（有差异时退出码 1）',
   '  geini plugin remove <name>     删除插件目录（软链接只删链接本身）',
 ].join('\n')
 
@@ -76,6 +80,9 @@ function printPlan(plan, log) {
   }
   if (risky) {
     log('  注意：hooks / MCP 会在会话中执行本机命令；hooks 在会话启动时自动生效，技能与 MCP 默认关闭。')
+  }
+  if (plan.warning) {
+    log(`  完整性提醒：${String(plan.warning).replace(/\n/g, '\n  ')}`)
   }
 }
 
@@ -177,6 +184,7 @@ export async function runPluginCommand(opts, {
       cwd,
       root,
       force: opts.force === true,
+      frozen: opts.frozen === true || opts.lock === true,
       dryRun: opts.dryRun === true,
       onPlan: plan => printPlan(plan, log),
       approve: skipConfirm ? undefined : plan => confirm(plan),
@@ -188,8 +196,25 @@ export async function runPluginCommand(opts, {
     log(`${result.action === 'updated' ? 'updated' : 'installed'} ${versionLine(result)}`)
     log(`  path: ${result.dir}`)
     log(`  source: ${result.source} (${result.type})`)
+    if (result.resolved?.treeHash) log(`  tree: ${result.resolved.treeHash}`)
+    if (result.warning) log(`  完整性提醒：${String(result.warning).replace(/\n/g, '\n  ')}`)
     log('重启会话后生效。')
     return 0
+  }
+
+  if (action === 'verify') {
+    const name = opts._[2] ?? ''
+    const result = await verifyPlugins({ root, ...(name ? { name } : {}) })
+    if (opts.json) {
+      log(JSON.stringify(result, null, 2))
+    } else {
+      for (const item of result.results) {
+        if (item.ok) log(`ok ${item.name} (${item.expected})`)
+        else log(`FAILED ${item.name}: ${item.error}`)
+      }
+      log(`lock: ${result.lockFile}`)
+    }
+    return result.ok ? 0 : 1
   }
 
   if (action === 'update') {
@@ -198,6 +223,7 @@ export async function runPluginCommand(opts, {
       const summary = await updateAllPlugins({
         cwd,
         root,
+        frozen: opts.frozen === true || opts.lock === true,
         dryRun: opts.dryRun === true,
         approve: skipConfirm ? undefined : plan => confirm(plan),
         onResult: result => {
@@ -206,6 +232,7 @@ export async function runPluginCommand(opts, {
           else {
             const { risky } = summarizeManifest(result.manifest)
             log(`${result.action === 'dry-run' ? 'dry-run' : 'updated'} ${versionLine(result)}${risky ? '（含 hooks/MCP）' : ''}`)
+            if (result.warning) log(`  完整性提醒：${String(result.warning).replace(/\n/g, '\n  ')}`)
           }
         },
       })
@@ -222,6 +249,7 @@ export async function runPluginCommand(opts, {
     const result = await updatePlugin(name, {
       cwd,
       root,
+      frozen: opts.frozen === true || opts.lock === true,
       dryRun: opts.dryRun === true,
       onPlan: plan => printPlan(plan, log),
       approve: skipConfirm ? undefined : plan => confirm(plan),
@@ -232,6 +260,8 @@ export async function runPluginCommand(opts, {
     }
     log(`updated ${versionLine(result)}`)
     log(`  path: ${result.dir}`)
+    if (result.resolved?.treeHash) log(`  tree: ${result.resolved.treeHash}`)
+    if (result.warning) log(`  完整性提醒：${String(result.warning).replace(/\n/g, '\n  ')}`)
     log('重启会话后生效。')
     return 0
   }

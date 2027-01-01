@@ -47,9 +47,12 @@ Usage:
   geini plugin list [--json]   list installed plugins, versions and where they came from
   geini plugin install <src>   install from a directory, .tar/.tar.gz/.tgz/.zip archive or git repo
                                (GitHub/GitLab URL, https://…git, git+ssh://…); prints plugin.json
-                               and asks to confirm (--yes skips, --dry-run shows only, --force overwrites)
+                               and asks to confirm (--yes skips, --dry-run shows only, --force overwrites);
+                               --frozen fails when the source digest differs from extensions-lock.json
   geini plugin update <name>   reinstall from that plugin's recorded source; --all updates every plugin
+                               (--frozen refuses any source/installed-tree digest change)
   geini plugin remove <name>   delete an installed plugin (a linked dev directory keeps its target)
+  geini plugin verify [name]   verify installed plugin trees against extensions-lock.json
   geini config                 configure provider/model interactively
   geini config --provider <name> --base-url <url> --api-key <key> --model <id>
   geini install                link geini into a bin directory on PATH
@@ -103,6 +106,9 @@ Usage:
                                (--global installs to ~/.geini/skills; updates keep a .bak)
   geini skill review --reject|--reopen <id> [--note "<why>"]  decide or undo a candidate
   geini skill review --usage [--sessions 60]  per-skill loads, success and failure rates
+  geini skill install <src> [--global] [--force] [--frozen] [--yes]  install a skill and record its
+                               source digest in extensions-lock.json (--frozen enforces the lock)
+  geini skill verify [name]    verify installed skills against extensions-lock.json
   geini insights               cross-session metrics, trends and derived lessons
   geini insights --json        machine-readable report
   geini insights --days 30     compare the last N days against the N before them
@@ -244,6 +250,7 @@ export function parseArgs(argv) {
     else if (arg === '--dry-run') opts.dryRun = true
     else if (arg === '--goal-continue') opts.goalContinue = true
     else if (arg === '--force') opts.force = true
+    else if (arg === '--frozen') opts.frozen = true
     else if (arg === '--replace') opts.replace = true
     else if (arg === '--yes') opts.yes = true
     else if (arg === '--json') opts.json = true

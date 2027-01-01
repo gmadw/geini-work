@@ -3582,12 +3582,18 @@ function renderAttachPanel() {
     }
     if (skills.length > 6) box.append(attachFilterInput('筛选技能'))
     box.append(buildAttachList(
-      filterAttachRows(skills.map(skill => ({
-        key: `skill:${skill.name}`,
-        name: skill.name,
-        desc: `${skill.enabled === false ? '未开启' : '已开启'}${cleanAttachDesc(skill.description) ? ` · ${cleanAttachDesc(skill.description)}` : ''}`,
-        onClick: () => addAttachment({ kind: 'skill', name: skill.name, desc: skill.description ?? '' }),
-      }))),
+      filterAttachRows(skills.map(skill => {
+        const userOnly = skill.modelInvocable === false || skill.invocation === 'user'
+        return {
+          key: `skill:${skill.name}`,
+          name: skill.name,
+          desc: `${skill.enabled === false ? '未开启' : '已开启'}${userOnly ? ' · 仅用户可调用' : ''}${cleanAttachDesc(skill.description) ? ` · ${cleanAttachDesc(skill.description)}` : ''}`,
+          onClick: () => {
+            if (userOnly) void insertUserSkill(skill.name)
+            else addAttachment({ kind: 'skill', name: skill.name, desc: skill.description ?? '' })
+          },
+        }
+      })),
       '没有匹配的技能',
     ))
     return
@@ -3840,6 +3846,21 @@ function insertInputText(text) {
   const caret = start + text.length
   els.input.setSelectionRange(caret, caret)
   resizeInput()
+}
+
+async function insertUserSkill(name) {
+  try {
+    const result = await api('/api/extensions/skill/load', { method: 'POST', body: { name } })
+    insertInputText(`${String(result.prompt ?? '')}\n`)
+    addNote({
+      title: `技能 · ${result.name || name}`,
+      lines: [{ key: '已载入输入框', value: '仅用户可调用技能不会进入模型的技能目录；确认内容后自行发送' }],
+    })
+    return true
+  } catch (error) {
+    addNote({ title: '技能', lines: [{ key: name, value: error.message }] })
+    return false
+  }
 }
 
 async function savePastedDocument(raw, seq) {
@@ -4269,6 +4290,16 @@ async function runCommand(raw) {
           addNote({ title: '技能', lines: [{ key: wanted, value: '没有这个技能；/skills 查看列表' }] })
           return
         }
+        const userOnly = skill.modelInvocable === false || skill.invocation === 'user'
+        const modelOnly = skill.userInvocable === false || skill.invocation === 'model'
+        if (userOnly) {
+          await insertUserSkill(skill.name)
+          return
+        }
+        if (modelOnly) {
+          addNote({ title: `技能 · ${skill.name}`, lines: [{ key: '仅模型可调用', value: '该技能禁止用户显式调用（user-invocable: false），模型会在需要时按需加载' }] })
+          return
+        }
         try {
           await toggleExtension('skill', skill.name, true, { selected: true, description: skill.description ?? '' })
           addNote({
@@ -4288,10 +4319,56 @@ async function runCommand(raw) {
         lines: skills.length
           ? skills.slice(0, 40).map(skill => ({
             key: skill.name,
-            value: `${skill.enabled === false ? '未开启' : '已开启'} · ${skill.description || '（无描述）'}`,
+            value: `${skill.enabled === false ? '未开启' : '已开启'}${skill.modelInvocable === false ? ' · 仅用户可调用' : skill.userInvocable === false ? ' · 仅模型可调用' : ''} · ${skill.description || '（无描述）'}`,
           }))
           : [{ key: '—', value: '没有加载到技能' }],
       })
+      return
+    }
+    case 'mcp-prompt': {
+      try {
+        const response = await api('/api/extensions/mcp/prompt', { method: 'POST', body: { arg } })
+        const result = response.result ?? {}
+        if (!result.ok && !result.listed) {
+          addNote({ title: 'MCP prompt', lines: [{ key: '失败', value: result.error || response.output || '无法读取 MCP prompt' }] })
+          return
+        }
+        if (result.listed) {
+          const entries = result.entries ?? []
+          addNote({
+            title: `MCP prompt 目录 · ${entries.length} 个`,
+            lines: entries.length
+              ? entries.map(item => ({
+                key: `${item.server}:${item.name}`,
+                value: `${item.description || '（无描述）'}${(item.arguments ?? []).length ? ` · 参数：${(item.arguments ?? []).map(arg => `${arg.name}${arg.required ? '(必填)' : ''}`).join('、')}` : ''}`,
+              }))
+              : [{ key: '—', value: response.output || '没有可用的 MCP prompt' }],
+          })
+          return
+        }
+        if (!result.draft) {
+          addNote({ title: 'MCP prompt', lines: [{ key: '提示', value: response.output || '没有可预览的模板' }] })
+          return
+        }
+        addNote({
+          title: `MCP prompt · ${result.server}:${result.prompt}`,
+          lines: [
+            { key: '说明', value: result.description || '（无描述）' },
+            { key: '预览', value: result.draft.length > 1200 ? `${result.draft.slice(0, 1200)}…` : result.draft },
+          ],
+        })
+        // 外部 prompt 必须先经用户显式确认才写入输入框；不自动发送，也不进入系统提示。
+        const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
+          && window.confirm(`确认使用 MCP prompt ${result.server}:${result.prompt} 并插入输入框？`)
+        if (!confirmed) {
+          addNote({ title: 'MCP prompt', lines: [{ key: '未写入', value: '已取消或当前宿主无法确认；没有修改输入框' }] })
+          return
+        }
+        insertInputText(`${result.draft}\n`)
+        addNote({ title: 'MCP prompt', lines: [{ key: '已插入输入框', value: '可继续编辑，确认后自行发送' }] })
+      } catch (error) {
+        addNote({ title: 'MCP prompt', lines: [{ key: '失败', value: error.message }] })
+      }
       return
     }
     case 'plugins': {

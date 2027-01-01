@@ -6,7 +6,17 @@ import { APP_VERSION } from './version.ts'
 import { buildMcpChildEnv } from '../core/mcp-env.ts'
 import { buildMcpResultEnvelope, normalizeRequestOptions } from '../core/mcp-tool.ts'
 import { MCP_PROTOCOL_VERSION, createMcpServerRequestDispatcher, negotiateMcpProtocolVersion } from '../core/mcp-protocol.ts'
-import { abortReasonError, beginMcpCallContext, cancellationReasonText, listAllTools, resolveMcpElicitation } from './mcp-client-shared.ts'
+import {
+  abortReasonError,
+  beginMcpCallContext,
+  cancellationReasonText,
+  listAllPrompts,
+  listAllResourceTemplates,
+  listAllResources,
+  listAllTools,
+  mcpCapabilityError,
+  resolveMcpElicitation,
+} from './mcp-client-shared.ts'
 
 const PROTOCOL_VERSION = MCP_PROTOCOL_VERSION
 
@@ -27,6 +37,9 @@ export class McpClient extends EventEmitter {
   declare rl: any
   declare stderr: any
   declare tools: any
+  declare resources: any
+  declare resourceTemplates: any
+  declare prompts: any
   declare serverInfo: any
   declare transport: any
   declare closed: any
@@ -57,6 +70,9 @@ export class McpClient extends EventEmitter {
     this.rl = null
     this.stderr = createBoundedOutput()
     this.tools = []
+    this.resources = []
+    this.resourceTemplates = []
+    this.prompts = []
     this.serverInfo = null
     this.capabilities = {}
     this.protocolVersion = PROTOCOL_VERSION
@@ -68,6 +84,9 @@ export class McpClient extends EventEmitter {
       elicit: request => resolveMcpElicitation(this, request),
       samplingEnabled: this.samplingEnabled,
       onToolsListChanged: () => this.emit('list_changed', { client: this, server: this.name }),
+      onResourcesListChanged: () => this.emit('resources_changed', { client: this, server: this.name }),
+      onPromptsListChanged: () => this.emit('prompts_changed', { client: this, server: this.name }),
+      onResourceUpdated: uri => this.emit('resource_updated', { client: this, server: this.name, uri }),
     })
   }
 
@@ -224,6 +243,41 @@ export class McpClient extends EventEmitter {
   async listTools() {
     this.tools = await listAllTools(this)
     return this.tools
+  }
+
+  async listResources() {
+    const missing = mcpCapabilityError(this, 'resources', 'resources')
+    if (missing) throw missing
+    this.resources = await listAllResources(this)
+    this.resourceTemplates = await listAllResourceTemplates(this).catch(() => [])
+    return this.resources
+  }
+
+  async readResource(uri, options = {}) {
+    const missing = mcpCapabilityError(this, 'resources', 'resources')
+    if (missing) throw missing
+    const target = typeof uri === 'string' ? uri.trim() : ''
+    if (!target) throw new Error(`${this.name}: readResource 需要 uri`)
+    return await this.request('resources/read', { uri: target }, options)
+  }
+
+  async listPrompts() {
+    const missing = mcpCapabilityError(this, 'prompts', 'prompts')
+    if (missing) throw missing
+    this.prompts = await listAllPrompts(this)
+    return this.prompts
+  }
+
+  async getPrompt(promptName, args = {}, options = {}) {
+    const missing = mcpCapabilityError(this, 'prompts', 'prompts')
+    if (missing) throw missing
+    const name = typeof promptName === 'string' ? promptName.trim() : ''
+    if (!name) throw new Error(`${this.name}: getPrompt 需要 prompt 名称`)
+    const cleanArgs: Record<string, string> = {}
+    for (const [key, value] of Object.entries(args ?? {})) {
+      if (typeof value === 'string') cleanArgs[key] = value
+    }
+    return await this.request('prompts/get', { name, arguments: cleanArgs }, options)
   }
 
   async callToolEnvelope(toolName, args, options = {}, { outputSchema }: any = {}): Promise<any> {

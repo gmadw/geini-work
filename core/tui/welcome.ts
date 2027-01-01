@@ -54,7 +54,7 @@ function tipsFor(inner) {
 
 export function renderTuiWelcome(info: any = {}, width = 80, version = '', mode = 'document') {
   const cols = Math.max(1, width)
-  if (cols < 12) return ['', `${COLORS.accent}geini work${COLORS.reset}`, '']
+  if (cols < 12) return ['', `${COLORS.accent}${fitTuiText('geini work', cols)}${COLORS.reset}`, '']
   const boxWidth = cols
   const inner = Math.max(1, boxWidth - 4)
   const rows = []

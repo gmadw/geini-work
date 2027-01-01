@@ -3,6 +3,8 @@ import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { sseMessages } from './sse.ts'
 import { parseElicitationAnswer, renderElicitationPrompt } from '../core/mcp-protocol.ts'
+import { MCP_RESOURCE_LIMITS, normalizeMcpResourceListResult, normalizeMcpResourceTemplateListResult } from '../core/mcp-resources.ts'
+import { normalizeMcpPromptListResult } from '../core/mcp-prompts.ts'
 
 // MCP roots/list 只暴露当前会话授权的工作区根（realpath 去符号链接），不泄露宿主其它路径或 ~/.geini。
 export function mcpRootsFor(cwd) {
@@ -86,6 +88,71 @@ export async function listAllTools(client) {
     if (cursor !== undefined && typeof cursor !== 'string') throw new Error(`${client.name}: invalid tools/list cursor`)
   } while (cursor)
   return tools
+}
+
+// 分页列资源：上限封顶防止恶意服务器用无限 cursor 拖死客户端；重复 URI 直接判协议错误。
+export async function listAllResources(client, { maxItems = MCP_RESOURCE_LIMITS.maxListItems } = {}) {
+  const resources = []
+  const seen = new Set()
+  let cursor
+  let pages = 0
+  do {
+    if (++pages > 100) throw new Error(`${client.name}: resources/list pagination too deep`)
+    const result = await client.request('resources/list', cursor ? { cursor } : {})
+    const page = normalizeMcpResourceListResult(result, { serverName: client.name, maxItems })
+    for (const resource of page.resources) {
+      if (seen.has(resource.uri)) throw new Error(`${client.name}: duplicate resource "${resource.uri}"`)
+      if (resources.length >= maxItems) throw new Error(`${client.name}: 资源数量超过上限 ${maxItems}`)
+      seen.add(resource.uri)
+      resources.push(resource)
+    }
+    cursor = page.nextCursor
+  } while (cursor)
+  return resources
+}
+
+export async function listAllResourceTemplates(client, { maxItems = MCP_RESOURCE_LIMITS.maxListItems } = {}) {
+  const templates = []
+  let cursor
+  let pages = 0
+  do {
+    if (++pages > 100) throw new Error(`${client.name}: resources/templates/list pagination too deep`)
+    const result = await client.request('resources/templates/list', cursor ? { cursor } : {})
+    const page = normalizeMcpResourceTemplateListResult(result, { serverName: client.name, maxItems })
+    templates.push(...page.resourceTemplates)
+    if (templates.length > maxItems) throw new Error(`${client.name}: 资源模板数量超过上限 ${maxItems}`)
+    cursor = page.nextCursor
+  } while (cursor)
+  return templates
+}
+
+export async function listAllPrompts(client, { maxItems = 200 }: any = {}) {
+  const prompts = []
+  const seen = new Set()
+  let cursor
+  let pages = 0
+  do {
+    if (++pages > 100) throw new Error(`${client.name}: prompts/list pagination too deep`)
+    const result = await client.request('prompts/list', cursor ? { cursor } : {})
+    const page = normalizeMcpPromptListResult(result, { serverName: client.name, maxItems })
+    for (const prompt of page.prompts) {
+      if (seen.has(prompt.name)) throw new Error(`${client.name}: duplicate prompt "${prompt.name}"`)
+      if (prompts.length >= maxItems) throw new Error(`${client.name}: prompts 数量超过上限 ${maxItems}`)
+      seen.add(prompt.name)
+      prompts.push(prompt)
+    }
+    cursor = page.nextCursor
+  } while (cursor)
+  return prompts
+}
+
+// 对进程/stdout/事件名保持与两个客户端一致：服务器未声明对应能力时直接报可读错误，不盲发方法。
+export function mcpCapabilityError(client, capability, label) {
+  const caps = client?.capabilities ?? {}
+  if (!caps[capability] || typeof caps[capability] !== 'object' || Array.isArray(caps[capability])) {
+    return new Error(`${client.name}: 服务器未声明 ${label} 能力（initialize capabilities 缺少 ${capability}）`)
+  }
+  return null
 }
 
 export async function readJsonRpcFromSse(body, signal, id, onServerMessage = null) {

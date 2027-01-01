@@ -12,6 +12,48 @@ export async function runSkillReviewCommand(opts: any = {}) {
   const cwd = opts.cwd ? opts.cwd : process.cwd()
   const write = chunk => process.stdout.write(chunk)
   const maxSessions = Number(opts.sessions) > 0 ? Number(opts.sessions) : 60
+  const action = String(opts._?.[1] ?? '').toLowerCase()
+
+  if (action === 'install') {
+    const { installSkill } = await import('./extension-add.ts')
+    const source = opts._?.[2]
+    if (!source) throw new Error('用法：geini skill install <目录|.zip> [--global] [--force] [--frozen] [--yes]')
+    const result = await installSkill(source, {
+      cwd,
+      target: opts.global ? 'user' : 'project',
+      overwrite: opts.force === true,
+      frozen: opts.frozen === true,
+      skipReview: opts.yes === true,
+    })
+    if (opts.json) {
+      write(`${JSON.stringify(result, null, 2)}\n`)
+      return 0
+    }
+    write(`已安装技能：${result.name} → ${result.dir}\n`)
+    if (result.resolved?.treeHash) write(`  目录树哈希：${result.resolved.treeHash}\n`)
+    if (result.warning) write(`  完整性提醒：${result.warning}\n`)
+    return 0
+  }
+
+  if (action === 'verify') {
+    const { verifySkills } = await import('./extension-add.ts')
+    const name = opts._?.[2] ?? ''
+    const result = await verifySkills({
+      cwd,
+      target: opts.global ? 'user' : 'project',
+      ...(name ? { name } : {}),
+    })
+    if (opts.json) {
+      write(`${JSON.stringify(result, null, 2)}\n`)
+    } else {
+      for (const item of result.results) {
+        if (item.ok) write(`ok ${item.name} (${item.expected})\n`)
+        else write(`FAILED ${item.name}: ${item.error}\n`)
+      }
+      write(`lock: ${result.lockFile}\n`)
+    }
+    return result.ok ? 0 : 1
+  }
 
   if (opts.rollback) {
     const { rollbackSkillVersion, skillHistoryFor } = await import('./skill-versions.ts')

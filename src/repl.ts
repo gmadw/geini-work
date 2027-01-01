@@ -13,7 +13,6 @@ import { handleSubDirsCommand } from './subdirs-command.ts'
 import { loadWorkspaceSubDirs } from './workspace-roots.ts'
 import { COLORS, displayWidth, fitTuiText } from './tui-render.ts'
 import { OTHER_OPTION } from '../core/question.ts'
-import { createSkillTool } from './skills.ts'
 import { checkDirectory, resolveDirectory } from './workdir.ts'
 import { conversationText, lastAssistantText, transcriptText } from './transcript.ts'
 import { buildReport } from './ledger.ts'
@@ -672,7 +671,7 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
       }
 
       const entries = registry?.listSkills
-        ? await registry.listSkills({ describe: true })
+        ? await registry.listSkills({ describe: true, userVisibleOnly: true })
         : [...(runtime?.skills?.values() ?? [])]
       if (entries.length === 0) {
         output(t('(无技能)'))
@@ -710,7 +709,8 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
           return false
         }
       }
-      const body = await createSkillTool(runtime.skills).run({ name: canonical })
+      const { loadSkillOutputForUser } = await import('./skills.ts')
+      const body = await loadSkillOutputForUser(runtime.skills.size > 0 ? runtime.skills : registry.skills, canonical)
       output(t('技能 {name} 已加载：\n{body}', { name: canonical, body }))
       return false
     }
@@ -837,6 +837,12 @@ export async function handleReplCommand(input, { agent, session, config, rl, out
           ? t('(无插件)')
           : plugins.map(p => `- ${p.name}@${p.version}${p.description ? `: ${p.description}` : ''}`).join('\n'),
       )
+      return false
+    }
+
+    case 'mcp-prompt': {
+      const { runMcpPromptCommand } = await import('./mcp-prompt-command.ts')
+      await runMcpPromptCommand(runtime?.extensions, arg, { output, choose, insertInput })
       return false
     }
 

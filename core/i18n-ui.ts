@@ -33,6 +33,7 @@ export const UI_PHRASES: Record<string, string> = {
   "从本机重新生成 ~/.geini/USER.md；show 打印内容": "regenerate ~/.geini/USER.md from this machine; show prints it",
   "列出已加载插件": "list loaded plugins",
   "列出 MCP 服务器、开关或只读提示信任；单独 /mcp 打开选择器": "list MCP servers, toggle switch or readOnlyHint trust; bare /mcp opens a picker",
+  "按需拉取外部 MCP prompt 模板：先确认参数与预览，再插入输入框（不自动发送）": "fetch an external MCP prompt template on demand: confirm arguments and preview, then insert into the input (never auto-sent)",
   "清空对话历史": "clear conversation history",
   "在新标签打开会话；/new unassigned 新建无项目助理会话": "open a fresh session in a new tab; /new unassigned starts an assistant session without a project",
   "切换助理模式或委派规划与安全审查": "toggle assistant mode or delegated planning and safety review",

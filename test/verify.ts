@@ -12339,7 +12339,11 @@ await check('tui: Termux touch mode keeps swipes, typing and permission prompts 
         await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
         stdin.emit('data', Buffer.from('unique-prompt\r'))
         await waitFor(() => textFrom(0).includes('line-79'), 'the long answer')
-        await waitFor(() => stripAnsi(textFrom(0)).slice(-2500).includes('上下文占比'), 'the idle status bar')
+        await waitFor(() => {
+          const raw = textFrom(0)
+          const lastStatusRow = raw.slice(raw.lastIndexOf('\x1b[2K'))
+          return lastStatusRow.includes('上下文占比') && !lastStatusRow.includes('处理中')
+        }, 'the idle status bar')
 
         stdin.emit('data', Buffer.from('\x1b[1;3D'))
         await waitFor(() => textFrom(0).includes('\x1b[?1006l'), 'touch mode turns mouse reporting off')
@@ -12405,7 +12409,7 @@ await check('tui: mouse reporting is offered on every host, selection happens in
       async ({ textFrom, waitFor }) => {
         await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
         assert.ok(textFrom(0).includes('\x1b[?1000h'), 'mouse reporting is offered here too')
-        assert.match(textFrom(0), /Ctrl\+↑↓\/PgUp\/PgDn scroll/, 'keyboard scrolling is advertised where the mouse cannot reach us')
+        assert.match(textFrom(0), /Ctrl\+G 把鼠标还给终端/, 'keyboard text selection fallback is advertised where the mouse cannot reach us')
       },
       { fullscreen: true },
     )
@@ -12422,7 +12426,7 @@ await check('tui: 文档模式 leaves the mouse and the scrollbar to the termina
     await waitFor(() => textFrom(0).includes('开始使用提示'), 'the status bar')
     assert.ok(!textFrom(0).includes('\x1b[?1049h'), 'the alt screen is not entered')
     assert.ok(!textFrom(0).includes('\x1b[?1000h'), 'mouse reporting is not enabled')
-    assert.match(stripAnsi(textFrom(0)), /geini  mock · 默认 · default · /, '文档模式空闲时在底部显示页眉信息')
+    assert.match(stripAnsi(textFrom(0)), /geini work  mock · 默认 · default · /, '文档模式空闲时在底部显示页眉信息')
     assert.doesNotMatch(stripAnsi(textFrom(0)), /滚轮\/滚动条滚动|Enter 发送 · /, '空闲时不再显示操作快捷键')
   })
 })
@@ -13347,7 +13351,7 @@ await check('tui: 页眉显示保存模型名/思考强度/目录名/⎇ 分支�
       await waitFor(() => stripAnsi(textFrom(0)).includes('开始使用提示'), 'initial frame')
       await waitFor(() => stripAnsi(textFrom(0)).includes('保存的模型 · 高'), 'saved model name and thinking strength in header')
       const plain = stripAnsi(textFrom(0))
-      assert.match(plain, /geini  保存的模型 · 高 · default · /)
+      assert.match(plain, /geini work  保存的模型 · 高 · default · /)
       assert.doesNotMatch(plain, /model-id · /, '页眉不显示模型 ID')
       assert.match(plain, /上下文占比：— · 输入词元：— · 输出词元：— · 缓存命中率：— · 总费用：—/, '初始页脚显示 Web 底栏同款指标')
 
@@ -30022,11 +30026,11 @@ await check('memory-mirror: scripts 同步命令导出记忆与会话并支持 -
       'utf8',
     )
 
-    // 用与 src/config.js 相同的规则准备项目 sessions 目录，验证 --sessions 路径。
-    const resolved = path.resolve(proj)
-    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved
-    const dirName = path.basename(resolved).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'project'
-    const hash = createHash('sha256').update(key).digest('hex').slice(0, 8)
+    // 用与 src/config.ts 相同的路径身份规则（canonicalPath + pathKey）准备项目 sessions 目录，验证 --sessions 路径。
+    const { canonicalPath, pathKey } = await import('../src/path-identity.ts')
+    const canonical = canonicalPath(proj)
+    const dirName = path.basename(canonical).replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^[.-]+|[.-]+$/g, '') || 'project'
+    const hash = createHash('sha256').update(pathKey(proj)).digest('hex').slice(0, 8)
     const sessions = path.join(home, 'projects', `${dirName}-${hash}`, 'sessions')
     await mkdir(sessions, { recursive: true })
     await writeFile(path.join(sessions, '2026-12-01T10-00-00.jsonl'), await readFile(sessionFile, 'utf8'), 'utf8')
@@ -33345,7 +33349,7 @@ await check('i18n: 默认语言跟随系统 locale，费用与单价默认币种
   const home = await mkdtemp(path.join(tmpdir(), 'geini-lang-env-'))
   try {
     const code = `const { pathToFileURL } = await import('node:url'); const path = await import('node:path'); const { loadConfig } = await import(pathToFileURL(path.resolve('src/config.ts')).href); const cfg = await loadConfig(); console.log(JSON.stringify({ language: cfg.language, source: cfg.languageSource }))`
-    const env = { ...process.env, GEINI_HOME: home, LANG: 'en_US.UTF-8', LANGUAGE: 'en_US', LC_ALL: '', LC_MESSAGES: '' }
+    const env: Record<string, string | undefined> = { ...process.env, GEINI_HOME: home, LANG: 'en_US.UTF-8', LANGUAGE: 'en_US', LC_ALL: '', LC_MESSAGES: '' }
     delete env.GEINI_CONFIG_FILE
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: path.resolve(fileURLToPath(import.meta.url), '../..'), env, encoding: 'utf8' })
     assert.equal(result.status, 0, result.stderr)
@@ -33382,7 +33386,7 @@ await check('i18n: TUI 文案、斜杠命令说明与模型/语音/剪贴板提�
     const state = createTuiState()
     assert.equal(renderStatusBar(state, { model: 'm' }), '', '空闲页脚左侧不显示操作提示')
     const { renderTuiHeader, renderStatusMeta } = await import('../core/tui/frame.ts')
-    assert.match(stripAnsi(renderTuiHeader({ modelName: '模型名', thinking: i18n.t('中'), mode: 'default', cwd: '/w/proj' })), /模型名 · 中 · default · proj/)
+    assert.match(stripAnsi(renderTuiHeader({ modelName: '模型名', thinking: i18n.t('中'), mode: 'default', cwd: '/w/proj' }, 200)), /模型名 · 中 · default · proj/)
     assert.match(stripAnsi(renderStatusMeta({})), /上下文占比：—.*输入词元：—.*输出词元：—.*缓存命中率：—.*总费用：—/)
     assert.equal(i18n.t('API 协议'), 'API 协议')
     assert.equal(i18n.t('Claude 与 Anthropic 兼容端点'), 'Claude 与 Anthropic 兼容端点')
@@ -33409,7 +33413,7 @@ await check('i18n: TUI 文案、斜杠命令说明与模型/语音/剪贴板提�
     assert.match(enWelcome, /document mode/)
     assert.match(enWelcome, /The terminal owns scrolling/)
     assert.doesNotMatch(enWelcome, /开始使用提示|文档模式|输入 \/help 查看命令/)
-    assert.match(stripAnsi(renderTuiHeader({ modelName: 'MyModel', thinking: i18n.t('中'), mode: 'default', cwd: '/w/proj' })), /MyModel · Medium · default · proj/)
+    assert.match(stripAnsi(renderTuiHeader({ modelName: 'MyModel', thinking: i18n.t('中'), mode: 'default', cwd: '/w/proj' }, 200)), /MyModel · Medium · default · proj/)
     assert.match(stripAnsi(renderStatusMeta({})), /Context usage: —.*Input tokens: —.*Output tokens: —.*Cache hit rate: —.*Total cost: —/)
     assert.equal(i18n.t('API 协议'), 'API protocol')
     assert.equal(i18n.t('Claude 与 Anthropic 兼容端点'), 'Claude and Anthropic-compatible endpoints')
@@ -34600,6 +34604,11 @@ await check('assistant phase2: validateTaskScopes、filterWorkerToolsForScope、
     const rmTool = createRouteManageTool()
     const ctx = { assistant: { runs: { ready: Promise.resolve(), mergeRun: async (runId, opts) => ({ ok: true, message: `merged:${runId}:${opts.taskId}`, mergeSummary: { total: 1, merged: 1, conflict: 0, refused: 0, failed: 0, skipped: 0 } }), findRun: () => null }, agent: { cwd: dir }, registry: state.registry } }
     assert.equal(await rmTool.run({ action: 'merge', run_id: 'run-x', task_id: 't-x' }, ctx), 'merged:run-x:t-x')
+    // run_id 省略时按 task_id 定位最近一次包含该任务的运行（与 schema 声明一致）。
+    const taskRun = { id: 'run-by-task', createdAt: 10, status: 'completed', title: 't', tasks: [{ id: 't-x' }] }
+    const ctxByTask = { assistant: { runs: { ready: Promise.resolve(), runs: [taskRun], findRun: id => (id === taskRun.id ? taskRun : null), mergeRun: async (runId, opts) => ({ ok: true, message: `merged:${runId}:${opts.taskId}`, mergeSummary: { total: 1, merged: 1, conflict: 0, refused: 0, failed: 0, skipped: 0 } }) } } }
+    assert.equal(await rmTool.run({ action: 'merge', task_id: 't-x' }, ctxByTask), 'merged:run-by-task:t-x')
+    await assert.rejects(() => rmTool.run({ action: 'merge', task_id: 'missing-task' }, ctxByTask), /找不到包含任务|找不到运行/)
 
     // Web HTTP POST /api/assistant/runs action=merge：返回 200 与 board/mergeSummary，冲突也返回 200 供前端刷新。
     let routeMergeArgs = null
@@ -48276,6 +48285,19 @@ await check('wave3: ACP runner 升级为一等 Route Worker（同看板 worktree
     ] }, agent.ctx)
     assert.match(ro, /被宿主拒绝|拒绝/, '只读任务的越权写必须被拦下')
     assert.equal(existsSync(path.join(repo, 'acp-created.txt')), false, '被拒绝的写不能落到工作区')
+
+    // 看板基于 git diff 审查并显式 merge 外部 runner 的 worktree 分支：文件合入主仓、分支/worktree 非强制清理。
+    const acpRun = state.runs.runs.find(item => item.tasks?.some(task => task.id === 'acp1'))
+    assert.ok(acpRun, 'Route 运行进入统一看板')
+    const acpEntry = acpRun.tasks.find(task => task.id === 'acp1')
+    assert.equal(acpEntry.handoff?.mergeStatus, 'pending')
+    assert.ok(acpEntry.handoff?.files?.includes('acp-created.txt'), `handoff 文件清单：${JSON.stringify(acpEntry.handoff?.files)}`)
+    assert.ok(acpEntry.handoff?.patchPath && String(await readFile(acpEntry.handoff.patchPath, 'utf8')).includes('acp-created.txt'), '外部 runner 的改动生成宿主 diff 补丁')
+    const mergeOut = await executeTool('RouteManage', { action: 'merge', run_id: acpRun.id, task_id: 'acp1' }, agent.ctx)
+    assert.match(mergeOut, /成功 1|已合并/, `外部 runner 分支可合并：${mergeOut}`)
+    assert.equal(await readFile(path.join(repo, 'acp-created.txt'), 'utf8'), 'from acp runner')
+    assert.equal(acpEntry.handoff.mergeStatus, 'merged')
+    assert.equal(existsSync(acpWt), false, '合并成功后外部 runner 的 worktree 已清理')
   } finally {
     uninstallAssistantTools()
     if (previousRunners === undefined) delete process.env.GEINI_ACP_RUNNERS
@@ -48872,6 +48894,317 @@ await check('platform: bwrap 绑定实际 TMPDIR，Termux 找到 $PREFIX/bin/sh�
     }
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+await check('wave3: P0-5 双类技能、插件/技能来源锁与 --frozen 篡改检测', async () => {
+  const { createSkillTool: makeSkillTool, loadSkillOutputForUser, skillsIndex: skillIndexText } = await import('../src/skills.ts')
+  const { installPlugin, updatePlugin, verifyPlugins, removePlugin } = await import('../src/plugin-manager.ts')
+  const { installSkill, verifySkills } = await import('../src/extension-add.ts')
+  const { runPluginCommand } = await import('../src/plugin-command.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-verify-p05-'))
+  try {
+    // 1) 双类技能：user-only 不进模型目录/提示，但用户显式调用可读；model-only 拒绝用户显式调用。
+    const project = path.join(base, 'project')
+    const writeSkill = async (name: string, front: string, body: string) => {
+      await mkdir(path.join(project, 'skills', name), { recursive: true })
+      await writeFile(path.join(project, 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: desc ${name}\n${front}\n---\n\n${body}\n`, 'utf8')
+    }
+    await writeSkill('wave3-both', '', 'BOTH_BODY')
+    await writeSkill('wave3-user-only', 'disable-model-invocation: true', 'USER_ONLY_BODY')
+    await writeSkill('wave3-model-only', 'user-invocable: false', 'MODEL_ONLY_BODY')
+    const ext = new ExtensionRegistry({ cwd: project, agentsHome: path.join(base, 'agents-home'), bundledDir: null, registry: createToolRegistry() })
+    await ext.rescan({ cwd: project })
+    const prompt = ext.promptBlock()
+    assert.match(prompt, /wave3-both/)
+    assert.doesNotMatch(prompt, /wave3-user-only/, 'disable-model-invocation 技能不进模型技能目录')
+    const visible = await ext.listSkills({ describe: true, modelVisibleOnly: true })
+    const visibleNames = visible.map(skill => skill.name)
+    assert.ok(visibleNames.includes('wave3-both') && visibleNames.includes('wave3-model-only'))
+    assert.ok(!visibleNames.includes('wave3-user-only'))
+    const userVisible = await ext.listSkills({ describe: true, userVisibleOnly: true })
+    const userNames = userVisible.map(skill => skill.name)
+    assert.ok(userNames.includes('wave3-both') && userNames.includes('wave3-user-only'))
+    assert.ok(!userNames.includes('wave3-model-only'))
+    const choiceNames = ext.skillChoices().map(choice => choice.value)
+    assert.ok(choiceNames.includes('wave3-both') && choiceNames.includes('wave3-user-only'))
+    assert.ok(!choiceNames.includes('wave3-model-only'))
+    await assert.rejects(() => ext.enableSkill('wave3-user-only', { source: 'model', body: true }), /禁止模型调用/)
+    await ext.enableSkill('wave3-user-only', { source: 'user', selected: true })
+    assert.ok(ext.enabledSkills.has('wave3-user-only'))
+    assert.equal(ext.promptBlock().includes('wave3-user-only'), false, 'user-only 技能启用后也不向模型暴露')
+    await assert.rejects(() => makeSkillTool(ext.enabledSkills).run({ name: 'wave3-user-only' }), /禁止模型调用/)
+    await assert.rejects(() => ext.enableSkill('wave3-model-only', { source: 'user' }), /禁止用户显式调用/)
+    await ext.enableSkill('wave3-model-only', { source: 'model' })
+    const loaded = await loadSkillOutputForUser(ext.skills, 'wave3-user-only')
+    assert.match(loaded, /^Location: /)
+    assert.match(loaded, /USER_ONLY_BODY/)
+    await assert.rejects(() => loadSkillOutputForUser(ext.skills, 'wave3-model-only'), /禁止用户显式调用/)
+    await ext.enableSkill('wave3-both', { source: 'model' })
+    assert.equal(skillIndexText(ext.skills).includes('wave3-user-only'), false)
+    assert.match(skillIndexText(ext.skills), /wave3-both/)
+
+    // 2) 插件来源锁：安装记录树哈希，verify 通过；篡改已安装文件/来源后 frozen 失败并给出摘要差异。
+    const pbase = path.join(base, 'plugins-case')
+    const proot = path.join(pbase, 'plugins')
+    const psrc = path.join(pbase, 'src')
+    await mkdir(psrc, { recursive: true })
+    await writeFile(path.join(psrc, 'plugin.json'), JSON.stringify({ name: 'demo', version: '1.0.0', description: 'Demo' }))
+    await writeFile(path.join(psrc, 'main.txt'), 'v1')
+    const installed = await installPlugin(psrc, { root: proot })
+    const lockFile = path.join(pbase, 'extensions-lock.json')
+    const lock = JSON.parse(await readFile(lockFile, 'utf8'))
+    assert.ok(lock.plugins.demo.resolved.treeHash.startsWith('sha256:'))
+    assert.equal(lock.plugins.demo.resolved.treeHash, installed.resolved.treeHash)
+    assert.equal((await verifyPlugins({ root: proot })).ok, true)
+    const cleanLines: string[] = []
+    assert.equal(await runPluginCommand({ _: ['plugin', 'verify'], json: true }, { root: proot, log: line => cleanLines.push(String(line)) }), 0)
+    assert.equal(JSON.parse(cleanLines.join('\n')).ok, true)
+    // 篡改已安装目录文件：verify / update --frozen 均失败，磁盘文件不会被静默当作正常版本。
+    await writeFile(path.join(proot, 'demo', 'main.txt'), 'tampered-install')
+    const tampered = await verifyPlugins({ root: proot })
+    assert.equal(tampered.ok, false)
+    assert.match(tampered.results[0].error, /目录树哈希|已安装目录被改动/)
+    const badLines: string[] = []
+    assert.equal(await runPluginCommand({ _: ['plugin', 'verify'] }, { root: proot, log: line => badLines.push(String(line)) }), 1)
+    assert.match(badLines.join('\n'), /FAILED demo/)
+    await assert.rejects(() => updatePlugin('demo', { root: proot, frozen: true }), /已安装目录被改动|目录树哈希/)
+    // 恢复安装文件；篡改来源文件：install --frozen 报来源摘要与锁不一致，非 frozen 给出提醒并更新锁。
+    await writeFile(path.join(proot, 'demo', 'main.txt'), 'v1')
+    await writeFile(path.join(psrc, 'main.txt'), 'v2-changed')
+    await assert.rejects(
+      () => installPlugin(psrc, { root: proot, force: true, frozen: true }),
+      (error: any) => /来源摘要与锁文件不一致/.test(error.message) && /期望/.test(error.message) && /实际/.test(error.message),
+    )
+    const refreshed = await installPlugin(psrc, { root: proot, force: true })
+    assert.match(refreshed.warning ?? '', /来源摘要与锁文件不一致/)
+    assert.equal(refreshed.resolved.treeHash, JSON.parse(await readFile(lockFile, 'utf8')).plugins.demo.resolved.treeHash)
+    const removed = await removePlugin('demo', { root: proot })
+    assert.equal(removed.name, 'demo')
+    assert.equal(JSON.parse(await readFile(lockFile, 'utf8')).plugins.demo, undefined, '卸载插件同步清掉锁条目')
+
+    // 3) 技能来源锁：安装/覆盖写锁，verify 通过；篡改来源或已安装文件后 frozen 失败。
+    const sbase = path.join(base, 'skill-case')
+    const sroot = path.join(sbase, 'skills')
+    const ssrc = path.join(sbase, 'src')
+    await mkdir(ssrc, { recursive: true })
+    await writeFile(path.join(ssrc, 'SKILL.md'), '---\nname: locked-skill\ndescription: locked\n---\nbody\n')
+    await writeFile(path.join(ssrc, 'ref.md'), 'r1')
+    const sk = await installSkill(ssrc, { root: sroot, skipReview: true })
+    assert.ok(sk.resolved.treeHash.startsWith('sha256:'))
+    assert.equal((await verifySkills({ root: sroot })).ok, true)
+    await installSkill(ssrc, { root: sroot, overwrite: true, skipReview: true, frozen: true })
+    await writeFile(path.join(ssrc, 'ref.md'), 'r2-changed')
+    await assert.rejects(
+      () => installSkill(ssrc, { root: sroot, overwrite: true, skipReview: true, frozen: true }),
+      /来源摘要与锁文件不一致/,
+    )
+    await writeFile(path.join(sroot, 'locked-skill', 'ref.md'), 'tampered-install')
+    const skillVerify = await verifySkills({ root: sroot })
+    assert.equal(skillVerify.ok, false)
+    assert.match(skillVerify.results[0].error, /目录树哈希|已安装目录被改动/)
+    const skillRefreshed = await installSkill(ssrc, { root: sroot, overwrite: true, skipReview: true })
+    assert.match(skillRefreshed.warning ?? '', /来源摘要与锁文件不一致/)
+    assert.equal((await verifySkills({ root: sroot })).ok, true)
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+await check('wave3: P1-4 MCP resources/prompts 协议、工具化按需读取与显式模板确认', async () => {
+  const { mcpResourcePolicy, validateMcpResourceUri, validateMcpResourceMime, extractMcpResourceText } = await import('../core/mcp-resources.ts')
+  const { splitMcpPromptCommandLine, parseMcpPromptArgTokens, resolveMcpPromptArguments } = await import('../core/mcp-prompts.ts')
+  const { loadMcpPromptDraft, runMcpPromptCommand } = await import('../src/mcp-prompt-command.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-verify-mcp-res-'))
+  const server = path.resolve(fileURLToPath(import.meta.url), '../fixtures/mcp-resource-server.mjs')
+  const registry = new ExtensionRegistry({
+    cwd: base,
+    agentsHome: path.join(base, 'agents-home'),
+    bundledDir: null,
+    registry: createToolRegistry(),
+    mcpServers: { mock: { command: process.execPath, args: [server] } },
+  })
+  const extra: any[] = []
+  registry.bindTools(extra)
+  try {
+    const result = await registry.enableMcp('mock')
+    assert.ok(result.tools.includes('mcp__mock__echo'), result.tools.join(','))
+    const names = extra.map(tool => tool.name)
+    assert.ok(names.includes('McpResourceList'), names.join(','))
+    assert.ok(names.includes('McpResourceRead'))
+    assert.ok(!names.some(name => /prompt/i.test(name)), '外部 prompts 不能变成模型工具')
+    const listTool = extra.find(tool => tool.name === 'McpResourceList')
+    const readTool = extra.find(tool => tool.name === 'McpResourceRead')
+    const listed = await listTool.run({})
+    assert.match(listed, /memory:\/\/note\/one/)
+    assert.doesNotMatch(listed, /evil:/, '默认 scheme 白名单拒绝未知协议')
+    assert.doesNotMatch(listed, /memory:\/\/bin/, '默认 MIME 白名单过滤二进制资源')
+    const read = await readTool.run({ server: 'mock', uri: 'memory://note/one' })
+    assert.match(read, /hello resource/)
+    assert.match(read, /不可信第三方/)
+    await assert.rejects(() => readTool.run({ server: 'mock', uri: 'evil://secret/x' }), /白名单|允许/)
+    await assert.rejects(() => readTool.run({ server: 'mock', uri: 'memory://bin/x' }), /MIME|二进制/)
+    await assert.rejects(() => readTool.run({ server: 'mock', uri: 'memory://big/x' }), /大小上限/)
+    // list_changed 通知触发目录刷新（不把资源正文预塞进系统提示）。
+    let listedAfter = ''
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      listedAfter = await listTool.run({})
+      if (listedAfter.includes('memory://note/two')) break
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    assert.match(listedAfter, /memory:\/\/note\/two/, 'resources/list_changed 后目录自动刷新')
+    // prompts：只作为用户显式模板，加载参数校验 + 预览 + 确认后写入输入框；不自动进入系统提示。
+    const draft = await loadMcpPromptDraft(registry, 'mock:summarize', ['topic=release notes'])
+    assert.match(draft.draft, /summarize release notes/)
+    await assert.rejects(() => loadMcpPromptDraft(registry, 'mock:summarize', []), /缺少必填参数 topic/)
+    await assert.rejects(() => loadMcpPromptDraft(registry, 'mock:summarize', ['topic=x', 'bogus=1']), /未知参数/)
+    const outputs: string[] = []
+    const inserted: string[] = []
+    const res = await runMcpPromptCommand(registry, 'mock:summarize topic=hello', {
+      output: text => outputs.push(String(text)),
+      choose: async () => 'insert',
+      insertInput: text => inserted.push(String(text)),
+    })
+    assert.equal(res.ok, true)
+    assert.equal(res.inserted, true)
+    assert.equal(inserted.length, 1)
+    assert.match(inserted[0], /summarize hello/)
+    assert.match(outputs.join(''), /预览|summarize hello/)
+    const resNoChoose = await runMcpPromptCommand(registry, 'mock:summarize topic=hello', { output: () => {} })
+    assert.equal(resNoChoose.inserted, false, '非交互/无确认渠道只预览不写入')
+    const resCancel = await runMcpPromptCommand(registry, 'mock:summarize topic=hello', {
+      output: () => {},
+      choose: async () => 'cancel',
+      insertInput: text => inserted.push(String(text)),
+    })
+    assert.equal(resCancel.confirmed, false)
+    assert.equal(inserted.length, 1, '取消确认不能写入输入框')
+    // 纯策略：默认 scheme/MIME/大小限制与 MIME 白名单。
+    const policy = mcpResourcePolicy({ resources: { schemes: ['memory'], uriPrefixes: ['memory://'], mimeTypes: ['text/plain'], maxBytes: 2048 } })
+    assert.equal(validateMcpResourceUri('https://x', policy).ok, false)
+    assert.equal(validateMcpResourceUri('memory://a', policy).ok, true)
+    assert.equal(validateMcpResourceMime('image/png', policy).ok, false)
+    assert.equal(validateMcpResourceMime('text/plain', policy).ok, true)
+    assert.throws(() => extractMcpResourceText({ contents: [{ uri: 'memory://a', mimeType: 'text/plain', text: 'x'.repeat(4096) }] }, { policy }), /大小上限/)
+    assert.throws(() => extractMcpResourceText({ contents: [{ uri: 'memory://a', mimeType: 'text/plain', blob: 'AA==' }] }, { policy }), /blob|二进制/)
+    const tokens = splitMcpPromptCommandLine('mock:summarize topic="a b"')
+    assert.deepEqual(tokens.tokens, ['mock:summarize', 'topic="a b"'])
+    const parsedArgs: any = parseMcpPromptArgTokens(tokens.tokens.slice(1))
+    assert.equal(parsedArgs.args.topic, 'a b')
+    assert.equal(resolveMcpPromptArguments([{ name: 'topic', required: true }], parsedArgs.args).ok, true)
+  } finally {
+    await registry.disableMcp('mock').catch(() => {})
+    await new Promise(resolve => setTimeout(resolve, 50))
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
+  }
+})
+
+await check('wave3: P1-3 ACP 宿主权限桥交互确认、越界硬拦与只读/无人值守裁决', async () => {
+  const { createAcpHostBridge, selectAcpPermissionOutcome } = await import('../src/acp-host-bridge.ts')
+  const base = await mkdtemp(path.join(tmpdir(), 'geini-verify-acp-bridge-'))
+  const exists = (p: string) => stat(p).then(() => true, () => false)
+  try {
+    const ws = path.join(base, 'ws')
+    await mkdir(ws, { recursive: true })
+    const outside = path.join(base, 'outside.txt')
+    const optionsPayload = [
+      { optionId: 'allow_once', kind: 'allow_once' },
+      { optionId: 'allow_always', kind: 'allow_always' },
+      { optionId: 'reject_once', kind: 'reject_once' },
+    ]
+    const permissionParams = (target: string) => ({
+      toolCall: { kind: 'edit', title: 'write file', rawInput: { file_path: target }, locations: [{ path: target }] },
+      options: optionsPayload,
+    })
+    // 1) bypassPermissions：越界 onPermission 与 fs/write 两条路径都被硬边界拒绝，磁盘不落文件、不弹卡。
+    let prompts: any[] = []
+    let events: any[] = []
+    const bypassCtx: any = {
+      cwd: ws,
+      mode: 'bypassPermissions',
+      config: { permissionMode: 'bypassPermissions' },
+      workspaceBoundary: { workspaceRoot: ws, readRoots: [], readOnly: false },
+      unattended: false,
+      unattendedGrant: [],
+      requestPermission: async (opts: any) => { prompts.push(opts); return 'y' },
+      logLedger: async (event: string, data: any) => { events.push({ event, data }) },
+    }
+    const bypassBridge = await createAcpHostBridge(bypassCtx, { runnerName: 'mockacp', cwd: ws, requestedCwd: ws, writeRoot: ws, allowedRoots: [ws] })
+    const outOutcome = await bypassBridge.onPermission(permissionParams(outside))
+    assert.equal(outOutcome.outcome, 'selected')
+    assert.equal(outOutcome.optionId, 'reject_once')
+    assert.equal(prompts.length, 0, '越界写是硬边界，不靠弹卡批准')
+    assert.equal(await exists(outside), false)
+    assert.ok(events.some(e => e.event === 'acp_permission' && e.data.action === 'deny' && e.data.source === 'workspace-boundary'))
+    await assert.rejects(() => bypassBridge.fsBridge.write({ path: outside, content: 'escape' }), /workspace_boundary|拒绝 ACP 写文件/)
+    assert.equal(await exists(outside), false, 'fs/write_text_file 越界不落盘')
+    assert.ok(events.some(e => e.event === 'acp_fs' && e.data.ok === false && /workspace_boundary|超出|不在/.test(String(e.data.reason ?? e.data.error ?? ''))))
+    await bypassBridge.fsBridge.write({ path: 'inside.txt', content: 'ok-inside' })
+    assert.equal(await readFile(path.join(ws, 'inside.txt'), 'utf8'), 'ok-inside')
+    assert.ok(events.some(e => e.event === 'acp_fs' && e.data.ok === true))
+
+    // 2) 交互 default：单条确认卡 + 仅返回 allow_once（绝不返回 allow_always），拒绝则不写入。
+    prompts = []
+    events = []
+    let answer = 'y'
+    const interactiveCtx: any = {
+      ...bypassCtx,
+      mode: 'default',
+      config: { permissionMode: 'default' },
+      requestPermission: async (opts: any) => { prompts.push(opts); return answer },
+    }
+    const interactiveBridge = await createAcpHostBridge(interactiveCtx, { runnerName: 'mockacp', cwd: ws, requestedCwd: ws, writeRoot: ws, allowedRoots: [ws] })
+    const insidePath = path.join(ws, 'interactive.txt')
+    const allowed = await interactiveBridge.onPermission(permissionParams(insidePath))
+    assert.equal(allowed.outcome, 'selected')
+    assert.equal(allowed.optionId, 'allow_once')
+    assert.equal(prompts.length, 1, '交互宿主将外部权限请求映射为单条确认卡')
+    assert.equal(prompts[0].allowAlways, false)
+    assert.match(prompts[0].question, /mockacp/)
+    assert.match(prompts[0].question, /仅本次允许/)
+    assert.ok(events.some(e => e.event === 'acp_permission' && e.data.action === 'allow' && e.data.source === 'host-authorize:default'))
+    // 只提供 allow_always 时宁可拒绝，也不把一次性批准升级为持久授权。
+    const alwaysOnly = await interactiveBridge.onPermission({ ...permissionParams(insidePath), options: [{ optionId: 'always', kind: 'allow_always' }, { optionId: 'reject_once', kind: 'reject_once' }] })
+    assert.notEqual(alwaysOnly.optionId, 'always')
+    // 用户拒绝：授权失败，不返回 allow。
+    answer = 'n'
+    const denied = await interactiveBridge.onPermission(permissionParams(insidePath))
+    assert.equal(denied.optionId, 'reject_once')
+    assert.ok(events.some(e => e.event === 'acp_permission' && e.data.action === 'deny'))
+    // fs 写入走宿主统一权限链路：交互宿主弹一次确认卡，允许后才落盘。
+    answer = 'y'
+    const beforeWrite = prompts.length
+    await interactiveBridge.fsBridge.write({ path: insidePath, content: 'from-fs-bridge' })
+    assert.equal(prompts.length, beforeWrite + 1, 'fs/write_text_file 经宿主权限链弹一次确认卡')
+    assert.equal(prompts[prompts.length - 1].allowAlways, false)
+    assert.equal(await readFile(insidePath, 'utf8'), 'from-fs-bridge')
+    const beforeOutside = prompts.length
+    await assert.rejects(() => interactiveBridge.fsBridge.write({ path: outside, content: 'nope' }), /workspace_boundary/)
+    assert.equal(prompts.length, beforeOutside, '越界写不会走到可批准弹卡')
+
+    // 3) 只读通道：硬拒一切远端权限请求与 fs 写，不弹卡不落盘。
+    prompts = []
+    const roBridge = await createAcpHostBridge({ ...bypassCtx, requestPermission: async (opts: any) => { prompts.push(opts); return 'y' } }, { runnerName: 'mockacp', cwd: ws, requestedCwd: ws, readOnly: true, writeRoot: ws, allowedRoots: [ws] })
+    const roOutcome = await roBridge.onPermission(permissionParams(insidePath))
+    assert.equal(roOutcome.optionId, 'reject_once')
+    await assert.rejects(() => roBridge.fsBridge.write({ path: insidePath, content: 'read-only' }), /只读|read-only/)
+    assert.equal(prompts.length, 0)
+
+    // 4) 无人值守：默认拒绝；只有父会话显式 unattendedGrant 覆盖档位才放行白名单内操作（仍只给 allow_once）。
+    prompts = []
+    const unattendedBase: any = { ...bypassCtx, unattended: true, unattendedGrant: [], requestPermission: async (opts: any) => { prompts.push(opts); return 'y' } }
+    const unattendedBridge = await createAcpHostBridge(unattendedBase, { runnerName: 'mockacp', cwd: ws, requestedCwd: ws, writeRoot: ws, allowedRoots: [ws] })
+    const deniedUnattended = await unattendedBridge.onPermission(permissionParams(insidePath))
+    assert.equal(deniedUnattended.optionId, 'reject_once')
+    assert.equal(prompts.length, 0, '无人值守不弹卡')
+    const grantedBridge = await createAcpHostBridge({ ...unattendedBase, unattendedGrant: ['bypassPermissions'] }, { runnerName: 'mockacp', cwd: ws, requestedCwd: ws, writeRoot: ws, allowedRoots: [ws] })
+    const grantedOutcome = await grantedBridge.onPermission({ ...permissionParams(insidePath), toolCall: { kind: 'execute', title: 'run', rawInput: { command: 'echo ok' }, locations: [] } })
+    assert.equal(grantedOutcome.optionId, 'allow_once')
+    assert.equal(prompts.length, 0)
+    const onlyAlways = selectAcpPermissionOutcome({ options: [{ optionId: 'always', kind: 'allow_always' }] }, true)
+    assert.notEqual(onlyAlways.optionId, 'always')
+  } finally {
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 })
 

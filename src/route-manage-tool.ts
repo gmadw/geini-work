@@ -108,13 +108,20 @@ export function createRouteManageTool() {
         if (!result.ok) throw new Error(result.error)
         return result.message
       }
-      if (!runId) throw new Error(`RouteManage action="${action}" 需要 run_id（先用 action="list" 查询）`)
-
       if (action === 'merge') {
-        const result = await board.mergeRun(runId, { taskId: input?.task_id, cleanup: input?.cleanup !== false, state })
+        // merge 与 status/apply_patch 一样支持只传 task_id：解析最近一次包含该任务的运行，不能先要求 run_id。
+        let targetRunId = runId
+        if (!targetRunId) {
+          if (!input?.task_id) throw new Error(`RouteManage action="merge" 需要 run_id 或 task_id（先用 action="list" 查询）`)
+          const run = findTaskRun(board, input.task_id)
+          if (!run) throw new Error(`找不到包含任务 "${input.task_id}" 的运行：先用 RouteManage action="list" 查看`)
+          targetRunId = run.id
+        }
+        const result = await board.mergeRun(targetRunId, { taskId: input?.task_id, cleanup: input?.cleanup !== false, state })
         if (!result.mergeSummary.total) throw new Error(result.message)
         return result.message
       }
+      if (!runId) throw new Error(`RouteManage action="${action}" 需要 run_id（先用 action="list" 查询）`)
 
       if (action === 'cancel') {
         const result = await board.cancel(runId)

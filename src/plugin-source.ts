@@ -3,6 +3,7 @@ import { copyFile, lstat, mkdir, readdir, stat, writeFile } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { extractZip, isZipArchive } from './plugin-zip.ts'
+import { sha256File } from './extension-lock.ts'
 
 const MANIFEST_FILE = 'plugin.json'
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
@@ -117,7 +118,7 @@ export async function findPluginRoot(dir) {
 }
 
 function runProcess(command, args, hint, { cwd }: any = {}) {
-  return new Promise((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     let stderr = ''
     let child
     try {
@@ -139,6 +140,31 @@ function runProcess(command, args, hint, { cwd }: any = {}) {
       }
       const detail = stderr.trim() ? `：${stderr.trim()}` : ''
       reject(new Error(`${hint}（exit ${code}）${detail}`))
+    })
+  })
+}
+
+function runCapture(command, args, { cwd }: any = {}): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    let stdout = ''
+    let stderr = ''
+    let child
+    try {
+      child = spawn(command, args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (error) {
+      reject(error)
+      return
+    }
+    child.stdout.on('data', chunk => {
+      stdout = (stdout + chunk).slice(-4000)
+    })
+    child.stderr.on('data', chunk => {
+      stderr = (stderr + chunk).slice(-2000)
+    })
+    child.on('error', reject)
+    child.on('close', code => {
+      if (code === 0) resolve(stdout.trim())
+      else reject(new Error(`${command} 失败（exit ${code}）${stderr.trim() ? `：${stderr.trim()}` : ''}`))
     })
   })
 }
@@ -185,11 +211,12 @@ export async function materializePluginSource(source, stage, { cwd = process.cwd
 
   if (spec.type === 'path') {
     const local = await inspectLocalSource(spec.value, cwd)
-    if (local.type === 'dir') return { rawDir: local.path, recordedSource: local.path, type: 'dir' }
+    if (local.type === 'dir') return { rawDir: local.path, recordedSource: local.path, type: 'dir', resolved: {} }
     const rawDir = path.join(stage, 'source')
     await mkdir(rawDir, { recursive: true })
+    const archiveSha256 = await sha256File(local.path)
     await extractArchive(local.path, rawDir)
-    return { rawDir, recordedSource: local.path, type: 'archive' }
+    return { rawDir, recordedSource: local.path, type: 'archive', resolved: { archiveSha256 } }
   }
 
   if (spec.type === 'archive') {
@@ -197,11 +224,19 @@ export async function materializePluginSource(source, stage, { cwd = process.cwd
     await download(spec.value, file, fetchImpl)
     const rawDir = path.join(stage, 'source')
     await mkdir(rawDir, { recursive: true })
+    const archiveSha256 = await sha256File(file)
     await extractArchive(file, rawDir)
-    return { rawDir, recordedSource: rawSource, type: 'archive' }
+    return { rawDir, recordedSource: rawSource, type: 'archive', resolved: { archiveSha256 } }
   }
 
   const rawDir = path.join(stage, 'source')
   await runProcess('git', ['clone', '--depth', '1', '--', spec.value, rawDir], `git clone ${spec.value} 失败（需要安装 git，并确认仓库可访问）`)
-  return { rawDir, recordedSource: rawSource, type: 'git' }
+  let commit = ''
+  try {
+    commit = await runCapture('git', ['-C', rawDir, 'rev-parse', 'HEAD'])
+  } catch {
+    // 某些受限 git 环境无法读 HEAD；目录树哈希仍会完整锁定安装内容。
+    commit = ''
+  }
+  return { rawDir, recordedSource: rawSource, type: 'git', resolved: commit ? { commit } : {} }
 }
